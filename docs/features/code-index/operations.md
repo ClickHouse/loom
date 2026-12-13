@@ -498,9 +498,9 @@ against o200k_base, and `tokenizer` says that other tokenizers count differently
 
 `count_only=true` returns `counts` instead: the scope's estimated tokens in total and
 per child directory, most first (up to 200), and `fits`, whether every file whole fits
-that budget; a bundle then reads each file whole when the server holds its source. A
-scope of more than 2,000 files answers with its counts and an empty bundle: read a child
-directory. Vendored, generated and excluded paths are never indexed, so no bundle holds
+the effective budget (`token_budget` × 0.85 over MCP, at most 12,000); a bundle then reads
+each file whole when the server holds its source. A scope of more than 2,000 files
+answers with its counts and an empty bundle (and `fits` false): read a child directory. Vendored, generated and excluded paths are never indexed, so no bundle holds
 them; expected-output fixtures are counted in the summary and left out. A bundle carries
 no lessons. On a server without a mirror of the repository, a bundle holds outlines only
 and says so.

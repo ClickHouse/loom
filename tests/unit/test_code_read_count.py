@@ -3,6 +3,7 @@ directory, costed as a bundle costs a whole file, and whether it fits whole."""
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from pathlib import PurePosixPath
@@ -79,12 +80,12 @@ def test_a_files_estimate_is_the_statements_formula(name: str, size: int) -> Non
     assert bundle.file_cost_estimate(path, size) == _sql_cost(path, size)
 
 
-def _scope(world: World, children: int, files_each: int, size: int) -> None:
+def _scope(world: World, children: int, files_each: int, size: int, root: str = "s/") -> None:
     for c in range(children):
         for i in range(files_each):
-            world.add(f"s/c{c:03}/f{i}.py", "x" * (size - 1) + "\n")
-    world.add("s/top.py", "x = 1\n")
-    world.add("s/expected.txt", "out\n", lang=REFERENCE_LANG)
+            world.add(f"{root}c{c:03}/f{i}.py", "x" * (size - 1) + "\n")
+    world.add(f"{root}top.py", "x = 1\n")
+    world.add(f"{root}expected.txt", "out\n", lang=REFERENCE_LANG)
 
 
 def test_counts_sum_the_scope_by_child(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,18 +150,41 @@ def test_a_count_is_cached_apart_from_the_bundle(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize("mcp", [False, True])
+@pytest.mark.parametrize(
+    ("root", "sizes"),
+    [
+        ("s/", range(1_200, 2_400, 23)),
+        # A summary of every file whole longer than SUMMARY_PLAN_CHARS: the reserve both
+        # sides take grows with it. A step of 3 bytes is under a token a file.
+        ("p" * 497 + "/", range(400, 1_900, 3)),
+    ],
+)
 def test_fits_agrees_with_the_bundle_at_the_edge(
-    monkeypatch: pytest.MonkeyPatch, mcp: bool
+    monkeypatch: pytest.MonkeyPatch, mcp: bool, root: str, sizes: range
 ) -> None:
     answers = set()
-    for size in range(1_200, 2_400, 23):
+    for size in sizes:
         world = World()
-        _scope(world, 2, 3, size)
+        _scope(world, 2, 3, size, root)
         env = install(monkeypatch, world)
-        counts = env.call(mcp=mcp, prefix="s/", count_only=True, token_budget=4_000).counts
-        out = env.call(mcp=mcp, prefix="s/", token_budget=4_000)
+        counts = env.call(mcp=mcp, prefix=root, count_only=True, token_budget=4_000).counts
+        out = env.call(mcp=mcp, prefix=root, token_budget=4_000)
         assert counts is not None and out.bundle is not None
         whole = all(f.mode == "full" for f in out.bundle.files) and not out.bundle.left_out_count
         assert whole is counts.fits, size
         answers.add(whole)
     assert answers == {True, False}
+
+
+def test_a_scope_past_2000_files_never_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World()
+    # Empty files with three-character names: 31 tokens each, 2,001 within 64,000.
+    alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    for a, b, c in itertools.islice(itertools.product(alphabet, repeat=3), 2_001):
+        world.add(f"{a}{b}{c}", "")
+    env = install(monkeypatch, world)
+    counts = env.call(prefix="", count_only=True, token_budget=64_000).counts
+    assert counts is not None and counts.files == 2_001
+    assert counts.total_tokens < 63_000 and counts.fits is False
+    out = env.call(prefix="", token_budget=64_000)
+    assert out.bundle is not None and out.bundle.files == []

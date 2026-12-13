@@ -119,7 +119,9 @@ class CountBlock(BaseModel):
     children: list[CountChild] = Field(default_factory=list)
     children_more: int = 0
     budget: int
-    # Whether every file whole fits `budget`: a bundle then reads each whole, given its source.
+    # Whether every file whole fits the effective budget (`budget` x 0.85 over MCP, at most
+    # 12000), and the scope is within 2000 files: a bundle then reads each whole, given its
+    # source.
     fits: bool
 
 

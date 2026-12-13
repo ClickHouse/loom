@@ -1014,7 +1014,9 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   one statement per 200 paths, the live call sites of up to 4,000 units in batches of at
   most 800 ids (`caller_counts`, four at a time), and the source of the files the plan
   carries in one `git cat-file --batch` (`gitrepo.read_blobs`), at most 8 MB a request.
-  Without a mirror, the bundle holds outlines only.
+  A file larger than `code_ingest_max_file_bytes` is never read whole: the read stops at
+  the first blob past that cap, so the plan gives such a file its outline. Without a
+  mirror, the bundle holds outlines only.
 - **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
   to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
   the effective budget is at most 12,000, so the reply stays under the 48,000 characters
@@ -1024,7 +1026,9 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   characters per token of the file's extension (`units.CHARS_PER_TOKEN`), 1.08 covers
   JSON escaping and the last term the block's other fields. Count mode sums the same
   formula per child directory in SQL, its extension table and constants passed as
-  parameters, so a count and a bundle agree.
+  parameters. A count's `fits` and the bundle's all-whole check reserve the same room for
+  the summary, the longest the summary of every file whole runs for the prefix (at least
+  450 characters), so a count and a bundle agree.
 - **Plan.** When every readable file fits whole, every file is `full`. Otherwise files
   are ranked by the fan-in of their units: outlines are kept in that order, then unit
   bodies by fan-in, then a file whose whole text costs no more than its outline and
@@ -1038,14 +1042,18 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   reply fits its effective tokens and, over MCP, its 48,000 characters, the weakest body
   goes, else the lowest-ranked whole file becomes an outline, else the last outline is
   left out. Then the bodies that still fit are added at their exact cost. The rest of the
-  reply is costed with the longest summary the bundle can write, the as_of block rounded
-  up to 250 characters, and 50 tokens for the transport's notes. A budget too small for
-  those fields is refused with the least budget that fits. The serialized reply is
-  checked again before it is sent; a miss is logged and answers 500, never an oversized
-  reply.
+  reply is costed with the longest summary the bundle can write, the `degraded` notes the
+  build recorded, what the request adds (its as_of block and the notes recorded before the
+  build, rounded up to 250 characters), and 50 tokens for the fields the transport adds
+  (`namespace_resolved`, a default-namespace note). A note recorded after the plan, from a
+  failed source read, comes out of the room kept for left-out rows. A budget too small for
+  those fields is refused with the least budget that fits, a scope of more than 2,000
+  files included. The serialized reply, its `degraded` notes included, is checked again
+  before it is sent; a miss is logged and answers 500, never an oversized reply.
 - **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
-  keyed by the prefix, budget, fill, as_of reserve and graph stamp, and built at a stable
-  head. A bundle without a mirror, with an unread blob or with a failed fan-in read is
+  keyed by the prefix, budget, fill, the request's reserve and graph stamp, and built at
+  a stable head. Only a request that builds a bundle is held to the `prefix_bundle`
+  latency budget; a hit keeps `code.read`'s base budget. A bundle without a mirror, with an unread blob or with a failed fan-in read is
   served and not kept.
 
 ## Query patterns

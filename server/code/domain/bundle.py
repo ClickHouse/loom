@@ -13,6 +13,7 @@ import json
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any, Literal
 
 from server.code.domain.units import (
@@ -43,13 +44,17 @@ ESCAPE = 1.08
 # A file block's JSON besides its path and text:
 # {"path":…,"blob":<40>,"mode":"outline","tokens":99999,"text":…}
 HEADER_CHARS = 120
-# The notes a transport may add to the reply (namespace_resolved, a default namespace).
+# The fields a transport adds after the handler (namespace_resolved, a default-namespace
+# note). The `degraded` notes are costed with the reply's other fields.
 TRANSPORT_ALLOWANCE = 50
-# The summary a count reserves room for when it says whether the scope fits whole; a
-# bundle costs the longest summary it can write (`summary_bound`).
+# The least a reply reserves for the summary of every file whole (`whole_summary_reserve`);
+# a bundle that is not whole costs the longest summary it can write (`summary_bound`).
 SUMMARY_PLAN_CHARS = 450
-# The as_of block's reserve is its serialized length rounded up to this step.
-AS_OF_STEP = 250
+# The widest count of expected-output files a reserved summary carries.
+EXPECTED_OUTPUT_WIDEST = 9_999_999
+# What the request adds to a built reply, its as_of block and the notes recorded before the
+# build, is reserved at its serialized length rounded up to this step.
+RESERVE_STEP = 250
 # What `kind_of_path` reads as the extension (`PurePosixPath.suffix`), as one RE2 pattern
 # over the whole path: the last segment's text after its last dot, when that dot is
 # neither the segment's first nor its last character.
@@ -95,9 +100,10 @@ def budget_for(token_budget: int | None, *, mcp: bool) -> Budget:
     return Budget(requested, budget, MCP_FILL, effective, clamped, MCP_REPLY_MAX_CHARS)
 
 
-def as_of_reserve(chars: int) -> int:
-    """The characters a reply reserves for an as_of block of `chars` characters."""
-    return max(1, math.ceil(chars / AS_OF_STEP)) * AS_OF_STEP
+def request_reserve(chars: int) -> int:
+    """The characters a reply reserves for what the request adds to the built reply, `chars`
+    characters serialized."""
+    return max(1, math.ceil(chars / RESERVE_STEP)) * RESERVE_STEP
 
 
 def rate(path: str) -> float:
@@ -176,7 +182,9 @@ class FilePlan:
     blob: str
     size_bytes: int
     loc: int
-    readable: bool  # indexed source the mirror holds: chunks, a blob id, not a fixture or notebook
+    # indexed source a bundle may read: chunks, a blob id, within the per-file read cap, not
+    # a fixture or notebook
+    readable: bool
     outline: list[str] = field(default_factory=list)  # `outline_line`s, source order
     units: list[Unit] = field(default_factory=list)
     score: int = 0  # the fan-in of its units
@@ -184,6 +192,12 @@ class FilePlan:
     bodies: list[Unit] = field(default_factory=list)
     text: str | None = None  # the blob, when read
     reason: Reason = "budget"
+
+    @cached_property
+    def outline_len(self) -> int:
+        """The outline lines' escaped length, each with its "\\n" separator: measured once,
+        when the plan or the exact pass first needs it."""
+        return _parts_len(self.outline)
 
 
 def outline_line(entry: dict[str, Any]) -> str:
@@ -246,7 +260,7 @@ def _parts_len(parts: Iterable[str]) -> int:
 
 
 def _outline_cost(f: FilePlan) -> int:
-    return math.ceil(_parts_len(f.outline) / rate(f.path)) + header_tokens(f.path)
+    return math.ceil(f.outline_len / rate(f.path)) + header_tokens(f.path)
 
 
 def body_cost_estimate(f: FilePlan, u: Unit) -> int:
@@ -274,19 +288,19 @@ def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env:
     by fan-in, then a file whose whole text costs no more than its outline and bodies is
     promoted to whole. `reserve_env` is the reply besides its files and left-out rows with
     the `summary_bound`; `whole_env` the same with the summary of every file whole."""
-    room = budget.effective - reserve_env
-    outline_cost = {f.path: _outline_cost(f) for f in files if f.outline}
     for f in files:
         f.reason = "budget" if f.readable or f.outline else "unreadable"
     need = sum(
-        file_cost_estimate(f.path, f.size_bytes) if f.readable else outline_cost.get(f.path, 0)
+        file_cost_estimate(f.path, f.size_bytes) if f.readable else _outline_cost(f)
         for f in files
+        if f.readable or f.outline
     )
     if need <= budget.effective - (whole_env if all(f.readable for f in files) else reserve_env):
         for f in files:
             f.mode = "full" if f.readable else "outline" if f.outline else "left_out"
         return
-    room -= left_out_room(budget.effective)
+    room = budget.effective - reserve_env - left_out_room(budget.effective)
+    outline_cost = {f.path: _outline_cost(f) for f in files if f.outline}
     order = ranked(files)
     kept, _ = fill_budget(
         [f for f in order if f.outline], lambda f: outline_cost[f.path], max(room, 0)
@@ -395,17 +409,44 @@ def summary_bound(scope: Scope, budget: Budget, files: Sequence[FilePlan]) -> st
     )
 
 
-def minimum_budget(budget: Budget, skeleton_tokens: int, skeleton_chars: int) -> int:
-    """0 when the reply's own fields (`skeleton_*`, the summary at its bound) and the
-    left-out rows' room fit the budget, else the smallest `token_budget` that gives them
-    room."""
-    room = left_out_room(budget.effective)
-    chars_fit = budget.max_chars is None or skeleton_chars + 4 * room <= budget.max_chars
-    if skeleton_tokens + room <= budget.effective and chars_fit:
+def whole_summary_reserve(prefix: str, budget: Budget) -> int:
+    """The compact JSON characters a reply reserves for the summary of every file whole:
+    its longest form for `prefix` (each clause it can carry, BUNDLE_MAX_FILES files, the
+    effective budget in tokens, EXPECTED_OUTPUT_WIDEST expected-output files), at least
+    SUMMARY_PLAN_CHARS. A count's `fits` and a bundle's all-whole check reserve the same,
+    so they agree."""
+    scope = Scope(prefix, BUNDLE_MAX_FILES, budget.effective, EXPECTED_OUTPUT_WIDEST, True)
+    longest = summary(
+        scope,
+        budget,
+        full=BUNDLE_MAX_FILES,
+        outline=0,
+        bodies=0,
+        left=0,
+        unread=0,
+        first="",
+        child="",
+    )
+    return max(SUMMARY_PLAN_CHARS, len(json.dumps(longest, ensure_ascii=False)) - 2)
+
+
+def minimum_budget(
+    budget: Budget, skeleton_tokens: int, skeleton_chars: int, *, left_out: bool = True
+) -> int:
+    """0 when the reply's own fields (`skeleton_*`) and, with `left_out`, the left-out
+    rows' room fit the budget, else the smallest `token_budget` that gives them room."""
+
+    def room(effective: int) -> int:
+        return left_out_room(effective) if left_out else 0
+
+    chars_fit = (
+        budget.max_chars is None or skeleton_chars + 4 * room(budget.effective) <= budget.max_chars
+    )
+    if skeleton_tokens + room(budget.effective) <= budget.effective and chars_fit:
         return 0
     effective = skeleton_tokens
-    while effective < skeleton_tokens + left_out_room(effective):
-        effective = skeleton_tokens + left_out_room(effective)
+    while effective < skeleton_tokens + room(effective):
+        effective = skeleton_tokens + room(effective)
     return math.ceil(effective / budget.fill) + 1
 
 
@@ -426,17 +467,17 @@ class _Block:
     rate: float
     head_tokens: int
     head_chars: int  # its JSON besides the text, ", " included
-    outline_len: int  # _parts_len of the outline lines
     lines: list[str] = field(default_factory=list)
     body_len: dict[Unit, int] = field(default_factory=dict)  # header and lines, separators included
     whole_len: int = 0  # the text's escaped length
     text_len: int = 0  # the block's escaped length as it stands
 
     def measure(self) -> None:
-        if self.f.mode == "full":
+        f = self.f
+        if f.mode == "full":
             self.text_len = self.whole_len
         else:
-            self.text_len = self.outline_len + sum(self.body_len[u] for u in self.f.bodies) - 2
+            self.text_len = f.outline_len + sum(self.body_len[u] for u in f.bodies) - 2
 
     @property
     def tokens(self) -> int:
@@ -454,7 +495,6 @@ def _block(f: FilePlan, budget: Budget) -> _Block:
         rate(f.path),
         header_tokens(f.path),
         reply_chars({**head, "text": ""}),  # the "" stands in for ", " before the next block
-        _parts_len(f.outline),
     )
     if f.text is not None:
         b.lines = f.text.split("\n")
@@ -472,13 +512,15 @@ def _block(f: FilePlan, budget: Budget) -> _Block:
 
 
 class _LeftOut:
-    """The left-out list, sorted by path, and the prefix of it the reply carries."""
+    """The left-out list, sorted by path, and the run of it the reply carries: within
+    `tokens` and `chars` (None: no bound), with its cost."""
 
-    def __init__(self, room: int, max_chars: int | None) -> None:
-        self.room, self.max_chars = room, max_chars
+    def __init__(self, tokens: int, chars: int | None) -> None:
+        self.room = (tokens, chars)
         self.paths: list[str] = []
-        self.rows: dict[str, tuple[dict[str, Any], int, int]] = {}  # path -> row, compact, ascii
-        self.tokens = self.chars = self.shown = 0
+        # path -> row and its `json_lengths`
+        self.rows: dict[str, tuple[dict[str, Any], tuple[int, int]]] = {}
+        self.shown = self.tokens = self.chars = 0
 
     def add(self, files: Iterable[FilePlan]) -> None:
         for f in files:
@@ -487,24 +529,12 @@ class _LeftOut:
                 "tokens": file_cost_estimate(f.path, f.size_bytes),
                 "reason": f.reason,
             }
-            compact = len(json.dumps(row, separators=(",", ":"), ensure_ascii=False))
-            self.rows[f.path] = (row, compact, reply_chars(row))
+            self.rows[f.path] = (row, json_lengths(row))
             bisect.insort(self.paths, f.path)
-        self._fit()
-
-    def _fit(self) -> None:
-        compact = chars = 2
-        self.shown = self.tokens = self.chars = 0
-        for path in self.paths[:LEFT_OUT_MAX]:
-            _, c, a = self.rows[path]
-            if (compact + c + 1) // 4 > self.room or (
-                self.max_chars is not None and chars + a + 2 > 4 * self.room
-            ):
-                break
-            compact += c + (1 if self.shown else 0)
-            chars += a + (2 if self.shown else 0)
-            self.shown += 1
-            self.tokens, self.chars = compact // 4, chars
+        tokens, chars = self.room
+        self.shown, self.tokens, self.chars = fit_rows(
+            (self.rows[p][1] for p in self.paths[:LEFT_OUT_MAX]), tokens=tokens, chars=chars
+        )
 
     def shown_rows(self) -> list[dict[str, Any]]:
         return [self.rows[p][0] for p in self.paths[: self.shown]]
@@ -523,10 +553,17 @@ def fit(
     tokens and, over MCP, its characters; then the bodies that still fit are added at
     their exact cost. `skeleton` is the (tokens, characters) of the reply without its
     files and left-out rows, with the `summary_bound`, as_of and transport allowance;
-    `minimum_budget` has checked that it leaves room. `whole` is the same with the exact
-    summary of every file whole, which costs the reply while no file is demoted."""
+    `minimum_budget` has checked that the one it was planned with leaves room. `whole` is
+    the same with the exact summary of every file whole, which costs the reply while no
+    file is demoted."""
     unread = _drop_unread(files, scope)
-    left = _LeftOut(left_out_room(budget.effective), budget.max_chars)
+    # The left-out rows take their room, never more than the reply's own fields leave, so
+    # a note recorded after the plan (a failed source read) comes out of it.
+    room, max_chars = left_out_room(budget.effective), budget.max_chars
+    left = _LeftOut(
+        min(room, budget.effective - skeleton[0]),
+        None if max_chars is None else min(4 * room, max_chars - skeleton[1]),
+    )
     left.add(f for f in files if f.mode == "left_out")
     reply = _Reply(
         budget,
@@ -541,16 +578,17 @@ def fit(
 
 def _drop_unread(files: Sequence[FilePlan], scope: Scope) -> int:
     """A file the plan carries whole or with bodies whose text did not arrive keeps its
-    outline only (left out as unreadable without one); how many, unless no mirror."""
+    outline only (left out as unreadable without one); how many became outlines, unless no
+    mirror."""
     unread = 0
     for f in files:
         if f.text is None and (f.mode == "full" or f.bodies):
-            unread += not scope.no_mirror
             f.bodies = []
-            if f.mode == "full" and not f.outline:
-                f.mode, f.reason = "left_out", "unreadable"
-            elif f.mode == "full":
+            if f.outline:
                 f.mode = "outline"
+                unread += not scope.no_mirror
+            else:
+                f.mode, f.reason = "left_out", "unreadable"
     return unread
 
 
@@ -664,15 +702,22 @@ class _Reply:
         return Fitted(out, left.shown_rows(), len(left.paths), self.tokens, said)
 
 
+def json_lengths(row: Any) -> tuple[int, int]:
+    """A row's JSON length compact, as `estimate_json_tokens` reads it, and ASCII-escaped,
+    as the MCP text block writes it (`reply_chars`)."""
+    return len(json.dumps(row, separators=(",", ":"), ensure_ascii=False)), reply_chars(row)
+
+
 def fit_rows(
-    rows: Sequence[dict[str, Any]], *, tokens: int | None, chars: int | None
-) -> list[dict[str, Any]]:
-    """The longest prefix of `rows` whose JSON list fits `tokens` (compact, estimated)
-    and `chars` (ASCII-escaped); None is no bound."""
-    compact = ascii_ = 2
-    for i, row in enumerate(rows):
-        compact += len(json.dumps(row, separators=(",", ":"), ensure_ascii=False)) + (i > 0)
-        ascii_ += reply_chars(row) + 2 * (i > 0)
-        if (tokens is not None and compact // 4 > tokens) or (chars is not None and ascii_ > chars):
-            return list(rows[:i])
-    return list(rows)
+    lengths: Iterable[tuple[int, int]], *, tokens: int | None, chars: int | None
+) -> tuple[int, int, int]:
+    """(n, tokens, chars): how many leading rows, given by their `json_lengths`, fit as a
+    JSON list within `tokens` (compact, estimated) and `chars` (ASCII-escaped), and that
+    list's cost in each; None is no bound."""
+    n, compact, ascii_ = 0, 2, 2
+    for row_compact, row_ascii in lengths:
+        c, a = compact + row_compact + (n > 0), ascii_ + row_ascii + 2 * (n > 0)
+        if (tokens is not None and c // 4 > tokens) or (chars is not None and a > chars):
+            break
+        n, compact, ascii_ = n + 1, c, a
+    return n, compact // 4, ascii_

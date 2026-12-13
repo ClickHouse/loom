@@ -23,9 +23,11 @@ from server.code.domain import bundle
 from server.code.domain.bundle import Budget, FilePlan, Scope, Unit
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.git_blob import blob_sha
-from server.code.domain.units import reply_chars
-from server.core.errors import NotFoundError, ValidationError
+from server.code.domain.units import estimate_json_tokens, reply_chars
+from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.observability import degradations, invocation
+from server.observability.budget_shape import current_budget_shape
+from server.settings import settings
 
 HEAD = "c" * 40
 GIT_DIR = "/srv/mirror.git"
@@ -43,6 +45,7 @@ class World:
     calls: dict[str, int] = field(default_factory=dict)  # symbol id -> call sites
     blobs: dict[str, bytes] = field(default_factory=dict)
     mirror: bool = True
+    fan_in_error: Exception | None = None  # what every caller read raises
     updated_at: str = "1"
     file_reads: int = 0
     blob_reads: list[list[str]] = field(default_factory=list)
@@ -67,7 +70,6 @@ class World:
             "loc": raw.count(b"\n") + (not raw.endswith(b"\n")),
             "chunk_count": chunks,
             "blob_sha": blob,
-            "indexed_commit": HEAD,
         }
         if stored:
             self.blobs[blob] = raw
@@ -130,7 +132,9 @@ class FakeRepo:
             "scope_files": sum(f["lang"] != REFERENCE_LANG for f in rows),
             "expected_output_files": sum(f["lang"] == REFERENCE_LANG for f in rows),
         }
-        return [dict(f) for f in rows[:limit] if f["lang"] != REFERENCE_LANG], totals
+        keys = ("path", "size_bytes", "loc", "chunk_count", "blob_sha")
+        files = [{k: f[k] for k in keys} for f in rows[:limit] if f["lang"] != REFERENCE_LANG]
+        return files, totals
 
     async def outline_rows_for_paths(self, org, ns, paths, *, kinds, rows_per_file=1_000):
         out: dict[str, list[dict[str, Any]]] = {}
@@ -140,6 +144,8 @@ class FakeRepo:
         return out, []
 
     async def caller_counts(self, org, ns, definitions):
+        if self.w.fan_in_error is not None:
+            raise self.w.fan_in_error
         out: dict[str, dict[str, int]] = {}
         for sid, key in definitions.items():
             row = out.setdefault(key, {"call_sites": 0, "registration": 0})
@@ -204,9 +210,18 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> Env:
         return "", "no mirror of this repository on this server"
 
     async def blobs(git_dir, oids, *, max_bytes_each, max_total):
+        # As `gitrepo.read_blobs`: the first blob past a cap ends the read.
         assert git_dir == GIT_DIR
         world.blob_reads.append(list(oids))
-        return {o: world.blobs.get(o) for o in oids}
+        out: dict[str, bytes | None] = dict.fromkeys(oids)
+        spent = 0
+        for o in oids:
+            if (raw := world.blobs.get(o)) is None:
+                continue
+            if len(raw) > max_bytes_each or spent + len(raw) > max_total:
+                break
+            out[o], spent = raw, spent + len(raw)
+        return out
 
     monkeypatch.setattr(read, "require_code_intel", lambda: None)
     monkeypatch.setattr(read, "resolve_code_identity", lambda org, ns: (org, ns))
@@ -237,8 +252,12 @@ def dumped(out: CodeReadOutput) -> dict[str, Any]:
     return out.model_dump(mode="json")
 
 
-def assert_within(out: CodeReadOutput, budget: Budget) -> None:
+def assert_within(out: CodeReadOutput, budget: Budget, *, notes: list[Any] | None = None) -> None:
+    """Within the budget as the transport writes the reply: with `notes`, the request's
+    recorded notes, as its `degraded` list."""
     reply = dumped(out)
+    if said := [n for n in notes or [] if isinstance(n, str)]:
+        reply["degraded"] = said
     assert out.bundle is not None
     assert bundle.reply_tokens(reply) <= out.bundle.total_tokens <= budget.effective
     if budget.max_chars is not None:
@@ -377,6 +396,21 @@ def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reser
     )
     assert "every file in full; 0 left out" in whole and "fan-in" not in whole
     assert len(whole) <= bundle.SUMMARY_PLAN_CHARS < len(bound)
+    assert bundle.whole_summary_reserve(prefix, budget) == bundle.SUMMARY_PLAN_CHARS
+    # A longer prefix: the reserve is the longest whole summary, every clause it can carry.
+    long = '"q' * 400 + "/"
+    longest = bundle.summary(
+        Scope(long, 2_000, 12_000, 1_234_567, True),
+        budget,
+        full=2_000,
+        outline=0,
+        bodies=0,
+        left=0,
+        unread=0,
+        first="",
+        child="",
+    )
+    assert bundle.whole_summary_reserve(long, budget) >= len(json.dumps(longest)) - 2
 
 
 def test_promotion_makes_a_file_whole_when_that_is_cheaper() -> None:
@@ -589,6 +623,37 @@ def test_escaped_lengths_of_the_parts_add_up() -> None:
     assert b.text_len == len(json.dumps(bundle.outline_text(f.outline, f.bodies, b.lines))) - 2
 
 
+def test_fit_rows_keeps_the_longest_run_whose_list_fits() -> None:
+    rng = random.Random(3)
+    rows = [{"dir": "d\u00e9" * rng.randint(0, 30), "n": rng.randint(0, 10**6)} for _ in range(60)]
+    lengths = [bundle.json_lengths(r) for r in rows]
+    for tokens, chars in ((0, None), (37, None), (400, 900), (None, 2_000), (10**6, None)):
+        n, cost, width = bundle.fit_rows(lengths, tokens=tokens, chars=chars)
+        assert (cost, width) == (estimate_json_tokens(rows[:n]), reply_chars(rows[:n]))
+        fits = [
+            (tokens is None or estimate_json_tokens(rows[:k]) <= tokens)
+            and (chars is None or reply_chars(rows[:k]) <= chars)
+            for k in range(1, len(rows) + 1)
+        ]
+        assert n == (fits + [False]).index(False)
+
+
+def test_an_outline_is_measured_only_when_a_block_needs_it() -> None:
+    text, units_ = py_file(["f", "g"])
+    files = []
+    for i in range(3):
+        f = FilePlan(f"m{i}.py", "a" * 40, len(text), text.count("\n"), True)
+        f.outline = [f"{s}-{e} function {n}(x)" for n, s, e in units_]
+        f.units = [Unit(f.path, s, e, n, (n,)) for n, s, e in units_]
+        files.append(f)
+    budget = bundle.budget_for(None, mcp=False)
+    bundle.plan(files, budget, 500, 400)
+    for f in files:
+        f.text = text
+    bundle.fit(files, budget, Scope("", 3, 0, 0, False), (500, 2_000), (400, 1_600))
+    assert all(f.mode == "full" and "outline_len" not in vars(f) for f in files)
+
+
 def test_a_300_body_file_over_budget_renders_each_block_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -650,6 +715,26 @@ def test_the_skeleton_at_its_widest_bounds_any_smaller_total(env: Env) -> None:
 # ---- sources
 
 
+def test_the_degraded_notes_are_costed_in_the_reply(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    over_budget_world(env.world)
+    env.world.fan_in_error = BackendUnavailableError("caller counts " + "unread " * 30)
+    real_as_of = read_bundle.index_as_of
+
+    async def lagging(*a: Any) -> dict[str, Any]:
+        for i in range(3):  # notes the request records before the build
+            degradations.partial("git_mirror", "lag_unknown", f"{i} " + "x" * 200)
+        return await real_as_of(*a)
+
+    monkeypatch.setattr(read_bundle, "index_as_of", lagging)
+    for token_budget in range(1_800, 4_200, 61):
+        with degradations.scoped() as notes:
+            out = env.call(prefix="pkg/", token_budget=token_budget)
+        assert sum(isinstance(n, str) for n in notes) == 4
+        assert_within(out, bundle.budget_for(token_budget, mcp=False), notes=notes)
+
+
 def test_without_a_mirror_the_bundle_is_outlines_noted_and_not_kept(env: Env) -> None:
     env.world.mirror = False
     for i in range(3):
@@ -689,6 +774,58 @@ def test_a_file_without_source_or_outline_is_left_out_as_unreadable(env: Env) ->
     assert [(r.path, r.reason) for r in out.bundle.left_out] == [("data.bin", "unreadable")]
 
 
+def test_a_file_past_the_read_cap_is_an_outline_and_the_rest_are_read(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    # The cap lowered after indexing: `big.py` still has chunks, and the most callers,
+    # so a plan that read it would ask for it first and the read would end there.
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 2_000)
+    text, units = py_file(["hot"], body=60, width=40)
+    big = env.world.add("big.py", text, units=units, fan_in={"hot": 50})
+    small = {}
+    for name in ("a", "b"):
+        text, units = py_file([name])
+        small[f"{name}.py"] = text
+        env.world.add(f"{name}.py", text, units=units)
+    out = env.call(prefix="")
+    assert out.bundle is not None
+    files = {f.path: f for f in out.bundle.files}
+    assert files["big.py"].mode == "outline"
+    assert {p: files[p].text for p in small} == small
+    assert all(big not in oids for oids in env.world.blob_reads)
+    assert "unreadable source" not in out.bundle.summary
+
+
+def test_a_git_failure_turns_planned_files_into_outlines_noted_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    for i in range(3):
+        text, units = py_file([f"f{i}"])
+        env.world.add(f"m{i}.py", text, units=units)
+
+    async def timed_out(*_a: Any, **_k: Any) -> dict[str, bytes | None]:
+        raise gitrepo.GitTimedOut("git cat-file timed out")
+
+    monkeypatch.setattr(gitrepo, "read_blobs", timed_out)
+    with degradations.scoped() as notes:
+        out = env.call(prefix="")
+    assert out.bundle is not None
+    assert {f.mode for f in out.bundle.files} == {"outline"}
+    assert "3 files with unreadable source as outlines" in out.bundle.summary
+    assert "git_mirror: source_unread (GitTimedOut)" in notes
+    assert_within(out, bundle.budget_for(None, mcp=False), notes=notes)
+    assert env.store.rows == {}
+
+
+def test_an_unread_file_left_out_is_not_counted_as_an_outline(env: Env) -> None:
+    env.world.add("ok.py", "x = 1\n")
+    env.world.add("gone.txt", "no declarations\n", stored=False)
+    out = env.call(prefix="")
+    assert out.bundle is not None
+    assert [(r.path, r.reason) for r in out.bundle.left_out] == [("gone.txt", "unreadable")]
+    assert "unreadable source" not in out.bundle.summary
+
+
 # ---- scope bounds
 
 
@@ -704,6 +841,20 @@ def test_past_2000_files_the_reply_is_counts_and_an_empty_bundle(
     assert {c.dir for c in out.counts.children} == {f"big/d{i}/" for i in range(5)}
     assert env.world.blob_reads == []
     assert bundle.reply_tokens(dumped(out)) <= out.bundle.total_tokens <= 16_000
+
+
+def test_past_2000_files_too_small_a_budget_names_the_least_that_fits(env: Env) -> None:
+    root = "q" * 600 + "/"
+    for i in range(2_001):
+        env.world.add(f"{root}d{i % 3}/f{i}.py", "x = 1\n")
+    with pytest.raises(ValidationError, match=r"send at least (\d+)") as e:
+        env.call(mcp=True, prefix=root, token_budget=500)
+    least = int(str(e.value).rsplit(" ", 1)[1])
+    out = env.call(mcp=True, prefix=root, token_budget=least)
+    assert out.bundle is not None and out.counts is not None and out.bundle.files == []
+    reply = dumped(out)
+    assert bundle.reply_tokens(reply) <= out.bundle.total_tokens
+    assert out.bundle.total_tokens <= bundle.budget_for(least, mcp=True).effective
 
 
 def test_reference_files_are_counted_and_left_out(env: Env) -> None:
@@ -779,6 +930,18 @@ def test_the_budget_shape_is_part_of_the_key(env: Env) -> None:
     env.call(prefix="", token_budget=8_000)
     env.call(mcp=True, prefix="")
     assert env.world.file_reads == 3
+
+
+def test_only_a_request_that_builds_the_bundle_takes_its_latency_budget(env: Env) -> None:
+    env.world.add("a.py", "x = 1\n")
+
+    async def shape(**args: Any) -> str:
+        await env.acall(prefix="", **args)
+        return current_budget_shape()
+
+    assert asyncio.run(shape()) == "prefix_bundle"
+    assert asyncio.run(shape()) == ""  # served from the cache: the base budget
+    assert asyncio.run(shape(count_only=True)) == "prefix_count"
 
 
 def test_seeded_random_scopes_hold_over_mcp(monkeypatch: pytest.MonkeyPatch) -> None:

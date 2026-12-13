@@ -7992,11 +7992,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     },
     # "group": as code.callers' above.
     "code.impact": {"group": 2000},
-    # "prefix_bundle": a scope bundle missed in the per-commit cache: the files, their
-    # outlines (one read per 200 files), up to ten caller counts four at a time and one
-    # `git cat-file` of up to 8 MB, priced at 2,000 files. Not measured. A `count_only`
-    # read is one aggregate over the scope's file rows, so it takes the base budget.
-    "code.read": {"prefix_bundle": 2500},
+    # "prefix_bundle": a scope bundle the request built on a miss in the per-commit cache:
+    # the files, their outlines (one read per 200 files), up to ten caller counts four at a
+    # time and one `git cat-file` of up to 8 MB. A 2,000-file directory of a 25,000-file
+    # namespace (500,000 declarations, 2.5 million call edges) without a mirror measured
+    # p50 1,080 ms, p99 1,149 ms; reading 8 MB of blobs adds up to 220 ms and the exact
+    # pass over them about 140 ms, so about 1,500 ms in all, and the rest covers a remote
+    # store's round trips. A `count_only` read, one aggregate over the scope's file rows
+    # (p99 113 ms), takes the base budget.
+    "code.read": {"prefix_bundle": 2000},
     "code.search": {
         "group": 3500,
         "hybrid": 1500,

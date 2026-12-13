@@ -31,7 +31,7 @@ class BundleReadsMixin(CodeRepoBase):
         beside them, which a bundle counts and leaves out)."""
         rows = await self._ch.query_all(
             f"""
-            SELECT path, lang, size_bytes, loc, chunk_count, blob_sha, indexed_commit,
+            SELECT path, lang, size_bytes, loc, chunk_count, blob_sha,
                    countIf(lang != '{REFERENCE_LANG}') OVER () AS scope_files,
                    countIf(lang = '{REFERENCE_LANG}') OVER () AS expected_output_files
             FROM loom.code_files FINAL
@@ -51,12 +51,10 @@ class BundleReadsMixin(CodeRepoBase):
         files = [
             {
                 "path": str(r["path"]),
-                "lang": str(r.get("lang") or ""),
                 "size_bytes": int(r.get("size_bytes") or 0),
                 "loc": int(r.get("loc") or 0),
                 "chunk_count": int(r.get("chunk_count") or 0),
                 "blob_sha": _hex(r.get("blob_sha")),
-                "indexed_commit": _hex(r.get("indexed_commit")),
             }
             for r in rows
             if r.get("lang") != REFERENCE_LANG

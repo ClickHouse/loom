@@ -1,6 +1,7 @@
 """`code.read` with `prefix` over HTTP and MCP against seeded index rows: a namespace with
 no mirror on the server answers with outlines within the budget, counts sum the seeded
-sizes, and over MCP the budget is clamped and the reply stays under 48,000 characters."""
+sizes at each extension's rate as the planner costs them, and over MCP the budget is
+clamped and the reply stays under 48,000 characters."""
 
 from __future__ import annotations
 
@@ -69,15 +70,16 @@ async def _seed(org: str, namespace: str, files: list[dict], symbols: list[dict]
                     for n, f in enumerate(files, 1)
                 ],
             )
-            await repo.insert_rows(
-                "code_symbols",
-                [
-                    build_row(
-                        "code_symbols", org=org, namespace=namespace, indexed_commit=HEAD, **s
-                    )
-                    for s in symbols
-                ],
-            )
+            if symbols:
+                await repo.insert_rows(
+                    "code_symbols",
+                    [
+                        build_row(
+                            "code_symbols", org=org, namespace=namespace, indexed_commit=HEAD, **s
+                        )
+                        for s in symbols
+                    ],
+                )
             await repo.set_state(org, namespace, "git_head", HEAD)
         finally:
             await client.disconnect()
@@ -126,6 +128,53 @@ async def test_a_namespace_without_a_mirror_gets_outlines_within_budget_and_coun
             "/v1/code.read", json={**base, "path": "pkg/d0/module_000.py", "start_line": 1}
         )
         assert response.status_code == 422, response.text
+
+
+# Each extension's rate, a dotfile and multi-dot names, in mixed case: ClickHouse's RE2
+# match and its `transform` of the extension table must cost each as the planner does.
+_RATED = [
+    "conf/app.yaml",
+    "conf/ci.YML",
+    "conf/.env.local",
+    "db/Schema.SQL",
+    "db/seed.sql",
+    "bin/run.sh",
+    "bin/build.d/step.SH",
+    "home/.bashrc",
+    "dist/archive.tar.gz",
+    "dist/trailing.",
+    "web/page.min.Js",
+    "web/layout.xml",
+    "Makefile",
+    "notes.md",
+    "src/a.py",
+    "src/b.PY",
+]
+
+
+async def test_a_count_costs_each_file_at_its_extensions_rate(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    org, namespace = unique_org("read-count-rates"), "code-bundle"
+    files = [
+        {"path": path, "size_bytes": 1_000 + 37 * i, "loc": 40} for i, path in enumerate(_RATED)
+    ]
+    assert len({bundle.rate(f["path"]) for f in files}) >= 4  # the rates under test differ
+    await _seed(org, namespace, files, [])
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"])
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=60
+    ) as http:
+        body = {"org": org, "namespace": namespace, "prefix": "", "count_only": True}
+        counts = (await _read(http, body))["counts"]
+    by_child: dict[str, int] = {}
+    for f in files:
+        child = bundle.child_of("", f["path"])
+        cost = bundle.file_cost_estimate(f["path"], f["size_bytes"])
+        by_child[child] = by_child.get(child, 0) + cost
+    assert counts["files"] == len(files)
+    assert counts["total_tokens"] == sum(by_child.values())
+    assert {c["dir"]: c["tokens"] for c in counts["children"]} == by_child
 
 
 async def test_over_mcp_the_budget_is_clamped_and_the_reply_stays_under_48000_characters(
