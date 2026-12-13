@@ -170,8 +170,9 @@ describe("The Library at a record time", () => {
     });
   });
 
-  // Fails if the search runs on today's passages, searches other places, or draws a hit
-  // of a document changed since without its mark.
+  // Fails if the search runs on today's passages, searches other places, draws a hit of
+  // a document changed since without its mark, or folding Dates hides the time and the
+  // coverage of the hits.
   it("finds passages at the time and marks the hits", async () => {
     api.searchKnowledge.mockResolvedValue({
       results: [
@@ -202,6 +203,14 @@ describe("The Library at a record time", () => {
     );
     const hits = screen.getByRole("list", { name: "Passages found" });
     expect(within(hits).getByText("changed since")).toBeInTheDocument();
+    expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
+
+    // Folded, Dates hides the empty date range; the time and its coverage stay.
+    const dates = screen.getAllByRole("button", { name: "Dates, some in force" })[0];
+    fireEvent.click(dates);
+    expect(dates).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    expect(screen.getByLabelText("As recorded at")).toHaveValue(THEN);
     expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
 
     // Another time whose search fails: the hits of the first time go, and so does the

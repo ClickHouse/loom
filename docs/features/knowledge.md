@@ -3579,11 +3579,13 @@ title, the marks and the passages, `--revision <n>` one revision, and `--revisio
 the list; `loom history search <query> --documents --known-as-of <time>` prints a hit a
 line. Each ends with the coverage sentence and exits 3 under `--fail-incomplete` when
 the block is missing or has a gap. In the dashboard, the Library's **Dates** button shows
-"As recorded at" beside the date range, and opens them when either is set: with a time set,
-**Find a passage** and a document's panel read at that time, the
-panel marks a document "changed since", "deleted since" or "may have been deleted
-then", and the write actions are unavailable. The panel lists the document's
-**Revisions**; choosing one opens it.
+"As recorded at" beside the date range. They open by themselves when either comes into
+force, and the button shows filled while one is in force; folded, a time in force keeps
+its field and coverage, and a refused range its fields. With a time set, **Find a
+passage** and a document's panel read at that time, the panel marks a document
+"changed since", "deleted since" or "may have been deleted then", and the write
+actions are unavailable. The panel lists the document's **Revisions**; choosing one
+opens it.
 
 ### Moving documents
 

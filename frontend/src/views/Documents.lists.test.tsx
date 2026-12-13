@@ -275,11 +275,9 @@ describe("Library list", () => {
     expect(shownTitles()).toEqual(["Changed last week", "Changed last year", "Older still"]);
   });
 
-  // Fails when the range filters only the rows loaded, when a day is sent as typed instead
-  // of as the instant it starts or ends, when Load more reads past the range, or when a
-  // reload loses it.
   // Fails when the date fields take the first document's place before they are asked for,
-  // or stay folded under a range in force.
+  // or stay folded under a range that comes into force, on the page (Back, Forward) or
+  // with it.
   it("keeps the date fields behind Dates until asked for or a range is in force", async () => {
     render(<Documents />);
     await screen.findByText("Refund escalation");
@@ -288,15 +286,26 @@ describe("Library list", () => {
     await openDates();
     expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
     expect(screen.getByLabelText("As recorded at")).toBeVisible();
+    await openDates();
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+
+    act(() => {
+      history.pushState(null, "", "/?from=2026-03-01");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "Dates, some in force" })[0]).toHaveAttribute("aria-expanded", "true");
 
     cleanup();
-    history.replaceState(null, "", "/?from=2026-03-01");
     render(<Documents />);
     await screen.findByText("Refund escalation");
     expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
     expect(screen.getAllByRole("button", { name: "Dates, some in force" })[0]).toHaveAttribute("aria-expanded", "true");
   });
 
+  // Fails when the range filters only the rows loaded, when a day is sent as typed instead
+  // of as the instant it starts or ends, when Load more reads past the range, or when a
+  // reload loses it.
   it("the date range is sent to the list and kept in the URL", async () => {
     const march = [doc({ source_uri: "docs/march.md", title: "Written in March" })];
     api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string; cursor?: string }) => {
@@ -447,7 +456,7 @@ describe("Library list", () => {
   });
 
   // Fails when a refused range is said a second time as a failed list, with a Retry that
-  // sends the same range.
+  // sends the same range, or folding Dates hides it and leaves the list blank.
   it("says a refused date range once, under its fields", async () => {
     api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string }) => {
       if (opts.since)
@@ -464,6 +473,11 @@ describe("Library list", () => {
     expect(within(dates).getByLabelText("To")).toHaveAccessibleDescription(/until is earlier than since/);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByText(/Couldn't load documents/)).toBeNull();
+
+    // Folded, Dates keeps the refused range's fields and why.
+    await userEvent.click(screen.getAllByRole("button", { name: "Dates, some in force" })[0]);
+    expect(screen.queryByLabelText("As recorded at")).toBeNull();
+    expect(screen.getByRole("group", { name: "Document dates" })).toContainElement(screen.getByRole("alert"));
   });
 
   // A server a release behind names `order` among the inputs it ignored and lists by upload:

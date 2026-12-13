@@ -1892,21 +1892,25 @@ export function Documents() {
       </div>
       {scopeLine}
       {readNotes}
-      {datesOpen && (
+      {/* Folding hides only a field with nothing to say: a time in force keeps its field, its
+          coverage and Today, and a refused range its fields and why. */}
+      {(datesOpen || !!then || rangeRefused) && (
         <div id={DATES_PANEL_ID} className="mb-3">
           {/* The list's date range sits beside the record time, in its row: it takes no
               height from the rows where the page has the width for both. */}
           <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-            <div className="min-w-0 flex-1 basis-64">
-              <PastTimeControl
-                recordOnly
-                time={time}
-                onChange={setTime}
-                coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
-              />
-            </div>
+            {(datesOpen || !!then) && (
+              <div className="min-w-0 flex-1 basis-64">
+                <PastTimeControl
+                  recordOnly
+                  time={time}
+                  onChange={setTime}
+                  coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
+                />
+              </div>
+            )}
             {/* The range narrows the list on the server; a refused one says why under its fields. */}
-            {!emptyLibrary && !resolving && (
+            {(datesOpen || rangeRefused) && !emptyLibrary && !resolving && (
               <DateRange
                 label="Document dates"
                 value={{ from, to }}
