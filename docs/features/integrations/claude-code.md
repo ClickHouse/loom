@@ -112,8 +112,8 @@ end of this section are the exceptions. The plugin sends:
   `memory.get` at a bug report, unless it keeps the row it read in that checkout
   ([command cost](#command-cost); the same switches; Claude Code on a POSIX host only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
-  (goal, git status, files edited, the last check's command and result line, last
-  reply);
+  (goal, git status, files edited, the last check's command, result line and the
+  output lines that name what failed, last reply);
 - a session brief at each compaction and at session end: the client's compaction summary
   of the whole context window (up to 15,000 characters) and a log of the session's events,
   with each ask and reply, command, file read or edited, search pattern, web address or

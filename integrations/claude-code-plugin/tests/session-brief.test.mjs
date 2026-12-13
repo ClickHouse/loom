@@ -302,7 +302,10 @@ test("the last check is the session's last recognised run, passed or failed", ()
   assert.equal(lastCheck(broken), "pytest -q — 1 error in 0.52s; E ImportError");
   // A session that edits and tests in one command: the check is the runner's part, not the edit script's head.
   const patch = "python - <<'E'\np='src/calc.py'\ns=open(p).read()\nopen(p,'w').write(s.replace('a','b'))\nE";
-  const both = runs([`${patch}\npython -m pytest tests -q 2>&1 | tail -3; git status --short`, "2 passed in 0.19s\n M src/calc.py\n"]);
+  const both = runs([
+    `${patch}\npython -m pytest tests -q 2>&1 | tail -3; git status --short`,
+    "2 passed in 0.19s\n M src/calc.py\n",
+  ]);
   assert.equal(lastCheck(both), "python -m pytest tests -q 2>&1 | tail -3; git status --short — 2 passed in 0.19s");
   // A failing run names what failed, three tests at most: a count alone sends the next session to run it again.
   const named = runs([
@@ -317,11 +320,65 @@ test("the last check is the session's last recognised run, passed or failed", ()
       "FAILED tests/test_a.py::test_two - KeyError: 'x'; ERROR tests/test_b.py - ImportError: no module",
   );
   // unittest's result is two lines, and a line of one alone is no result.
-  const django = runs(["python tests/runtests.py model_fields -v0 2>&1 | tail -5", "Ran 132 tests in 0.208s\n\nOK (skipped=10)\n"]);
-  assert.equal(lastCheck(django), "python tests/runtests.py model_fields -v0 2>&1 | tail -5 — Ran 132 tests in 0.208s OK (skipped=10)");
-  const red = runs(["python -m unittest", "FAIL: test_x (pkg.T.test_x)\nRan 2 tests in 0.010s\n\nFAILED (failures=1)\n", true]);
-  assert.equal(lastCheck(red), "python -m unittest — Ran 2 tests in 0.010s FAILED (failures=1); FAIL: test_x (pkg.T.test_x)");
+  const django = runs([
+    "python tests/runtests.py model_fields -v0 2>&1 | tail -5",
+    "Ran 132 tests in 0.208s\n\nOK (skipped=10)\n",
+  ]);
+  assert.equal(
+    lastCheck(django),
+    "python tests/runtests.py model_fields -v0 2>&1 | tail -5 — Ran 132 tests in 0.208s OK (skipped=10)",
+  );
+  const red = runs([
+    "python -m unittest",
+    "FAIL: test_x (pkg.T.test_x)\nRan 2 tests in 0.010s\n\nFAILED (failures=1)\n",
+    true,
+  ]);
+  assert.equal(
+    lastCheck(red),
+    "python -m unittest — Ran 2 tests in 0.010s FAILED (failures=1); FAIL: test_x (pkg.T.test_x)",
+  );
   assert.equal(lastCheck(runs(["echo OK", "OK\n"])), "");
+  // The edit and the run on one line, and a checker after an edit script: the check starts at the run.
+  const oneLine = runs([
+    "sed -i 's/a/b/; s/c/d/' src/calc.py && python -m pytest tests -q | tail -3",
+    "2 passed in 0.19s\n",
+  ]);
+  assert.equal(lastCheck(oneLine), "python -m pytest tests -q | tail -3 — 2 passed in 0.19s");
+  const typed = runs([
+    `${patch}\npython -m mypy /tmp/t.py`,
+    "/tmp/t.py:3: error: Incompatible return value type  [return-value]\nFound 1 error in 1 file (checked 1 source file)\n",
+    true,
+  ]);
+  assert.equal(
+    lastCheck(typed),
+    "python -m mypy /tmp/t.py — Found 1 error in 1 file (checked 1 source file); /tmp/t.py:3: error: Incompatible return value type [return-value]",
+  );
+  // A run that passed appends no line: another tool's `ERROR:` is not the check's.
+  const noisy = runs([
+    "pip install -e . -q && pytest -q",
+    "ERROR: pip's dependency resolver does not take this into account\n12 passed in 3.40s\n",
+  ]);
+  assert.equal(lastCheck(noisy), "pytest -q — 12 passed in 3.40s");
+  // The parts that set the run up stay with it.
+  const setUp = runs(["cd services/api\nsource .venv/bin/activate\npytest -q", "2 passed in 0.19s\n"]);
+  assert.equal(lastCheck(setUp), "cd services/api source .venv/bin/activate pytest -q — 2 passed in 0.19s");
+  // A run of no tests is a result, in unittest's capitals too.
+  const none = runs(["python -m unittest", "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n"]);
+  assert.equal(lastCheck(none), "python -m unittest — NO TESTS RAN");
+  // A failing line is added only while the note fits the brief's line, and is redacted.
+  const failures = [1, 2, 3].map((n) => `FAILED tests/test_a.py::test_${n} - ${"x".repeat(200)}\n`).join("");
+  const crowded = runs([
+    `pytest ${"tests/integration/test_feature.py ".repeat(30)}`,
+    `${failures}3 failed in 0.30s\n`,
+    true,
+  ]);
+  assert.ok(transcriptEvents(crowded).at(-1).text.length <= 400);
+  assert.equal(lastCheck(crowded).split("; FAILED ").length, 2);
+  const secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+  const leaked = lastCheck(
+    runs(["pytest -q", `FAILED tests/test_a.py::test_one - AssertionError: ${secret}\n1 failed in 0.30s\n`, true]),
+  );
+  assert.ok(!leaked.includes(secret.slice(4)) && leaked.includes("[redacted]"), leaked);
   // One command that runs two checks names both results, the failure with the pass.
   const two = runs(["pytest -q; ruff check .", "1 failed, 1 passed in 0.24s\nAll checks passed!\n"]);
   assert.equal(lastCheck(two), "pytest -q; ruff check . — 1 failed, 1 passed in 0.24s; All checks passed!");
