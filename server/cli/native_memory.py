@@ -36,8 +36,11 @@ from server.cli.doctor_client import (
 
 SCAN_CAP = 1000
 _ENV_SWITCH = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
-# CLAUDE_CODE_DISABLE_AUTO_MEMORY's values that decide: 0 and false force it on.
-_ENV_DECIDES = {"1": False, "true": False, "0": True, "false": True}
+# CLAUDE_CODE_DISABLE_AUTO_MEMORY's words, as Claude Code reads them: a true
+# one turns auto memory off, a false one forces it on over every file.
+_ENV_DECIDES = dict.fromkeys(("1", "true", "yes", "on"), False) | dict.fromkeys(
+    ("0", "false", "no", "off"), True
+)
 
 
 @dataclass(frozen=True)
@@ -157,9 +160,10 @@ def claude_memory_state(home: Path, env: Mapping[str, str], start: Path) -> Nati
     root = main_root(start)
     config = claude_dir(home, env)
     # Each file as the lines print it: under the home directory with `~/`.
+    # Claude Code reads the project files from the start directory only.
     docs = [
         (_tilde(where, home), doc, managed)
-        for where, doc, managed in _claude_settings_docs(home, start, env, main_root=root.path)
+        for where, doc, managed in _claude_settings_docs(home, start, env)
     ]
     enabled, kind, label = True, "default", "default"
     for where, doc, managed in docs:
@@ -177,16 +181,23 @@ def claude_memory_state(home: Path, env: Mapping[str, str], start: Path) -> Nati
         ),
         None,
     )
-    raw = block[2] if block else env.get(_ENV_SWITCH)
+    block_file, block_managed, raw = block or ("", False, env.get(_ENV_SWITCH))
     decides = None if raw is None else _ENV_DECIDES.get(raw.strip().lower())
     if decides is not None:
         enabled = decides
-        if block and block[1]:
+        if block_managed:
             kind, label = "managed", "managed settings"
         else:
             kind = "env"
-            label = f"{_ENV_SWITCH}={raw}" + (f" under env in {block[0]}" if block else "")
-    shared = _tilde(str(start / ".claude" / "settings.json"), home)
+            label = f"{_ENV_SWITCH}={raw}" + (f" under env in {block_file}" if block_file else "")
+    # The project's shared settings.json, unless it is the user's own file
+    # (Claude Code started in the home directory).
+    project_file = start / ".claude" / "settings.json"
+    shared = (
+        _tilde(project_file, home)
+        if project_file.resolve() != (config / "settings.json").resolve()
+        else None
+    )
     custom = next(
         (
             v
@@ -317,13 +328,10 @@ def _written_while_off(mark: dict[str, Any] | None) -> bool:
 
 def native_memory_mode(home: Path, env: Mapping[str, str]) -> str:
     """ "both" when the person keeps native memory beside Loom on purpose:
-    LOOM_NATIVE_MEMORY, else the plugin option, else ~/.loom/config.json's
-    `native_memory`; the first one set decides."""
-    for value in (
-        env.get("LOOM_NATIVE_MEMORY"),
-        env.get("CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY"),
-        loom_config(home, env).get("native_memory"),
-    ):
+    LOOM_NATIVE_MEMORY, else ~/.loom/config.json's `native_memory`; the first
+    one set decides. The plugin's `native_memory` option reaches its hooks
+    alone, never a shell."""
+    for value in (env.get("LOOM_NATIVE_MEMORY"), loom_config(home, env).get("native_memory")):
         if isinstance(value, str) and value.strip():
             return "both" if value.strip().lower() == "both" else ""
     return ""

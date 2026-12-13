@@ -9,9 +9,10 @@ import { mainRootOf, recordRoot } from "../lib/main-root.mjs";
 
 const WINDOWS = process.platform === "win32";
 
-/** A fresh real directory, removed after the test. */
+/** A fresh real directory, removed after the test, in the spelling realPath
+ *  gives (Windows' long names, not a temp path's 8.3 ones). */
 function dir(t) {
-  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-main-root-")));
+  const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-main-root-")));
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
   return d;
 }

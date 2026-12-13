@@ -17,11 +17,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { durableStateDir } from "./attention.mjs";
+import { durableStateDir, writeDurableJson } from "./attention.mjs";
 import { loomConfig, realPath } from "./loom-client.mjs";
 import { mainRootOf } from "./main-root.mjs";
 import { checkoutDir } from "./session-start.mjs";
-import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+import { readJsonFile, tmpStatePath } from "./tmp-state.mjs";
 
 export const NO_NATIVE = Object.freeze({ items: [], notices: [] });
 export const SCAN_CAP = 1000;
@@ -39,7 +39,25 @@ const NOUNS = {
   "claude-code": ["Claude Code auto memory note", "Claude Code auto memory notes"],
   codex: ["Codex memory summary", "Codex memory summaries"],
 };
-const AGENT_TAIL = "if asked where memories go, explain, but never change that setting or run the import.";
+const AGENT_TAIL = "if asked where memories go, explain, but never change that setting.";
+// CLAUDE_CODE_DISABLE_AUTO_MEMORY's words, as Claude Code reads them: a true
+// one turns auto memory off, a false one forces it on over every file.
+const ENV_DECIDES = new Map([
+  ["1", false],
+  ["true", false],
+  ["yes", false],
+  ["on", false],
+  ["0", true],
+  ["false", true],
+  ["no", true],
+  ["off", true],
+]);
+const VERSIONS = new Map([
+  ["1", 1],
+  ["2", 2],
+  ["v1", 1],
+  ["v2", 2],
+]);
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -108,24 +126,22 @@ function managedDocs(configDir, env, platform) {
 
 /** Claude Code's settings files in `start`, lowest first: the user's, the
  *  start directory's `.claude/settings.json` (`shared`: not the user's own)
- *  and `settings.local.json`, the main checkout's `settings.local.json`, then
- *  the managed settings. */
-function claudeSettings({ start, root, home, configDir, env, platform }) {
+ *  and `settings.local.json`, then the managed settings. Claude Code reads
+ *  the project files from the start directory only, not from the main
+ *  checkout of a worktree or a subdirectory. */
+function claudeSettings({ start, configDir, env, platform }) {
   const user = path.join(configDir, "settings.json");
   const project = path.join(start, ".claude", "settings.json");
   const files = [{ file: user, managed: false }];
   if (!sameFile(project, user)) files.push({ file: project, managed: false, shared: true });
   files.push({ file: path.join(start, ".claude", "settings.local.json"), managed: false });
-  if (!sameFile(root, start) && !sameFile(root, home)) {
-    files.push({ file: path.join(root, ".claude", "settings.local.json"), managed: false });
-  }
   return [...files.map((f) => ({ ...f, doc: settingsDoc(f.file) })), ...managedDocs(configDir, env, platform)];
 }
 
 /** On or off from CLAUDE_CODE_DISABLE_AUTO_MEMORY's value; undefined for any
- *  other value, which decides nothing. `0` and `false` force auto memory on. */
+ *  other value, which decides nothing. */
 function envDecides(raw) {
-  return { 1: false, true: false, 0: true, false: true }[String(raw).trim().toLowerCase()];
+  return ENV_DECIDES.get(String(raw).trim().toLowerCase());
 }
 
 /** The regular, non-hidden files under `state.dir` that count as notes:
@@ -177,7 +193,7 @@ export function claudeMemoryState({
 } = {}) {
   const configDir = env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
   const { root } = mainRootOf(start);
-  const docs = claudeSettings({ start: String(start), root, home, configDir, env, platform });
+  const docs = claudeSettings({ start: String(start), configDir, env, platform });
   let enabled = true;
   let decidedBy = { kind: "default", label: "default", file: tilde(path.join(configDir, "settings.json"), home) };
   for (const { file, doc, managed } of docs) {
@@ -281,7 +297,7 @@ export function codexMemoryState({ start, env = process.env, home = env.HOME || 
 }
 
 function versionOf(value) {
-  return { 1: 1, 2: 2, v1: 1, v2: 2 }[typeof value === "number" || typeof value === "string" ? value : ""] ?? 0;
+  return (typeof value === "number" || typeof value === "string" ? VERSIONS.get(String(value)) : undefined) ?? 0;
 }
 
 function exists(p) {
@@ -355,50 +371,45 @@ function agentLine(state, writeOff) {
     : `${n} Claude Code auto memory notes for this project sit beside Loom; ${AGENT_TAIL}`;
 }
 
-/** How to switch native memory off once the import is served, naming the
- *  settings scope that decides it. Never "unset": CLAUDE_CODE_DISABLE_AUTO_MEMORY=0
- *  forces auto memory on, and without it the files decide, on by default. */
-function offClause(state, they) {
+/** How to switch native memory off, naming the settings scope that decides
+ *  it. Never "unset": CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 forces auto memory
+ *  on, and without it the files decide, on by default. */
+function offClause(state) {
   const { kind, file, value } = state.decidedBy;
-  const once = `Once ${they} served, switch it off:`;
-  if (state.client === "codex") return ` ${once} set memories = false under [features] in ${file}.`;
-  if (kind === "managed")
-    return ` Managed settings turn it on: once ${they} served, ask whoever manages this machine to switch it off.`;
+  if (state.client === "codex") return ` To switch it off, set memories = false under [features] in ${file}.`;
+  if (kind === "managed") return " Managed settings turn it on; whoever manages this machine can switch it off.";
   if (kind === "env") {
     return file
-      ? ` ${once} set ${ENV_SWITCH} to "1" under env in ${file}.`
-      : ` ${once} set ${ENV_SWITCH}=1 (now ${value}).`;
+      ? ` To switch it off, set ${ENV_SWITCH} to "1" under env in ${file}.`
+      : ` To switch it off, set ${ENV_SWITCH}=1 (now ${value}).`;
   }
-  return ` ${once} set "autoMemoryEnabled": false in ${file}.`;
+  return ` To switch it off, set "autoMemoryEnabled": false in ${file}.`;
 }
 
-/** The person's notice: what sits beside Loom and the import command (the
- *  `loom` CLI of the server package, which the plugin does not install), how
- *  to switch native memory off once the import is served, and the how-to. */
+/** The person's notice: what sits beside Loom, how to switch native memory
+ *  off, and the how-to. */
 function personNotice(state, writeOff, home) {
-  const command = `loom import-native-memory --client ${state.client}`;
   const n = state.count;
   if (writeOff) {
+    // Whole heads, as LOOM_OUTPUT_RE matches them.
     const what =
-      state.client === "codex"
-        ? `Loom: Codex memories were written in ${tilde(state.dir, home)}`
-        : `Loom: Claude Code auto memory was written in ${tilde(state.dir, home)}`;
-    return `${what} although settings say off. Import those notes with the loom CLI: ${command}. How-to: ${HOWTO}`;
+      state.client === "codex" ? "Loom: Codex memories were written" : "Loom: Claude Code auto memory was written";
+    return `${what} in ${tilde(state.dir, home)} although settings say off. How-to: ${HOWTO}`;
   }
   const head =
     state.client === "codex"
       ? `Loom: Codex memories keep ${plural(n, "summary", "summaries")} (all projects) beside Loom.`
       : `Loom: Claude Code auto memory keeps ${plural(n, "note", "notes")} for this project beside Loom.`;
-  const [it, they] = n === 1 ? ["it", "it is"] : ["them", "they are"];
-  return `${head} Import ${it} with the loom CLI: ${command}.${offClause(state, they)} How-to: ${HOWTO}`;
+  return `${head}${offClause(state)} How-to: ${HOWTO}`;
 }
 
 /**
  * Session start's slot-6 item and priority-4 notice for the native memory
  * beside Loom, or NO_NATIVE. The item shows weekly, again sooner when the
- * count rose; the notice once per folder, again only when native memory is
- * newly turned on or written while settings say off. `both` silences both
- * until one of those happens.
+ * count rose; the notice once per folder on this machine, again only when
+ * native memory is newly turned on or written while settings say off. Under
+ * `both` there is no item, and the notice shows only for such a turn-on or
+ * write after `both` was set.
  */
 export function nativeAttention(
   payload,
@@ -421,26 +432,21 @@ export function nativeAttention(
   }
   mark.enabled = state.enabled;
   const version = Math.max(1, mark.on_since_ms ?? 0, mark.written_off_ms ?? 0);
+  // `both` counts from when it was set: unset, it is forgotten.
   if (mode === "both") mark.silenced_ms ??= now;
-  if (JSON.stringify(mark) !== JSON.stringify(before)) writeMark(file, mark, durable);
-  if (mode === "both" && version <= mark.silenced_ms) return NO_NATIVE;
+  else delete mark.silenced_ms;
+  // A failed write only means the notice shows again next start.
+  if (JSON.stringify(mark) !== JSON.stringify(before)) writeDurableJson(file, mark, durable);
   const writeOff = !state.enabled && mark.written_off_ms > 0 && version === mark.written_off_ms;
   if (!(state.count > 0 && (state.enabled || writeOff))) return NO_NATIVE;
   const key = `native-memory:${client}:${state.dir}`;
+  // `machine`: the folder is this machine's, whatever Loom scope the session has.
+  const notice = { priority: 4, key, text: personNotice(state, writeOff, home), once: true, machine: true, version };
+  if (mode === "both") return version <= mark.silenced_ms ? NO_NATIVE : { items: [], notices: [notice] };
   return {
     items: [{ slot: 6, key, line: agentLine(state, writeOff), noun: NOUNS[client], count: state.count, weekly: true }],
-    notices: [{ priority: 4, key, text: personNotice(state, writeOff, home), once: true, version }],
+    notices: [notice],
   };
-}
-
-/** A failed write only means the notice shows again next start. */
-function writeMark(file, mark, durable) {
-  try {
-    fs.mkdirSync(durable, { recursive: true, mode: 0o700 });
-  } catch {
-    return;
-  }
-  writeJsonFile(file, mark);
 }
 
 // --- config.toml ----------------------------------------------------------------

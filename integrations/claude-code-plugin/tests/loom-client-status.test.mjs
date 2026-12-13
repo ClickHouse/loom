@@ -894,8 +894,9 @@ test("native memory row is PASS with the doctor's words", async () => {
   );
 });
 
-test("as a process the native memory row reads the folder of the checkout it runs in", async () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+test("as a process the native memory row reads the folder of the checkout it runs in, and the saved option", async () => {
+  // The long spelling of a Windows temp path, as git and realPath give it.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
   const config = path.join(root, "cfg");
   try {
     const project = path.join(root, "app");
@@ -904,18 +905,23 @@ test("as a process the native memory row reads the folder of the checkout it run
     const memory = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"), "memory");
     fs.mkdirSync(memory, { recursive: true });
     fs.writeFileSync(path.join(memory, "a.md"), "x");
-    const out = await statusProcess(
-      "claude-code-plugin",
-      { token: token(Math.floor(Date.now() / 1000) + 3600) },
-      { CLAUDE_CONFIG_DIR: config },
-      { CLAUDE_PLUGIN_ROOT: "/plugin" },
-      { root: project },
-    );
-    const row = JSON.parse(out).checks.find((c) => c.name === "native memory");
-    assert.deepEqual(row, {
+    const row = async (option) => {
+      const out = await statusProcess(
+        "claude-code-plugin",
+        { token: token(Math.floor(Date.now() / 1000) + 3600) },
+        { CLAUDE_CONFIG_DIR: config },
+        { CLAUDE_PLUGIN_ROOT: "/plugin", ...option },
+        { root: project },
+      );
+      return JSON.parse(out).checks.find((c) => c.name === "native memory");
+    };
+    const line = `Claude Code auto memory is on for this project: 1 note in ${memory} (decided by default); Loom works beside it`;
+    assert.deepEqual(await row({}), { name: "native memory", grade: "PASS", detail: line });
+    // The option reaches hooks alone: the status script reads what session start saved.
+    assert.deepEqual(await row({ CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both" }), {
       name: "native memory",
       grade: "PASS",
-      detail: `Claude Code auto memory is on for this project: 1 note in ${memory} (decided by default); Loom works beside it`,
+      detail: `${line}; native_memory=both keeps session start quiet about it`,
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

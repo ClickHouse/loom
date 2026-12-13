@@ -658,30 +658,6 @@ def test_client_checks_include_native_memory(tmp_path: Path) -> None:
     assert not any(name == "client:codex:native-memory" for name, _, _ in checks)
 
 
-def test_settings_files_honour_config_dir_and_main_root(tmp_path: Path) -> None:
-    """The user's settings.json comes from CLAUDE_CONFIG_DIR; a main checkout's
-    settings.local.json applies after the start directory's own, and is not
-    read twice when the start is the main checkout or the home directory."""
-    home, config = tmp_path / "home", tmp_path / "config"
-    main, tree = tmp_path / "main", tmp_path / "tree"
-    for d in (home, config / "x", main / ".claude", tree):
-        d.mkdir(parents=True)
-    env = {"CLAUDE_CONFIG_DIR": str(config)}
-    labels = [label for label, _, _ in dc._claude_settings_docs(home, tree, env, main_root=main)]
-    assert labels == [
-        str(config / "settings.json"),
-        str(tree / ".claude" / "settings.json"),
-        str(tree / ".claude" / "settings.local.json"),
-        str(main / ".claude" / "settings.local.json"),
-    ]
-    for start in (main, home):
-        labels = [
-            label for label, _, _ in dc._claude_settings_docs(home, start, env, main_root=start)
-        ]
-        assert labels.count(str(start / ".claude" / "settings.local.json")) == 1
-    assert len(dc._claude_settings_docs(home, tree, env, main_root=home)) == 3
-
-
 def test_claude_config_dir_moves_the_settings_the_record_and_claude_json(tmp_path: Path) -> None:
     """CLAUDE_CONFIG_DIR replaces ~/.claude for settings.json and the plugin
     record, and holds .claude.json."""

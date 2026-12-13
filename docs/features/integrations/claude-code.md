@@ -393,7 +393,7 @@ plugin, not the server.
 | `prompt_context`  | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost, command conventions and command cost lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                                                                |
 | `stop_test_gate`  | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                                                               |
 | `record_sessions` | `false`                                                                                                                          | `true` keeps full session transcripts in a namespace that is yours alone: the session start turns its recording on once, unless someone already set it (same as `LOOM_RECORD_SESSIONS=true`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start)) |
-| `native_memory`   | empty                                                                                                                            | `both` keeps Claude Code auto memory beside Loom and stops the session-start line and notice about it until auto memory is newly turned on (same as `LOOM_NATIVE_MEMORY=both`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start))               |
+| `native_memory`   | empty                                                                                                                            | `both` keeps Claude Code auto memory beside Loom: no session-start line about it, and its notice only after auto memory is newly turned on (same as `LOOM_NATIVE_MEMORY=both`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start))               |
 | `test_report`     | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
@@ -1400,15 +1400,15 @@ The notice is the first of these that is due:
 - **Conflicted memory rows.** "Loom memory review needed: _n_ conflicted rows need
   attention. Review the namespace queue: _link_", at most once a day unless the count
   changes.
-- **Native memory beside Loom.** Once per memory folder, and again after auto memory is
-  newly turned on or a note is written while settings say off: "Loom: Claude Code auto
-  memory keeps _n_ notes for this project beside Loom. Import them with the loom CLI: …",
-  then how to switch it off, naming the settings file, managed settings or environment
-  variable that turned it on, and the
-  [how-to](../../guides/use-loom-with-native-memory.md). `native_memory=both` (the option,
-  `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json`) keeps
-  the line and the notice away until auto memory is newly turned on. `loom-status` and
-  `loom doctor --client` show the same state on a `native memory` row.
+- **Native memory beside Loom.** Once per memory folder on the machine, and again after
+  auto memory is newly turned on or a note is written while settings say off: "Loom:
+  Claude Code auto memory keeps _n_ notes for this project beside Loom.", then how to
+  switch it off, naming the settings file, managed settings or environment variable that
+  turned it on, and the [how-to](../../guides/use-loom-with-native-memory.md).
+  `native_memory=both` (the option, `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"`
+  in `~/.loom/config.json`) drops the line, and shows the notice only after auto memory is
+  newly turned on or written while off. `loom-status` and `loom doctor --client` show the
+  same state on a `native memory` row.
 
 A server that does not answer `own` shows none of the first three.
 

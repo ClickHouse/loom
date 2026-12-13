@@ -34,6 +34,7 @@ import {
   hooksServerUrl,
   installContext,
   installMode,
+  installNative,
   installPointers,
   installRecall,
   ranAsPlugin,
@@ -45,7 +46,7 @@ import {
 import { pointersStatus } from "../lib/pointers-status.mjs";
 import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
-import { nativeMarkPath, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
+import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
 import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
@@ -237,10 +238,16 @@ export async function clientStatus({
   };
 }
 
-/** The status row of `client`'s native memory seen from this directory. */
+/** The status row of `client`'s native memory seen from this directory. The
+ *  `native_memory` option reaches hooks alone: what the last SessionStart
+ *  saved stands in. */
 function nativeLine(client) {
   const state = nativeState(client, { start: process.cwd() });
-  return nativeStatusLine(state, { mark: state.known ? readJsonFile(nativeMarkPath(state), null) : null });
+  const mode = nativeMemoryMode({
+    ...process.env,
+    CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: process.env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || installNative(),
+  });
+  return nativeStatusLine(state, { mark: state.known ? readJsonFile(nativeMarkPath(state), null) : null, mode });
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") {

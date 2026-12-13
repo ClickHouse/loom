@@ -1047,20 +1047,14 @@ def _transcript_cwds(transcript: Path) -> Iterator[Path]:
 
 
 def _claude_settings_docs(
-    home: Path,
-    project: Path | None,
-    env: Mapping[str, str] | None = None,
-    *,
-    main_root: Path | None = None,
+    home: Path, project: Path | None, env: Mapping[str, str] | None = None
 ) -> list[tuple[str, dict[str, Any], bool]]:
     """The settings Claude Code applies in `project`, each with its label and
     whether it is managed, a later one winning for a key: the user's
     settings.json, then the project's `.claude/settings.json` and
-    `.claude/settings.local.json`, then `main_root`'s
-    `.claude/settings.local.json` (the main checkout of a worktree or a
-    subdirectory, when given and neither the project nor the home
-    directory), then the managed settings (`_claude_managed_docs`). The
-    project is the directory Claude Code starts in, not its git root."""
+    `.claude/settings.local.json`, then the managed settings
+    (`_claude_managed_docs`). The project is the directory Claude Code starts
+    in, not its git root."""
     user, user_label = _claude_config_file(home, env, "settings.json")
     docs = [(user_label, _settings_document(user), False)]
     if project is not None:
@@ -1070,9 +1064,6 @@ def _claude_settings_docs(
             # user's own; its settings.local.json still applies.
             if path.resolve() != user.resolve():
                 docs.append((str(path), _settings_document(path), False))
-        if main_root is not None and main_root.resolve() not in (project.resolve(), home.resolve()):
-            path = main_root / ".claude" / "settings.local.json"
-            docs.append((str(path), _settings_document(path), False))
     managed = _claude_managed_docs(claude_dir(home, env))
     return docs + [(label, doc, True) for label, doc in managed]
 

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -236,13 +237,43 @@ def test_mark_path_matches_the_plugin_and_reads_the_written_while_off_suffix(
     )
 
 
-def test_mode_reads_the_config_file_after_the_variables(tmp_path: Path) -> None:
+def test_mode_reads_the_variable_then_the_config_file(tmp_path: Path) -> None:
     home = tmp_path
+    option = {"CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY": "both"}
+    assert nm.native_memory_mode(home, option) == "", "the option reaches the plugin's hooks alone"
     (home / ".loom").mkdir()
     (home / ".loom" / "config.json").write_text(json.dumps({"native_memory": "both"}))
     assert nm.native_memory_mode(home, {}) == "both"
     assert nm.native_memory_mode(home, {"LOOM_NATIVE_MEMORY": "loom"}) == ""
-    assert nm.native_memory_mode(home, {"CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY": " BOTH "}) == "both"
+    assert nm.native_memory_mode(tmp_path / "x", {"LOOM_NATIVE_MEMORY": " BOTH "}) == "both"
+
+
+def test_worktree_reads_the_main_folder_and_its_own_settings(tmp_path: Path) -> None:
+    """A linked worktree's notes are in the main checkout's folder, and its
+    settings are the start directory's: Claude Code does not read the main
+    checkout's settings.local.json there."""
+    home = (tmp_path / "home").resolve()
+    main, tree = home / "work" / "main", home / "work" / "tree"
+    main.mkdir(parents=True)
+    for args in (
+        ["init", "-q"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"],
+        ["worktree", "add", "-q", str(tree)],
+    ):
+        subprocess.run(["git", *args], cwd=main, check=True, capture_output=True)
+    for d in (main, tree / "src"):
+        (d / ".claude").mkdir(parents=True)
+        (d / ".claude" / "settings.local.json").write_text(json.dumps({"autoMemoryEnabled": False}))
+    env = {"HOME": str(home)}
+    folder = home / ".claude" / "projects" / dc._claude_project_folder(main) / "memory"
+    at_tree = nm.claude_memory_state(home, env, tree)
+    assert (at_tree.dir, at_tree.enabled, at_tree.decided_kind) == (folder, True, "default")
+    in_sub = nm.claude_memory_state(home, env, tree / "src")
+    assert (in_sub.dir, in_sub.enabled, in_sub.decided_label) == (
+        folder,
+        False,
+        "~/work/tree/src/.claude/settings.local.json",
+    )
 
 
 def _digest(*roots: Path) -> dict[str, str]:

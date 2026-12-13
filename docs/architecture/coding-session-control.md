@@ -396,7 +396,7 @@ Claude Code's auto memory and Codex's memories keep notes of their own, which Lo
 read. The start hook (`lib/native-memory.mjs`) says once when such notes sit beside Loom, and
 `loom-status` and `loom doctor --client` (`server/cli/native_memory.py`) report the same state
 in the same words. Nothing here writes a client's settings or its notes; the agent's line says
-never to change that setting or run the import.
+never to change that setting.
 
 ### The project's main root
 
@@ -411,13 +411,16 @@ the start holds a `.git`: outside a repository Claude Code names the folder afte
 ### Claude Code's state
 
 The settings files, lowest first: `<config dir>/settings.json`, the start's
-`.claude/settings.json` and `.claude/settings.local.json`, the main root's
-`.claude/settings.local.json`, then managed settings. The last boolean `autoMemoryEnabled` wins,
-default on. `CLAUDE_CODE_DISABLE_AUTO_MEMORY` from the `env` block of the highest settings file
-that sets it, else from the shell, overrides the files: `1` or `true` is off, `0` or `false` is
-on. A block wins over the shell because Claude Code copies the merged `env` into its hooks'
+`.claude/settings.json` and `.claude/settings.local.json`, then managed settings. Claude Code
+reads the project files in the start directory only, also in a linked worktree or a
+subdirectory, while it names the folder after the main root. The last boolean
+`autoMemoryEnabled` wins, default on. `CLAUDE_CODE_DISABLE_AUTO_MEMORY` from the `env` block of
+the highest settings file that sets it, else from the shell, overrides the files: `1`, `true`,
+`yes` or `on` is off, `0`, `false`, `no` or `off` is on, any other value decides nothing. A
+block wins over the shell because Claude Code copies the merged `env` into its hooks'
 environment. The folder is the highest absolute or `~/` `autoMemoryDirectory` outside the shared
-project `settings.json`, else `<config dir>/projects/<CLAUDE_CODE_PROJECT_DIR_NAME>/memory` when
+project `settings.json` (when the start is the home directory, that file is the user's own,
+whose folder applies), else `<config dir>/projects/<CLAUDE_CODE_PROJECT_DIR_NAME>/memory` when
 `CLAUDE_CONFIG_DIR` is set, else `<config dir>/projects/<slug of the main root>/memory`; a slug
 past 200 characters needs exactly one matching folder. The count is the top-level `*.md` notes
 other than `MEMORY.md`, at most 1000. The hook does not read the macOS managed preferences; the
@@ -438,11 +441,14 @@ Per client and folder, a mark file `~/.loom/state/loom-native-memory-<12 hex>.js
 native memory was last turned on (`on_since_ms`), when it was first seen off (`off_seen_ms`),
 the newest note written while off (`written_off_ms`) and when `native_memory=both` silenced it
 (`silenced_ms`). While native memory is on with notes, the agent gets a weekly line in the
-needs-attention block with the count; the person gets one notice, again only after native
-memory is newly turned on. A note newer than both the off time and the last such note raises
-the notice once even while settings say off. `native_memory=both` (the plugin option,
-`LOOM_NATIVE_MEMORY` or `~/.loom/config.json`) silences both until native memory is newly
-turned on. When the mark cannot be written, the item and the notice still show.
+needs-attention block with the count; the person gets one notice per folder on the machine,
+whatever the Loom scope, again only after native memory is newly turned on. A note newer than
+both the off time and the last such note raises the notice once even while settings say off.
+`native_memory=both` (the plugin option, `LOOM_NATIVE_MEMORY` or `~/.loom/config.json`) drops
+the agent's line, and the notice shows only for a turn-on or such a write after it was set;
+unsetting it clears `silenced_ms`. The status script reads the plugin option as the last
+session start saved it; the doctor, in a shell the option never reaches, reads the variable
+and the config file. When the mark cannot be written, the item and the notice still show.
 
 ### The record's main root
 

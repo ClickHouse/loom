@@ -124,14 +124,38 @@ test("off or empty gives nothing", (t) => {
   );
 });
 
-test("notice names the loom CLI and waits for the import to be served", (t) => {
+test("notice names the switch-off step and the how-to", (t) => {
   const b = build(t);
   note(memDir(b), "a.md", NOW - DAY);
   const [notice] = b.attend().notices;
-  assert.match(notice.text, /Import it with the loom CLI: loom import-native-memory --client claude-code\./);
-  assert.match(notice.text, /Once it is served, switch it off:/);
+  assert.match(notice.text, / To switch it off, set "autoMemoryEnabled": false in ~\/\.claude\/settings\.json\./);
   assert.match(notice.text, / How-to: https:\/\/loom\.clickhouse\.com\/docs\/guides\/use-loom-with-native-memory$/);
-  assert.doesNotMatch(notice.text, /\bunset\b/);
+  assert.doesNotMatch(notice.text, /\bunset\b|import/i);
+});
+
+test("the notice shows once per folder on this machine, whatever the Loom scope", (t) => {
+  const b = build(t);
+  note(memDir(b), "a.md", NOW - DAY);
+  const { notices } = b.attend();
+  const shown = (scopeKey) =>
+    compose({ notices, scopeKey, now: NOW, durable: b.durable, tmp: b.home, systemMessage: true }).notice;
+  assert.match(shown("http://loom.test|acme|app"), /keeps 1 note/);
+  assert.equal(shown("http://loom.test|acme|other"), "", "another namespace");
+  assert.equal(shown("http://other.test|acme|app"), "", "another server");
+});
+
+test("words that name no setting decide nothing, inherited object keys included", (t) => {
+  const b = build(t);
+  for (const raw of ["constructor", "toString", "maybe", ""]) {
+    const env = { ...b.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: raw };
+    const state = nativeState("claude-code", { start: b.start, env });
+    assert.deepEqual([state.enabled, state.decidedBy.kind], [true, "default"], raw);
+  }
+  const codex = build(t, { client: "codex" });
+  fs.mkdirSync(path.join(codex.home, ".codex"));
+  const toml = '[features]\nmemories = true\n\n[memories]\nversion = "toString"\n';
+  fs.writeFileSync(path.join(codex.home, ".codex", "config.toml"), toml);
+  assert.equal(nativeState("codex", { start: codex.start, env: codex.env }).known, false);
 });
 
 test("agent lines fit MAX_LINE_TOKENS at 1000", (t) => {
@@ -183,16 +207,25 @@ test("notice once per folder; a count rise reprints only the agent line", (t) =>
   assert.match(start(NOW + 2 * DAY + WEEK_MS).section, /2 Claude Code auto memory notes/, "weekly again");
 });
 
-test("both silences until newly on", (t) => {
+test("both: no agent line, and the notice once for a turn-on after it was set", (t) => {
   const b = build(t);
   note(memDir(b), "a.md", NOW - DAY);
-  assert.deepEqual(b.attend(NOW, { mode: "both" }), NO_NATIVE);
+  const both = (now) => b.attend(now, { mode: "both" });
+  const shown = (native, now) =>
+    compose({ ...native, now, durable: b.durable, tmp: b.home, systemMessage: true }).notice;
+  assert.deepEqual(both(NOW), NO_NATIVE, "on when both was set");
   setOff(b, true);
-  assert.deepEqual(b.attend(NOW + DAY, { mode: "both" }), NO_NATIVE);
+  assert.deepEqual(both(NOW + DAY), NO_NATIVE);
   setOff(b, false);
-  const on = b.attend(NOW + 2 * DAY, { mode: "both" });
-  assert.equal(on.items.length, 1, "newly turned on");
-  assert.equal(on.notices[0].version, NOW + 2 * DAY);
+  const on = both(NOW + 2 * DAY);
+  assert.deepEqual(on.items, [], "no agent line");
+  assert.equal(on.notices[0].version, NOW + 2 * DAY, "newly turned on");
+  assert.match(shown(on, NOW + 2 * DAY), /keeps 1 note/);
+  const later = both(NOW + 2 * DAY + WEEK_MS);
+  assert.deepEqual(later.items, [], "no weekly line either");
+  assert.equal(shown(later, NOW + 2 * DAY + WEEK_MS), "", "the notice showed once");
+  assert.equal(b.attend(NOW + 3 * DAY + WEEK_MS).items.length, 1, "both unset: the line is back");
+  assert.deepEqual(both(NOW + 4 * DAY + WEEK_MS), NO_NATIVE, "both set again: quiet from then");
 });
 
 test("written although settings say off raises once", (t) => {
@@ -204,12 +237,12 @@ test("written although settings say off raises once", (t) => {
   const raised = b.attend(NOW);
   assert.equal(
     raised.items[0].line,
-    "Claude Code auto memory was written although settings say off; if asked where memories go, explain, but never change that setting or run the import.",
+    "Claude Code auto memory was written although settings say off; if asked where memories go, explain, but never change that setting.",
   );
   assert.equal(raised.notices[0].version, Math.floor(NOW - 1000));
   assert.match(
     raised.notices[0].text,
-    /^Loom: Claude Code auto memory was written in ~\/\.claude\/projects\/[^ ]+\/memory although settings say off\. Import those notes with the loom CLI: loom import-native-memory --client claude-code\. How-to: /,
+    /^Loom: Claude Code auto memory was written in ~\/\.claude\/projects\/[^ ]+\/memory although settings say off\. How-to: /,
   );
   const shown = compose({ notices: raised.notices, now: NOW, durable: b.durable, tmp: b.home, systemMessage: true });
   assert.match(shown.notice, /although settings say off/);
@@ -288,7 +321,7 @@ test("start and status write no harness file", (t) => {
   assert.equal(digest(), before);
 });
 
-test("worktree uses the main root's folder and local settings", { skip: WINDOWS }, (t) => {
+test("worktree uses the main root's folder and its own settings", { skip: WINDOWS }, (t) => {
   const b = build(t);
   const main = path.join(b.home, "work", "main");
   fs.mkdirSync(main, { recursive: true });
@@ -297,16 +330,21 @@ test("worktree uses the main root's folder and local settings", { skip: WINDOWS 
   git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x");
   const tree = path.join(b.home, "work", "tree");
   git("worktree", "add", "-q", tree);
+  // Claude Code reads settings.local.json in the start directory only.
+  const off = JSON.stringify({ autoMemoryEnabled: false });
   fs.mkdirSync(path.join(main, ".claude"), { recursive: true });
-  fs.writeFileSync(path.join(main, ".claude", "settings.local.json"), JSON.stringify({ autoMemoryEnabled: false }));
+  fs.writeFileSync(path.join(main, ".claude", "settings.local.json"), off);
   const sub = path.join(tree, "src");
-  fs.mkdirSync(sub);
-  for (const start of [tree, sub]) {
-    const state = nativeState("claude-code", { start, env: b.env });
-    assert.equal(state.dir, path.join(b.home, ".claude", "projects", main.replace(/[^A-Za-z0-9]/g, "-"), "memory"));
-    assert.equal(state.enabled, false);
-    assert.equal(state.decidedBy.label, "~/work/main/.claude/settings.local.json");
-  }
+  fs.mkdirSync(path.join(sub, ".claude"), { recursive: true });
+  fs.writeFileSync(path.join(sub, ".claude", "settings.local.json"), off);
+  const folder = path.join(b.home, ".claude", "projects", main.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+  const atTree = nativeState("claude-code", { start: tree, env: b.env });
+  assert.deepEqual([atTree.dir, atTree.enabled, atTree.decidedBy.kind], [folder, true, "default"]);
+  const inSub = nativeState("claude-code", { start: sub, env: b.env });
+  assert.deepEqual(
+    [inSub.dir, inSub.enabled, inSub.decidedBy.label],
+    [folder, false, "~/work/tree/src/.claude/settings.local.json"],
+  );
 });
 
 test("nativeFiles lists regular, non-hidden notes by name, at most the limit", (t) => {
