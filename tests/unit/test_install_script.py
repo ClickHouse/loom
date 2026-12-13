@@ -2123,7 +2123,7 @@ def test_local_models_ollama_sets_every_model_job_on_it(install) -> None:
     assert out.returncode == 0, out.stderr
     assert {k: _env(target)[k] for k in LOCAL_PRESET} == LOCAL_PRESET
     # The stub curl answers nothing, so the model is not there yet.
-    assert "ollama pull qwen2.5:3b" in out.stdout
+    assert "extraction: `ollama pull qwen2.5:3b`\n" in out.stdout
     assert "OLLAMA_CONTEXT_LENGTH=32768" in out.stdout
     assert "entity tagging too" in out.stdout
     assert "Models & keys wins over .env" not in out.stdout
