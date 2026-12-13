@@ -78,7 +78,10 @@ async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     from server.code.app.symbol_history import handle_code_symbol_history
 
     table: dict[str, tuple[Any, Any]] = {
-        "code.impact": (CodeImpactInput, functools.partial(handle_code_impact, not_searched=False)),
+        "code.impact": (
+            CodeImpactInput,
+            functools.partial(handle_code_impact, check_unsearched=False),
+        ),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.test_home": (CodeTestHomeInput, handle_code_test_home),
         "code.test_gate": (CodeTestGateInput, handle_code_test_gate),

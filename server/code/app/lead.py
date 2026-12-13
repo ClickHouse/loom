@@ -479,7 +479,7 @@ def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
     return {
         "code.callers": (
             CodeCallersInput,
-            functools.partial(handle_code_callers, not_searched=False),
+            functools.partial(handle_code_callers, check_unsearched=False),
         ),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.symbol_history": (CodeSymbolHistoryInput, handle_code_symbol_history),

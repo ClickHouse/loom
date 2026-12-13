@@ -799,7 +799,7 @@ def _callers(repo: _CallersRepo, **kw: Any) -> Any:
             patch.object(graph_mod, "schedule_code_trace", new=lambda **k: traces.append(k)),
         ):
             out = await graph_mod.handle_code_callers(
-                CodeCallersInput(name="get_order", include_ambiguous=False, **kw)
+                CodeCallersInput(**{"name": "get_order", "include_ambiguous": False, **kw})
             )
         return out, degradations.current(), traces
 
@@ -817,6 +817,29 @@ def test_callers_with_a_group_carries_the_block_and_the_lower_bound() -> None:
     assert out.epistemic == "lower_bound" and "contract_match" in out.causes
     wire = out.model_dump()
     assert wire["cross_repo"]["per_member"] == {"web": 1, "mobile": 0}
+
+
+def test_callers_reads_the_candidate_sites_while_the_leg_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The candidate sites never read the envelope the leg folds its causes into, so
+    they are read beside the leg, not after it: a leg that answers only once they were
+    read answers before its deadline."""
+    read = asyncio.Event()
+
+    async def leg(*a: Any) -> CrossRepoBlock:
+        await read.wait()
+        return CrossRepoBlock(rows=[], per_member={"web": 0}, truncated=False, causes=[], keys=1)
+
+    async def candidates(*a: Any, **kw: Any) -> None:
+        read.set()
+
+    monkeypatch.setattr(cross_repo, "callers_leg", leg)
+    monkeypatch.setattr(graph_mod, "_spanned_candidates", candidates)
+    out, notes, _ = _callers(_CallersRepo(), repo_group="orders", include_ambiguous=True)
+    assert read.is_set() and out.cross_repo is not None and out.cross_repo.causes == []
+    assert not [n for n in notes if "cross_repo" in n]
+    assert out.causes[-1] == "contract_match"
 
 
 def test_callers_answers_when_the_leg_fails() -> None:

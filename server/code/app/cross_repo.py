@@ -167,16 +167,16 @@ class Side:
 
 
 async def side_for(
-    repo_group: str, org: str, ns: str, *, op: str, not_searched: bool = True
+    repo_group: str, org: str, ns: str, *, op: str, check_unsearched: bool = True
 ) -> Side:
     """The side of a code.callers, code.callees or code.impact call. Given `repo_group`,
     the group's members once the caller reads every one, `ns` among them: authorization
     runs first, so a caller never learns the members of a group it cannot use. Without
     it, a side that runs the not-searched check, unless `op` is code.callees or
-    `not_searched` is False (a reader that cannot act on its cause)."""
+    `check_unsearched` is False (a reader that cannot act on its cause)."""
     group = repo_group.strip()
     if not group:
-        return Side(active=not_searched and op != "code.callees")
+        return Side(active=check_unsearched and op != "code.callees")
     if op == "code.callees":
         raise ValidationError(CALLEES_REFUSAL)
     members = await groups.authorize(org, group, op=op)

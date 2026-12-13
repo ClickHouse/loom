@@ -369,8 +369,15 @@ generated from the same schemas.
   `lower_bound`, with `causes`:
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,
-  `truncated`. History answers are always `lower_bound`. No static index sees dispatch
-  through function pointers.
+  `truncated`, `contract_match`, `cross_repo_not_searched:<group>`. The last two come
+  from a target with a contract key (an HTTP route it serves, an IDL type or method it
+  defines, a published package it is in), which makes the answer `lower_bound` even when
+  the conditions above hold: given `repo_group`, the causes end with `contract_match`;
+  without it, in a namespace a group holds, they end with
+  `cross_repo_not_searched:<group>`
+  ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
+  History answers are always `lower_bound`. No static index sees dispatch through
+  function pointers.
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.
 - **Literal cost.** Literals are answered from a 3-gram index. A rare identifier is

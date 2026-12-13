@@ -610,15 +610,15 @@ async def _test_links(
 
 @reads_post_image
 async def handle_code_impact(
-    input: CodeImpactInput, *, not_searched: bool = True
+    input: CodeImpactInput, *, check_unsearched: bool = True
 ) -> CodeImpactOutput:
-    """code.impact. `not_searched=False` (the review brief's in-process read, whose reader
+    """code.impact. `check_unsearched=False` (the review brief's in-process read, whose reader
     cannot call again with `repo_group`) runs no check for the groups not searched."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     side = await cross_repo.side_for(
-        input.repo_group, org, ns, op="code.impact", not_searched=not_searched
+        input.repo_group, org, ns, op="code.impact", check_unsearched=check_unsearched
     )
     try:
         return await _impact(input, org, ns, side, started)
