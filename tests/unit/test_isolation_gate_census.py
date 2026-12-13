@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import ast
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -98,6 +98,11 @@ def test_each_check_runs_both_files_whole_and_nothing_else() -> None:
         assert not _NARROWED.search(command), command
 
 
+def _is_runner(word: str) -> bool:
+    """Whether a command word starts a test command, by its base name and without quotes."""
+    return PurePosixPath(word.strip("\"'")).name in _RUNNERS
+
+
 def _test_commands(run: str) -> list[list[str]]:
     """The arguments of each test command in a step's script."""
     found = []
@@ -106,12 +111,10 @@ def _test_commands(run: str) -> list[list[str]]:
             continue
         for command in re.split(r"&&|\|\||[;|]", line):
             words = command.split()
-            starts = [
-                i for i, w in enumerate(words) if w.strip("\"'").rsplit("/", 1)[-1] in _RUNNERS
-            ]
+            start = next((i for i, w in enumerate(words) if _is_runner(w)), None)
             # `pip install pytest` installs the runner and runs nothing.
-            if starts and "install" not in words[: starts[0]]:
-                found.append(words[starts[0] + 1 :])
+            if start is not None and "install" not in words[:start]:
+                found.append(words[start + 1 :])
     return found
 
 
