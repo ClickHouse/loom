@@ -54,7 +54,7 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.grep" \
 
 - You must read every indexed member. A group whose members you read none of answers as a group that does not exist, so a read cannot tell you which group names are taken.
 - `namespace`, when you set it, must be a member, and leads the answer. `repo_group` and `namespaces` are exclusive.
-- A token scoped to namespaces names a member in `namespace`, unless it reads the deployment's default code namespace (`LOOM_CODE_NAMESPACE`): the server checks the token on `namespace`, or on that default when the request names none, before it reads the group. Over MCP, the repository the plugin's connection names for the checkout leads when it is a member and is passed over otherwise.
+- A token scoped to namespaces names a member in `namespace`, unless it reads the deployment's default code namespace (`LOOM_CODE_NAMESPACE`): the server checks the token on `namespace`, or on that default when the request names none, before it reads the group. Over MCP, the repository the plugin's connection names for the checkout leads when it is a member and is passed over otherwise, even when `namespace` names it.
 - At most 8 members run at once (`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`); the others wait their turn within the same 3-second deadline (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`). A member that has not answered by then is listed in `fanout.dropped` by `code.search`, and answers `unknown` with reason `deadline` in a presence check.
 - `code.search` takes no `cursor` with a group, as with `namespaces`. A group with one indexed member left is a plain search of that member.
 - Each member's search writes its own trace row, as a single-namespace call does.

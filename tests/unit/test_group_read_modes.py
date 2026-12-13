@@ -309,15 +309,23 @@ async def test_the_connections_code_scope_leads_only_when_it_is_a_member(
         # A checkout outside the group fills `namespace` on every call; it is passed over.
         with _code_scope("code-other"):
             await h.handle_code_search(_search_over_mcp(repo_group="checkout"))
-            # A namespace the arguments name is still checked.
+            # Named in the arguments, it is passed over the same way: the request cannot
+            # tell it from the namespace the scope filled.
+            await h.handle_code_search(
+                _search_over_mcp(org=ORG, repo_group="checkout", namespace="code-other")
+            )
+            # Any other namespace the arguments name is still checked.
             with pytest.raises(ValidationError, match="'code-svc-05' is not a member"):
                 await h.handle_code_search(
                     _search_over_mcp(org=ORG, repo_group="checkout", namespace=MEMBERS[5])
                 )
         with _code_scope(MEMBERS[2]):
             await h.handle_code_search(_search_over_mcp(repo_group="checkout"))
-    assert seen[0]["namespaces"] == list(MEMBERS[:3])
-    assert seen[1]["namespaces"] == [MEMBERS[2], MEMBERS[0], MEMBERS[1]]
+    assert [s["namespaces"] for s in seen] == [
+        list(MEMBERS[:3]),
+        list(MEMBERS[:3]),
+        [MEMBERS[2], MEMBERS[0], MEMBERS[1]],
+    ]
 
 
 async def test_a_group_with_one_indexed_member_left_is_the_single_search_on_it(

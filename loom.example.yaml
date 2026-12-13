@@ -2330,8 +2330,8 @@ settings:
   # code_search_cursor_pool: 100
 
   # Wall deadline (ms) of a search or presence check over several namespaces, the wait
-  # for a turn included; a late namespace is dropped and named in `fanout.dropped`.
-  # [restart]
+  # for a turn included; a late namespace is named in `fanout.dropped` (search) or
+  # answers `unknown` with reason `deadline` (presence). [restart]
   # code_search_fanout_timeout_ms: 3000
 
   # Max namespaces a `namespaces` list may name, and how many namespaces one request
