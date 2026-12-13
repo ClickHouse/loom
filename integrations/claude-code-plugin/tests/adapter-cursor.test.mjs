@@ -286,6 +286,33 @@ test("in an indexed checkout a Cursor Read and a Shell read with no cwd are obse
   }
 });
 
+test("a Cursor conversation's end with the code plane off posts nothing and leaves its spool for the idle sweep", async () => {
+  const session = await indexedSession({
+    "/v1/code.outline": outlineAt,
+    "/v1/code.hook_events": () => ({ accepted: 1 }),
+  });
+  try {
+    const { dir } = session;
+    const read = await session.run(["PreToolUse", "cursor"], payload("cursor", "read", dir));
+    assert.deepEqual([read.status, read.stdout], [0, `${CURSOR_ALLOW}\n`]);
+    const before = session.spooled();
+    assert.deepEqual(
+      before.map((l) => l.ev.tool),
+      ["Read"],
+      "a read while the code plane ran",
+    );
+    session.takeEvents();
+    const end = await session.run(["SessionEnd", "cursor"], payload("cursor", "session-end", dir), {
+      LOOM_MODE: "memory",
+    });
+    assert.deepEqual([end.status, end.stdout, end.stderr], [0, `${CURSOR_ALLOW}\n`, ""]);
+    // A flush takes the spool before its flusher starts: the line still there was not taken.
+    assert.deepEqual([session.seen, session.spooled()], [[], before], "the spool waits for the idle sweep");
+  } finally {
+    session.close();
+  }
+});
+
 test("a Cursor conversation off the record is neither judged nor recorded, and its end posts no event", async () => {
   const session = await indexedSession({
     "/v1/code.outline": outlineAt,

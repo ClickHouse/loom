@@ -82,9 +82,9 @@ test("Copilot's view, grep, rg and bash payloads are the policy's calls; view, g
   const view = payload("copilot", "view", CWD);
   const span = (view_range) => parse({ ...view, toolArgs: { file_path: "a.cpp", view_range } })?.read;
   assert.deepEqual(span(undefined), { path: "a.cpp" }, "no range: the whole file");
+  assert.deepEqual(span(null), { path: "a.cpp" }, "a null range, as a strict tool schema sends it: the whole file");
   assert.deepEqual(span([5, -1]), { path: "a.cpp", offset: 5, limit: Number.MAX_SAFE_INTEGER }, "to the end");
-  for (const bad of [[0, 3], [5, 4], [5], "1-3", [1.5, 3], null])
-    assert.equal(span(bad), undefined, JSON.stringify(bad));
+  for (const bad of [[0, 3], [5, 4], [5], "1-3", [1.5, 3]]) assert.equal(span(bad), undefined, JSON.stringify(bad));
 });
 
 test("a Copilot call's id is a digest of its session, time, tool and arguments", () => {

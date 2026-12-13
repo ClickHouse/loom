@@ -23,8 +23,8 @@
 // `PreToolUse copilot` before the tools their hook config matches, and as
 // `SessionEnd <client>` when a session ends, which posts the session's events
 // now rather than at the next idle sweep, unless the session is off the
-// record. A shell command with no read or search in it (or, under Claude Code
-// and Codex, an issue search) is not judged: under every client but Codex it
+// record. A shell command with no read or search in it, and under Claude Code
+// and Codex no issue search, is not judged: under every client but Codex it
 // ends here, before the policy loads.
 //
 // One call may start several processes: a command that runs two listed

@@ -49,10 +49,11 @@ function argsOf(payload) {
 }
 
 /** A `view` call's lines as the policy's offset and limit: {} for the whole
- *  file, null for a range it cannot read. `[a, b]` reads lines a to b, and
- *  `[a, -1]` from a to the end. */
+ *  file (no range: absent, or null as a strict tool schema sends it), and null
+ *  for a range it cannot read. `[a, b]` reads lines a to b, `[a, -1]` from a to
+ *  the end. */
 function viewSpan(range) {
-  if (range === undefined) return {};
+  if (range == null) return {};
   const [a, b] = Array.isArray(range) && range.length === 2 ? range : [];
   if (!Number.isInteger(a) || a < 1 || !Number.isInteger(b)) return null;
   if (b === TO_THE_END) return { offset: a, limit: Number.MAX_SAFE_INTEGER };

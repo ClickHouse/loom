@@ -121,9 +121,9 @@ export async function stubServer(answer) {
  * entry seeded in a fresh TMPDIR (`tmp`) as indexed at HEAD (namespace
  * code-x), and a stub server that answers each path's `answers[path](head)`.
  * The server reads as one without code.hook_events until `takeEvents()`, so
- * the spool keeps every event. `run(args, input)` runs `entry` (the plugin's
- * by default) there; `spooled()` the spool lines ({client, session_id,
- * hook_version, ev}); `seen` the requests.
+ * the spool keeps every event. `run(args, input, env)` runs `entry` (the
+ * plugin's by default) there, `env` added to its environment; `spooled()` the
+ * spool lines ({client, session_id, hook_version, ev}); `seen` the requests.
  */
 export async function indexedSession(answers, { entry = path.join(PLUGIN, "hooks", "loom-code-shunt.mjs") } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-hook-repo-")));
@@ -159,7 +159,7 @@ export async function indexedSession(answers, { entry = path.join(PLUGIN, "hooks
     head,
     tmp,
     seen: server.seen,
-    run: (args, input) => runEntry(entry, args, input, { env }),
+    run: (args, input, extra = {}) => runEntry(entry, args, input, { env: { ...env, ...extra } }),
     spooled: () =>
       fs
         .readdirSync(tmp)
