@@ -3,12 +3,14 @@ test builds at the clone path of the deployment's code namespace's entry
 (`LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`), with that namespace's indexed head set to the
 mirror's head commit.
 
-The server under test must run from this checkout on this host (as in CI) to read the
-mirror; when the namespace's read answers `no_mirror`, the test skips."""
+The server under test must run from this checkout on this host to read the mirror. CI
+runs it so, and there a `no_mirror` answer fails the test; elsewhere it skips, for a
+server started from another checkout."""
 
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -91,6 +93,16 @@ def indexed(tmp_path: Path, ch_client: Any) -> Iterator[tuple[str, str, str, str
                 p.rmdir()
 
 
+def _require_mirror(answer: dict[str, Any]) -> None:
+    """Fail on a `no_mirror` answer in CI, where the server runs from this checkout and so
+    missed the mirror the fixture built; skip on it elsewhere."""
+    if answer["reason"] != "no_mirror":
+        return
+    if os.environ.get("CI"):
+        pytest.fail("code.changed_paths answered no_mirror for the mirror the fixture built")
+    pytest.skip("the server reads no mirror of this checkout")
+
+
 def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
     r = httpx.post(
         f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60.0
@@ -107,8 +119,7 @@ def test_the_paths_since_a_base_commit_come_from_the_mirror(
     ask = {"org": org, "namespace": ns, "base_commit": base}
     # No `as_of`: the namespace's indexed head.
     out = _post(control_plane_url, token, "code.changed_paths", ask)
-    if out["reason"] == "no_mirror":
-        pytest.skip("the server reads no mirror of this checkout")
+    _require_mirror(out)
     assert out == {
         "known": True,
         "reason": "",
@@ -131,8 +142,7 @@ def test_the_repositorys_row_names_the_mirrors_default_branch(
     org, ns, base, _head, branch = indexed
     token = mint_test_token(org=org, namespaces=[ns], roles=["viewer"])
     probe = {"org": org, "namespace": ns, "base_commit": base}
-    if _post(control_plane_url, token, "code.changed_paths", probe)["reason"] == "no_mirror":
-        pytest.skip("the server reads no mirror of this checkout")
+    _require_mirror(_post(control_plane_url, token, "code.changed_paths", probe))
     rows = _post(control_plane_url, token, "code.repos", {"org": org})["repos"]
     row = next(r for r in rows if r["namespace"] == ns)
     assert row["readable"] and row["default_branch"] == branch

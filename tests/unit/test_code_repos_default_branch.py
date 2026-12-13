@@ -90,8 +90,9 @@ async def test_no_mirror_here_names_no_branch(
 
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[str, Any]]:
-    """`code.repos` over three entries: two branches of one repository sharing a mirror
-    whose HEAD names `develop`, and a repository the caller may not read."""
+    """`code.repos` over four entries: two branches of one repository sharing a mirror
+    whose HEAD names `develop`, a third branch of it another Loom instance indexes on the
+    same `git_dir`, and a repository the caller may not read."""
     import server.code.domain.index.repos as index_repos
 
     git_dir = _mirror(tmp_path / "app.git", b"ref: refs/heads/develop\n")
@@ -99,6 +100,13 @@ def listing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[st
     entries = [
         repo_config(namespace="code-app", repo="acme/app", git_branch="develop", git_dir=git_dir),
         repo_config(namespace="code-app-26-3", repo="acme/app", git_branch="26.3", git_dir=git_dir),
+        repo_config(
+            namespace="code-app-27-1",
+            repo="acme/app",
+            git_branch="27.1",
+            git_dir=git_dir,
+            indexer="external",
+        ),
         repo_config(
             namespace="code-secret", repo="acme/secret", git_branch="trunk", git_dir=secret_dir
         ),
@@ -177,12 +185,14 @@ async def test_every_branch_row_names_the_repositorys_default_branch_from_one_re
     assert {ns: (r.readable, r.branch, r.default_branch) for ns, r in rows.items()} == {
         "code-app": (True, "develop", "develop"),
         "code-app-26-3": (True, "26.3", "develop"),
+        # indexed elsewhere: no mirror here, though a local entry shares its directory
+        "code-app-27-1": (True, "27.1", ""),
         # the remote's default branch is listed to readers only
         "code-secret": (False, "trunk", ""),
     }
     assert listing["reads"] == [listing["git_dir"]], "one read for the shared mirror"
     again = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
-    assert [r.default_branch for r in again.repos] == ["develop", "develop", ""]
+    assert [r.default_branch for r in again.repos] == ["develop", "develop", "", ""]
     assert len(listing["reads"]) == 1, "cached per mirror"
 
 
@@ -191,4 +201,4 @@ async def test_a_field_list_that_does_not_name_it_still_gets_it(listing: dict[st
     would refuse it during a rolling upgrade."""
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["namespace"]))
     rows = [r.model_dump() for r in out.repos]
-    assert [r["default_branch"] for r in rows] == ["develop", "develop", ""]
+    assert [r["default_branch"] for r in rows] == ["develop", "develop", "", ""]

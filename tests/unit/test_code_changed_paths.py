@@ -62,18 +62,20 @@ def mirror(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str, str]:
 
 
 class _Store:
-    """The namespace's indexed head, and the shared cache's rows."""
+    """The namespace's indexed head, and the shared cache's rows and the reads of them."""
 
     def __init__(self, head: str = "") -> None:
         self.head = head
         self.rows: dict[tuple[str, str, str, str], str] = {}
         self.inserts: list[str] = []
+        self.reads: list[str] = []
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         assert key == "git_head"
         return self.head
 
     async def commit_cache_row(self, org: str, ns: str, key: str, *, commit: str) -> str | None:
+        self.reads.append(commit)
         return self.rows.get((org, ns, key, commit))
 
     async def insert_commit_cache_row(
@@ -268,9 +270,11 @@ async def test_a_second_call_is_served_by_the_process_cache(store, git, mirror, 
     git_dir, base, head = mirror
     asked = _on_mirror(monkeypatch, git_dir)
     first = await _ask(base, head)
+    assert store.reads == [head]  # the first call's miss
     second = await _ask(base, head)
     assert second == first
     assert git.calls == ["missing_commits", "diff_name_only"] and len(asked) == 1
+    assert store.reads == [head], "the second call reads no shared row"
 
 
 async def test_another_replica_is_served_by_the_shared_cache(store, git, mirror, monkeypatch):
@@ -295,6 +299,20 @@ async def test_an_answer_that_lists_nothing_is_kept_one_minute(store, git, mirro
     clock.advance(2)
     await _ask(UNKNOWN, head)
     assert git.calls == ["missing_commits", "missing_commits"]
+
+
+def test_mcp_neither_lists_nor_calls_it_and_says_why() -> None:
+    """The code hook calls it over HTTP; an agent on MCP is told there is nothing to call,
+    whatever the deployment serves of the code upload ops."""
+    from server.operations import toolsets
+    from server.transport import mcp_op
+
+    assert toolsets.hidden_from_mcp(cp.OP, code_upload_tools=True)
+    assert mcp_op.hidden_refusal(cp.OP, None) == {
+        "error": "code.changed_paths exists but is not callable on this MCP connection",
+        "code": "OP_NOT_ON_MCP",
+        "instead": "the code hook asks which files changed between two commits; nothing to call",
+    }
 
 
 def test_a_commit_is_forty_lowercase_hex_characters() -> None:
