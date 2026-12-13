@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from tests.integration._anchored_repo import Anchored, anchored_repo
+from tests.integration._anchored_repo import Anchored, anchored_repo, episodes
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -355,7 +355,7 @@ async def test_a_move_keeps_the_open_mark_open_and_the_anchors_at_their_commits(
             )
         )
     assert await indexed.marks() == {}
-    (episode,) = await document_marks.history_of(ORG, indexed.ns, indexed.uri, limit=5)
+    (episode,) = await episodes(ORG, indexed.ns, indexed.uri)
     assert (episode.mark_id, episode.open, episode.closed_how) == (opened.mark_id, False, "moved")
     arrived = await document_marks.open_of_documents(ORG, [(dest, indexed.uri)])
     (mark,) = arrived[(dest, indexed.uri)]

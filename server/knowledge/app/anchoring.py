@@ -1148,7 +1148,7 @@ async def carry_code_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at
     ]
     wave.anchors = copies + tombstones(rows, at, actor=actor)
     wave.touched = {(org, r["code_namespace"]) for r in copies if r["code_namespace"]}
-    if rec is not None and rec["tombstoned_at"] is None:
+    if rec["tombstoned_at"] is None:
         wave.parses = [
             cast(
                 ParseRow,

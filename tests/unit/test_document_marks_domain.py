@@ -1,16 +1,15 @@
 """Marks of stale sections, as pure functions: an episode's id, a part's life from its
-open to its close, what reads as the section's state, and the rows a mark is stored as.
+open to its close, and the rows a mark is stored as.
 
 A defect these fail on: a crash retry that writes a second episode, or a later opening
 that reuses the first one's id; a close that leaves the mark open with no open part, or
 one that closes a part another close already closed; a relocated section whose parts
-keep their old keys; a `returned` part read as stale; a section named only by globs read
-fresh; a confirm refused for a seven-character prefix of the latest commit; a source mark
-whose close writes no `closed` event; a mark that does not survive its row encoding."""
+keep their old keys; a `returned` part that demotes its section; a source mark whose
+close writes no `closed` event; a mark that does not survive its row encoding."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from server.knowledge.domain import marks
@@ -141,45 +140,12 @@ def test_an_unchanged_change_writes_no_version_and_a_new_state_advances_the_part
     assert (worse.first_commit, worse.latest_commit) == ("c1", "c2")
 
 
-def test_a_part_whose_code_returned_stays_open_and_reads_fresh() -> None:
+def test_a_part_whose_code_returned_stays_open_and_demotes_nothing() -> None:
     m = _raised(_change("k1"))
     back = _raised(_change("k1", state="returned", commit=""), mark=m)
     (part,) = marks.open_parts(back)
     assert part["returned_at"] is not None and marks.returned_only(back)
     assert not marks.demotes(back, body_marks={}) and marks.sorts_last(back, body_marks={})
-    assert marks.section_code_state([], [back], checked=True) == "fresh"
-    assert marks.section_code_state([], [m], checked=True) == "changed"
-    # a repository not checked says nothing about its sections
-    assert marks.section_code_state([], [m], checked=False) == "unknown"
-
-
-def test_a_section_with_no_open_part_reads_its_anchors() -> None:
-    """Fresh while an anchor tracks its code (a symbol, or a file with cited names, not
-    muted); not applicable when only globs and untracked files name it."""
-
-    @dataclass
-    class _Anchor:
-        kind: str
-        tracks: int = 0
-        state: str = "fresh"
-        muted_at: datetime | None = None
-
-    symbol, glob, file = _Anchor("symbol"), _Anchor("glob"), _Anchor("file")
-    assert marks.section_code_state([symbol], [], checked=True) == "fresh"
-    assert marks.section_code_state([_Anchor("file", tracks=1)], [], checked=True) == "fresh"
-    assert marks.section_code_state([glob, file], [], checked=True) == "not_applicable"
-    muted = _Anchor("symbol", muted_at=AT)
-    assert marks.section_code_state([muted, glob], [], checked=True) == "not_applicable"
-    assert marks.section_code_state([symbol], [], checked=False) == "unknown"
-
-
-def test_a_confirm_names_the_latest_commit_by_a_prefix_of_seven() -> None:
-    m = _raised(_change("k1", commit="ab12cd34" + "0" * 32))
-    assert marks.confirm_conflict(m, "AB12CD3") == ""
-    assert marks.confirm_conflict(m, m.latest_commit) == ""
-    # too short, not hex, or another commit: the conflict names the latest one
-    for seen in ("ab12cd", "ab12cdz", "ffffffff"):
-        assert marks.confirm_conflict(m, seen) == m.latest_commit
 
 
 def test_a_relocated_sections_open_parts_take_the_new_keys() -> None:

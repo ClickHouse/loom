@@ -1,10 +1,9 @@
-"""The anchor worker's gate, its per-repository pass detail and a repository's check state.
+"""The anchor worker's gate and its per-repository pass detail.
 
 The gate decides whether a pass may follow a trunk to its indexed head: only once the
 repository documents of the fetch that brought the head are written (or documents are
 off), so a fetch that fixes a section and changes its code never marks it. The pass
-detail is the JSON a repository's `doc_anchors_pass` state row carries; the check state
-is what a reader is told about a repository's marks.
+detail is the JSON a repository's `doc_anchors_pass` state row carries.
 
 Pure: no I/O.
 """
@@ -16,14 +15,12 @@ from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from typing import Any, ClassVar, Literal
 
-from server.knowledge.domain.marks import iso, parsed_at
+from server.knowledge.domain.marks import iso
 
 CURSOR_NS = "code_doc_anchors"  # the state namespace of the anchor worker's cursors
 CHECKED_MARK = "doc_anchors_checked"  # the state key of the commit a trunk's anchors are checked at
 PASS_KEY = "doc_anchors_pass"  # the state key of a trunk's last pass: value outcome, detail JSON
 FETCH_TRAIL_S = 600  # how long the documents clause may hold the gate before it is forced
-BEHIND_AFTER_S = 1_800  # a repository trailing its index longer than this reads `behind`
-FAILING_AFTER = 2  # consecutive failed passes before a repository reads `failing`
 
 
 @dataclass(frozen=True)
@@ -126,77 +123,3 @@ class PassDetail:
 
 
 PassDetail.EMPTY = PassDetail()
-
-
-CheckStateName = Literal["checked", "behind", "failing", "backfilling", "not_checked"]
-NotCheckedReason = Literal["", "no_mirror", "worker_off", "not_indexed", "unknown"]
-
-
-@dataclass(frozen=True)
-class CheckState:
-    repo_id: str
-    code_namespace: str
-    state: CheckStateName
-    reason: NotCheckedReason = ""
-    checked_commit: str = ""
-    indexed_head: str = ""
-    lag_s: int = 0
-    error: str = ""
-    checked_at: datetime | None = None  # the last pass over the repository
-    documents_off: bool = False
-    anchored: bool = False  # the trunk holds a live anchor
-
-
-def check_state(
-    *,
-    repo_id: str,
-    cns: str,
-    worker_on: bool,
-    indexed_head: str,
-    checked: str,
-    detail: PassDetail,
-    reconciled_once: bool,
-    anchored: bool,
-    documents_on: bool,
-    now: datetime,
-) -> CheckState:
-    """A repository's check state, the first rule that applies: worker off; unknown or not
-    indexed; nothing anchored (checked); no mirror; failing; backfilling; behind; else
-    checked with its lag."""
-    base: dict[str, Any] = {
-        "repo_id": repo_id,
-        "code_namespace": cns,
-        "indexed_head": indexed_head,
-        "checked_commit": checked,
-        "documents_off": not documents_on,
-        "anchored": anchored,
-        "checked_at": _parsed(detail.at),
-    }
-    if not worker_on:
-        return CheckState(**base, state="not_checked", reason="worker_off")
-    if not cns:
-        return CheckState(**base, state="not_checked", reason="unknown")
-    if not indexed_head:
-        return CheckState(**base, state="not_checked", reason="not_indexed")
-    if not anchored:
-        return CheckState(**(base | {"checked_commit": indexed_head}), state="checked")
-    if detail.outcome == "skipped":
-        return CheckState(**base, state="not_checked", reason="no_mirror")
-    if detail.outcome == "failed" and detail.failures >= FAILING_AFTER:
-        return CheckState(**base, state="failing", error=detail.error)
-    if not reconciled_once or not checked:
-        return CheckState(**base, state="backfilling")
-    since = _parsed(detail.behind_since)
-    lag = int((now - since).total_seconds()) if since is not None else 0
-    if checked != indexed_head and lag > BEHIND_AFTER_S:
-        return CheckState(**base, state="behind", lag_s=lag)
-    return CheckState(**base, state="checked", lag_s=max(lag, 0))
-
-
-def _parsed(text: str) -> datetime | None:
-    if not text:
-        return None
-    try:
-        return parsed_at(text)
-    except ValueError:
-        return None

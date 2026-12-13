@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from tests.integration._anchored_repo import Anchored, anchored_repo
+from tests.integration._anchored_repo import Anchored, anchored_repo, episodes
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -113,11 +113,8 @@ def _live_anchors(ch_client: Any, env: Anchored) -> set[str]:
 
 
 async def _open_episodes(env: Anchored) -> list[str]:
-    """The sections whose episode history serves open."""
-    from server.knowledge.store import document_marks
-
-    history = await document_marks.history_of(ORG, env.ns, env.uri, limit=20)
-    return sorted(m.section_path[-1] for m in history if m.open)
+    """The sections whose episode reads open."""
+    return sorted(m.section_path[-1] for m in await episodes(ORG, env.ns, env.uri) if m.open)
 
 
 async def _erase(user: str, *, purge: bool = False) -> None:

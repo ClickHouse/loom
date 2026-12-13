@@ -3,7 +3,7 @@ in-process tests of the `code_doc_anchors` worker: `anchored_repo` registers the
 repository, turns the worker on and records every model completion; `Anchored` writes
 the document, or brings the repository's own Markdown files over as the ingest pass's
 documents leg does, runs the follow pass on the trunk and reads a document's open
-marks."""
+marks; `episodes` reads a document's mark episodes."""
 
 from __future__ import annotations
 
@@ -131,6 +131,20 @@ class Anchored:
         doc = doc or (self.ns, self.uri)
         found = await document_marks.open_of_documents(self.org, [doc])
         return {m.section_path[-1]: m for m in found.get(doc, [])}
+
+
+async def episodes(org: str, ns: str, uri: str) -> list[Any]:
+    """The mark episodes of the document `uri` in `ns`, newest first, read from the
+    episode table."""
+    from server.core.ch import get_client
+    from server.knowledge.store import document_marks
+
+    rows = await get_client().query_all(
+        f"SELECT * FROM {document_marks.EPISODES} FINAL WHERE org = {{org:String}}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String} ORDER BY opened_at DESC",
+        {"org": org, "ns": ns, "uri": uri},
+    )
+    return [document_marks.mark_of(r) for r in rows]
 
 
 @contextlib.asynccontextmanager

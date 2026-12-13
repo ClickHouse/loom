@@ -1,10 +1,9 @@
-"""The anchor worker's gate, its pass detail and a repository's check state.
+"""The anchor worker's gate and its pass detail.
 
 A defect these fail on: a pass that follows a head before the repository documents of
-the same fetch are written (a fixed section marked), a gate held past 600 seconds, a
+the same fetch are written (a fixed section marked), a gate held past 600 seconds, and a
 pass detail rewritten when only its time changed or read wrong from an older build's
-JSON, and a check state that says `checked` for a repository no pass has caught up or
-whose last passes failed."""
+JSON."""
 
 from __future__ import annotations
 
@@ -72,64 +71,3 @@ def test_a_failed_pass_counts_and_bounds_its_error() -> None:
     twice = once.failed("again", at=NOW)
     assert (once.outcome, len(once.error), once.failures) == ("failed", 500, 1)
     assert (twice.failures, twice.error) == (2, "again")
-
-
-def _state(**kw: object) -> anchor_check.CheckState:
-    args: dict[str, object] = {
-        "repo_id": "r1",
-        "cns": "acme-billing",
-        "worker_on": True,
-        "indexed_head": "h2",
-        "checked": "h2",
-        "detail": PassDetail(outcome="ok"),
-        "reconciled_once": True,
-        "anchored": True,
-        "documents_on": True,
-        "now": NOW,
-    }
-    return anchor_check.check_state(**(args | kw))  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    ("kw", "state", "reason"),
-    [
-        ({}, "checked", ""),
-        ({"worker_on": False}, "not_checked", "worker_off"),
-        ({"cns": ""}, "not_checked", "unknown"),
-        ({"indexed_head": ""}, "not_checked", "not_indexed"),
-        ({"anchored": False, "checked": ""}, "checked", ""),
-        ({"detail": PassDetail(outcome="skipped")}, "not_checked", "no_mirror"),
-        ({"detail": PassDetail(outcome="failed", failures=2)}, "failing", ""),
-        ({"detail": PassDetail(outcome="failed", failures=1)}, "checked", ""),
-        ({"reconciled_once": False}, "backfilling", ""),
-        ({"checked": ""}, "backfilling", ""),
-    ],
-    ids=[
-        "caught up",
-        "worker off",
-        "no repository",
-        "not indexed",
-        "nothing anchored",
-        "no mirror here",
-        "two failed passes",
-        "one failed pass",
-        "first cycle not done",
-        "never checked",
-    ],
-)
-def test_the_first_rule_that_applies_gives_the_check_state(
-    kw: dict[str, object], state: str, reason: str
-) -> None:
-    got = _state(**kw)
-    assert (got.state, got.reason) == (state, reason)
-
-
-def test_a_repository_trailing_its_index_for_half_an_hour_reads_behind() -> None:
-    def since(seconds: int) -> PassDetail:
-        at = NOW - timedelta(seconds=seconds)
-        return PassDetail(outcome="ok", behind_since=at.isoformat() + "+00:00")
-
-    soon = _state(checked="h1", detail=since(anchor_check.BEHIND_AFTER_S - 60))
-    late = _state(checked="h1", detail=since(anchor_check.BEHIND_AFTER_S + 60))
-    assert soon.state == "checked"
-    assert (late.state, late.lag_s) == ("behind", anchor_check.BEHIND_AFTER_S + 60)

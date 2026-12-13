@@ -27,6 +27,7 @@ from server.knowledge.domain import marks  # noqa: E402
 from server.knowledge.domain.marks import Close, PartChange  # noqa: E402
 from server.knowledge.store import document_marks, document_purge  # noqa: E402
 from server.knowledge.store.document_marks import DocIdentity, DocRow  # noqa: E402
+from tests.integration._anchored_repo import episodes  # noqa: E402
 from tests.integration._in_process import run  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -97,7 +98,7 @@ def test_a_wave_writes_a_mark_and_its_close_tombstones_the_open_row() -> None:
         assert closed is not None
         await mark_writes.write_wave(_wave((read, closed)), at=at + timedelta(seconds=1))
         after = await document_marks.open_of_documents(ORG, [(ns, uri)])
-        history = await document_marks.history_of(ORG, ns, uri, limit=10)
+        history = await episodes(ORG, ns, uri)
         return read, after, history
 
     read, after, history = run(scenario)
@@ -117,7 +118,7 @@ def test_a_users_erasure_deletes_their_marks_by_whole_key() -> None:
         await mark_writes.write_wave(_wave((None, opened)), at=at)
         n, touched = await living_steps.delete_by_user(ORG, ["ada"])
         left = await document_marks.open_of_documents(ORG, [(ns, uri)])
-        history = await document_marks.history_of(ORG, ns, uri, limit=10)
+        history = await episodes(ORG, ns, uri)
         return n, touched, left, history
 
     n, touched, left, history = run(scenario)

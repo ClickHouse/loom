@@ -1,12 +1,13 @@
 """The reconcile leg's paging: an org's first cycle pages its trunk code namespaces
 first, a cycle that re-parsed nothing rests the org, focus items are split, served and
-deleted, and claim waves are bounded by count and by text.
+deleted, and claim waves are bounded by count and by text and share their reads.
 
 A defect these fail on: a first cycle that reaches repository documents last (their
 baselines start hours late), a cursor left on the trunk phase after it ended, an org that
 pages again at once after a quiet cycle, a focus item that names more than 1,000
-documents or outlives its pass, a wave that reads more than 32 MiB of text, and a
-document that fails to plan without the pass counting the failure."""
+documents or outlives its pass, a wave that reads more than 32 MiB of text, a wave whose
+plans each read their own parse record and targets, and a document that fails to plan
+without the pass counting the failure."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import pytest
 from server.code.app import memory_links as code
 from server.knowledge.app import anchor_reconcile, anchoring, mark_writes
 from server.knowledge.app.anchor_pass import AnchorPassResult
-from server.knowledge.store import documents
+from server.knowledge.store import document_parses, documents
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
 from server.workers import pass_context
@@ -163,46 +164,67 @@ def test_a_wave_holds_at_most_its_count_and_32_mib_of_text() -> None:
     assert sizes == [100, 100, 10]  # WAVE_MAX documents a wave
 
 
-async def test_a_plan_that_fails_is_noted_on_the_pass_and_the_others_written(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stored = {
-        uri: DocumentRow(
-            org=ORG,
-            namespace="docs",
-            source_uri=uri,
-            doc_id=uri,
-            content="# A\n",
-            version=1,
-            ingested_at=datetime(2026, 11, 2),
-            actor="human:ada",
-            revision=1,
-        )
-        for uri in ("doc://bad.md", "doc://ok.md")
-    }
+def _stored(ns: str, uri: str, **kw: Any) -> DocumentRow:
+    return DocumentRow(
+        org=ORG,
+        namespace=ns,
+        source_uri=uri,
+        doc_id=uri,
+        content="# A\n",
+        version=1,
+        ingested_at=datetime(2026, 11, 2),
+        actor="human:ada",
+        revision=1,
+        **kw,
+    )
+
+
+_PLANNED = SimpleNamespace(marks=SimpleNamespace(cleared={}))
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The plans a claim wave writes; its claims are held in memory and its documents have
+    no parse record."""
+    written: list[Any] = []
 
     @contextlib.asynccontextmanager
-    async def claimed(org: str, keys: Any) -> Any:
+    async def claim(org: str, keys: Any) -> Any:
         yield sorted(keys)
 
-    async def get_many(org: str, ns: str, uris: list[str], **_: Any) -> list[Any]:
-        return [stored[u] for u in uris]
-
-    async def plan(row: Any, at: Any) -> Any:
-        if row.source_uri == "doc://bad.md":
-            raise RuntimeError("did not parse")
-        return SimpleNamespace(marks=SimpleNamespace(cleared={}))
-
-    written: list[Any] = []
-    noted: list[str] = []
+    async def records(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+        return {}
 
     async def write_plans(plans: list[Any]) -> None:
         written.extend(plans)
 
-    monkeypatch.setattr(mark_writes, "claimed_wave", claimed)
-    monkeypatch.setattr(documents, "get_many_by_uris", get_many)
-    monkeypatch.setattr(anchor_reconcile, "_plan", plan)
+    monkeypatch.setattr(mark_writes, "claimed_wave", claim)
+    monkeypatch.setattr(document_parses, "records", records)
     monkeypatch.setattr(anchoring, "write_plans", write_plans)
+    return written
+
+
+def _stored_rows(monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow]) -> None:
+    by_key = {(r.namespace, r.source_uri): r for r in rows}
+
+    async def get_many(org: str, ns: str, uris: list[str], **_: Any) -> list[Any]:
+        return [by_key[ns, u] for u in uris]
+
+    monkeypatch.setattr(documents, "get_many_by_uris", get_many)
+
+
+async def test_a_plan_that_fails_is_noted_on_the_pass_and_the_others_written(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    _stored_rows(monkeypatch, [_stored("docs", "doc://bad.md"), _stored("docs", "doc://ok.md")])
+
+    async def plan(row: Any, at: Any, wave: Any) -> Any:
+        if row.source_uri == "doc://bad.md":
+            raise RuntimeError("did not parse")
+        return _PLANNED
+
+    noted: list[str] = []
+    monkeypatch.setattr(anchor_reconcile, "_plan", plan)
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
     result = AnchorPassResult()
     wave = [_row("docs", "doc://bad.md"), _row("docs", "doc://ok.md")]
@@ -210,6 +232,52 @@ async def test_a_plan_that_fails_is_noted_on_the_pass_and_the_others_written(
     assert (len(written), result.reparsed) == (1, 1)
     assert result.errors == [f"reconcile {ORG}/docs/doc://bad.md: did not parse"]
     assert noted == [f"{ORG}:reconcile"]
+
+
+async def test_a_waves_plans_share_one_record_read_a_namespace_and_one_target_read(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """Fails when a re-parsed or deleted document's plan reads its own parse record or
+    repository targets: a backfill would then cost two statements a document, not two a
+    wave."""
+    gone = datetime(2026, 11, 2, 9)
+    rows = [_stored("docs", f"doc://{i}.md") for i in range(4)]
+    rows += [_stored("notes", "doc://a.md"), _stored("notes", "doc://gone.md", superseded_at=gone)]
+    _stored_rows(monkeypatch, rows)
+    record_reads: list[tuple[str, list[str]]] = []
+    target_reads: list[tuple[str, ...]] = []
+    shared: set[int] = set()
+
+    async def records(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+        record_reads.append((ns, sorted(uris)))
+        return {}
+
+    async def targets(org: str, repo_ids: Any) -> dict[str, Any]:
+        target_reads.append(tuple(repo_ids))
+        return {}
+
+    async def plan_revision(row: Any, *, wave: anchoring.WaveReads, **_: Any) -> Any:
+        await wave.targets(row.org, ("r1",))  # as the plan reads its scope's targets
+        shared.add(id(wave))
+        return _PLANNED
+
+    async def delete_plan(*_: Any, wave: anchoring.WaveReads, **__: Any) -> Any:
+        shared.add(id(wave))
+        return _PLANNED
+
+    monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(anchoring, "anchor_targets", targets)
+    monkeypatch.setattr(anchoring, "plan_revision", plan_revision)
+    monkeypatch.setattr(anchoring, "delete_plan", delete_plan)
+    result = AnchorPassResult()
+    wave = [_row(r.namespace, r.source_uri) for r in rows]
+    assert await anchor_reconcile._wave(ORG, wave, result) == 5  # type: ignore[arg-type]
+    assert (len(written), result.gone, len(shared)) == (6, 1, 1)
+    assert sorted(record_reads) == [
+        ("docs", [f"doc://{i}.md" for i in range(4)]),
+        ("notes", ["doc://a.md", "doc://gone.md"]),
+    ]
+    assert target_reads == [("r1",)]
 
 
 def test_the_reconcile_closes_a_text_change_through_the_worker(
@@ -235,7 +303,8 @@ def test_the_reconcile_closes_a_text_change_through_the_worker(
         actor="human:ada",
         revision=4,
     )
-    assert asyncio.run(anchor_reconcile._plan(row, datetime(2026, 11, 2))) == "plan"
+    at = datetime(2026, 11, 2)
+    assert asyncio.run(anchor_reconcile._plan(row, at, anchoring.WaveReads({}))) == "plan"
     close = seen["close"]
     assert (close.by, close.by_kind, close.channel, close.revision) == (
         "human:ada",
@@ -275,7 +344,9 @@ def test_a_deleted_document_closes_its_marks_document_deleted_through_the_worker
 
     monkeypatch.setattr(anchoring, "delete_plan", delete_plan)
     at = datetime(2026, 11, 2, 10)
-    assert asyncio.run(anchor_reconcile._plan(_deleted_row(), at)) == "plan"
+    assert (
+        asyncio.run(anchor_reconcile._plan(_deleted_row(), at, anchoring.WaveReads({}))) == "plan"
+    )
     close = seen["close"]
     assert seen["address"] == (ORG, "docs", "doc://gone.md") and seen["writer"] == "agent:bot"
     assert (close.how, close.by, close.by_kind, close.channel, close.at) == (
@@ -290,8 +361,6 @@ def test_a_deleted_document_closes_its_marks_document_deleted_through_the_worker
 async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_lives(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.knowledge.store import document_parses
-
     def rec(uri: str, **kw: Any) -> dict[str, Any]:
         return {
             "namespace": "docs",

@@ -34,7 +34,6 @@ how its frontmatter's values are served and filtered.
 | Property     | A scalar value of the document's frontmatter, served by key as text and filtered on exactly.                                             |
 | Mark         | One episode of a section that may be stale: it opens when code its anchors name changes and closes when that is handled.     |
 | Part         | One anchor's change inside a mark, with its state (`moved`, `changed`, `unresolved`, `missing`, `returned`).                 |
-| Check state  | Whether the anchor worker has followed a repository's trunk to its indexed head: `checked`, `behind`, `failing`, and so on.  |
 
 ## Sections and section keys
 
@@ -329,14 +328,6 @@ opens anyway (`gate: forced` in the pass detail), so a stuck mirror delays marks
 stops them. Rows a write anchored at a fetched tip the index has not reached ("ahead"
 rows) wait for the index; rows whose baseline print is still owed wait for the baselines
 step.
-
-**Check state.** `check_state.check_states` computes, per repository, whether its marks
-are current, from its pass detail and its org's reconcile cursor, and caches it a minute:
-`not_checked` (worker off, repository not indexed, unknown, or `no_mirror` on this
-replica), `failing` (two failed passes in a row), `backfilling` (the org's first
-reconcile cycle has not finished), `behind` (the checked commit trailed the indexed head
-for over 30 minutes) or `checked`. `marks.section_code_state` gives a section in a
-repository that is not checked `unknown`, never `fresh`.
 
 ## The anchor worker
 
@@ -806,17 +797,15 @@ text says, and no model reads it.
 - `server/code/app/anchor_reads.py`: `RepoReads`, `MirrorLimits`, `Cursor`.
 - `server/code/domain/anchor_rows.py`: `FollowRow`, `Move`, `FileRead`.
 - `server/memory/app/code_link_recheck.py`: `MEMORY_LINKS`, the memory link recheck.
-- `server/knowledge/domain/marks.py`: `raise_parts`, `close_parts`, `episode_id`,
-  `section_code_state`; `server/knowledge/domain/anchor_check.py`: `gate`, `PassDetail`,
-  `check_state`.
+- `server/knowledge/domain/marks.py`: `raise_parts`, `close_parts`, `episode_id`;
+  `server/knowledge/domain/anchor_check.py`: `gate`, `PassDetail`.
 - `server/knowledge/app/mark_writes.py`: `for_each_claimed_wave`, `claimed_wave`;
   `server/knowledge/store/document_marks.py`.
 - `server/knowledge/workers/doc_anchors.py`: `run_pass`, `run_reconcile_pass`;
   `server/knowledge/app/anchor_pass.py`: `follow_all`;
   `server/knowledge/app/anchor_subject.py`: `DocumentAnchors`;
   `server/knowledge/app/anchor_baselines.py`; `server/knowledge/app/anchor_reconcile.py`:
-  `reconcile`, `focus`; `server/knowledge/app/check_state.py`: `check_states`;
-  `server/knowledge/app/anchor_lag.py`: `refresh`.
+  `reconcile`, `focus`; `server/knowledge/app/anchor_lag.py`: `refresh`.
 - `server/core/tombstone_purge.py`: `purge_tombstones`; `server/core/key_range.py`:
   `key_range_where`.
 - `server/knowledge/app/source_claims.py`: `claim_source`, `claim_sources`,

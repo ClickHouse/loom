@@ -29,7 +29,7 @@ from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.knowledge.app import anchoring, mark_writes
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
-from server.knowledge.app.anchoring import RevisionPlan
+from server.knowledge.app.anchoring import RevisionPlan, WaveReads
 from server.knowledge.app.document_effects import WAVE_MAX
 from server.knowledge.domain import anchor_grammar
 from server.knowledge.domain.anchor_check import CURSOR_NS
@@ -255,15 +255,18 @@ def _waves(docs: Sequence[ReconcileRow]) -> Iterator[list[ReconcileRow]]:
 
 
 async def _wave(org: str, docs: list[ReconcileRow], result: AnchorPassResult) -> int:
+    """Plan the claimed documents over the wave's shared reads, then insert every plan
+    made at once; a plan that fails is noted on the pass."""
     keys = [(d["namespace"], d["source_uri"]) for d in docs]
     async with mark_writes.claimed_wave(org, keys) as held:
         rows: list[DocumentRow] = []
         for ns, uris in _by_namespace(held).items():
             rows += await documents.get_many_by_uris(org, ns, uris, include_superseded=True)
         at = naive_utc_now_ms()
+        wave = await WaveReads.read((org, r.namespace, r.source_uri) for r in rows)
         plans = await bounded_gather(
             int(settings.code_doc_anchors_reconcile_concurrency),
-            [_plan(row, at) for row in rows],
+            [_plan(row, at, wave) for row in rows],
             return_exceptions=True,
         )
         ok: list[RevisionPlan] = []
@@ -287,7 +290,7 @@ async def _wave(org: str, docs: list[ReconcileRow], result: AnchorPassResult) ->
     return reparsed
 
 
-async def _plan(row: DocumentRow, at: datetime) -> RevisionPlan:
+async def _plan(row: DocumentRow, at: datetime, wave: WaveReads) -> RevisionPlan:
     # a delete or text change no write's effects saw (an N-1 write, a crash before its
     # effects) closes in the writer's name, through the worker
     if row.superseded_at is not None:
@@ -298,11 +301,12 @@ async def _plan(row: DocumentRow, at: datetime) -> RevisionPlan:
             writer=row.actor,
             identity=DocIdentity(row.agent, row.user_id, row.session_id),
             at=at,
+            wave=wave,
             close=replace(
                 anchoring.housekeeping_close("document_deleted", row.actor, at), channel="worker"
             ),
         )
     close = replace(anchoring.close_of(row, row.actor, at), channel="worker")
     return await anchoring.plan_revision(
-        row, writer=row.actor, writer_reads=None, at=at, close=close
+        row, writer=row.actor, writer_reads=None, at=at, wave=wave, close=close
     )

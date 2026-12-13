@@ -22,7 +22,6 @@ from server.knowledge.domain.marks import BodyMarks, Mark, Part
 EPISODES = "loom.document_marks"
 OPEN = "loom.document_open_marks"
 EVENTS = "loom.document_mark_events"
-EPISODE_KEY = ("org", "namespace", "source_uri", "cause", "mark_id")
 OPEN_KEY = ("org", "namespace", "source_uri", "section_key", "cause")
 # not a setting: bounds one read; a document holds at most a few open marks a section
 _OPEN_PER_DOCUMENT = 512
@@ -338,18 +337,6 @@ async def open_key_versions(
         "keys",
     )
     return {tuple(str(r[c]) for c in OPEN_KEY[1:]): int(r["version"]) for r in rows}
-
-
-async def history_of(
-    org: str, namespace: str, source_uri: str, *, limit: int, ch: _CHClient | None = None
-) -> list[Mark]:
-    """The document's episodes, newest first: a prefix of the episode key, one key per
-    episode, so a relocated episode reads once."""
-    rows = await (ch or _default_client()).query_all(
-        f"{_DOCUMENT_EPISODES} ORDER BY opened_at DESC LIMIT {{limit:UInt32}}",
-        {"org": org, "ns": namespace, "uri": source_uri, "limit": int(limit)},
-    )
-    return [mark_of(r) for r in rows]
 
 
 async def closed_by_delete(

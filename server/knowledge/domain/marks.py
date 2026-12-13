@@ -16,13 +16,12 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from server.knowledge.domain.section_split import EMPTY_BODY_SHA256
 from server.knowledge.domain.sections import DocSection
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
 from server.memory.domain.review_policy import is_person
-from server.memory.domain.use_guidance import CodeState
 
 Cause = Literal["code", "source"]
 PartState = Literal[
@@ -39,11 +38,8 @@ CloseHow = Literal[
     "source_dropped",
     "rebuilt",
     "moved",
-    "scope_changed",
+    "scope_changed",  # the document stopped naming the part's repository
 ]
-# housekeeping closes: never counted as fixed or confirmed in precision; scope_changed:
-# the document stopped naming the part's repository
-HOUSEKEEPING = frozenset({"document_deleted", "moved", "scope_changed"})
 ActorKind = Literal["person", "agent", "worker"]
 Closer = Literal["mirror", "person", "agent", "worker"]
 ClientChannel = Literal["dashboard", "cli", "cli_unattended", "http", "mcp", "worker"]
@@ -558,39 +554,6 @@ def oldest_alarm_at(mark: Mark) -> datetime | None:
     return parsed_at(min(times)) if times else None
 
 
-class AnchorView(Protocol):
-    """What the section code state reads of an anchor row."""
-
-    kind: str
-    tracks: int
-    state: str
-    muted_at: datetime | None
-
-
-def section_code_state(
-    anchors: Sequence[AnchorView], marks: Sequence[Mark], *, checked: bool
-) -> CodeState:
-    """`unknown` when the repository is not checked; the worst open part's state over
-    `marks` (the section's open code mark and the document level's), a `returned` part
-    reading `fresh`; else `fresh` when a tracking anchor exists; else `not_applicable`."""
-    if not checked:
-        return "unknown"
-    states = [p["state"] for m in marks if m.cause == "code" for p in open_parts(m)]
-    if states:
-        worst = max(states, key=lambda s: CODE_ORDER.index(s) if s in CODE_ORDER else 0)
-        return "fresh" if worst == "returned" else cast(CodeState, worst)
-    tracking = any((a.kind == "symbol" or a.tracks) and a.muted_at is None for a in anchors)
-    return "fresh" if tracking else "not_applicable"
-
-
-def confirm_conflict(mark: Mark, seen_commit: str) -> str:
-    """'' when `seen_commit` (a full sha or a prefix of 7+ hex) names the mark's latest
-    commit, else that latest commit."""
-    seen = seen_commit.strip().lower()
-    hexed = len(seen) >= 7 and all(c in "0123456789abcdef" for c in seen)
-    return "" if hexed and mark.latest_commit.startswith(seen) else mark.latest_commit
-
-
 # a part's keys left out of its JSON while they hold these (`decode_parts` restores them)
 _OMITTED: dict[str, Any] = {
     "place": None,
@@ -650,8 +613,4 @@ def encode_parts(parts: Sequence[Part]) -> str:
 
 def decode_parts(raw: str) -> tuple[Part, ...]:
     """`encode_parts`' JSON back, every missing key at its default."""
-    try:
-        held = json.loads(raw or "[]")
-    except ValueError:
-        return ()
-    return tuple(cast(Part, _PART_DEFAULTS | p) for p in held if isinstance(p, dict))
+    return tuple(cast(Part, _PART_DEFAULTS | p) for p in json.loads(raw))
