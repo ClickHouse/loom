@@ -22,6 +22,7 @@ from server.settings import settings
 
 ORG = "o"
 WEEK = date(2026, 12, 7)
+NOW = datetime(2026, 12, 9, 12, 30, 15, tzinfo=UTC)
 CONFIGS = [
     SimpleNamespace(org=ORG, namespace="api", git_dir="/m/api", repo="acme/api"),
     SimpleNamespace(org=ORG, namespace="api-rel", git_dir="/m/api", repo="acme/api"),
@@ -108,6 +109,9 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
     monkeypatch.setattr(app, "CodeRepo", lambda: stub)
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: CONFIGS)
     monkeypatch.setattr(app, "configured_repos", lambda: CONFIGS)
+    # The report's window and its cache key end at the current minute: a fixed clock
+    # keeps a test's calls in one minute.
+    monkeypatch.setattr(app, "utc_now", lambda: NOW)
     monkeypatch.setattr(settings, "code_trace_log_enabled", True)
     monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
     app._REPORT_CACHE.clear()

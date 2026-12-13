@@ -91,6 +91,8 @@ async function open(held: object, ...then: (Response | Promise<Response>)[]) {
 }
 
 const planItem = (name = NAME) => screen.getByText(name).closest("li") as HTMLElement;
+/** The cell under the head's "Rejection reason", or null when the head has no such row. */
+const rejectionReason = () => screen.queryByText("Rejection reason", { selector: "dt" })?.nextElementSibling ?? null;
 const accept = () => screen.getByRole("button", { name: "Accept and publish" });
 
 describe("A correction's plan", () => {
@@ -291,7 +293,8 @@ describe("A correction's plan", () => {
   });
 
   // Fails if a rejection is sent with no reason, the page keeps the decision buttons on
-  // the plan it rejected, or the focus drops to the page when they leave.
+  // the plan it rejected, the head does not show the reason the read after it serves, or
+  // the focus drops to the page when they leave.
   it("needs a reason to reject", async () => {
     const half = planned({
       plan_state: "partly_applied",
@@ -299,7 +302,14 @@ describe("A correction's plan", () => {
       applied_items: 1,
       plan: [item(), item({ item: "second" })],
     });
-    const rejected = { ...half, plan_state: "rejected", decided_by: "bo", actions: [], action_reasons: {} };
+    const rejected = {
+      ...half,
+      plan_state: "rejected",
+      decided_by: "bo",
+      decision_reason: "The source is out of date.",
+      actions: [],
+      action_reasons: {},
+    };
     const { ops, sent } = await open(half, json({ correction: rejected }), read(rejected));
     await userEvent.click(screen.getByRole("button", { name: "Reject plan…" }));
     const dialog = await screen.findByRole("dialog", { name: "Reject this plan" });
@@ -321,8 +331,34 @@ describe("A correction's plan", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: /Accept|Reject/ })).toBeNull();
     expect(screen.getByText("bo")).toBeInTheDocument();
+    expect(rejectionReason()).toHaveTextContent("The source is out of date.");
     // The dialog's opener is gone: the focus is on the plan's heading.
     expect(screen.getByRole("heading", { name: "Plan" })).toHaveFocus();
+  });
+
+  // Fails if the head drops the reason a plan was rejected with, draws it as markup or
+  // on one line, or draws the row for a reason that is empty, absent or not a rejection's.
+  it("shows the rejecter's reason as text and no row without one", async () => {
+    const reason = "<b>Old</b> source.\nSee the review.";
+    const rejected = (over: Partial<Correction> = {}) =>
+      planned({ plan_state: "rejected", decided_by: "bo", actions: [], ...over });
+    const { container } = await open(rejected({ decision_reason: reason }));
+    expect(rejectionReason()?.textContent).toBe(reason);
+    expect(rejectionReason()).toHaveClass("whitespace-pre-wrap");
+    expect(container.querySelector("b")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    // A reason a redaction or the rejecter's erasure removed, and an answer without the field.
+    for (const held of [rejected({ decision_reason: "" }), rejected()]) {
+      cleanup();
+      await open(held);
+      expect(screen.getByText("Decided by")).toBeInTheDocument();
+      expect(rejectionReason()).toBeNull();
+    }
+    cleanup();
+    await open(planned());
+    expect(screen.queryByText("Decided by")).toBeNull();
+    expect(rejectionReason()).toBeNull();
   });
 
   // Fails if a rejected plan still shows the refusal of an accept sent before it or the

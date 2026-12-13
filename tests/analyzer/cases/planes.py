@@ -1406,6 +1406,34 @@ async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
 
 
+async def _user_correction_reads(ch: RecordingCH, v: dict[str, Any]) -> None:
+    """A declared capture's reads of the keys its run was served and of the keys a read in
+    its session served, the namespace switch it checks, and memory.user_corrections.list's
+    events and weekly totals."""
+    from server.identity.store import namespaces
+    from server.memory.store import read_receipts, user_corrections
+
+    await read_receipts.keys_served_to_run(ORG, NS, "run-1", _DT, 32, ch=ch)
+    await read_receipts.keys_read_in_session(
+        ORG, NS, ["k1", "k2"], _DT, session_id="s1", run_id="run-1", ch=ch
+    )
+    # A capture that names no run matches its session alone.
+    await read_receipts.keys_read_in_session(
+        ORG, NS, ["k1"], _DT, session_id="s1", run_id="-", ch=ch
+    )
+    await namespaces.user_corrections_switch(ORG, NS, ch=ch)
+    await user_corrections.corrections(
+        ORG,
+        NS,
+        author="human:alice" if v["own"] else None,
+        since=_DT,
+        include_dismissed=v["own"],
+        limit=50,
+        ch=ch,
+    )
+    await user_corrections.weekly_counts(ORG, NS, _DT, ch=ch)
+
+
 async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """run.revision_runs's reads of one item's served receipts and of the runs that read
     it. Its handler stops at an item with no pair, so the count of each revision, the
@@ -1459,14 +1487,15 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The session-run ledger reads: the run under an id, the idle sweep's two legs, a
-    run's spend over its window, the items its receipts name, and the time a re-sent
-    turn is recorded with."""
+    """The session-run ledger reads: the run under an id, the sessions of a run, the idle
+    sweep's two legs, a run's spend over its window, the items its receipts name, and the
+    time a re-sent turn is recorded with."""
     from server.insights.store import cost
     from server.tasks.domain.reliance import Reported
     from server.tasks.store import runs
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
+    await runs.run_sessions(ch, ORG, "r1")
     await runs.idle_session_runs(ch, idle_seconds=1800, limit=500)
     # The client leg: its candidates, then one run's row at the picked version and the
     # newest request under it.
@@ -2326,6 +2355,51 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The lexical leg's statements over a namespace's postings: the read of the
+    statistics with the counts the leg compares, the ranking and its next window, the
+    key read and the statement that orders one tie group. `filtered` adds the key set
+    of the request's filters to the ranking."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+    from server.knowledge.app.search import HybridSearchQuery, _common_where
+    from server.knowledge.store import chunk_terms
+
+    at = _DT.replace(tzinfo=None)
+    filters: dict[str, Any] = (
+        {"tags": ["team"], "tags_every": True, "since_seconds": 3600, "dated": DateRange(at, at)}
+        if c["filtered"]
+        else {}
+    )
+    tokens = ["refund", "policy"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=tokens,
+        idfs=[1.0, 2.0],
+        avgdl=10.0,
+        shared_only=c["shared_only"],
+        **filters,
+    )
+    where, common = _common_where(query)
+    params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
+    scope: dict[str, Any] = {
+        "tokens": len(tokens),
+        "shared_only": c["shared_only"],
+        "key_set": where if c["filtered"] else (),
+    }
+    knowledge_bm25.reset_cache()
+    await knowledge_bm25.corpus_stats(ch, org=ORG, namespaces=[NS], embedding_model=MODEL)
+    await chunk_terms.ranked(ch, params, window=8, **scope)
+    await chunk_terms.ranked(ch, params, window=16, after=(1, 2, 0), **scope)
+    await chunk_terms.keys(ch, ORG, [NS], [(1, 0), (2, 3)])
+    await chunk_terms.group_nearest(
+        ch, where, params, tokens=len(tokens), bits=1, places=3, shared_only=c["shared_only"]
+    )
+
+
 # A source past the withhold bound in one namespace, and a namespace whose stamps could
 # not be read.
 _WITHHELD = copy_freshness.Withheld(
@@ -2617,6 +2691,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "knowledge_search.postings_leg",
+            "server.knowledge.store.chunk_terms",
+            _postings_leg,
+            {"shared_only": (False, True), "filtered": (False, True)},
+        )
+    )
+    out.append(
+        Case(
             "knowledge_search.withheld_legs",
             "server.knowledge.app.search",
             _withheld_search_legs,
@@ -2650,6 +2732,14 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(
+        Case(
+            "user_corrections.reads",
+            "server.memory.store.user_corrections",
+            _user_correction_reads,
+            {"own": (False, True)},
+        )
+    )
     out.append(
         Case(
             "read_receipts.revision_reads",

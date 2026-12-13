@@ -680,9 +680,10 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_
 def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    """A request's JSON can carry a lone surrogate in the run, agent, user and session it
-    names, and an insert cannot encode one. Each is stored with `?` in its place: the
-    answer keeps its row, and so do the answers that share its insert."""
+    """A token's claim can carry a lone surrogate into the run, agent, user and session a
+    receipt names (the transports refuse a request that names one), and an insert cannot
+    encode one. Each is stored with `?` in its place: the answer keeps its row, and so do
+    the answers that share its insert."""
     from server.observability import genai
 
     async def _encoding(rows: list[dict[str, Any]], **_kw: Any) -> None:

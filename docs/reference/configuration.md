@@ -203,6 +203,7 @@ ClickHouse connection, query shaping and vector storage.
 | `LOOM_CH_SECURE` | `bool \| None` | `None` |  | Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off). |
 | `LOOM_CH_REPLICATED_MERGETREE` | `bool \| None` | `None` |  | Set to true for replicated MergeTree tables. Create both databases as `Replicated` first. When unset, follow the `_migrations` engine or use the original DDL on a fresh install. |
 | `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` | `bool` | `False` |  | Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` ("<op> <request_id>"), so query_log rows group by shape. A statement that carries a secret, or one run as the analyst, gets its shape alone. Off by default: readers that split log_comment on spaces gain tokens. |
+| `LOOM_CH_LOG_COMMENT_SEQ_SITE` | `bool` | `False` |  | Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. For CI's statement-shape test; off in production. |
 | `LOOM_CH_CAPTURE_STATEMENTS` | `str` | `''` |  | A file path: append one JSON line (`digest`, `sql`) per executed statement, to collect the shapes an acceptance run executes for the analyzer corpus. '' = off; never set it in production. |
 | `LOOM_CH_POOL_MAXSIZE` | `int` | `64` |  | HTTP connection pool size: request concurrency plus 3 x the batched-insert bound (inserts a second x wait / 1000; docs/architecture/clickhouse.md#batched-inserts). |
 | `LOOM_CH_WRITE_FENCE_CONCURRENCY` | `int` | `16` |  | Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP connection pool; when none is held, they are taken in one insert and released in one delete. |
@@ -289,7 +290,7 @@ The code plane: ingest, indexes, search, ask, review.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_INTEL_ENABLED` | `bool` | `True` |  | Master kill switch, checked at the top of every code.* handler but the retirement (code.repo.remove), which only deletes. |
-| `LOOM_CODE_MAP_RENDER_ATTEMPTS` | `int` | `3` |  | Attempts of a head-stable build (code.map, orientation context packs) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload. |
+| `LOOM_CODE_MAP_RENDER_ATTEMPTS` | `int` | `3` |  | Attempts of a head-stable build (code.map, orientation context packs, code.read scope bundles) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload. |
 | `LOOM_CODE_TEST_GATE_RUN_TEMPLATES` | `str` | `''` |  | code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of {"pattern": <regex over the repo-relative test path>, "run": <template>}, tried before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path no recipe matches is reported run_unknown, never guessed. |
 | `LOOM_CODE_TEST_NEIGHBOR_ROWS` | `int` | `200` |  | Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking. |
 | `LOOM_CODE_ASK_TOKEN_BUDGET` | `int` | `0` |  | Retrieval context (tokens) code.ask hands to synthesis when the caller passes no token_budget; 0 means unlimited. |
@@ -879,6 +880,14 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). |
 
+### Org deletion
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_ORG_DELETE_GRACE_DAYS` | `int` | `30` | live | Days after an org's suspension before org.delete may delete it; `immediate` with a reason deletes it sooner. 0 = no grace. |
+| `LOOM_ORG_DELETE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between passes of the org_delete job, which erases the rows of orgs being deleted; at least 600. |
+| `LOOM_ORG_DELETE_BATCH_ROWS` | `int` | `10000` | live | Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000. |
+
 ### External erasure backends
 
 | Variable | Type | Default | Live | Meaning |
@@ -899,6 +908,7 @@ Fact extraction from messages and observed events.
 | `LOOM_MEMORY_CAPTURE_STRUCTURED_ANSWERS` | `bool` | `True` | live | Capture long / structured / enumerated assistant answers whole (not clipped at EXCERPT_LIMIT) so a positional follow-up resolves: at write time the prompt gains a structured-answer block and assistant-answer facts get a higher content_excerpt ceiling. The value column is untouched; takes effect only on (re-)ingest. |
 | `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS` | `bool` | `False` | live | Whether extraction files an assistant's rules about itself as learnings to review; a request can only turn it off. Turn on once every replica's build erases loom.learnings_supporters. |
 | `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES` | `bool` | `True` | live | Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a capture makes no model call, so no model extracts a fact from its turns (the lowest cost). |
+| `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` | `bool` | `True` | live | Whether session captures that declare it (the coding plugins) record user corrections; false records none anywhere, whatever a namespace's `user_corrections` switch says. |
 | `LOOM_MEMORY_EXTRACT_COMPACT_PROMPT_MAX_CHARS` | `int` | `1200` | live | Current messages totalling at most this many characters are extracted with the compact system prompt (every rule, the schema anchors a short statement can match, no structured-answer block); longer ones keep the full prompt. 0 turns it off. |
 | `LOOM_MEMORY_EXTRACT_EXISTING_SHORT_LIMIT` | `int` | `8` | live | Existing memories (fact rows only) an extraction in the compact-prompt tier (`memory_extract_compact_prompt_max_chars`) sees for update detection (sized on an extraction eval); 0 lets it see the caller's full limit. A longer transcript sees none: shown the namespace's facts, the extractor links later details to them instead of writing them. |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S` | `float` | `45.0` | live | Seconds one durability-check call (`memory_extract_verify_models`) may take; a timeout keeps every fact. |
@@ -997,7 +1007,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `4` | live | Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast. |
 | `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS` | `int` | `604800` | live | Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version. |
-| `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `300` |  | Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 delete statements a table or at its time budget (1 to 3600). |
+| `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `300` |  | Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 lists of versions or at its time budget (1 to 3600). |
 | `LOOM_KNOWLEDGE_CHUNK_TERMS_BEHIND_INTERVAL_SECONDS` | `int` | `10` |  | Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at its budget with postings left to write (1 to 60). |
 | `LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `0` | live | Namespaces of one org whose memory search vectors get an HNSW index in loom.memory_vectors, the largest first. 0 turns the memory index off: no write copies a vector into it and the index worker drops every partition. Set 0 and wait for loom.memory_vectors to empty before a rollback to a build without the index. |
 | `LOOM_MEMORY_VECTOR_INDEX_MIN_ROWS` | `int` | `600000` | live | loom.memory_embeddings rows a namespace must hold before its memory vectors are indexed: past the largest read set the exact scan was measured at. An indexed namespace keeps its index until it holds fewer than half as many. |
@@ -1651,7 +1661,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_FLOOR_MODE` | `'readmit' \| 'ids_only' \| 'drop'` | `'readmit'` | live | Sub-floor handling when the caller sets top_k: "readmit" (fill k, tag below_floor), "ids_only" (fill k with empty bodies), "drop". A request's floor_mode overrides. |
 | `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` | `float` | `2.5` | live | Per-attempt bound (seconds) on every embed a search makes. After the retries the query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded. |
 | `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES` | `int` | `1` | live | Retries of a search's embed after a timed-out first attempt, each bounded by `memory_search_embed_bound_s`. |
-| `LOOM_MEMORY_SEARCH_QUERY_SPELLING_MAX_WORDS` | `int` | `6` | live | A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). A bounded read of each word's rows through two text indexes, beside the embed, reused for a minute; fail-open. 0 = off. |
+| `LOOM_MEMORY_SEARCH_QUERY_SPELLING_MAX_WORDS` | `int` | `6` | live | A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). One read beside the embed, reused for a minute: of the spelling roll-up by key for a whole-namespace caller, of the caller's own rows for a narrowed one; fail-open. 0 = off. |
 | `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` | `int` | `200` | live | Body length (chars) for bodies="excerpt" (the MCP search default); a decision or constraint row keeps its stored excerpt. |
 | `LOOM_MEMORY_SEARCH_EXCERPT_BODIES_K` | `int` | `15` | live | Above this top_k a search that pinned no `bodies` serves excerpts, and per-hit explanation / score_components ride only under `explain: true`. Keys, order and scores are unchanged. 0 = never. |
 | `LOOM_MEMORY_REPO_DECISIONS_TIMEOUT_S` | `float` | `1.5` | live | Seconds loom_search's read of the scoped repository's decisions may take; a slower read adds nothing and the memory section serves the home search alone. |
@@ -1692,7 +1702,7 @@ memory.search: legs, fusion, ranking and gates.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_MEMORY_SEARCH_SPELLING_LOOKUP_TIMEOUT_S` | `float` | `0.4` | live | Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at three eighths of this bound. |
+| `LOOM_MEMORY_SEARCH_SPELLING_LOOKUP_TIMEOUT_S` | `float` | `0.4` | live | Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. A whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads the caller's own rows. |
 
 ## MemoryWebhook
 

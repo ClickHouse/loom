@@ -4,10 +4,11 @@
  * Not memory: a code namespace is one repo@branch, read-only, machine-built,
  * pinned to a commit, with a health pipeline behind it. So it gets a section
  * of its own instead of a slot in the namespace picker. Repos list, with the
- * org's repository groups and trackers below it → one repo with four tabs:
- * Health (watermarks, lag, workers, CI breadcrumb), Explore (search/symbol/
- * callers — the same ops agents call), PR packs (precomputed per-PR context),
- * Access (who can read it, how tokens get the claim).
+ * org's repository groups and trackers below it → one repo with five tabs,
+ * the open one in the address (`?tab=`): Health (watermarks, lag, workers, CI
+ * breadcrumb), Explore (search/symbol/callers — the same ops agents call), PR
+ * packs (precomputed per-PR context), Access (who can read it, how tokens get
+ * the claim), Agent use (how coding agents used the index, a lazy chunk).
  */
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -106,6 +107,7 @@ import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordA
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
 import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
+import { CallsDiagram, ChangeDiagram } from "./code/MermaidSource";
 import {
   Alert,
   Chip,
@@ -134,6 +136,8 @@ import { useRowNav } from "../lib/useRowNav";
 const RegisterTrackerSourceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.RegisterTrackerSourceDialog })),
 );
+// The Agent use tab loads when it opens.
+const AgentUseTab = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.AgentUseTab })));
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -188,9 +192,11 @@ export function CodeView() {
   // A repository's stage changes over minutes, not seconds.
   useVisiblePoll(load, 120_000);
 
-  const select = (ns: string | null) => {
+  // The open tab belongs to the repository: another branch keeps it, the list drops it.
+  const select = (ns: string | null, keepTab = false) => {
     setSelected(ns);
     setViewParam("repo", ns);
+    if (!keepTab) setViewParam("tab", null);
   };
 
   const current = useMemo(
@@ -209,7 +215,7 @@ export function CodeView() {
         repo={current}
         siblings={siblings}
         onBack={() => select(null)}
-        onSwitch={(ns) => select(ns)}
+        onSwitch={(ns) => select(ns, true)}
         onJoined={load}
       />
     );
@@ -1709,6 +1715,9 @@ function AddBranchDialog({
 // Repo detail
 // ---------------------------------------------------------------------------
 
+const CODE_TABS = ["health", "explore", "packs", "access", "agent-use"] as const;
+type CodeTab = (typeof CODE_TABS)[number];
+
 function RepoDetail({
   repo,
   siblings,
@@ -1727,6 +1736,13 @@ function RepoDetail({
   const actions = useJoinActions(onJoined);
   const [joinTarget, setJoinTarget] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
   const others = siblings.filter((s) => s.namespace !== repo.namespace).sort(branchOrder);
+  // The open tab rides the address, so Back and a reload return to it; a choice rewrites the
+  // entry rather than adding one.
+  const [tab, setTab] = useState<CodeTab>(() => oneOf(CODE_TABS, urlParam("tab")) ?? "health");
+  const selectTab = (t: CodeTab) => {
+    setTab(t);
+    setViewParam("tab", t === "health" ? null : t);
+  };
   return (
     <PageContainer>
       <Button type="empty" htmlType="button" iconLeft="chevron-left" onClick={onBack} className="mb-3">
@@ -1770,7 +1786,7 @@ function RepoDetail({
         }}
       />
 
-      <Tabs defaultValue="health">
+      <Tabs value={tab} onValueChange={(v) => selectTab(oneOf(CODE_TABS, v) ?? "health")}>
         <Tabs.TriggersList className="mb-5" aria-label={`${repo.repo} @ ${repo.branch}`}>
           <TabTrigger value="health" icon="activity">
             Health
@@ -1784,9 +1800,14 @@ function RepoDetail({
           <TabTrigger value="access" icon="secure">
             Access
           </TabTrigger>
+          <TabTrigger value="agent-use" icon="pie-chart">
+            Agent use
+          </TabTrigger>
         </Tabs.TriggersList>
         {/* Each tab is keyed by branch: another branch starts each one fresh (its status,
-            results, open pack and filter), and the tab the reader is on stays selected. */}
+            results, open pack and filter), and the tab the reader is on stays selected.
+            Agent use reports the whole repository, so it is keyed by the repository and
+            another branch keeps its read. */}
         <Tabs.Content value="health">
           <HealthTab key={repo.namespace} id={id} repo={repo} />
         </Tabs.Content>
@@ -1807,6 +1828,11 @@ function RepoDetail({
               onBack();
             }}
           />
+        </Tabs.Content>
+        <Tabs.Content value="agent-use">
+          <Suspense fallback={<Loading label="Loading agent use" />}>
+            <AgentUseTab key={repo.repo} repo={repo} siblings={siblings} />
+          </Suspense>
         </Tabs.Content>
       </Tabs>
     </PageContainer>
@@ -2580,7 +2606,7 @@ function EdgeList({
   );
 }
 
-function ExploreTab({ id }: { id: CodeId }) {
+export function ExploreTab({ id }: { id: CodeId }) {
   const [q, setQ] = useState("");
   const [prefix, setPrefix] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2688,7 +2714,10 @@ function ExploreTab({ id }: { id: CodeId }) {
           {sym.defs.length === 0 && <div className="text-xs text-text-muted">No definition resolved.</div>}
           <div className="space-y-2">
             {sym.defs.map((u) => (
-              <UnitCard key={u.unit_id || u.path + u.start_line} u={u} onOpen={openSymbol} />
+              <div key={u.unit_id || u.path + u.start_line}>
+                <UnitCard u={u} onOpen={openSymbol} />
+                <CallsDiagram id={id} unit={u} />
+              </div>
             ))}
           </div>
           <div className="grid md:grid-cols-2 gap-4">
@@ -2926,7 +2955,14 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
                   ? `No precomputed pack for PR #${prSettled}. Unmerged PRs get an orientation pack on demand.`
                   : "Packs appear as merges are ingested."
               }
-            />
+            >
+              {/* An open PR has no pack, and may still have a change diagram. */}
+              {Number(prSettled) > 0 && (
+                <div className="mt-4 flex w-full flex-col items-center">
+                  <ChangeDiagram key={`${id.namespace}:${prSettled}`} id={id} pr={Number(prSettled)} auto={false} />
+                </div>
+              )}
+            </EmptyState>
           )}
           {rows.length > 0 && (
             <div ref={packNav} className="space-y-2">
@@ -2977,6 +3013,8 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
                           </pre>
                         </>
                       )}
+                      {/* Outside the pack's loading state, so both reads start together. */}
+                      <ChangeDiagram key={`${id.namespace}:${r.pr_number}`} id={id} pr={r.pr_number} auto />
                     </div>
                   )}
                 </ListRow>

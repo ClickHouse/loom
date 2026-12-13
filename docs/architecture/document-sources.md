@@ -2145,8 +2145,9 @@ refusal lifts only then, it says nothing of when another org's mirrors went.
 A process with the switch on confirms durable protection before startup can admit
 clients or start workers. Its existing instance heartbeat reasserts that state, so a
 lost row is repaired without waiting for a session-content call. Startup refuses an
-unconfirmed write. The common gate runs after token verification. HTTP checks before
-reading the operation body; MCP checks after resolving the operation and before
+unconfirmed write. The common gate runs after token verification and the early rate
+charge. HTTP checks once the body is parsed, before the body is checked or validated;
+MCP checks after resolving the operation and before
 content validation, identity defaults, history, replay or implicit session runs. Its fixed `SESSION_PROTECTION_REQUIRED` refusal is HTTP 409 and is not
 retryable without changing the client or completing the documented cleanup. It answers
 a latch that was read as set, and a proof that failed in any way but the two below: one
@@ -2162,7 +2163,7 @@ simultaneous queries, or, for the latch write a process sends between its two se
 every pooled connection of the process in use), ended
 without a decision about the latch, whichever statement of the proof met it. So did a
 request that waited 5 seconds from its arrival without an answer. The gate
-refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE`,
+refuses that request too, before the body is validated, with 503 `BACKEND_UNAVAILABLE`,
 `Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
 code and class. The answers differ because their remedies do: a 409 resent unchanged
 cannot pass, while a busy store clears and the same request can then be admitted. The

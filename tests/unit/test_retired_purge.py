@@ -2,9 +2,10 @@
 in what order, and where it stops.
 
 The rules that live in SQL (which documents may lose their retired versions, what the
-two deletes match) run on clickhouse-local against the tables as schemas/schema.sql
-has them. The pass's own bounds run through a client that keeps the retired versions
-in a list and records every statement.
+deletes of chunks and of retirement rows match) run on clickhouse-local against the
+tables as schemas/schema.sql has them. The pass's own bounds run through a client that
+keeps the retired versions in a list and records every statement. The postings of the
+purged versions are in tests/unit/test_retired_purge_postings.py.
 
 A defect these fail on: a purge of a document a caller wrote, of a version replaced
 inside the window, of a deleted document `knowledge.restore` can still bring back, or
@@ -12,7 +13,7 @@ of a version whose document has no row; a purge of the version a restore made li
 between the pass's two reads; a retirement row deleted while its chunks are
 readable; retirement rows a stopped pass left that no later pass removes; a delete
 that reaches a version stored under another embedding model; a delete sent while a
-mutation of the table is unfinished; more than 16 delete statements a table in one
+mutation of the table is unfinished; more than 16 lists of versions deleted in one
 pass; a window under an hour accepted, or a statement sent with the window at 0; and
 a pass that starts its walk over instead of at its cursor.
 """
@@ -92,6 +93,7 @@ def _database(path: Path, *rows: str) -> KeptCH:
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("chunk_terms"),  # no view fills it: these versions have no postings
         ddl("documents"),
     )
     run(list(rows), "SELECT 1", path=path)
@@ -205,6 +207,7 @@ def test_the_pass_counts_what_it_read_purged_and_kept(
         "read": 8,
         "purged": 4,
         "kept": 4,
+        "postings_kept": 0,
         "deletes": 3,
         "stopped": "",
         "swept": True,
@@ -246,6 +249,7 @@ def _replaced_twice(path: Path) -> KeptCH:
 def test_chunks_are_deleted_before_their_supersession_rows(tmp_path: Path) -> None:
     ch = _Watched(_replaced_twice(tmp_path), "ns")
     asyncio.run(worker.purge(ch, now=NOW, window_s=WINDOW_S))
+    # The namespace holds no posting, so none is deleted.
     assert ch.deleted_from == ["loom.chunks", "loom.chunk_supersessions"]
     # After each of the two deletes a reader sees the live version alone: the other
     # order shows versions 1 and 2 as live between them.
@@ -344,7 +348,13 @@ class _Table:
 
     def __init__(self, keys: list[Key]) -> None:
         self.retired = sorted(keys)
+        # Unfinished mutations of the chunks and the retirement rows, and of the postings.
         self.mutations = 0
+        self.postings_mutations = 0
+        # Whether the namespaces hold postings, and what a count of the term rows left by
+        # a delete of them answers.
+        self.postings = True
+        self.term_rows = 0
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def sent(self, needle: str) -> list[dict[str, Any]]:
@@ -365,9 +375,17 @@ class _Table:
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> dict[str, Any]:
-        self.calls.append((sql, dict(params or {})))
-        assert "FROM system.mutations" in sql
-        return {"n": self.mutations}
+        params = dict(params or {})
+        self.calls.append((sql, params))
+        if "FROM loom.chunk_terms" in sql and "LIMIT 1" in sql:
+            return {"n": int(self.postings)}
+        if "FROM loom.chunk_terms" in sql:
+            return {"term_rows": self.term_rows}
+        if "FROM system.mutations" in sql:
+            postings = self.postings_mutations if "chunk_terms" in params["tables"] else 0
+            return {"n": self.mutations + postings}
+        assert sql.startswith("SELECT arrayMap(")  # the versions' ids, read from no table
+        return {"ids": list(range(len(params["rows"])))}
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
         params = dict(params or {})
@@ -395,14 +413,15 @@ def test_an_unfinished_mutation_ends_the_pass() -> None:
     assert (result.purged, result.swept, table.retired) == (3, True, [])
 
 
-def test_a_pass_issues_at_most_16_deletes_a_table() -> None:
+def test_a_pass_deletes_at_most_16_lists_of_versions() -> None:
     # Addresses of 6 KiB: one bound parameter of 64 KiB carries ten versions, so the
-    # 200 versions of two namespaces are 20 delete statements a table.
+    # 200 versions of two namespaces are 20 lists of versions.
     keys = _keys(100, namespace="a", width=6 * 1024) + _keys(100, namespace="b", width=6 * 1024)
     table = _Table(keys)
     result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
     assert len(table.sent("DELETE FROM loom.chunks ")) == worker.MAX_DELETES == 16
     assert len(table.sent("DELETE FROM loom.chunk_supersessions ")) == 16
+    assert len(table.sent("DELETE FROM loom.chunk_terms ")) == 2 * worker.MAX_DELETES
     assert (result.stopped, result.swept, result.deletes) == ("deletes", False, 16)
     # The cursor is the last version deleted: the next pass deletes the rest and no
     # statement names a version twice.
@@ -509,7 +528,7 @@ def test_a_pass_that_left_versions_is_followed_by_the_next_one_soon(
     wait: float,
 ) -> None:
     """Fails when a pass that stopped at a bound of its own waits the hourly interval,
-    so a backlog leaves at 16 statement pairs an hour, or when a pass that reached the
+    so a backlog leaves at 16 lists of versions an hour, or when a pass that reached the
     end of the walk, or one another writer's unfinished mutation ended, asks for the
     next one early."""
     table = _Table(_keys(5))

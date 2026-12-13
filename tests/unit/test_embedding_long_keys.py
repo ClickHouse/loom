@@ -99,12 +99,12 @@ async def test_late_rows_of_long_keys_are_folded_a_form_field_at_a_time() -> Non
 
     class _CH:
         async def execute(self, sql: str, params: dict[str, Any]) -> None:
-            table = "memory_doc_stats" if "memory_doc_stats" in sql else "memory_term_freq"
+            table = sql.split("INSERT INTO loom.", 1)[1].split()[0]
             sent.setdefault(table, []).append(params["keys"])
 
     late = [_row(k, version=1, embedding_dim=3, tombstoned_at=None) for k in KEYS]
     assert await bm25_stats.index_late_rows(late, ch=_CH()) == 500  # type: ignore[arg-type]
-    assert set(sent) == {"memory_doc_stats", "memory_term_freq"}
+    assert set(sent) == {"memory_doc_stats", "memory_term_freq", "memory_spelling_freq"}
     for parts in sent.values():
         assert _fits(parts) and sorted(k for part in parts for k in part) == sorted(KEYS)
 

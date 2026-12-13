@@ -511,6 +511,14 @@ class KnowledgeSearchOutput(BaseModel):
     # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
     # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
+    # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
+    # (its chunks' text) or both, when the search read namespaces in both states; empty
+    # when no lexical leg ranked (`semantic` mode, `order: "recent"`).
+    lexical_methods: list[str] = Field(default_factory=list)
+    # The legs (`lexical`) whose chunks of one score at the end of the page outnumbered
+    # the rows the ranking read, so the vector read's short list chose which of them the
+    # page holds; empty when there is none.
+    tie_shortlisted_legs: list[str] = Field(default_factory=list)
     # With `order: "recent"`: the `cursor` that reads the next page, or null when no
     # document follows this page. A page can hold fewer than `top_k` hits and still
     # have one. Absent in relevance order, which is not paged.
@@ -661,6 +669,16 @@ class KnowledgeBulkAddOutput(BaseModel):
     embedding_dim: int
 
 
+class LineRange(BaseModel):
+    """A range of a document's lines, both ends included, counted from 1."""
+
+    # The first line to return, from 1.
+    start: int = Field(ge=1)
+    # The last line to return; a range holds at most 2,000 lines (end - start < 2,000).
+    # Past the document's end the range stops there.
+    end: int = Field(ge=1)
+
+
 class KnowledgeGetInput(BaseModel):
     """Fetch a single document by source_uri.
 
@@ -683,6 +701,11 @@ class KnowledgeGetInput(BaseModel):
     # ingestion that records it, with a `history_coverage` block. Not with `known_as_of`
     # or `include_superseded`. None = the document as it is now.
     revision: int | None = Field(default=None, ge=1, json_schema_extra=MCP_HIDDEN)
+    # Only these lines of the text (from 1, at most 2,000), split at each line feed, with
+    # the text's `line_count`. The answer's `revision` and `content_sha256` stay the whole
+    # document's: never write a range back as the whole text. Not with `known_as_of` or
+    # `revision` (PAST_TIME_UNSUPPORTED). None reads the whole text.
+    lines: LineRange | None = None
 
 
 class DocumentPassage(BaseModel):
@@ -866,8 +889,10 @@ class KnowledgeGetOutput(BaseModel):
     source_uri: str
     # Document title.
     title: str | None = None
-    # The document's full extracted text.
+    # The document's full extracted text; with `lines`, only those lines, joined by "\n".
     content: str | None = None
+    # With `lines`: how many lines the document's text holds; null otherwise.
+    line_count: int | None = None
     # The document's tags.
     tags: list[str] | None = None
     # The document's metadata JSON; `{}` when it was empty or unreadable.
@@ -887,9 +912,9 @@ class KnowledgeGetOutput(BaseModel):
     # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
     coverage: dict[str, Any] | None = None
     # The hash the document's row stores for its title and text, unchanged by an edit
-    # to spacing or line breaks alone. Opaque: send it back as `if_match_sha256` of
-    # stewardship.review and compare it with no other hash. None on a row stored
-    # without one.
+    # to spacing or line breaks alone; the whole text's, also with `lines`. Opaque: send it
+    # back as `if_match_sha256` of stewardship.review and compare it with no other hash.
+    # None on a row stored without one.
     content_sha256: str | None = None
     # The https link to where the document came from, as its `metadata` holds it under
     # `source_link`; None when it holds none, or one that is not such a link.
@@ -957,11 +982,18 @@ class KnowledgeListInput(BaseModel):
     # Newest first by write time (`ingested`, the default) or by the date `since` compares
     # (`recent`), so an import written in one hour lists by its sources' dates.
     order: Literal["ingested", "recent"] = "ingested"
-    # At most this many rows per page (1-500); `next_cursor` fetches the next page.
+    # At most this many rows per page (1-500), with `delimiter` rows and prefixes together;
+    # `next_cursor` fetches the next page.
     limit: int = Field(default=50, ge=1, le=500)
-    # The `next_cursor` of the page before, sent with the same `order` and namespaces;
-    # one made under the other order is refused (CURSOR_ORDER_CHANGED).
+    # The `next_cursor` of the page before, sent with the same `order`, namespaces and,
+    # with `delimiter`, `uri_prefix`; one made under the other order, or one of a list by
+    # time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED).
     cursor: str | None = None
+    # "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none
+    # lists the top) and, in `prefixes`, each next path segment with its document count,
+    # in path order and cursor pages. Combines with the tag, date, namespace and
+    # include_superseded filters, not with `order` (filter_combination).
+    delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
@@ -996,10 +1028,26 @@ class _KnowledgeListEntry(ProjectedRow):
     source_modified_at: str | None = None
 
 
+class DirectoryPrefix(BaseModel):
+    """One next path segment of a folder listing."""
+
+    # The namespace that holds the documents under it.
+    namespace: str
+    # The listed prefix plus the next segment, ending in "/": send it as `uri_prefix` to
+    # list it.
+    prefix: str
+    # How many documents the request's filters keep under it, at any depth.
+    documents: int
+
+
 class KnowledgeListOutput(BaseModel):
     # Documents, newest first by the request's `order`: by `ingested_at`, or with
-    # `order: "recent"` by the date `since` compares.
+    # `order: "recent"` by the date `since` compares. With `delimiter`: the documents
+    # directly under `uri_prefix`, in path order (namespace, then address).
     rows: list[_KnowledgeListEntry]
+    # With `delimiter`: each next path segment under `uri_prefix`, in path order; empty
+    # otherwise.
+    prefixes: list[DirectoryPrefix] = Field(default_factory=list)
     # Pass as `cursor` for the next page; None when this is the last page.
     next_cursor: str | None = None
 

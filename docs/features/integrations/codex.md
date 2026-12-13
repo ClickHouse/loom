@@ -124,22 +124,24 @@ asking; `--record-sessions` or `--no-record-sessions` answers it in a script, an
 neither and no terminal nothing is written, so it stays off. With `record_sessions`
 on, the hooks turn recording on once in a namespace that is yours alone
 ([`record_sessions`](claude-code.md#needs-attention-at-session-start)); `LOOM_RECORD_SESSIONS`
-outranks the file.
+outranks the file. `user_corrections: false` in the file, or `LOOM_USER_CORRECTIONS=off`,
+stops counting [user corrections](../memory/user-corrections.md) on this machine.
 
 ### Where things live
 
-| What        | Where                                                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                              |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                           |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                              |
+| What        | Where                                                                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                 |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                              |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                 |
 
 ## What differs from Claude Code
 
 | Codex                                                            | Effect                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | no `Read` / `Grep` tools; files are read through the shell tool  | the code shunt watches the shell tool (`Bash`, `shell`, `exec_command`, `local_shell`) for `cat`, `rg`, `grep -r`; the command may be a string or an argv array, and its paths are read from the call's `workdir` when it names one; it answers only for files unchanged since the indexed commit, with the [same refusal](claude-code.md#the-refusal)                     |
+| MCP tool calls carry no session id                               | the code shunt also runs before `loom_code_symbol` and `loom_code_callers`, and records a call of the tool a refusal named as following that answer (`observed`, `tool_follow`); it never refuses one; its events name the client `codex`                                                                                                                                  |
 | edits go through `apply_patch`                                   | file context and blast radius read the target paths out of the patch text (`*** Update File:` / `*** Add File:`)                                                                                                                                                                                                                                                           |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                  |

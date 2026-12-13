@@ -27,24 +27,24 @@ table families, how Loom uses engines, indexes and views, and how migrations run
 "Written by" names the code or [worker](../reference/workers.md) that inserts rows.
 Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 
-| Family                       | Main tables                                                                                                                                                                                                                                                                                            | Written by                                                                                                             |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| Memory facts                 | `memory`, `memory_versions`, `shared`, `shared_versions`, `working_memory`                                                                                                                                                                                                                             | `memory.set`, `memory.bulk_set`, lifecycle ops, `working_memory.*`; `memory_versions_mv` fills the history             |
-| Memory embeddings            | `memory_embeddings`, `memory_reinforcement`, `memory_term_freq`, `memory_doc_stats`                                                                                                                                                                                                                    | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 |
-| Evidence and chunks          | `memory_evidence`, `memory_chunks`, `memory_chunk_sources`, `memory_belief_sources`, `session_summaries`, `derived_facts`                                                                                                                                                                              | `set_from_messages` projections, consolidation                                                                         |
-| Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                             | `memory.record.*`, `namespace.*`, category assignment                                                                  |
-| Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`     |
-| Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                  |
-| Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
-| Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats` |
-| Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                           |
-| Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                              |
-| Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                             |
-| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                               | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                           |
-| Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                            | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                             |
-| Erasure                      | `erasure_requests`, `erasure_reversals`                                                                                                                                                                                                                                                                | `erasure.request`, `erasure_recovery`, `memory.restore`                                                                |
-| Provider caches              | `embedding_cache`, `llm_response_cache`                                                                                                                                                                                                                                                                | The embedder and LLM client wrappers                                                                                   |
+| Family                       | Main tables                                                                                                                                                                                                                                                                                            | Written by                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Memory facts                 | `memory`, `memory_versions`, `shared`, `shared_versions`, `working_memory`                                                                                                                                                                                                                             | `memory.set`, `memory.bulk_set`, lifecycle ops, `working_memory.*`; `memory_versions_mv` fills the history                                     |
+| Memory embeddings            | `memory_embeddings`, `memory_reinforcement`, `memory_term_freq`, `memory_doc_stats`, `memory_spelling_freq`                                                                                                                                                                                            | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 and the spelling counts |
+| Evidence and chunks          | `memory_evidence`, `memory_chunks`, `memory_chunk_sources`, `memory_belief_sources`, `session_summaries`, `derived_facts`                                                                                                                                                                              | `set_from_messages` projections, consolidation                                                                                                 |
+| Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                             | `memory.record.*`, `namespace.*`, category assignment                                                                                          |
+| Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
+| Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                                          |
+| Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                                        |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
+| Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
+| Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
+| Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
+| Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                                                     |
+| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                               | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
+| Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                            | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                                                     |
+| Erasure                      | `erasure_requests`, `erasure_reversals`                                                                                                                                                                                                                                                                | `erasure.request`, `erasure_recovery`, `memory.restore`                                                                                        |
+| Provider caches              | `embedding_cache`, `llm_response_cache`                                                                                                                                                                                                                                                                | The embedder and LLM client wrappers                                                                                                           |
 
 **Why the SLI rollup has its own database.** `loom` holds what Loom serves; derived
 operational telemetry stays outside it, so a dashboard or alert user gets `SELECT ON
@@ -106,8 +106,8 @@ credentials, is in the env. Process caches and file locks are listed in
 - **Waited inserts.** A write that a later read depends on is sent with
   `wait_for_async_insert = 1`, so it is written when the insert returns: committed
   (`async_insert = 0`, the client's session default) or batched
-  ([batched inserts](#batched-inserts)). Fire-and-forget
-  telemetry is sent with `async_insert = 1, wait_for_async_insert = 0`.
+  ([batched inserts](#batched-inserts)). Fire-and-forget telemetry and an op's audit row are
+  sent with `async_insert = 1, wait_for_async_insert = 0`.
 - **Times are UTC.** `DateTime` columns carry no zone of their own, so the server
   client and the migration runner pin `session_timezone = 'UTC'` and bind aware params
   in UTC: a server whose `<timezone>` is something else reads and writes the same
@@ -130,14 +130,14 @@ request or by every process on a short interval are batched inserts, sent with
 `async_insert = 1, wait_for_async_insert = 1` (`server/core/ch_writes.py`). They fall in
 two groups:
 
-- **Switched by `ch_batched_inserts`** (`batched_insert_settings`): `audit_log`, the
-  `conversations` turns of `conversation.append` and `conversation.compact`'s summary
-  turn, the turn `conversation.save_message` rewrites when deduplication dropped its
-  first write, the `conversation_embeddings` rows (`conversation.append`,
-  `conversation.save_message`, `conversation.compact`; under the width rule below), the
-  `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`, `memory_belief_sources`,
-  `policy_decisions`, `operator_edges` and `session_briefs` (with the
-  `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
+- **Switched by `ch_batched_inserts`** (`batched_insert_settings`): `audit_log` (but for an
+  op's audit row, below), the `conversations` turns of `conversation.append` and
+  `conversation.compact`'s summary turn, the turn `conversation.save_message` rewrites when
+  deduplication dropped its first write, the `conversation_embeddings` rows
+  (`conversation.append`, `conversation.save_message`, `conversation.compact`; under the
+  width rule below), the `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`,
+  `memory_belief_sources`, `policy_decisions`, `operator_edges` and `session_briefs` (with
+  the `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
   committed: one worker writes it twice a pass, one insert after the other, so batching
   would save no parts.
 - **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the policy
@@ -216,6 +216,15 @@ above and whose pool cannot grow, or on a deployment with little traffic where l
 matters more than parts: with writes too sparse to share a part, each insert still waits
 `ch_batched_insert_wait_min_ms`.
 
+An op's audit row, which the transport writes after the handler (`audit.emit_unawaited`),
+takes a waited insert's window but is sent with `wait_for_async_insert = 0`
+(`unawaited_insert_settings`), whatever `ch_batched_inserts` says. ClickHouse answers once
+the row is in its queue, so the call holds its connection for the send alone and does not
+wait for the flush, and the row lands when a waited one would. A flush that fails loses the
+row with no error to the call; ClickHouse records it in `system.asynchronous_insert_log`.
+chDB has no queue, so Loom Lite writes the row in a task after the answer
+([Loom Lite](loom-lite.md)).
+
 The `memory_exposures` row a read writes after its answer joins the read batch
 (`server/memory/app/read_batch.py`): the process's sender sends the rows of each half second
 in one insert, so no read waits for its row or holds a connection for it. A row lands about
@@ -267,15 +276,15 @@ These tables stay committed:
 
 ## Engines and why
 
-| Engine                                             | Used for                                                                                                                                                                                                                                                  | Why                                                                                   |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                                                | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
-| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                                        | The same collapse, versioned by the row's own timestamp.                              |
-| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                                                 | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
-| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                           | Rows are facts about a moment.                                                        |
-| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                               | A counter is an INSERT of a delta, never a read-modify-write.                         |
-| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                         | Linearizable compare-and-swap across processes.                                       |
+| Engine                                             | Used for                                                                                                                                                                                                                                                                          | Why                                                                                   |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                                                                        | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
+| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                                                                | The same collapse, versioned by the row's own timestamp.                              |
+| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                                                                         | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
+| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
+| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
+| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
+| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                                                 | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -582,18 +591,15 @@ to the next TTL merge.
 
 ### Merges and skip indexes
 
-A part count that keeps rising almost always means merges are failing. A skip index a
-merge cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`.
-Loom keeps such indexes out of merges with `exclude_materialize_skip_indexes_on_merge`
-(the text indexes `content_text` and `context_text` on `chunks`): inserted parts still
-build the index, merged parts do without it. The text indexes of `code_chunks` and
-`memory_embeddings` build in merges: on a `ReplacingMergeTree` read with `FINAL`, an
-index only unmerged parts carry would serve almost nothing. The `clickhouse_parts`
-check of `ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed
-`MergeParts` events in the last quarter hour and reports the error code and this
-repair; the exception's text stays in `system.part_log`. For the same reason
-memory-content tables carry no rows TTL. The runbook is in
-[troubleshooting](../operations/troubleshooting.md).
+A part count that keeps rising almost always means merges are failing. A skip index a merge
+cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`. Loom keeps
+such indexes out of merges with `exclude_materialize_skip_indexes_on_merge` (the text
+indexes `content_text` and `context_text` on `chunks`): inserted parts still build the
+index, merged parts do without it. The `clickhouse_parts` check of `ops.health`
+(`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts` events in the
+last quarter hour and reports the error code and this repair; the exception's text stays in
+`system.part_log`. For the same reason memory-content tables carry no rows TTL. The runbook
+is in [troubleshooting](../operations/troubleshooting.md).
 
 `memory_embeddings` also names `embedding_hnsw_idx` in that setting, an index no migration
 declares. The setting does nothing unless an operator adds a vector index of that name by
@@ -633,7 +639,7 @@ flowchart LR
   W["memory.set / bulk_set"] --> M[(memory)]
   W --> E[(memory_embeddings)]
   M -- "memory_versions_mv" --> MV[(memory_versions)]
-  E -- "refresh 1 min" --> BM[(memory_term_freq<br/>memory_doc_stats)]
+  E -- "refresh 1 min" --> BM[(memory_term_freq<br/>memory_doc_stats<br/>memory_spelling_freq)]
   W --> AU[(audit_log)]
   E -. "stub dim=0" .-> EW[embedding_worker]
   EW --> E
@@ -655,8 +661,9 @@ seconds; the BM25 legs merge that lag themselves.
 
 An embedding row may land under the refresh watermark when its version is more than 5 s
 old once it is in (half the views' 10 s lag). A long embed or judge, or slow inserts, do
-that. Its own write folds such a row into the BM25 tables after the response
-(`after_write.index_late_rows`), so a slow write does not also wait on the fold's inserts.
+that. Its own write folds such a row into the BM25 tables and the spelling counts after the
+response (`after_write.index_late_rows`), so a slow write does not also wait on the fold's
+inserts.
 
 ## The memory_versions mirror
 
@@ -717,6 +724,7 @@ column lists.
 | `conversation_term_freq_mv`, `evidence_term_freq_mv`                                                                                       | insert-time                     | Session search statistics                             |
 | `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `code_term_freq_mv`, `code_doc_stats_mv`, `code_symbol_ids_mv`, `code_symbol_names_mv` | insert-time                     | Chunk and code-index statistics and lookups           |
 | `memory_term_freq_refresh`, `memory_doc_stats_refresh`                                                                                     | `REFRESH EVERY 1 MINUTE APPEND` | `memory_embeddings` → BM25 statistics                 |
+| `memory_spelling_freq_refresh`                                                                                                             | `REFRESH EVERY 1 MINUTE APPEND` | `memory_embeddings` → `memory_spelling_freq`          |
 | `agent_cost_rollup_refresh`                                                                                                                | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `agent_cost_rollup_daily`            |
 | `memory_exposure_breadth_hourly_refresh`                                                                                                   | `REFRESH EVERY 1 MINUTE APPEND` | `memory_exposures` → `memory_exposure_breadth_hourly` |
 | `subject_last_seen_refresh`                                                                                                                | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `subject_last_seen`                  |
@@ -974,7 +982,7 @@ index and two for the [postings](#postings):
 | `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
 | `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                               |
 | `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                              |
-| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | no path of this build; the postings fill reads it                                                        |
+| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -1580,18 +1588,16 @@ both index tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
-| Table               | Index                        | Indexed expression      | Tokenizer         |
-| ------------------- | ---------------------------- | ----------------------- | ----------------- |
-| `chunks`            | `content_text`               | `content_lc`            | `splitByNonAlpha` |
-| `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` |
-| `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       |
-| `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` |
-| `conversations`     | `content_text`               | `lowerUTF8(content)`    | `splitByNonAlpha` |
-| `memory_embeddings` | `content_excerpt_cased_text` | `content_excerpt_cased` | `splitByNonAlpha` |
-| `memory_embeddings` | `content_excerpt_plain_text` | `content_excerpt_plain` | `splitByNonAlpha` |
-| `memory_evidence`   | `content_lc_text`            | `content_lc`            | `splitByNonAlpha` |
+| Table             | Index                        | Indexed expression   | Tokenizer         |
+| ----------------- | ---------------------------- | -------------------- | ----------------- |
+| `chunks`          | `content_text`               | `content_lc`         | `splitByNonAlpha` |
+| `chunks`          | `context_text`               | `context_lc`         | `splitByNonAlpha` |
+| `code_chunks`     | `idx_code_chunks_content_ng` | `lower(content)`     | `ngrams(3)`       |
+| `code_chunks`     | `idx_code_chunks_lexemes`    | `lexemes`            | `splitByNonAlpha` |
+| `conversations`   | `content_text`               | `lowerUTF8(content)` | `splitByNonAlpha` |
+| `memory_evidence` | `content_lc_text`            | `content_lc`         | `splitByNonAlpha` |
 
-All eight use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
 The `conversations` index serves `conversation.search`'s words ranking
 (`server/knowledge/store/session_lexical.py`). It is on the expression `lowerUTF8(content)`,
@@ -1616,33 +1622,27 @@ billions of turns. A search sums only the months inside the namespace's retentio
 and caches each answer for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds, as the chunk
 statistics below are.
 
-The two `memory_embeddings` indexes serve `memory.search`'s spelling lookup
-(`server/memory/store/query_spellings.py`). Each indexes a `MATERIALIZED` column of the
-row's alphabetic words of four or more letters, lowercased: `content_excerpt_cased` the
-words written with a capital past the first letter (`DataLakeCatalog`, `JSON`), the
-spellings the lookup may pick, and `content_excerpt_plain` the rest, written in lowercase
-or with a leading capital. An identifier part such as `DATA` in `DATA_DIR` is no word of
-its own, so a posting list holds exactly the rows the lookup counts for a word. The lookup
-reads at most 64 rows of a word's identifier spellings, stopping at three eighths of
-`memory_search_spelling_lookup_timeout_s`, and at most one past half that many of its
-plain uses, refused above 65,536 rows. A refused read keeps the word as typed. A stopped
-read can too, and a rewrite it still makes is one the full counts make, though to a
-spelling that can differ from theirs when two identifier spellings of the word compete.
-Exact mode is off on these reads: a key's newer version may sit in a skipped granule, so
-the rows of every spelling that could lead are checked against each key's newest version
-in a read of key columns only, before the best spelling is chosen. The substring test is
-the only `PREWHERE` condition, so a part written before the columns existed computes them
-only for rows that hold the word.
-
-`content_excerpt_lc`, `content_excerpt_stem` and `content_excerpt_lemma` keep no text
-index: the lexical legs OR these columns together, with a
-`memory_key` or cosine disjunct, so an index on one of them would keep every granule.
-`hasAnyTokens` and `hasAllTokens` run on the lowercase columns after the key prefix
-narrows the read.
+`memory_embeddings` carries no text index: the lexical legs OR `content_excerpt_lc`,
+`content_excerpt_stem` and `content_excerpt_lemma` together, with a `memory_key` or cosine
+disjunct, so an index on one of them would keep every granule. `hasAnyTokens` and
+`hasAllTokens` run on the lowercase columns after the key prefix narrows the read.
 `memory_embeddings` also has `content_excerpt_stem` (`MATERIALIZED`, `stem(…, 'en')`) and
 `content_excerpt_lemma`, filled by `build_embedding_row` with the query side's lemmatizer,
 so no server-side dictionary is needed. The lexical legs match lowercase, stem and lemma
 forms; `bm25_hybrid` computes Okapi BM25 in SQL from the statistics tables.
+
+`memory.search`'s query spelling (`server/memory/store/query_spellings.py`) reads
+`memory_spelling_freq`: per org, namespace, lowercase word and spelling, a
+`uniqCombined(14)` state over the identities of the served rows whose excerpt writes that
+spelling as a whole word of four or more letters. A whole-namespace lookup is one read by
+the key prefix `(org, namespace, word)` that merges each spelling's states, so its cost
+follows the spellings of the query's words and not the rows of the namespace. A state counts
+a key once however often it is folded: every version of a key inserts its search row again,
+and the late-row fold (`bm25_stats.index_late_rows`) can read a row the refresh already
+folded. Like the BM25 statistics, the counts keep rows that left the read set until `loom
+lexical-stats-rebuild` folds the namespace again, and a user erasure folds the user's
+namespaces again. The roll-up has no user or session column, so a narrowed lookup counts the
+caller's own rows of `memory_embeddings` instead.
 
 `knowledge.search` ranks its lexical leg with three numbers for each namespace it reads:
 the count of live chunks, their mean length, and each query term's document frequency.
@@ -1685,9 +1685,12 @@ on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
 ### Rank, then read rows
 
 The ranked lexical leg of `knowledge.search` sends a ranking statement and a row read,
-and a third statement only when a tie group runs past the ranked rows.
+and a third statement only when a tie group runs past the ranked rows. A namespace whose
+[postings](#postings) are complete is ranked from them, and any other from the chunks'
+text. Both rankings score with one BM25 expression, the same idfs and the same mean
+length, so a chunk's score has the same bits under either.
 
-**The ranking** reads the two lower-case text columns, the key columns and the columns
+**The text ranking** reads the two lower-case text columns, the key columns and the columns
 the request filters on. It splits a chunk's context and text once into `words`, keeps
 the chunks in which a query token has a positive count (`hasAny(words, tokens)`),
 scores them with BM25 and returns the first `2 × top_k` keys by score, then key: the
@@ -1733,11 +1736,81 @@ The hits return sorted by score descending, then distance, then key. Each ranked
 adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 1),
 `rows` (case 2) or `shortlist` (case 3).
 
+**The postings ranking** reads `chunk_terms` alone. It selects the rows of the query's
+terms in the request's namespaces and groups them by `(version_id, chunk_idx)`:
+`maxIf(term_count, term = …)` is each query term's count in the chunk, in the query's
+order, `any(doc_len)` is the chunk's length, and the BM25 expression is the text
+ranking's. It returns the first `2 × top_k` ids by score, then id, with the score and
+its 64 bits. A term is one range of the primary key in each namespace, so the
+statement reads about as many rows as the query's terms have postings, plus the
+granules at the ends of each range in each part, and no column of `chunks`. A chunk has
+a posting for a word exactly when the text ranking counts the word in it, so both
+rankings hold the same candidates. A query token longer than 128 bytes has no posting,
+and both rankings drop it. Retired versions are left out by
+`version_id NOT IN (SELECT version_id FROM chunk_supersessions …)` over the namespaces'
+retirements under the request's model, 8 bytes a retired version. `shared_only` is the
+posting's `shared` flag. Any other filter of the request (tags, a source prefix, dates,
+a source whose copies are withheld) is a key set inside the statement:
+`(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version),
+chunk_idx FROM chunks WHERE …)` under the request's whole scope, which reads the key
+columns and the filter's columns of `chunks`: never its vectors, and its lower-case text
+columns only for `match: "all"` and `contains`. A
+source prefix narrows that key set to a key range of `chunks`; the postings read is
+still the namespace's ranges of the query's terms.
+
+**The key read** turns the ranked ids into keys: one statement reads the chunk rows
+(`term = ''`) of those ids and returns `(namespace, source_uri, chunk_idx,
+doc_version)` for each. The row read then runs at those keys under the request's scope,
+as after the text ranking, and `chunks` decides what is returned: an id whose chunk is
+stored under another model, was retired since the ranking, or is gone returns no row.
+The tie group's statement (case 3) takes its candidates from the same aggregate with
+`HAVING` the group's score bits, as an `IN` subquery on
+`(sipHash64(namespace, source_uri, doc_version), chunk_idx)`.
+
+**The windows.** The first window is `2 × top_k` ids. When every id the page needs has a
+row, the page is decided from that window: one ranking, one key read and one row read.
+Otherwise every id of the window is read and the ids without a row are skipped; while
+the rows found do not decide a full page and the last window was full, the next window
+is read after the last id of the one before, by keyset on
+`(score bits, version_id, chunk_idx)`, twice as large each time. A search reads five
+windows at most, `62 × top_k` ids. Past that the page is returned short,
+`loom.knowledge.lexical_page_short` counts it and the answer lists
+`knowledge: lexical_page_short` in `degraded`, outside provider health: it is a state of
+the namespace's postings. The retired-version purge removes the postings of the versions
+it deletes before their retirement rows ([deletes and mutations](#deletes-and-mutations)),
+so a purged version is never ranked. A retention that drops chunks and a build that
+predates the table leave postings: the ids of those versions are ranked and skipped
+until the [postings fill](#postings) removes them, at most 500 versions of a namespace
+every two minutes, and 1,000 a pass over the deployment. The text ranking is never sent
+for a namespace ranked from postings.
+
+**Which ranking.** A namespace is ranked from postings when its `terms` row says
+`complete` ([state](#postings)), as the process's 30 s cache of the org's state holds
+it, and it holds at least as many chunk rows of versions not retired as live chunks with
+a vector. Both counts are read by the statement that reads the corpus statistics, once
+per `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S`. The comparison is one-sided: chunk rows beyond
+the chunks (a posting whose chunk is gone) rank ids the row read drops. A state that
+cannot be read ranks from text. So does a search at a past time: the postings ranking
+leaves out every version retired by now. A request over several namespaces ranks each
+by its own ranking and merges the two pages by score, then distance, then key.
+`loom.knowledge.lexical_rank` counts the namespaces ranked under `method`: `postings` or
+`text`. The answer names the same methods in `lexical_methods`, and in
+`tie_shortlisted_legs` the leg whose tie group at the page's cut was ordered through
+the short list (case 3), when a chunk of that group is on the page served: of two
+merged pages, the group of one can fall below the cut. The leg records its page for the
+request, as the vector leg records its method.
+
+**Two rankings.** The text ranking is the read of a namespace whose postings are not
+complete: one that holds chunks stored before the table until the fill has written
+their postings, and one that was reset. It can be removed once no namespace is searched
+before it is `complete`.
+
 ### Postings
 
 `chunk_terms` holds each chunk's term counts, one row a term, written by the
-materialized view `chunk_terms_mv` inside the chunk's insert. No search statement reads
-it: the ranked lexical leg reads `chunks` ([above](#rank-then-read-rows)).
+materialized view `chunk_terms_mv` inside the chunk's insert. The ranked lexical leg
+ranks a namespace from it once the namespace's postings are complete
+([above](#rank-then-read-rows)).
 
 **The rows.** A chunk with text and a vector, in a namespace that is not an access
 list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context
@@ -1853,14 +1926,44 @@ does not read `chunks` and `chunk_terms` at one instant, so a chunk written duri
 read can show its postings and not its chunk. The deletes are those of
 `delete_version_ids`, term rows first. A pass sends at most four of them, and none
 while a mutation of the table is unfinished. This is how the postings leave of chunks
-that the retired-version purge, a retention or a build without the table deleted.
+that a retention dropped or a build that deletes no posting removed.
 
 A `terms_reset` row newer than the one the `terms` row names asks for the namespace's
-postings again. The pass that reads it writes `filling` and nothing else. A pass at
+postings again. `loom lexical-postings-reset --org <org> --namespace <ns>` writes that
+row and deletes nothing; it refuses a namespace that holds no chunk and no postings,
+whose row would stay after the namespace's erasure. The pass that reads it writes
+`filling` and nothing else. A pass at
 least 60 s later deletes the namespace's postings as a namespace erasure does and
 sweeps from the start. A process stopped between the delete and the sweep finds the
 same row and deletes again, and so does the pass after a delete that a chunk written
 during it kept from removing every row.
+
+**Reading the state.** One statement (`postings` in
+`server/knowledge/store/chunk_terms.py`) answers, for a namespace or for every namespace
+of an org, the `terms` row's state (`none` with no row), the time and the two counts of
+its last check, the time of a reset the worker has not deleted for yet, and the two
+counts a search compares ([which ranking](#rank-then-read-rows)): the namespace's chunk
+rows of the versions not retired, and its rankable chunks, the live chunks with text
+and a vector under the serving model. Both are built from the fragments the search's
+corpus read is built from, so the two statements count alike; this one leaves out an
+access list's namespace, which holds no postings and is never complete, and also
+answers a namespace that holds no chunk. The check's time is answered only from a row
+that holds the check's counts: the row of a sweep under way or of a reset keeps the
+time and not the counts, and reads as no check. It reads the key columns of the chunk
+rows and the filter columns of `chunks` with the length of each text, and no text.
+`knowledge.inspect` returns it as `postings` and reports `lexical_ranks_from_text` for
+a namespace of more than 100,000 rankable chunks that a search ranks from text: the
+rule is one function (`text_ranking_reason` in
+`server/knowledge/domain/chunk_terms.py`) that the search and the report both call, and
+the finding says which of its two reasons holds. The report reads the state and the
+counts at each call and the search keeps them, the state for 30 s and the counts for
+the corpus statistics' time to live, so the search can follow the report by that long.
+`loom lexical-postings-status --org <org>` prints a line a namespace, the largest
+first, under the 120 s limit of the sweep's reads. The chunk rows are fewer than the
+rankable chunks while a fill runs, and more by the postings of chunks search no longer
+ranks: those of a chunk that is gone until the fill removes them, those of another
+embedding model, those of a superseded version until it is retired, and a row a second
+fill wrote until a merge.
 
 A part of `chunks` written before `doc_len` computes the length at each read. When an
 active part stores no `doc_len` and the table has no unfinished mutation, a pass sends
@@ -1923,8 +2026,8 @@ instance transfer's stored bundle and older versions.
   `knowledge.restore` that lands between the two reads: it stamps the document's row
   with its clock, removes the supersession rows of the delete it undoes and then
   writes the row, so the version the walk read as retired is live under a row stamped
-  inside that time. For the rest it runs two lightweight deletes with the same
-  predicate, each waiting for every replica (`lightweight_deletes_sync = 2`):
+  inside that time. For the rest it runs a lightweight delete of their chunks, waiting
+  for every replica (`lightweight_deletes_sync = 2`):
 
   ```sql
   DELETE FROM loom.chunks
@@ -1932,17 +2035,31 @@ instance transfer's stored bundle and older versions.
     AND (embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}
   ```
 
-  then the same on `loom.chunk_supersessions`. Chunks go first: a supersession row
-  removed while its chunks are readable would make them live through
-  [the live-chunk predicate](#the-live-chunk-predicate). A pass that stops between the
-  two leaves supersession rows that name no chunk, and a later pass reads and removes
-  them. The predicate names the embedding model, so a version stored under another model
-  at the same address stays. A list of addresses or versions is cut to 64 KiB a
-  statement.
+  then deletes the postings of the same versions (Postings, below), then runs the same
+  delete on `loom.chunk_supersessions`. Chunks go first: a supersession row removed
+  while its chunks are readable would make them live through
+  [the live-chunk predicate](#the-live-chunk-predicate). The supersession rows go last:
+  the [postings ranking](#rank-then-read-rows) leaves out the versions the table lists,
+  so a version whose postings are stored is not ranked while its row is. A pass that
+  stops between two of the statements leaves the supersession rows, and a later pass
+  reads them and sends the three deletes again. When term rows of one statement's
+  versions are stored after their delete, the supersession rows of those versions stay
+  as well and the pass record counts them under `postings_kept`. A namespace that holds
+  no posting, which the pass reads once a batch, is sent no delete of postings: each is
+  a mutation that visits every part of `chunk_terms`. The predicate names the
+  embedding model, so a version stored under another model at the same address stays;
+  a posting names no model, so the postings of such a version go with the first
+  model's rows, and the [postings fill](#postings) writes those of a chunk the serving
+  model still holds again at its next check. A list of addresses or versions is cut to
+  64 KiB a statement.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
-  it reads `system.mutations` and ends while a mutation of either table is unfinished.
-  It sends at most 16 delete statements to each table, across every namespace. It
+  it reads `system.mutations` and ends while a mutation of `chunks` or
+  `chunk_supersessions` is unfinished, and, until it has sent a delete of postings that
+  is not waited for, while one of `chunk_terms` is. After that delete the postings are
+  left out of the read: its mutation would end the pass that sent it.
+  It sends at most 16 delete statements to `chunks` and to `chunk_supersessions`, and
+  twice as many to `chunk_terms`, across every namespace. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes
   were sent, kept on the pass's `worker_status` row, and the start of the table once the
   walk is done. After a pass that stopped at its delete statements or its deadline, the
@@ -2002,9 +2119,11 @@ instance transfer's stored bundle and older versions.
   its residue and run the step again, and the table is in `LIGHTWEIGHT_PURGE_TABLES`, so
   `erasure_reclaim` applies its deleted mask. `knowledge.delete` retires a version
   without removing its chunk rows, and the version's postings stay with them. The
-  retired-version purge and a retention that drops chunks delete no posting: the
-  [postings fill](#postings) removes the postings of such a chunk at its next check,
-  once two reads 120 s apart find the version without a chunk. The `chunk_terms.erase`
+  retired-version purge deletes the postings of its versions by the same statements,
+  after their chunks and before their supersession rows. A retention that drops chunks
+  deletes no posting: the [postings fill](#postings) removes the postings of such a
+  chunk at its next check, once two reads 120 s apart find the version without a chunk.
+  The `chunk_terms.erase`
   step waits out a fill statement that started less than 130 s before it.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
@@ -2614,8 +2733,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 
 - `server/core/ch.py`: `set_query_tag`, `statement_class`, `statement_settings`,
   `sequential_reads`, `own_write_reads`; `server/core/ch_writes.py`: `batched_insert_settings`,
-  `async_insert_settings`, `committed_insert_settings`, `mirrored_insert_settings`,
-  `dedup_settings`, `insert_dedup_token`;
+  `async_insert_settings`, `unawaited_insert_settings`, `committed_insert_settings`,
+  `mirrored_insert_settings`, `dedup_settings`, `insert_dedup_token`;
   `server/core/ch_schema_guard.py`: `pending_tables`.
 - `server/core/schema/journal.py`: the journal as data (file order, baselines, statements, the
   objects each file creates or drops).

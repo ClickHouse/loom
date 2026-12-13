@@ -2,7 +2,8 @@
 repository, client and week. Pure: the store's statements aggregate the hook events and
 code traces, and this module folds their rows into the report, its outcomes, its net
 token savings, its notes and its words. No outcome is stored, so a change to a rule here
-needs no backfill.
+needs no backfill. The session list (`code.agent_sessions`) shares the report's scope,
+its window and its empty reasons.
 
 The report's value types live here, not in the wire module, so the fold can build them;
 `server.code.api.models_agent_use` wraps them in the op's input and output."""
@@ -160,7 +161,8 @@ class AgentUseNote(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class Window:
-    """The report's time range: `since` to `until` (exclusive), whole minutes, UTC."""
+    """A read's time range: `since` to `until` (exclusive), UTC; whole minutes for the
+    report and the session list, whole seconds for a session timeline."""
 
     since: datetime
     until: datetime
@@ -242,6 +244,24 @@ class SessionCount:
     sessions: int
 
 
+@dataclass(frozen=True, slots=True)
+class SessionActivity:
+    """One session's hook events and the agent's own code calls in a scope
+    (`code.agent_sessions`); the client and actor of its latest row."""
+
+    session_id: str
+    client: str
+    actor: str
+    first_ts: datetime
+    last_ts: datetime
+    namespaces: list[str]  # the first 16 by name
+    checked: int
+    answered: int
+    re_ran: int  # follow-up events: an answer's call run again
+    worked_around: int  # follow-up events: an answer's path read another way
+    mcp_calls: int
+
+
 def is_checked(decision: str, reason: str) -> bool:
     """Every decision counts as a checked call but a tool follow: a call of the Loom tool
     an answer named, which feeds outcomes and is no read the hook checked."""
@@ -300,14 +320,17 @@ def repository_labels(entries: Iterable[tuple[str, str, str]]) -> dict[str, list
 
 
 def keep_active(
-    repos: Mapping[str, Sequence[str]], activity: Mapping[str, tuple[int, int]]
+    repos: Mapping[str, Sequence[str]],
+    activity: Mapping[str, tuple[int, int]],
+    *,
+    max_repositories: int | None = MAX_REPOSITORIES,
 ) -> tuple[dict[str, list[str]], list[str], bool]:
     """(kept, left_out, capped): the repositories with activity, most active first (events,
     then calls, then label), each with its namespaces that had any. They are kept in that
-    order until MAX_REPOSITORIES are, or the next would take the rows scanned past
-    AGENT_USE_MAX_SCAN_ROWS or the namespaces past MAX_SCOPE_NAMESPACES; the first is
-    always kept, with its MAX_SCOPE_NAMESPACES most active namespaces (`capped` when that
-    left any out). `left_out` names the active repositories not kept."""
+    order until `max_repositories` are (None: no such bound), or the next would take the
+    rows scanned past AGENT_USE_MAX_SCAN_ROWS or the namespaces past MAX_SCOPE_NAMESPACES;
+    the first is always kept, with its MAX_SCOPE_NAMESPACES most active namespaces
+    (`capped` when that left any out). `left_out` names the active repositories not kept."""
     ranked = []
     for label, nss in repos.items():
         live = [ns for ns in nss if sum(activity.get(ns, (0, 0)))]
@@ -322,7 +345,7 @@ def keep_active(
     for events, calls, label, live in ranked:
         rows = events + calls
         if kept and (
-            len(kept) == MAX_REPOSITORIES
+            len(kept) == max_repositories
             or scanned + rows > AGENT_USE_MAX_SCAN_ROWS
             or held + len(live) > MAX_SCOPE_NAMESPACES
         ):
@@ -457,13 +480,20 @@ def fold(
     return rows, [totals[c].row("", [], c, since) for c in clients]
 
 
-def empty_reason(rows: Sequence[AgentUseRow], *, log_on: bool, reachable: bool) -> str:
-    """Why the report has no rows, the first that holds; '' when it has some."""
+def empty_reason(
+    rows: Sequence[object], *, log_on: bool, reachable: bool, maintains: bool = True
+) -> str:
+    """Why a report or a session list has no rows, the first that holds; '' when it has
+    some. `maintains`: the caller is admin on a namespace of the scope, so a session list
+    shows everyone's sessions there, not only the caller's own (decided by the role,
+    never by the rows)."""
     if rows:
         return ""
     if not log_on:
         return "trace_log_off"
-    return "no_hook_events" if reachable else "no_readable_repositories"
+    if not reachable:
+        return "no_readable_repositories"
+    return "no_hook_events" if maintains else "no_own_sessions"
 
 
 def _listed(words: Sequence[str]) -> str:

@@ -75,6 +75,15 @@ census counts the calls stamped, and the events stored, up to the second the era
 requested in, so later ones do not fail it; their rows expire after 180 days or leave with
 the user's next erasure.
 
+A [user-correction](user-corrections.md) row (`loom.memory_user_corrections`) has no TTL. It
+holds the turn's id and, for a correction, a subject, two lines of at most 80 characters and,
+while the namespace records conversations, the first 400 characters of the turn. An erasure
+deletes the rows with the raw evidence (`raw_evidence.delete`): a `namespace` erasure the
+namespace's rows, a `session` erasure the session's, a `user_id` erasure the rows filed under
+that user id. A row is filed under the `user_id` its capture named, as an evidence row is, not
+under its author: a capture that named no user (`-`) is reached by the erasure of its
+namespace.
+
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
 chats in that person's browser for 30 days from last use. An answer saved there is what
@@ -446,7 +455,8 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation
-turns, its thread rows and turn embeddings, its evidence rows and its queued extraction.
+turns, its thread rows and turn embeddings, its evidence rows, its queued extraction and
+the user corrections read from it.
 It always purges. The memories extracted from the session stay and keep answering; erase
 them by key, user or namespace. Session search's word statistics hold hashed terms and
 turn counts, no words, and a session erasure does not reduce them. The session id is

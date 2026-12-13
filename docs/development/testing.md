@@ -158,14 +158,21 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   test's own item as a pass runs one (`ingest_run.take_and_run`).
 - `tests/integration/test_write_statement_shapes.py` compares the ClickHouse statements
   of the memory and knowledge writes it lists (`WRITES`), and of the reads it sends with
-  no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
-  after a change to one of those statements, run `make write-shapes` against a server
-  from the changed tree under the ClickHouse storage authority, and commit the rewritten
-  files with the change. Against a server that lists no code repository (`code.repos`),
-  each case and `make write-shapes` fail with one message and write no file:
-  `memory.search` reads a hit's code links only where a repository is configured. CI's
-  servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and `LOOM_CODE_REPO`
-  (`.github/workflows/ci.yml`); start the server with the same three.
+  no time field (`READS`), with the files under `tests/snapshots/mode_shapes/`, one
+  folder for each storage authority: after a change to one of those statements, run
+  `make write-shapes` against a server from the changed tree under each authority, and
+  commit the rewritten files with the change. Start that server from the virtualenv that
+  `uv sync --locked` builds: clickhouse-connect renders some inserts itself, and another
+  version of it renders those inserts differently. Against a server that lists no code
+  repository (`code.repos`), each case and `make write-shapes` fail with one message and
+  write no file: `memory.search` reads a hit's code links only where a repository is
+  configured. CI's servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and
+  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three.
+  Under the Postgres authority, start it with `LOOM_CH_LOG_COMMENT_SEQ_SITE=true` too:
+  the test then checks each KeeperMap statement, FINAL read and sequential read against
+  the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
+  deletes its entry
+  ([no impact between modes](../architecture/storage-authority.md#no-impact-between-modes)).
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
@@ -220,7 +227,7 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_VERSION` pick the image), and set
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
-  (`docker rm -f loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
+  (`docker rm -f -v loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
 - `tests/integration/test_assistant_history.py` asks the assistant a question, so it runs
   only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the caller's
   statement that the server answers with its offline provider, which calls no model.

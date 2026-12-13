@@ -325,7 +325,7 @@ _REINDEX_POSITION = "memory.reindex position"
 
 # The keys of a reindex page's row that are not copied into its embedding row as read: the
 # version read and the page position (`created_at_s`) are not columns, and the excerpt, hash
-# and attestation are recomputed for the text embedded.
+# and attestation are recomputed from the stored value, as memory.set computes them.
 _REINDEX_KEYS_NOT_COPIED = frozenset(
     {"memory_version", "created_at_s", "content_excerpt", "content_sha256", "verified"}
 )
@@ -481,8 +481,8 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     paired = await _page_vectors(embedder, texts)
     if not paired:
         raise RequestDeadlineError(
-            "memory.reindex decided no memory before the request's write deadline; "
-            "retry it, with a smaller limit if it fails again"
+            "memory.reindex neither embedded nor left out a memory before the request's "
+            "write deadline; retry it, with a smaller limit if it fails again"
         )
     if len(paired) < len(rows):  # the deadline ended the page: the next call goes on from here
         rows, texts = rows[: len(paired)], texts[: len(paired)]

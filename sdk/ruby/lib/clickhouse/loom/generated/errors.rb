@@ -335,12 +335,12 @@ module ClickHouse
       CODE = "CROSS_SITE_REQUEST"
     end
 
-    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued for another query or other filters: send the ones it was made with, or start again without it.
+    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was made for another query or filters: send those, or start again without it.
     class CursorFiltersChanged < Error
       CODE = "CURSOR_FILTERS_CHANGED"
     end
 
-    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued: start again without a cursor.
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) cannot be read as one this op issued: start again without a cursor.
     class CursorInvalid < Error
       CODE = "CURSOR_INVALID"
     end
@@ -350,12 +350,12 @@ module ClickHouse
       CODE = "CURSOR_NEEDS_ORDER_RECENT"
     end
 
-    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order.
+    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued for another order of the list: under the other `order`, or by a list by time and sent with `delimiter` to list a folder in path order.
     class CursorOrderChanged < Error
       CODE = "CURSOR_ORDER_CHANGED"
     end
 
-    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor.
+    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was issued in a form this build does not read: start again without a cursor.
     class CursorVersionUnknown < Error
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
@@ -730,6 +730,11 @@ module ClickHouse
       CODE = "ORDER_RECENT_NO_RERANK"
     end
 
+    # `ORG_DELETE_GRACE`: HTTP 409. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org").
+    class OrgDeleteGrace < Error
+      CODE = "ORG_DELETE_GRACE"
+    end
+
     # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a…
     class OrgExists < Error
       CODE = "ORG_EXISTS"
@@ -740,6 +745,11 @@ module ClickHouse
       CODE = "ORG_MISMATCH"
     end
 
+    # `ORG_NAME_RETIRED`: HTTP 409. 409 — `org.create`, a sign-up or an import names an org that was deleted or is being deleted: a deleted org's name is never used again (docs/architecture/cells.md, "Deleting an org").
+    class OrgNameRetired < Error
+      CODE = "ORG_NAME_RETIRED"
+    end
+
     # `ORG_NOT_FOUND`: HTTP 404. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry").
     class OrgNotFound < Error
       CODE = "ORG_NOT_FOUND"
@@ -748,6 +758,16 @@ module ClickHouse
     # `ORG_NOT_PLACED`: Server code
     class OrgNotPlaced < Error
       CODE = "ORG_NOT_PLACED"
+    end
+
+    # `ORG_NOT_SUSPENDED`: HTTP 409. 409 — `org.delete` names an org that is not suspended: a platform admin suspends an org with org.update before deleting it (docs/architecture/cells.md, "Deleting an org").
+    class OrgNotSuspended < Error
+      CODE = "ORG_NOT_SUSPENDED"
+    end
+
+    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a first cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
+    class OrgRegistryRequired < Error
+      CODE = "ORG_REGISTRY_REQUIRED"
     end
 
     # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`.
@@ -865,7 +885,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours.
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry layer honours.
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -960,7 +980,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a memory.search or memory.search_trace over a namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use` report past its latency budget.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or `code.agent_sessions` read past its budget.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end
@@ -1357,10 +1377,14 @@ module ClickHouse
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
       "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
+      "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
+      "ORG_NOT_SUSPENDED" => OrgNotSuspended,
+      "ORG_REGISTRY_REQUIRED" => OrgRegistryRequired,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,
       "ORG_SIGNUP_NEEDS_QUOTA" => OrgSignupNeedsQuota,

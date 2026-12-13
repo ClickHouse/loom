@@ -1680,6 +1680,26 @@ def _configured_names(
     return desired, prior, sorted(end_users - desired - prior)
 
 
+def _refuse_placed_elsewhere(cell_name: str, placed: list[Any]) -> None:
+    """Refuse a configuration that names an org placed in another cell."""
+    elsewhere = next((row for row in placed if row["cell"] != cell_name), None)
+    if elsewhere is not None:
+        raise OperatorRefused(f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}")
+
+
+async def _refuse_retired(conn: Any, newly: set[str]) -> None:
+    """Refuse a configuration that newly names a deleted org: its placement stays, so its
+    name is never configured again."""
+    retired = await conn.fetchval(
+        "SELECT min(org) FROM loom_router.org_directory "
+        "WHERE org = ANY($1::text[]) AND state = ANY($2::text[])",
+        sorted(newly),
+        list(org_names.RETIRED),
+    )
+    if retired is not None:
+        raise OperatorRefused(f"org {retired!r} was deleted, and its name is retired")
+
+
 async def update_configuration(
     cell_name: str,
     target: dict[str, Any],
@@ -1747,11 +1767,8 @@ async def update_configuration(
             raise OperatorRefused(reason)
         await conn.execute("SELECT pg_logical_emit_message(true, 'loom.control', '')")
         placed, variants = await _spellings(conn, named)
-        elsewhere = next((row for row in placed if row["cell"] != cell_name), None)
-        if elsewhere is not None:
-            raise OperatorRefused(
-                f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}"
-            )
+        _refuse_placed_elsewhere(cell_name, placed)
+        await _refuse_retired(conn, desired_orgs - prior_orgs)
         held = {row["org"] for row in placed}
         new = sorted((desired_orgs | prior_orgs) - held)
         if set(new) & prior_orgs:

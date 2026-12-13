@@ -167,6 +167,7 @@ def _served(
         result=row["result"],
         reason=row["reason"],
         decided_by=row["decided_by"],
+        decision_reason=row["decision_reason"],
         cost_usd=float(row["cost_usd"]),
         limits=CorrectionLimits(**limits, max_idle_s=int(row["max_idle_s"])),
         inputs=[CorrectionInput(**i) for i in inputs],

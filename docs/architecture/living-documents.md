@@ -10,7 +10,10 @@ followed by the same rules.
 A knowledge document is written by people, agents, document sources, ingests and Loom's
 own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
 writes are kept in order, how a write stores only over the revision its writer read, and
-how each one says what it did.
+how each one says what it did. [Browsing documents](#browsing-documents) describes how a
+reader lists documents as folders, reads a range of a document's lines and greps them. A
+document's original can also hide text from its reader; [hidden text](#hidden-text)
+describes how the extractor marks it.
 
 | Term     | Meaning                                                                                                                               |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,6 +22,8 @@ how each one says what it did.
 | Claim    | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.          |
 | Guard    | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                      |
 | Outcome  | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`. |
+| Folder   | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                   |
+| Line     | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                      |
 
 ## Following code
 
@@ -273,6 +278,159 @@ prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
 `knowledge.delete` include. The embedding, which the claim does not cover, takes longer
 than all of it.
 
+## Browsing documents
+
+`knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
+range of a document's lines, and `knowledge.grep` finds the lines that match a pattern
+([browsing documents like files](../features/knowledge.md#browsing-documents-like-files)).
+
+### The folder statement
+
+One statement reads a page of entries (`documents.directory_entries`). For each document
+of the namespaces under the prefix and past the cursor it finds the first `/` after the
+prefix: an address with none is a document entry, and the others are counted under the
+prefix up to that `/`, grouped by namespace and entry and sorted by them. `org`,
+`namespace IN`, `startsWith(source_uri, prefix)` and the cursor's terms are all on the sort
+key `(org, namespace, source_uri)`, so the primary key selects only the folder's granules
+past the cursor, and the statement reads the key columns, `version` and `superseded_at`
+(`tags` and `dated_at` only when filtered), never the text. `FINAL` stays: the latest
+version decides whether a document is deleted. The group key is computed, so every
+document past the cursor is aggregated before the `LIMIT`: about 90 bytes a document. The
+page's document entries are then read by address with their listing columns and chunk
+counts (`documents.list_rows_at`), without a `LIMIT`, which would make ClickHouse read the
+wide columns in a second pass; the 500 addresses of a page bound it.
+
+`substring` and `position` count bytes, so the prefix's length is its UTF-8 length; `/` is
+ASCII and never inside a multi-byte sequence, so each cut is on a character boundary.
+ClickHouse compares `String` by bytes, and UTF-8 byte order is code-point order, so a page
+is in the order Python sorts the same addresses.
+
+### The folder cursor
+
+A page continues from a `PathBound`, `(namespace, address, inclusive)`
+(`list_order.after_path_entry`): after a document entry, past its address; after a prefix
+entry `P…/`, at `P…0` inclusive. Every address under `P…/` sorts below `P…0` because `/`
+(0x2F) is the byte below `0` (0x30), so no other address lies between that subtree and the
+bound; `P…0` may itself be an address (`docs/adr0.md` after `docs/adr/`), so the bound
+includes it. Every page starts at an entry's boundary, so a prefix's count is never split
+across pages. The cursor is bound by its MAC to the org, the prefix and the namespaces, so
+a cursor of another folder is refused, and the cursor of a list by time sent with
+`delimiter` answers `CURSOR_ORDER_CHANGED`.
+
+### What a folder reads
+
+A folder lists the namespaces' own documents with the ordinary leg's exclusion: the copies
+of an assigned source nobody verified within the bound are left out in SQL, of rows and of
+counts. It does not run the checked mirror leg. A mirrored source's copies are reachable
+only through that leg, which pages by time with each reader's proofs; a leg in path order
+would read without a bound. So a folder never marks its request as private work.
+
+### Lines
+
+`doc_lines.split_lines` is the one definition of a line: the text split at each line
+feed, a carriage return before a line feed kept out of the line, no empty line after a
+final line break. `str.splitlines()` is not used, since it also splits at vertical tab,
+form feed, the file, group and record separators, next line and the Unicode line and
+paragraph separators. A range is cut from the whole text after one split, about 1.5 ms
+for 1 MiB of 60-character lines (4.4 ms with carriage returns to strip), and `revision`
+and `content_sha256` stay the whole document's.
+
+### Grep
+
+`knowledge.grep` reads the documents in path order, a batch at a time, in three
+statements (`server/knowledge/store/document_grep.py`):
+
+1. The next keys after the cursor (`grep_keys`): `namespace` and `source_uri` only, under
+   the prefixes, live and not withheld; at most 5,000.
+2. The batch's sizes and whether each text satisfies the condition (`grep_rows`): every
+   live document after the cursor up to the batch's last key, with `length(content)` and
+   the condition over `content`, and no text. The closed key range makes the primary key
+   select the batch's granules alone.
+3. The text of the hits (`grep_texts`), read by key in sub-batches of at most 8 MiB, each
+   scanned before the next is read. A sub-batch's keys also fit one bound parameter
+   (`server/core/ch_params.py`): ClickHouse refuses a longer form field.
+
+The condition is written from the pattern by the code plane's planner
+(`server/code/domain/index/grep_plan.py`): a case-sensitive literal is
+`position(content, needle) > 0`, anything else the literals every match must hold as
+`lower(content) LIKE` terms (`lower` folds ASCII only, and so does the plan), and a pattern
+with no such literal keeps every document. The condition only widens: every text that
+holds a matching line satisfies it, since a line is a substring of the text. RE2 then
+decides line by line in Python, on the lines that hold one of the plan's literals (found
+in the UTF-8 bytes, lowered a 1 MiB window at a time): `^`, `$`, `\A` and `\z` mean a
+line's ends, which a regex over the whole text in SQL would not, and `$` would stop
+before a carriage return. Grep reads no chunk: chunk text leaves out headings, empty
+sections, Loom's marker lines and words split across windows, and merged parts carry no
+text index to prune with.
+
+The statements that read a batch's sizes and its hit text read at most 64 MiB each
+(`max_bytes_to_read`, overflow mode `throw`). A sizes statement past it shrinks the batch
+to a quarter, down to one document, whose statements have no ceiling. The statement that
+reads the next keys carries the call's 512 MiB instead, and a read past it fails the call.
+A call starts no batch once it has read 512 MiB of text or scanned 64 MiB of hit text, nor
+a batch or a read of hit text after 2 seconds. After the first batch, the statement that
+reads a batch's sizes has a 1 second limit, and one past it ends the call. The first batch
+runs whatever the clock says, so every call moves past its cursor. A call stops between
+documents, or at its `limit + 1`th matching line, and its cursor names that place:
+`(namespace, source_uri, line)`, line 0 meaning past the document. The cursor is bound by
+its MAC to the org, the pattern, its mode and case, the prefixes and the namespaces.
+
+Each document is encoded once and scanned as bytes with an index of its line feeds
+(`doc_lines.LineIndex`), so a call holds one sub-batch of text and one document's
+encoding: about 3 × 8 MiB at its peak (`tests/unit/test_grep_memory.py`). A process runs
+4 grep calls at once, a semaphore per event loop (`server/core/slots.py`), and 2 for one
+organization; the next call answers 503 or 429. A batch with more than 64 KiB of hit text
+is scanned off the event loop.
+
+Under the Postgres authority a hit row is scanned only when its source's head serves the
+revision the text read holds (`serving.serves_document`): a deleted head serves nothing,
+and a head of a newer revision no older row. A row dropped so still moves the call's
+position but is not counted in `scanned_documents`. Grep reads the namespaces' own
+documents, as a folder does: withheld copies are left out in SQL, and the copies of a
+source that admits each reader separately are not read, since only the checked mirror
+leg, which pages by time with each reader's proofs, reaches them.
+
+## Hidden text
+
+An original can carry text its reader never sees: a Word run set vanished, white text on a white page, an element
+styled `display:none`, PDF text drawn invisibly. The extracted text holds it like any other text, so it is a way to put
+instructions in front of an agent that no person who read the document saw. Only the extractor still knows the
+original's formatting, so detection happens there, and the artifact carries what it found.
+
+### Detection
+
+- **Marks on blocks.** The extractor lifts hidden text out of the block that holds it into a `paragraph` block of its
+  own, right after it, marked `attrs.hidden_text` with a `reason` and a `place`
+  ([contract](../reference/extractor-contract.md)). The block it came from keeps the text the file shows, and a block
+  of hidden text is never a heading, so hidden text never reaches the section path of the blocks after it. One block
+  per run of one reason keeps each passage whole: what is hidden and what is shown never share a block.
+- **Labels apart from hiding.** A PPTX hidden slide and an XLSX hidden sheet are labelled, not hidden text: their blocks
+  are read and marked with the boolean `attrs.hidden`, in the shape stored artifacts and other extractors write it.
+  `hidden_text` is a key of its own.
+- **Checked, per artifact.** `attrs.hidden_checked` says whether the parser checked the whole file: false when a DOCX's
+  styles cannot be read, an HTML page nests its elements past what their styles are followed for or in a way the reader
+  does not follow, or a PDF page's drawing cannot be read whole. An extractor that does not mark hidden text sets
+  nothing, so its artifacts read as not checked. The capability `hidden_text: true` says a service sets the flag on
+  every DOCX, HTML and PDF artifact.
+- **Same bytes, same marks.** The rules read the file alone, with thresholds fixed in the extractor (contrast under
+  1.2:1, a size of 2 points or less, a scan at 50 pixels per inch or more): a setting would make the marks depend on the
+  deployment.
+- **Scans stay readable.** OCR's text layer is invisible PDF text over the page's image. Invisible text counts as a
+  scan's text layer only over an image of at least 50 pixels per inch under which any visible text holds under a tenth
+  of the invisible text's characters: a stamp or a page number added to a scan leaves it a scan, while the page's own
+  text over a blank image does not make the hidden text beside it readable.
+- **Unsure is said, not guessed.** An HTML page's styles follow its elements as a browser builds them. Where the reader
+  does not follow that (a formatting element's end tag across a block, a table in an open `p` under a doctype whose mode
+  it does not know, a later `<html>` or `<body>` whose attributes restyle text already read, nesting past the depth
+  followed), the artifact says the page was not checked; past the depth, where end tags can only be counted, once an
+  element reads as hidden the rest of the page does too. PDF text pypdf hands over while an invisible operator runs is
+  hidden with it. Text the reader cannot judge (a colour over an unknown background, a shading pattern or a table style
+  that shades, a colour a stylesheet or the browser may set, gradient text, an outline of a colour not known, a colour
+  in a DOCX text box) is not marked.
+
+The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
+text says, and no model reads it.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -284,6 +442,10 @@ than all of it.
   made since that read is kept.
 - A source's claim key is `knowledge-source:{org}:{namespace}:{source_uri}` in every
   build: a rolling upgrade's previous build takes the same key where it takes one.
+- `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`
+  is the only definition of a line.
+- Grep's condition, its candidate lines and RE2 come from one `GrepMatcher`
+  (`grep_match.build`), and a call stops only between documents or at a matching line.
 
 ## Source entry points
 
@@ -298,12 +460,24 @@ than all of it.
 - `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
   `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
   `live_of`.
+- `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
+  cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
+- `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse
+  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `select_lines`,
+  `LineIndex`.
+- `server/knowledge/app/grep.py`: `handle_knowledge_grep`, the page and its bounds;
+  `server/knowledge/domain/grep_match.py`: `build`, `candidate_lines`, `scan_rows`;
+  `server/knowledge/store/document_grep.py`: `grep_keys`, `grep_rows`, `grep_texts`.
+- `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
 - `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
   by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
+- `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
+  rules in its parser module.
 
 ## Related
 
-- [Memory architecture](memory-architecture.md), [code index architecture](code-index-architecture.md).
+- [Memory architecture](memory-architecture.md), [code index architecture](code-index-architecture.md),
+  [document extraction](document-extraction.md#hidden-text).
 - [Memories linked to code](../concepts/memory.md#memories-linked-to-code).
 - [Concurrent edits of knowledge documents](../features/knowledge.md#concurrent-edits), [storage authority](storage-authority.md#knowledge-documents).

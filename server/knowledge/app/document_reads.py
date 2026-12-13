@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -19,7 +19,11 @@ from server.core.cursors import (
     encode_cursor,
 )
 from server.core.diagnostics import private_work
-from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.errors import (
+    CursorOrderChangedError,
+    PastTimeUnsupportedError,
+    ValidationError,
+)
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_knowledge import (
@@ -29,6 +33,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeListOutput,
     KnowledgeOutlineInput,
     KnowledgeOutlineOutput,
+    LineRange,
     _KnowledgeListEntry,
     _OutlineEntry,
 )
@@ -37,7 +42,7 @@ from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.domain import list_order, source_fields
+from server.knowledge.domain import doc_lines, list_filters, list_order, source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
@@ -204,9 +209,31 @@ class CheckedList:
 
 
 async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
+    fault = list_filters.combination_fault(_set_fields(input))
+    if fault is not None:
+        raise ValidationError(
+            list_filters.combination_message(*fault),
+            reason="filter_combination",
+            fields=list(fault),
+        )
+    if input.delimiter is not None:
+        from server.knowledge.app import list_directory
+
+        return await list_directory.list_directory(input)
     checked = await checked_knowledge_list(input)
     source_publication.retain(checked.proofs)
     return checked.output
+
+
+def _set_fields(input: KnowledgeListInput) -> frozenset[str]:
+    """The request's fields that hold a value other than their default: an `order` sent
+    as the default is not a filter."""
+    fields = type(input).model_fields
+    return frozenset(
+        name
+        for name in input.model_fields_set
+        if getattr(input, name) != fields[name].get_default(call_default_factory=True)
+    )
 
 
 async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
@@ -276,9 +303,19 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
 
 def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> KnowledgeListOutput:
     input = request.input
-    has_more = len(raw_rows) > input.limit
     page = raw_rows[: input.limit]
+    next_cursor = (
+        _list_cursor(page[-1], input.org, list(request.namespaces), input.order)
+        if page and len(raw_rows) > input.limit
+        else None
+    )
+    return KnowledgeListOutput(rows=list_entries(page, input), next_cursor=next_cursor)
 
+
+def list_entries(
+    page: list[DocumentListRow], input: KnowledgeListInput
+) -> list[_KnowledgeListEntry]:
+    """The answer rows of `page`, in its order, each kept to the fields `input` names."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
@@ -300,17 +337,12 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
-    next_cursor = (
-        _list_cursor(page[-1], input.org, list(request.namespaces), input.order)
-        if rows and has_more
-        else None
-    )
     # The caller's field whitelist, resolved once.
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
             e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) is not None}
-    return KnowledgeListOutput(rows=rows, next_cursor=next_cursor)
+    return rows
 
 
 def _list_cursor(
@@ -349,6 +381,15 @@ def _list_position(
                 "Start again without a cursor to change the order."
             ) from None
         raise
+
+
+def time_cursor_reads(cursor: str, org: str, namespaces: list[str]) -> bool:
+    """Whether `cursor` is one of a list by time, in either order, of these namespaces."""
+    for order in ("ingested", "recent"):
+        with suppress(ValidationError):
+            _read_cursor(cursor, org, namespaces, order)
+            return True
+    return False
 
 
 def _read_cursor(cursor: str, org: str, namespaces: list[str], order: str) -> Position:
@@ -471,12 +512,17 @@ def _outline_output(
 
 
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """Fetch an ordinary document or one current, admitted source copy; with
-    `known_as_of` or `revision`, the namespace's own document as recorded then
-    (`past_time.get_past`)."""
+    """Fetch an ordinary document or one current, admitted source copy, whole or the
+    `lines` asked; with `known_as_of` or `revision`, the namespace's own document as
+    recorded then (`past_time.get_past`)."""
     from server.knowledge.app import past_time, source_access, source_documents
 
-    if input.known_as_of is not None or input.revision is not None:
+    past = input.known_as_of is not None or input.revision is not None
+    if input.lines is not None:
+        if past:
+            raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+        doc_lines.check_range(input.lines.start, input.lines.end)
+    if past:
         return await past_time.get_past(input)
     plan = await source_access.prepare(input.org, [input.namespace])
     row = await _ordinary_get_row(input)
@@ -486,12 +532,15 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             note_document(
                 input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
             )
-        return _get_output(row, input.source_uri)
+        return _get_output(row, input.source_uri, lines=input.lines)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is not None:
         source_publication.retain_document(plan, checked)
     return _get_output(
-        checked.row if checked else None, input.source_uri, mirrored=checked is not None
+        checked.row if checked else None,
+        input.source_uri,
+        mirrored=checked is not None,
+        lines=input.lines,
     )
 
 
@@ -581,10 +630,18 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
 
 
 def _get_output(
-    row: DocumentRow | None, source_uri: str, *, mirrored: bool = False
+    row: DocumentRow | None,
+    source_uri: str,
+    *,
+    mirrored: bool = False,
+    lines: LineRange | None = None,
 ) -> KnowledgeGetOutput:
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
+    content = row.content
+    line_count: int | None = None
+    if lines is not None:
+        content, line_count = doc_lines.select_lines(row.content, lines.start, lines.end)
     metadata = json_object(row.metadata)
     link, date = source_fields.served(
         metadata.get(source_fields.LINK_KEY), metadata.get(source_fields.DATE_KEY)
@@ -593,7 +650,8 @@ def _get_output(
         found=True,
         source_uri=source_uri,
         title=row.title,
-        content=row.content,
+        content=content,
+        line_count=line_count,
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
         ingested_at=row.ingested_at,

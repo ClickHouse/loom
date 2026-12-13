@@ -464,6 +464,112 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   ];
 }
 
+/** `code.agent_use` for `codeReposFixture`'s repository: Claude Code and Cursor over the last
+ *  three weeks, Codex calling the index over MCP with no code hook reporting, data starting
+ *  inside the window, Cursor experimental with its savings and follows not measured, and one
+ *  path to improve. */
+export function agentUseFixture(now = Date.now()): Record<string, unknown> {
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  // The ISO week's Monday, UTC, `back` weeks before this one.
+  const week = (back: number) => {
+    const d = new Date(now - back * 7 * 86_400_000);
+    return day(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86_400_000);
+  };
+  const ratio = (num: number, den: number) => ({ num, den });
+  const firstEvent = day(now - 18 * 86_400_000);
+  const row = (client: string, wk: string, n: number, tokens: number | null) => ({
+    repo: CODE_REPO,
+    namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+    client,
+    week: wk,
+    checked: 40 * n,
+    eligible: 4 * n,
+    answered: 3 * n,
+    ran_locally: 36 * n,
+    no_full_answer: n,
+    observed: 0,
+    ran_locally_reasons: [
+      { reason: "modified", count: 20 * n, tokens: 9000 * n },
+      { reason: "targeted_span", count: 15 * n, tokens: 4000 * n },
+      { reason: "index_base_unknown", count: n, tokens: 300 * n },
+    ],
+    no_full_answer_reasons: [{ reason: "index_timeout", count: n, tokens: 500 * n }],
+    outcomes: { followed: 2 * n, re_ran: 0, worked_around: n, none: 0 },
+    answered_of_eligible: ratio(3 * n, 4 * n),
+    answered_of_checked: ratio(3 * n, 40 * n),
+    re_ran_or_worked_around: ratio(n, 3 * n),
+    tokens_saved_net: tokens,
+    sessions: n,
+    mcp: { calls: 5 * n, sessions: n, abstained: n, followed: n, fell_back: 0, unattributed_calls: 0 },
+    new_ops: { "code.rename_plan": n, "code.diagram": 0, "code.read:prefix": n },
+  });
+  // Codex: three MCP calls in one session and no hook event, what `mcp_without_hook` reports.
+  const codex = (wk: string) => ({
+    ...row("codex", wk, 0, 0),
+    ran_locally_reasons: [],
+    no_full_answer_reasons: [],
+    sessions: 1,
+    mcp: { calls: 3, sessions: 1, abstained: 0, followed: 0, fell_back: 0, unattributed_calls: 0 },
+  });
+  const rows = [
+    row("claude-code", week(0), 3, 12000),
+    codex(week(0)),
+    row("cursor", week(0), 1, null),
+    row("claude-code", week(1), 2, 8000),
+    row("claude-code", week(2), 1, -400),
+  ];
+  return {
+    summary: `${CODE_REPO} (2 branches), 28 days: 280 reads and searches checked.`,
+    scope: "repository",
+    since: day(now - 28 * 86_400_000),
+    first_event: firstEvent,
+    rows,
+    totals: [
+      row("claude-code", day(now - 28 * 86_400_000), 6, 19600),
+      codex(day(now - 28 * 86_400_000)),
+      row("cursor", day(now - 28 * 86_400_000), 1, null),
+    ],
+    top_paths: [
+      { namespace: "code-clickhouse", path: "src/Core/Settings.cpp", answers: 4, re_ran: 0, worked_around: 2 },
+    ],
+    sessions_visible: "all",
+    empty_reason: "",
+    notes: [
+      {
+        code: "mcp_without_hook",
+        client: "codex",
+        text: "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events.",
+        detail: { calls: "3" },
+      },
+      {
+        code: "data_starts",
+        client: "",
+        text: `Data starts at ${firstEvent}; nothing in this scope was recorded before it.`,
+        detail: { first_event: firstEvent },
+      },
+      {
+        code: "client_experimental",
+        client: "cursor",
+        text: "Cursor (Grok Build) support is experimental; checked with version 3.32.10.",
+        detail: { checked_versions: "3.32.10" },
+      },
+      {
+        code: "savings_not_measured",
+        client: "cursor",
+        text: "Est. tokens saved is not measured for Cursor (Grok Build): Loom has not verified that its refusals reach the model.",
+        detail: {},
+      },
+      {
+        code: "follow_by_tool_unmeasured",
+        client: "cursor",
+        text: "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.",
+        detail: {},
+      },
+    ],
+    method: "Est. tokens saved (net): for each answer, the local result it replaced, minus the answer's size.",
+  };
+}
+
 /** `code.repo_group.list` for `codeReposFixture`'s branches: one group the caller reads only
  *  part of, with the restricted 25.7 branch request-only and one member the caller cannot
  *  see, counted. */
@@ -1217,6 +1323,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ repos: projectRows(codeRepos, body, "namespace") });
       case "/v1/code.repo_group.list":
         return json({ groups: options.repoGroups ?? [] });
+      case "/v1/code.agent_use":
+        return json(agentUseFixture());
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.

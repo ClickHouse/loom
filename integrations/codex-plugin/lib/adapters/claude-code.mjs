@@ -1,6 +1,8 @@
 // Claude Code's side of the code hook: its PreToolUse payload as the policy's
 // call, and the policy's verdict as the hook output Claude Code reads. The
-// rules live in lib/code-policy.mjs; this file knows only Claude Code's shapes.
+// rules live in lib/code-policy.mjs. Beside Claude Code's shapes, this file
+// holds the helpers the other adapters import: `field`, `toolInput`,
+// `loomTool`, `hookOutput` (the output Codex also reads) and `answerToolOp`.
 
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
 import { promptIdOf } from "../prompt-context.mjs";
@@ -8,6 +10,30 @@ import { commandText, normalizeToolName } from "../shell-command.mjs";
 
 export const CLIENT = "claude-code";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
+// An event names a shell segment `Bash:<program>`, after Claude Code's shell tool.
+export const SHELL_PREFIX = "Bash";
+
+/** What Claude Code shows the model of one call, per tool: a Read returns at
+ *  most 25,000 tokens and refuses a whole file over 256 KB with a short
+ *  error; a Bash result over 30,000 characters is replaced by a file path and
+ *  a preview. A refused read replaced only that much
+ *  (lib/code-events.mjs estimateTokensRead). */
+export const READ_CAPS = Object.freeze({
+  Read: Object.freeze({ tokens: 25_000, refuseBytes: 256 * 1024, refusedTokens: 100 }),
+  Bash: Object.freeze({ inlineChars: 30_000 }),
+});
+
+// Fields Claude Code's hook payload never carries: Cursor's agent CLI runs a
+// Claude Code plugin's hooks with `cursor_version`, `conversation_id` and
+// `workspace_roots`, Copilot CLI with `toolName` and `toolArgs`.
+const FOREIGN_FIELDS = ["cursor_version", "conversation_id", "workspace_roots", "toolName", "toolArgs"];
+
+/** Whether `payload` comes from another host running this plugin's hooks:
+ *  its calls are not Claude Code's, and their events would name the wrong
+ *  client. */
+export function foreignHost(payload) {
+  return FOREIGN_FIELDS.some((k) => Object.hasOwn(payload, k)) || payload.tool_name === "Shell";
+}
 
 /** A string field as text: a string as is, a finite number written out, else "". */
 export function field(value) {
@@ -21,9 +47,28 @@ export function toolInput(payload) {
   return input && typeof input === "object" && !Array.isArray(input) ? input : {};
 }
 
+/** The session a payload names. */
+export function sessionOf(payload) {
+  return field(payload.session_id);
+}
+
 /** A Loom op's MCP tool as the server lists it: `code.symbol` is `loom_code_symbol`. */
 export function loomTool(op) {
   return `loom_${op.replaceAll(".", "_")}`;
+}
+
+// The Loom tools a hook answer names, under any client's MCP prefix
+// (`mcp__loom__`, `MCP:`) or none.
+const ANSWER_TOOL_RE = /(?:^|[^A-Za-z0-9])loom_code_(symbol|callers)$/;
+
+/** The op of a call of a Loom tool a hook answer names (`code.symbol`,
+ *  `code.callers`), "" for any other tool. A client whose MCP calls carry no
+ *  session parses it as a `tool_call`: the server cannot tell that the agent
+ *  called the tool after the answer, so the hook records it
+ *  (lib/code-policy.mjs). Claude Code's calls carry the session. */
+export function answerToolOp(tool) {
+  const named = ANSWER_TOOL_RE.exec(tool);
+  return named ? `code.${named[1]}` : "";
 }
 
 /** How Claude Code's model sees a Loom op's MCP tool, so a deferred tool can
@@ -41,18 +86,21 @@ function wantsLines(input) {
   return ["-n", "-A", "-B", "-C", "context"].some((k) => input[k] !== undefined && input[k] !== false);
 }
 
-/** The policy's call for a Read, a Grep or a Bash command; null for any other tool. */
+/** The policy's call for a Read, a Grep or a Bash command; null for any other
+ *  tool, and for a payload another host sent (foreignHost). */
 export function parse(payload) {
+  if (foreignHost(payload)) return null;
   const tool = field(payload.tool_name);
   const input = toolInput(payload);
   const cwd = field(payload.cwd) || process.cwd();
   const call = {
     client: CLIENT,
-    session_id: field(payload.session_id),
+    session_id: sessionOf(payload),
     tool_use_id: field(payload.tool_use_id),
     prompt_id: field(promptIdOf(payload)),
     cwd,
     tool,
+    enforce: true,
   };
   if (tool === "Read") {
     return { ...call, kind: "read", read: { path: field(input.file_path), offset: input.offset, limit: input.limit } };

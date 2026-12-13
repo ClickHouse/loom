@@ -7,9 +7,7 @@ already there go without it until something rewrites them. An old month's
 parts rarely merge again, so this tool rewrites them, out of band, never at
 boot:
 
-    python -P -m scripts.ops.materialize_partitions --table memory_embeddings \\
-        --column content_excerpt_cased --column content_excerpt_plain \\
-        --index content_excerpt_cased_text --index content_excerpt_plain_text
+    python -P -m scripts.ops.materialize_partitions --table conversations --index content_text
 
 It reads `LOOM_CH_*` like `loom migrate` and prints the ClickHouse it talks
 to before anything else. Without `--yes` it prints, per partition, what is

@@ -416,7 +416,7 @@ test("the longest note keeps its branch line under the goal, and its check and r
       branch: "feature/a-long-branch-name",
       changed: Array.from({ length: 20 }, (_, i) => ` M src/package/module_${i}/a_long_file_name_${i}.py`),
     },
-    check: `${"c".repeat(220)} — ${"s".repeat(160)}`,
+    check: "c".repeat(386),
     lastText: "r".repeat(4000),
     cwd: "/repo",
     writtenAt: "2026-01-01T00:00:00.000Z",

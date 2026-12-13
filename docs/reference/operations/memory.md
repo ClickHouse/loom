@@ -1298,6 +1298,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
 | `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are filled, and every other count is 0. |
+| `correction_weeks` | `int` | `12` | How many ISO weeks, this one included, `user_corrections` reports (1-12). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1315,6 +1316,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
 | `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
 | `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
+| `user_corrections` | `UserCorrectionRate \| None` | The weekly user-correction rate over `correction_weeks`. |
 
 ## `memory.history`
 
@@ -2604,6 +2606,8 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every extracted fact, merged with the LLM-extracted tags. |
 | `session_values` | `list[str]` | *(computed)* | The text the session's own Loom tool calls carried — the values they wrote, the queries they asked, the results they got (the plugin reads them from the transcript at SessionEnd). |
 | `changed_files` | `list[_ChangedFile] \| None` | `None` | The files of the checkout that differ from their state when the session began, with the time each was last written (the plugin reads them from git at SessionEnd). |
+| `count_user_corrections` | `bool` | `False` | True records the turns where the user corrects the agent as that person's user-correction events, for a coding session's capture; default false. |
+| `served_keys` | `list[str]` | *(computed)* | The memory keys the session was served, first served first, which the corrections call sees when count_user_corrections is true; default none. |
 | `max_tokens` | `int` | `4096` | Ceiling on the extraction call; default gives headroom for ~40+ facts. |
 | `judge_extraction` | `bool` | `False` | Optional second-pass extractor judge (adds an LLM call); off by default. |
 | `record_schema` | `dict[str, str \| list[str]] \| None` | `None` | Typed extraction. |
@@ -2902,6 +2906,107 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
+
+## `memory.user_corrections.accept`
+
+Accept one of the caller's offers, on the user's yes: pin the correction as a memory for the caller alone (`me`) or for everyone in the namespace (`team`).
+
+`POST /v1/memory.user_corrections.accept` · MCP `loom_memory_user_corrections_accept` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `offer_id` | `str` | required | The offer, as `memory.user_corrections.list` with `offers_only` names it. |
+| `apply_to` | `Literal['me', 'team']` | `'me'` | "me" (default) pins it for the caller's own sessions; "team" for every member of the namespace: ask the user before sending it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `memory_key` | `str` | The key written or pinned; with `already_accepted`, `team_key_held`, `merged` or `duplicate`, the key that holds it when the caller may read it. |
+| `status` | `str` | "stored", "proposed" (waits for an admin's review), "pinned" (a memory already stating it, or the one the write merged into), or "" when nothing was written. |
+| `applied_to` | `Literal['me', 'team', '']` | Who the pin applies to; "" when nothing was written. |
+| `says` | `str` | One sentence for the user on what happened. |
+| `reason` | `str` | "" on success; "not_found", "already_accepted", "team_key_held", "merged" or "duplicate" (another memory the caller may not pin holds it), or the refusal code of the write. |
+
+## `memory.user_corrections.decline`
+
+Decline one of the caller's offers, on the user's no: it is not offered again until the caller gives the correction in another session.
+
+`POST /v1/memory.user_corrections.decline` · MCP `loom_memory_user_corrections_decline` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `offer_id` | `str` | required | The offer, as `memory.user_corrections.list` with `offers_only` names it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `declined` | `bool` |  |
+| `reason` | `str` | "not_found" when the offer is not one of the caller's open offers; else "". |
+
+## `memory.user_corrections.dismiss`
+
+Dismiss user corrections: one event, or the corrections of a served memory that still holds.
+
+`POST /v1/memory.user_corrections.dismiss` · MCP `loom_memory_user_corrections_dismiss` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `event_id` | `str` | `''` | The event to dismiss; send exactly one of `event_id` and `memory_key`. |
+| `memory_key` | `str` | `''` | The memory whose served corrections to dismiss: the caller's, or every author's for an admin. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `dismissed` | `int` | The corrections dismissed. |
+| `reason` | `str` | "not_found" when nothing the caller may dismiss matched; else "". |
+
+## `memory.user_corrections.list`
+
+List the user corrections session captures recorded in a namespace, with the namespace's totals.
+
+`POST /v1/memory.user_corrections.list` · MCP `loom_memory_user_corrections_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `scope` | `Literal['mine', 'all']` | `'mine'` | "mine" lists the caller's own corrections; "all" lists every author's for an admin of the namespace and answers totals only to anyone else; default "mine". |
+| `weeks` | `int` | `12` | How many ISO weeks back, this one included, the totals and events reach (1-12); default 12. |
+| `include_dismissed` | `bool` | `False` | True also lists dismissed corrections; default false. |
+| `limit` | `int` | `50` | The most events returned, newest first (1-200); default 50. |
+| `offers_only` | `bool` | `False` | True answers the caller's open offers in place of events; default false. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `counting` | `bool` | Whether a session capture here that declares it counts user corrections now: the server settings allow it, the namespace's switch is not off and every replica is ready. |
+| `shown` | `Literal['own', 'all', 'totals']` | "own" (the caller's events), "all" (every author's) or "totals" (no event). |
+| `corrections` | `int` | The namespace's corrections over `weeks`, dismissed ones left out; 0 with `offers_only`, which reads no totals. |
+| `turns` | `int` | The namespace's user turns captures examined over `weeks`; 0 with `offers_only`. |
+| `events` | `list[UserCorrectionEvent]` | The events `shown` names, newest first; empty for totals and with `offers_only`. |
+| `offers` | `list[UserCorrectionOffer]` | With `offers_only`, the caller's open offers, newest correction first, at most 20; empty for a token narrowed below the namespace. |
+
+## `memory.user_corrections.undecline`
+
+Undo the caller's declines of an offer, so it is offered again while it is open.
+
+`POST /v1/memory.user_corrections.undecline` · MCP `loom_memory_user_corrections_undecline` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `subject` | `str` | required | The declined offer's subject or its offer id. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `undeclined` | `int` | The declines undone. |
 
 ## `memory.verify`
 
