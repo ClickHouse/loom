@@ -33,7 +33,7 @@ import {
   reviewing,
   stopLine,
   stopReviewLine,
-  tokenHash,
+  tokenId,
   updateEntry,
   x2Due,
   x2Line,
@@ -46,7 +46,10 @@ const scope = { org: "acme", namespace: "personal-dev" };
 const serverUrl = "http://loom.test";
 const KEY = entryKey(serverUrl, scope.org, scope.namespace);
 const ON = { LOOM_CAPTURE_REVIEW: "on" };
-const digest = tokenHash("tok");
+/** A JWT-shaped token whose one claim is `jti`; nothing here checks a signature. */
+const jwt = (jti) => `e30.${Buffer.from(JSON.stringify({ jti })).toString("base64url")}.sig`;
+const TOK = jwt("tok");
+const digest = tokenId(TOK);
 const ownEntry = { own: true, own_at: NOW, own_token: digest };
 let sessions = 0;
 const sessionId = () => `capreview-test-${process.pid}-${++sessions}`;
@@ -100,10 +103,12 @@ test("x2Due: review off with no switch set, at most once in 30 days", () => {
 
 test("cachedOwn: only this token's answer within a day", () => {
   assert.equal(cachedOwn(ownEntry, digest, NOW), true);
-  assert.equal(cachedOwn(ownEntry, tokenHash("other"), NOW), null);
+  assert.equal(cachedOwn(ownEntry, tokenId(jwt("other")), NOW), null);
   assert.equal(cachedOwn(ownEntry, digest, NOW + OWN_TTL_MS), null);
   assert.equal(cachedOwn({}, digest, NOW), null);
-  assert.equal(tokenHash("tok").length, 12);
+  assert.equal(digest, "tok", "the jti, nothing derived from the secret");
+  assert.equal(tokenId("tok"), "", "no jti");
+  assert.equal(cachedOwn({ ...ownEntry, own_token: "" }, tokenId("tok"), NOW), null, "no jti: never cached");
 });
 
 test("ownShaped: true only for own_with_personal_token: true", () => {
@@ -182,7 +187,7 @@ test("updateEntry merges and readEntry answers {} for a missing key", () => {
 });
 
 test("exact texts", () => {
-  const item = (state) => attentionItem({ state, entry: {}, on: true, namespace: "ns", tokenHash: digest });
+  const item = (state) => attentionItem({ state, entry: {}, on: true, namespace: "ns", tokenId: digest });
   const base = { own: true, supported: true, waiting: 5, expiring_3d: 0 };
   assert.equal(
     item(base).line,
@@ -232,7 +237,7 @@ test("exact texts", () => {
 });
 
 test("every primer line fits, for 9+ memories and a long namespace", () => {
-  const item = (state, ns = "ns") => attentionItem({ state, entry: {}, on: true, namespace: ns, tokenHash: digest });
+  const item = (state, ns = "ns") => attentionItem({ state, entry: {}, on: true, namespace: ns, tokenId: digest });
   const many = { own: true, supported: true, waiting: 12, expiring_3d: 11 };
   const lines = [item(many).line, item({ ...many, expiring_3d: 0 }).line];
   for (const ns of ["n".repeat(56), "n".repeat(128)]) {
@@ -244,7 +249,7 @@ test("every primer line fits, for 9+ memories and a long namespace", () => {
 
 test("attentionItem: slot 2 when some expire, 3 otherwise; the gap once per token; nothing unknown", () => {
   const item = (state, entry = {}, on = true) =>
-    attentionItem({ state, entry, on, namespace: "ns", tokenHash: digest });
+    attentionItem({ state, entry, on, namespace: "ns", tokenId: digest });
   const base = { own: true, supported: true, waiting: 2, expiring_3d: 0 };
   assert.equal(item(base).slot, 3);
   assert.equal(item({ ...base, expiring_3d: 1 }).slot, 2);
@@ -273,7 +278,7 @@ test("captureReviewItems: one namespace.get, one count with the session's offer 
   const sid = sessionId();
   const items = await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sid },
     post,
@@ -297,7 +302,7 @@ test("captureReviewItems: one namespace.get, one count with the session's offer 
   const again = fakePost({});
   const reused = await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sid, source: "compact" },
     post: again.post,
@@ -312,7 +317,7 @@ test("captureReviewItems: one namespace.get, one count with the session's offer 
   const next = fakePost({ "memory.proposals": counts(4) });
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post: next.post,
@@ -331,11 +336,11 @@ test("captureReviewItems: one namespace.get, one count with the session's offer 
 
 test("captureReviewItems: own cache is per token, and found:false or no answer is unknown", async () => {
   reset();
-  updateEntry(KEY, { own: false, own_at: NOW, own_token: tokenHash("A") });
+  updateEntry(KEY, { own: false, own_at: NOW, own_token: tokenId(jwt("A")) });
   const asked = fakePost({ "namespace.get": { found: false } });
   const items = await captureReviewItems({
     scope,
-    token: "B",
+    token: jwt("B"),
     serverUrl,
     payload: { session_id: sessionId() },
     post: asked.post,
@@ -352,7 +357,7 @@ test("captureReviewItems: own cache is per token, and found:false or no answer i
   assert.deepEqual(
     await captureReviewItems({
       scope,
-      token: "B",
+      token: jwt("B"),
       serverUrl,
       payload: { session_id: sessionId() },
       post: silent.post,
@@ -371,7 +376,7 @@ test("captureReviewItems: a shared namespace gives the gap line and no count", a
   const { calls, post } = fakePost({ "namespace.get": { found: true, own: false, own_with_personal_token: false } });
   const items = await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post,
@@ -394,7 +399,7 @@ test("captureReviewItems: an old server shows nothing; review off counts nothing
   assert.deepEqual(
     await captureReviewItems({
       scope,
-      token: "tok",
+      token: TOK,
       serverUrl,
       payload: { session_id: sessionId() },
       post: old.post,
@@ -408,7 +413,7 @@ test("captureReviewItems: an old server shows nothing; review off counts nothing
   const off = fakePost({});
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post: off.post,
@@ -422,7 +427,7 @@ test("captureReviewItems: an old server shows nothing; review off counts nothing
   const x2 = fakePost({ "memory.proposals": counts(0, { corrected_7d: 2 }) });
   const items = await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sid },
     post: x2.post,
@@ -450,7 +455,7 @@ test("captureReviewItems: off in another namespace counts here once; zero clears
   const first = fakePost({ "memory.proposals": counts(2) });
   const items = await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post: first.post,
@@ -467,7 +472,7 @@ test("captureReviewItems: off in another namespace counts here once; zero clears
   const second = fakePost({ "memory.proposals": counts(0) });
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post: second.post,
@@ -480,7 +485,7 @@ test("captureReviewItems: off in another namespace counts here once; zero clears
   const third = fakePost({});
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post: third.post,
@@ -496,7 +501,7 @@ test("captureReviewItems: off in another namespace counts here once; zero clears
   const captureOff = fakePost({});
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post: captureOff.post,
@@ -660,7 +665,7 @@ test("compose prints the waiting line and tells the person once a day", () => {
     entry: {},
     on: true,
     namespace: "ns",
-    tokenHash: digest,
+    tokenId: digest,
   });
   const out = compose({ items: [item], systemMessage: true, now: NOW, tmp: dir, durable: dir });
   assert.match(out.section, /5 memories from the user's recent sessions are waiting for review/);
@@ -677,7 +682,7 @@ test("captureReviewItems: the session start's own namespace.get answers, a cache
   const shared = fakePost({ "memory.proposals": counts(1) });
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     namespaceState: Promise.resolve({ ...state, fetched: true }),
@@ -695,7 +700,7 @@ test("captureReviewItems: the session start's own namespace.get answers, a cache
   const cached = fakePost({ "namespace.get": { found: true, own: true }, "memory.proposals": counts(1) });
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     namespaceState: Promise.resolve(state),
@@ -712,7 +717,7 @@ test("captureReviewItems: the session start's own namespace.get answers, a cache
   const quiet = fakePost({});
   await captureReviewItems({
     scope,
-    token: "tok",
+    token: TOK,
     serverUrl,
     payload: { session_id: sessionId() },
     post: quiet.post,
@@ -730,7 +735,7 @@ test("captureReviewItems: a session start that asked and got no answer, or no ow
     const quiet = fakePost({ "namespace.get": { found: true, own: true }, "memory.proposals": counts(4) });
     const items = await captureReviewItems({
       scope,
-      token: "tok",
+      token: TOK,
       serverUrl,
       payload: { session_id: sessionId() },
       namespaceState: Promise.resolve(asked),

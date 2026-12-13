@@ -118,6 +118,24 @@ class CuratorPrimer(BaseModel):
     unavailable: str = ""
 
 
+class CuratorCorrectionLink(BaseModel):
+    """The newest correction that names a reported fact's report: its id and where it
+    stands, in codes. No word of the fact, the report or a plan is served."""
+
+    # The correction's id, the one `knowledge.corrections.get` reads.
+    correction_id: str
+    # `open` while the correction is being prepared, then `closed` or `cancelled`.
+    state: str
+    # How a closed correction ended, such as `awaiting_review`, `no_correction_needed`,
+    # `evidence_unavailable` or `budget_exhausted`; '' for one that is open or cancelled.
+    result: str = ""
+    # Where its plan stands: `awaiting_review`, `partly_applied`, `applied`, `rejected`
+    # or `stale`; '' for a correction with no plan.
+    plan_state: str = ""
+    # Whether the curator's pass opened it; false for one an agent or a person opened.
+    by_curator: bool = False
+
+
 class CuratorFinding(BaseModel):
     """One fact that needs a second look, and the write that applies the finding."""
 
@@ -158,6 +176,11 @@ class CuratorFinding(BaseModel):
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
     # carries no hash and is complete.
     apply: TuneApply | None = None
+    # For `problem_reported`, the correction that changed last among those that name
+    # the report in `ref`, whoever opened it. Null when no correction names the report,
+    # when the corrections were not read (`flagged.corrections_unavailable`), and for
+    # every other code.
+    correction: CuratorCorrectionLink | None = None
 
 
 class CuratorCode(BaseModel):
@@ -232,6 +255,9 @@ class CuratorFlagged(CuratorFindings):
     # The open reports, served whatever the section's own `unavailable` says; null from
     # a build that does not state them, which is not a namespace with no report.
     reports: CuratorReports | None = None
+    # True when the corrections on the listed reports could not be read: every
+    # `correction` is then null, which is not a fact with no correction.
+    corrections_unavailable: bool = False
 
 
 class CuratorOpinion(BaseModel):

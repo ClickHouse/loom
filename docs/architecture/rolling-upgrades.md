@@ -283,7 +283,10 @@ full stop covers it.
     serves no `replaces` or `flagged_total`, and its keep of such a capture flags every
     peer, as it does for any accepted proposal, where N supersedes the writer's
     replaced rows (`kept_in_review`). An N-1 replica that reads
-    the audit reason `kept_in_review` shows it as stored.
+    the audit reason `kept_in_review` shows it as stored. N derives each listed
+    proposal's `said_by`, `stage` and `label` and the page's `legend` per read; N-1's
+    listing serves none of them, so the plugin's list prints no label or legend from it
+    and its relay names no kept memory as now recorded as the user's decision.
     A row N stores in these paths is an ordinary proposal, or an `active` row with no
     attestation, so a rollback leaves nothing N-1 cannot read.
 13. **A name N spells differently is a different node.** N keeps combining marks and

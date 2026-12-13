@@ -1064,6 +1064,9 @@ type CuratorCode = wire.CuratorCode
 // CuratorCorrectionCount is a model used by Loom operations.
 type CuratorCorrectionCount = wire.CuratorCorrectionCount
 
+// CuratorCorrectionLink is a model used by Loom operations.
+type CuratorCorrectionLink = wire.CuratorCorrectionLink
+
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft = wire.CuratorDraft
 

@@ -63,7 +63,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { captureFields, entryKey, readEntry, tokenHash } from "../lib/capture-review.mjs";
+import { captureFields, entryKey, readEntry, tokenId } from "../lib/capture-review.mjs";
 import { commandsPost, endCommands } from "../lib/command-cost.mjs";
 import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
@@ -232,7 +232,7 @@ async function handOff(event, payload, from, handedOffAt, view) {
 function reviewFields(scope, sessionId) {
   const startedAt = Number(readJsonFile(sessionStatePath("capreview", sessionId)).started_at) || 0;
   const entry = readEntry(entryKey(resolveServerUrl(), scope.org, scope.namespace));
-  return captureFields(entry, { sessionId, startedAt, digest: tokenHash(resolveToken()) });
+  return captureFields(entry, { sessionId, startedAt, digest: tokenId(resolveToken()) });
 }
 
 /** What the session changed in its checkout, for its fix record: asked of git

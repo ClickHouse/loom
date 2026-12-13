@@ -25,6 +25,7 @@ from server.memory.api.models_proposals import (
     ProposalCitationCheck,
 )
 from server.memory.app import capture_review, proposals, proposals_ops
+from server.memory.domain import served_label
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
@@ -195,7 +196,7 @@ _ONE_STATEMENT = """
            if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
            tags, toString(created_at) AS created, conflict_with,
            cross_promoted_from_namespace AS copied_from, source_trace, source_class,
-           toUnixTimestamp(updated_at) AS updated
+           toUnixTimestamp(updated_at) AS updated, pinned, verified_by, verified_sha256
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -204,8 +205,9 @@ _ONE_STATEMENT = """
 """
 
 
-# The capture review fields of an answer that is not a count of `mine`, nor a `mine` page.
-_NOT_MINE = {"expiring_3d": 0, "corrected_7d": 0, "capture_ttl_days": 0}
+# The capture review fields of an answer that is not a count of `mine`, nor a `mine` page,
+# and the legend of a page whose proposals carry no label.
+_NOT_MINE = {"expiring_3d": 0, "corrected_7d": 0, "capture_ttl_days": 0, "legend": ""}
 
 
 def _reasons(*codes: str) -> list[dict[str, str]]:
@@ -265,6 +267,10 @@ def _answer(
         # No row of the fixture is a capture: an accept flags every peer it names.
         "replaces": [],
         "replaces_total": 0,
+        # No row of the fixture carries a speaker tag, a coding source or a decision.
+        "said_by": "",
+        "stage": "",
+        "label": "",
     } | fields
     return answer | {"flagged_total": len(answer["conflict_with"])}
 
@@ -1289,3 +1295,46 @@ async def test_a_mine_page_marks_the_rows_its_count_calls_expiring(
     assert (both.expiring_3d, both.corrected_7d) == (0, 2)
     assert page.capture_ttl_days == count.capture_ttl_days == ttl
     assert len(ch.statements("tombstoned_at >=")) == 1
+
+
+async def test_each_proposal_says_who_said_it_and_the_page_explains_its_labels(
+    listing: Any,
+) -> None:
+    """Fails when a listed proposal's `said_by`, `stage` or `label` is not what
+    `memory_stage` and `served_label` read from its row (a pin or a person's attestation
+    decides an assistant's rule), or when the answer's `legend` explains other labels
+    than the page carries."""
+    assistant = ["source:claude-code", "source_role:assistant"]
+    floated = ["source:codex", "source_role:user", "decision:proposed"]
+    attested = {"verified_by": "human:alice", "verified_sha256": _HASH}
+
+    def row(mid: str, key: str, memory_type: str, tags: list[str], **cols: Any) -> dict[str, Any]:
+        return {**_located(mid, key, 1), "memory_type": memory_type, "tags": tags, **cols}
+
+    rows = [
+        row(_DEPLOY, "idea", "preference", assistant),
+        row(_SECRET, "pinned", "preference", assistant, pinned=1),
+        row(_TEA, "attested", "preference", assistant, **attested),
+        row(_LONG, "floated", "semantic", floated),
+        row(_MINE, "adopted", "preference", [*assistant, "source_role:user"]),
+        row(_THEIRS, "plain", "lesson", []),
+    ]
+    out = await listing(_pending(*rows), graded={})
+
+    assert [(p.memory_key, p.said_by, p.stage, p.label) for p in out.proposals] == [
+        ("idea", "assistant", "undecided", "(undecided, said=assistant)"),
+        ("pinned", "assistant", "decided", ""),
+        ("attested", "assistant", "decided", ""),
+        ("floated", "user", "undecided", "(undecided)"),
+        ("adopted", "mixed", "decided", ""),
+        ("plain", "", "", ""),
+    ]
+    assert out.legend == (
+        "undecided: put forward, never decided; said=assistant: said by the assistant, "
+        "adopted by no user turn; lines marked undecided are not rules: ask the user before "
+        "acting on one."
+    )
+    # Only the labels a page carries are explained: one `(undecided)` names no speaker.
+    alone = await listing(_pending(rows[3]), graded={})
+    assert alone.legend == served_label.legend(["(undecided)"])
+    assert "said=assistant" not in alone.legend

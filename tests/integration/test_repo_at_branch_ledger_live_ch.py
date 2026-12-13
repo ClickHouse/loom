@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -21,6 +22,23 @@ pytestmark = pytest.mark.skipif(
     not os.environ.get("LOOM_CH_HOST"),
     reason="LOOM_CH_HOST not set — integration tests require a live CH",
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_org_suspended(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The probe turns sign-in on, so each call first reads the deployment's own org
+    directory (`org_registry.local_states`), which this process's unconnected client cannot
+    read: the directory suspends no org, as in the unit suite. The copy is process state, so
+    it starts unread and is left unread for the next test."""
+    from server.core import org_registry
+
+    async def _none_suspended() -> dict[str, str]:
+        return {}
+
+    org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=0)
+    monkeypatch.setattr(org_registry._local, "_read", _none_suspended)
+    yield
+    org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=0)
 
 
 def test_an_erasure_of_the_resolved_namespace_finds_the_rows_of_a_branch_named_call(

@@ -485,7 +485,7 @@ async def test_an_erasure_a_call_runs_stops_before_the_deadline_for_the_recovery
 
     set_current_auth(None)
     write_deadline.start()
-    clock.advance(R - saga.HANDOFF_BEFORE_DEADLINE_S - 0.01)
+    clock.advance(R - write_deadline.HANDOFF_BEFORE_DEADLINE_S - 0.01)
     out = await handlers.handle_erasure_request(_erasure())
     assert out.status == "in_progress" and out.purge
     assert erasures == {"checkpoints": ["in_progress"], "steps": ["started", "stopped"]}
@@ -520,7 +520,9 @@ async def test_a_call_writes_what_follows_its_stopped_erasure(
     monkeypatch.setattr(collections, "delete_namespace", remove)
     monkeypatch.setattr(_common, "emit_op_audit", audit_row)
     monkeypatch.setattr(idempotency, "store", replay_row)
-    monkeypatch.setattr(write_deadline, "DEADLINE_S", saga.HANDOFF_BEFORE_DEADLINE_S + 0.5)
+    monkeypatch.setattr(
+        write_deadline, "DEADLINE_S", write_deadline.HANDOFF_BEFORE_DEADLINE_S + 0.5
+    )
     set_current_auth(None)
     write_deadline.start()
     delete = CollectionDeleteInput(org="o", namespace="col-x")
@@ -566,7 +568,7 @@ async def test_a_stopped_erasure_answers_with_the_steps_it_finished(
 
     monkeypatch.setattr(saga.erasure_ledger, "insert_request_checkpoint", checkpoint)
     monkeypatch.setattr(saga, "_do_step", fourth_step_hangs)
-    monkeypatch.setattr(write_deadline, "DEADLINE_S", saga.HANDOFF_BEFORE_DEADLINE_S + 1)
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", write_deadline.HANDOFF_BEFORE_DEADLINE_S + 1)
     write_deadline.start()
     inp, row, erasure_id, now = await saga.begin_erasure(
         ErasureRequestInput(org="o", scope_type="namespace", scope_value="A", requester="u")
@@ -590,11 +592,11 @@ async def test_a_hand_off_point_that_passes_during_the_receipt_does_not_stop_it(
         if kwargs["event_type"] == "erasure.completed":
             left = write_deadline.left_s()
             assert left is not None
-            await asyncio.sleep(left - saga.HANDOFF_BEFORE_DEADLINE_S + 0.05)
+            await asyncio.sleep(left - write_deadline.HANDOFF_BEFORE_DEADLINE_S + 0.05)
         audits.append(kwargs["event_type"])
 
     monkeypatch.setattr(saga.audit, "emit", emit)
-    monkeypatch.setattr(write_deadline, "DEADLINE_S", saga.HANDOFF_BEFORE_DEADLINE_S + 1)
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", write_deadline.HANDOFF_BEFORE_DEADLINE_S + 1)
     write_deadline.start()
     await run("namespace", "A")
     assert audits == ["erasure.started", "erasure.completed"]

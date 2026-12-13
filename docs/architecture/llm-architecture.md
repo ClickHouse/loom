@@ -174,22 +174,37 @@ A cosine of 0.4 means different things to different embedders. The search gates
 (conflict, duplicate) are cosine thresholds, so a model swap would move all of them.
 
 With `LOOM_ADAPTIVE_THRESHOLDS` on (the default), `calibrate_embedder` in
-`server/memory/app/embedder_calibration.py` derives them at boot. It embeds three built-in
-corpora (paraphrase pairs, question-to-fact pairs, distractor pairs) and reads their
-cosine distributions (`derive_thresholds`). Memory paraphrases use document/document
-vectors; question/fact and distractor pairs use query/document vectors. `code.calibrate`
-explicitly uses query/document vectors for its authored query/code positives in both
-positive distributions, including the persisted conflict and duplicate gates:
+`server/memory/app/embedder_calibration.py` derives them at boot. It embeds five built-in
+corpora (paraphrase pairs, question-to-fact pairs, distractor pairs, and rule paraphrase and
+rule distractor pairs) and reads their cosine distributions (`derive_thresholds`). Memory
+paraphrases and both rule corpora use document/document vectors; question/fact and
+distractor pairs use query/document vectors. `code.calibrate` explicitly uses
+query/document vectors for its authored query/code positives in both positive
+distributions, including the persisted conflict and duplicate gates, and keeps the built-in
+question-to-fact and rule corpora:
 
-| Threshold     | Derived as                                 |
-| ------------- | ------------------------------------------ |
-| noise floor   | distractor p90 + 0.02                      |
-| abstain       | noise floor + 0.05                         |
-| query rewrite | max(question-fact p10, noise floor + 0.01) |
-| HyDE fallback | max(question-fact p25, query rewrite)      |
-| rerank skip   | max(question-fact p75, HyDE fallback)      |
-| conflict      | paraphrase p50                             |
-| duplicate     | paraphrase p75                             |
+| Threshold         | Derived as                                           |
+| ----------------- | ---------------------------------------------------- |
+| noise floor       | distractor p90 + 0.02                                |
+| abstain           | noise floor + 0.05                                   |
+| query rewrite     | max(question-fact p10, noise floor + 0.01)           |
+| HyDE fallback     | max(question-fact p25, query rewrite)                |
+| rerank skip       | max(question-fact p75, HyDE fallback)                |
+| conflict          | paraphrase p50                                       |
+| duplicate         | paraphrase p75                                       |
+| instruction close | max(rule paraphrase p10, rule distractor p90 + 0.02) |
+
+The instruction close cut is the one `memory.instructions_plan` lists a rule as close to a
+line of the repository's instruction file at
+([repository instructions](../features/memory/repo-instructions.md)). A rule pair is a
+short instruction-file rule and a reworded memory of it; a rule distractor pair is two
+different rules of such a file. Rule lines are reworded harder than memory-shaped
+paraphrases, so the conflict gate, the median of those, would let most reworded rules
+through; the p10 lists most of them, and the distractor floor keeps an embedder that scores
+any two rules high from listing every rule. A calibration published by a build before the
+cut holds 0, and the plan compares with the conflict gate until a calibration writes one:
+`loom recalibrate` or the weekly `recalibration` pass for the cluster's, `code.calibrate`
+for a namespace's.
 
 Each search resolves thresholds in three tiers:
 

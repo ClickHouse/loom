@@ -583,36 +583,24 @@ def claude_code_checks(
         )
     name = "client:claude-code:plugin"
     enabled = _claude_enabled(home, project, env)
-    blocked = (
-        _claude_managed_setter(home, project, env, "clickhouse-loom@loom")
-        if enabled.get("clickhouse-loom@loom") is False
-        else None
-    )
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
-        reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
-        # Moving to an id the managed settings keep off would leave no plugin.
-        fix = (
-            f"The managed settings in {blocked} turn clickhouse-loom@loom off, which "
-            f"override every other settings file. Fix: ask whoever sets them to turn it "
-            f"on, then {reinstall}."
-            if blocked
-            else f"Fix: {reinstall}."
-        )
+        move = _claude_move(home, project, env, "loom@loom", plugin_endpoint(base_url))
         out.append(
             (
                 name,
                 WARN,
                 "`loom@loom` is installed: the marketplace lists the plugin as "
                 "clickhouse-loom, so this install gets no updates and fails to load "
-                f"once the marketplace is refreshed. {fix}",
+                f"once the marketplace is refreshed. {move}",
             )
         )
     elif not plugin and "clickhouse-loom@loom" in recorded:
         # Recorded, and every enabledPlugins entry for it is false.
+        managed_off = _claude_managed_off(home, project, env, "clickhouse-loom@loom")
         fix = (
-            f"It is turned off in the managed settings in {blocked}, which override every "
-            "other settings file. Fix: ask whoever sets them to turn it on."
-            if blocked
+            f"It is turned off in the managed settings in {managed_off}, which override "
+            "every other settings file. Fix: ask whoever sets them to turn it on."
+            if managed_off
             else "Fix: `claude plugin enable clickhouse-loom@loom`; "
             "`claude plugin install clickhouse-loom@loom --config "
             f'"server_url={plugin_endpoint(base_url)}"` points it here.'
@@ -1232,17 +1220,39 @@ def _claude_enabled(
     return _claude_merged(home, project, "enabledPlugins", env)
 
 
-def _claude_managed_setter(
+def _claude_managed_off(
     home: Path, project: Path | None, env: Mapping[str, str] | None, plugin_id: str
 ) -> str | None:
-    """The managed settings source whose `enabledPlugins` decides `plugin_id`,
-    or None when a user or project file decides it. `claude plugin enable`
+    """The managed settings source that turns `plugin_id` off, or None when
+    a user or project file decides it or it is on. `claude plugin enable`
     writes only those files, and refuses an id the managed settings turn off."""
-    setter = None
+    off_in = None
     for label, doc, managed in _claude_settings_docs(home, project, env):
-        if plugin_id in _object(doc, "enabledPlugins"):
-            setter = label if managed else None
-    return setter
+        plugins = _object(doc, "enabledPlugins")
+        if plugin_id in plugins:
+            off_in = label if managed and plugins[plugin_id] is False else None
+    return off_in
+
+
+def _claude_move(
+    home: Path,
+    project: Path | None,
+    env: Mapping[str, str] | None,
+    plugin_id: str,
+    endpoint: str = "<endpoint>",
+) -> str:
+    """The fix that replaces `plugin_id` with clickhouse-loom@loom. When the
+    managed settings turn that id off, moving first would leave no plugin, so
+    whoever sets them comes first."""
+    reinstall = _claude_reinstall(plugin_id, endpoint)
+    off_in = _claude_managed_off(home, project, env, "clickhouse-loom@loom")
+    if off_in is None:
+        return f"Fix: {reinstall}."
+    return (
+        f"The managed settings in {off_in}, which override every other settings file, "
+        "turn clickhouse-loom@loom off. Fix: ask whoever sets them to turn it on, "
+        f"then {reinstall}."
+    )
 
 
 def _claude_settings_env(
@@ -1424,19 +1434,19 @@ def _claude_node_check(
             name,
             WARN,
             f"the installed plugin at {install} is not on disk. "
-            f"Fix: {_claude_reinstall(plugin_id)}.",
+            f"{_claude_move(home, project, env, plugin_id)}",
         )
     if not _hooks_run_node(install):
         fix = (
-            _claude_reinstall(plugin_id)
+            _claude_move(home, project, env, plugin_id)
             if plugin_id == "loom@loom"
-            else "`claude plugin update clickhouse-loom@loom`"
+            else "Fix: `claude plugin update clickhouse-loom@loom`."
         )
         return (
             name,
             WARN,
             f"the installed plugin at {install} starts its hooks through an older wiring "
-            f"this check does not judge. Fix: {fix}.",
+            f"this check does not judge. {fix}",
         )
     settings = _claude_settings_env(home, project, env)
     code, line = _path_node({**env, **settings})

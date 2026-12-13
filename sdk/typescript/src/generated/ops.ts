@@ -218,6 +218,9 @@ export interface CalibrationGetOutput {
   distractor_p90?: number;
   similar_pairs_n?: number;
   distractor_pairs_n?: number;
+  instruction_close_threshold?: number;
+  rule_paraphrase_p10?: number;
+  rule_distractor_p90?: number;
 }
 
 export interface CodeAskInput {
@@ -3446,6 +3449,7 @@ export interface CuratorFlagged {
   partial?: CuratorCode | null;
   citing_unavailable?: string;
   reports?: CuratorReports | null;
+  corrections_unavailable?: boolean;
 }
 
 export interface CuratorFinding {
@@ -3458,6 +3462,7 @@ export interface CuratorFinding {
   sessions?: number | null;
   ref?: string;
   apply?: TuneApply | null;
+  correction?: CuratorCorrectionLink | null;
 }
 
 export interface TuneApply {
@@ -3467,6 +3472,14 @@ export interface TuneApply {
   args_complete?: boolean;
   required_role: string;
   guard: string;
+}
+
+export interface CuratorCorrectionLink {
+  correction_id: string;
+  state: string;
+  result?: string;
+  plan_state?: string;
+  by_curator?: boolean;
 }
 
 export interface CuratorCode {
@@ -10744,6 +10757,9 @@ export interface MemoryProposal {
   replaces_total?: number;
   flagged_total?: number;
   expiring?: boolean;
+  said_by?: "" | "user" | "assistant" | "mixed";
+  stage?: "" | "decided" | "undecided";
+  label?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -10791,6 +10807,7 @@ export interface MemoryProposalsOutput {
   expiring_3d?: number;
   corrected_7d?: number;
   capture_ttl_days?: number;
+  legend?: string;
 }
 
 export interface MemoryProvenanceInput {
