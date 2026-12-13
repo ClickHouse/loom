@@ -115,13 +115,13 @@ The net saving of an answer is the local result it replaced, less the answer's s
 
 ## The Agent use tab
 
-A repository's **Agent use** tab on the dashboard's **Repositories** page (`/repositories?repo=<namespace>&tab=agent-use`) shows its adoption report. It covers every indexed branch of the repository that you can read, over the last 28 days, and when the repository's data starts inside the window, a line under its title names that day. The filters narrow it:
+A repository's **Agent use** tab on the dashboard's **Repositories** page (`/repositories?repo=<namespace>&tab=agent-use`) shows its adoption report. It covers every indexed branch of the repository that you can read, over the last 28 days, and when the repository's data starts inside the window, a line under the tab's introduction names that day. The filters narrow it:
 
 - **Window**: the last 7, 28, 90 or 180 days.
 - **Branch**: every branch, or one.
 - **Client**: every coding agent client, or one; a client's name in the **By client** table picks it too. People's own code calls from the dashboard are not part of the report.
 
-**Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time, the tab offers **Last 28 days** when the window is longer, and **Retry**, and keeps the last report on screen when there is one.
+**Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time and nothing is on screen, the tab offers **Last 28 days** when the window is longer, and **Retry**; with a report on screen, it keeps that report and says the read was too big.
 
 The funnel draws three steps: the reads and searches the code hook checked, the share of them the index could have answered, and the share it answered. Under it come the calls that ran locally by design, the calls the index had no full answer for, the answers the agent re-ran or worked around, the estimated tokens saved (with how they are estimated), the sessions, and the calls only recorded, when there are any.
 

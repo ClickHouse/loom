@@ -112,7 +112,9 @@ def test_the_docs_reasons_table_says_what_the_badges_say() -> None:
     assert set(words) == _keys("REASON_WORDS"), (
         f"REASON_WORDS in {WORDS}: each value is [badge, tip]"
     )
+    setup_text = dict(_STRING_ENTRY.findall(_block("SETUP_REASONS")))
     setup = _keys("SETUP_REASONS")
+    assert set(setup_text) == setup, f"SETUP_REASONS in {WORDS}: each value is one string"
     table = _reasons_table()
     rows = {code.strip("`"): (badge, meaning) for code, badge, meaning in table}
     assert len(rows) == len(table), f"edit the reasons table in {DOCS}: a reason twice"
@@ -123,11 +125,17 @@ def test_the_docs_reasons_table_says_what_the_badges_say() -> None:
         assert badge == words[code][0], (
             f"edit `{code}` in {DOCS}: its badge reads {words[code][0]!r}"
         )
-        # A fixable reason's meaning is its fix, which the docs word with code spans.
+        # A fixable reason's meaning is "Can be fixed: " and its fix, which the docs word with
+        # code spans.
         if code not in setup:
             assert meaning == words[code][1], (
                 f"edit `{code}` in {DOCS}: its tip reads {words[code][1]!r}"
             )
+        else:
+            fix = setup_text[code]
+            assert (
+                meaning.removeprefix("Can be fixed: ").replace("`", "") == fix[0].lower() + fix[1:]
+            ), f"edit `{code}` in {DOCS}: its fix reads {fix!r}"
     fixable = {code for code, (_, meaning) in rows.items() if meaning.startswith("Can be fixed:")}
     assert fixable == setup, (
         f"edit the reasons table in {DOCS}: the SETUP_REASONS rows read 'Can be fixed:'"
