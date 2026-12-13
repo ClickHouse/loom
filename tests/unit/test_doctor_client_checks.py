@@ -926,7 +926,7 @@ def test_claude_code_registration_token_is_probed(tmp_path: Path) -> None:
     assert g["client:claude-code:mcp-token"] == "FAIL"
     d = _detail(checks, "client:claude-code:mcp-token")
     assert "~/.claude.json mcpServers.loom" in d and "kid unknown" in d and "failed to connect" in d
-    assert "claude mcp remove" in d
+    assert "`claude mcp remove <name> -s user` then" in d
     _, accepted, _ = _http()
     ok = dc.claude_code_checks(tmp_path, "https://loom.test", post_json=accepted, now=NOW)
     assert _grades(ok)["client:claude-code:mcp-token"] == "PASS"

@@ -1857,7 +1857,8 @@ def test_a_claude_mcp_entry_from_before_is_left_as_it_is(
     assert "Claude Code: a loom MCP server is set up already" in result.stdout
     # One copyable command. The MCP entry goes only once the plugin is installed:
     # a failed install keeps it, and a failed add or update does not stop the install.
-    # The remove names its scope: without one it also takes a committed .mcp.json.
+    # The remove names its scope: without one it empties a committed .mcp.json
+    # that is the only scope holding loom.
     assert (
         "instead, with Node.js 18 or later on PATH: `claude plugin marketplace add "
         "ClickHouse/loom; claude plugin marketplace update loom; claude plugin install "
