@@ -233,8 +233,9 @@ when it is not the caller), `match`, and an excerpt of
 match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
 text that reads as high: each turn is checked whole. Read the turns around any hit with
 `conversation.get {ref}` (below), and a whole recorded thread with `conversation.get` or
-`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: read
-around it by its `ref`.
+`conversation.list`, each of whose messages carries `by` (who wrote the turn when it is not
+the caller), labelled as a hit's. A kept turn (`source: "evidence"`) belongs to no recorded
+thread: read around it by its `ref`.
 
 #### Reading around a hit
 
@@ -311,8 +312,10 @@ session (**Assistant (ben@example.com)**), so a teammate's words never read as y
 opens the ten turns on each side of it (`conversation.get` with its `ref`), its own turn
 ringed, and the page's address carries the hit (`?ref=`), so a reload or a copied link opens
 the same turns. A recorded session's hit also offers **Open the whole thread**, and **Delete
-my session** shows where you may delete the session. A search that finds nothing prints the
-answer's `empty_note`, and one whose older matches were left out says so.
+my session** shows where you may delete the session. A whole thread's replay names each
+user turn the same way, whether it opens from a hit, the recent threads or a memory's source
+conversation. A search that finds nothing prints the answer's `empty_note`, and one whose
+older matches were left out says so.
 
 ### Compacting and deleting
 
@@ -366,9 +369,8 @@ Tombstoned turns are filtered from every read but `erasure.export`, which return
 unless asked with `include_tombstoned: false`. They are removed from disk only if the
 operator set a table TTL (`LOOM_RETENTION_CONVERSATIONS_DAYS`, 0 = keep forever). That
 TTL covers `loom.conversations` only: a turn's embedding row, which keeps up to 2,048
-characters of its text, has no TTL. Once its message has expired, an erasure request
-tombstones it, and a `session` erasure (what `conversation.delete` runs) or a
-`namespace_list` erasure with `purge` removes it.
+characters of its text, has no TTL. Once its message has expired, an erasure deletes
+it, the `session` erasure that `conversation.delete` runs included.
 `erasure.export` does not return embedding rows, so the excerpt of a turn the TTL
 expired is erased with the subject but is not in their export.
 

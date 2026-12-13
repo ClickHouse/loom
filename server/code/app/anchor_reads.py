@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from server.code.app import memory_links as code
+from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import (
     Definition,
     Link,
@@ -459,6 +460,17 @@ class RepoReads:
     async def defs(self, commit: str, path: str, qualified_name: str) -> list[Definition]:
         f = await self.at(commit, path)
         return [d for d in f.defs if d.qualified_name == qualified_name] if f else []
+
+    async def last_commits(
+        self, base: str, head: str, paths: Sequence[str]
+    ) -> dict[str, CommitRef]:
+        """path -> the newest first-parent commit of `base..head` that changed it; a path
+        is read once per range."""
+        known: dict[str, CommitRef | None] = self._read.setdefault(("commits", base, head), {})
+        if asked := sorted(set(paths) - known.keys()):
+            found = await code.last_commits(self.org, self.cns, base, head, asked)
+            known.update({p: found.get(p) for p in asked})
+        return {p: ref for p in paths if (ref := known.get(p)) is not None}
 
 
 def link_of(row: FollowRow) -> Link:

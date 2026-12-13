@@ -44,6 +44,7 @@ TRANSIENT_TABLES = {
     "knowledge_uploads": "a verified upload waiting for its ingestion; the document keeps the file",
     "knowledge_ingestions": "the ingestion job queue and its status; the document holds the result",
     "knowledge_ingest_cancels": "a cancel of an ingestion job, a row of its own beside the job",
+    "document_mark_events": "the opens and closes of section marks that precision counts over",
 }
 
 # Objects that are gone and must not come back.
@@ -268,8 +269,11 @@ def test_the_journal_files() -> None:
         "218_provider_participant_exit_evidence.sql",
         "219_document_parses.sql",
         "220_document_anchors.sql",
-        "221_code_repo_embed_exclude.sql",
-        "222_code_repo_indexing_fields.sql",
+        "221_knowledge_suite_ids.sql",
+        "222_document_marks.sql",
+        "223_oauth_state_connection.sql",
+        "224_code_repo_embed_exclude.sql",
+        "225_code_repo_indexing_fields.sql",
     ]
 
 

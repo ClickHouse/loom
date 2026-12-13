@@ -675,8 +675,7 @@ async def _retire_refused(
                 await owe_dependents(repo, cfg, owed, batch)
                 done = await _tombstone_gone(repo, cfg, batch)
                 if len(done) < len(batch) and held is None:
-                    held = after
-                    resume = held
+                    held = after  # `resume` already reads `after`: the page's start
                 if not await _settle_retired_dependents(
                     repo, cfg, head, owed, result, stop_after, keep, resume
                 ):

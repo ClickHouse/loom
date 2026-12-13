@@ -43,7 +43,7 @@ def _ledger_row(*, attempts: int, requested_at: datetime, done: list[str]) -> di
         "requester": "dpo@y",
         "actor": "human:admin@o",
         "urgency": "normal",
-        "purge": False,
+        "purge": True,  # every saga this build runs deletes
         "attempts": attempts,
         "steps_completed": done,
         "requested_at": requested_at,

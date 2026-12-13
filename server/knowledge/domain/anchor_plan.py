@@ -12,18 +12,39 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
 from server.knowledge.domain.anchor_rows import (
     AnchorRow,
     anchor_row,
     full_key,
+    is_companion,
     tombstones,
     version_after,
     version_ns,
+)
+from server.knowledge.domain.marks import (
+    CLOSE_ORDER,
+    Close,
+    CloseHow,
+    Mark,
+    PartChange,
+    PartState,
+    Place,
+    close_parts,
+    episode_id,
+    open_parts,
+    opened_by,
+    opening_order,
+    raise_parts,
+    raises,
+    refreshed,
+    rekeyed,
+    relocated,
 )
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, changed_keys
 
@@ -126,6 +147,27 @@ class AnchorPlan:
     reanchored: tuple[tuple[AnchorRow, AnchorRow, ReanchorCause], ...]  # (stored, new)
     live: tuple[AnchorRow, ...]  # every live row after the insert, rewritten or not
     changed_sections: frozenset[str]
+    # stored rows whose section only moved under a new key, and the row each became there
+    relocated: tuple[tuple[AnchorRow, AnchorRow], ...] = ()
+    sections_moved: Mapping[str, str] = field(default_factory=dict)  # old key -> new key
+
+
+def sections_moved(inp: PlanInput) -> dict[str, str]:
+    """old key -> new key of each previous section that is gone while its text stands
+    unchanged under one new key (`marks.relocated`) and under no other gone key: two gone
+    sections of one text would both claim the new one, so neither moved."""
+    carried = {s.key for s in inp.sections if s.key in inp.previous_hashes}
+    gone = {
+        key: text_hash
+        for key, text_hash in inp.previous_hashes.items()
+        if key != DOCUMENT_KEY and key not in carried
+    }
+    held = Counter(gone.values())
+    return {
+        key: moved
+        for key, text_hash in gone.items()
+        if held[text_hash] == 1 and (moved := relocated(text_hash, inp.sections, carried))
+    }
 
 
 def _changed(inp: PlanInput) -> frozenset[str]:
@@ -180,6 +222,8 @@ class _Merge:
         self.removed: list[tuple[AnchorRow, RemovalCause]] = []
         self.reanchored: list[tuple[AnchorRow, AnchorRow, ReanchorCause]] = []
         self.final: list[AnchorRow] = []
+        self.moved = sections_moved(inp)
+        self.relocated: list[tuple[AnchorRow, AnchorRow]] = []
 
     def cause(self, section_key: str) -> ReanchorCause:
         if section_key in self.changed:
@@ -219,6 +263,9 @@ class _Merge:
 
     def merge(self, r: AnchorRowIn) -> None:
         p = self.live.get(r["anchor_key"])
+        if p is None and (old := self.moved_from(r)) is not None:
+            self.relocate(r, old)
+            return
         if p is None:
             self.insert(r, None)
             return
@@ -229,6 +276,38 @@ class _Merge:
         else:
             self.rows.extend(tombstones([p], self.at, actor=self.actor))
             self.reanchored.append((p, self.insert(r, p), self.cause(r["section_key"])))
+
+    def moved_from(self, r: AnchorRowIn) -> AnchorRow | None:
+        """The live row of the same declaration in the section `r`'s section moved from."""
+        old = next((k for k, new in self.moved.items() if new == r["section_key"]), None)
+        if old is None:
+            return None
+        same = ("channel", "kind", "declared", "declared_in")
+        return next(
+            (
+                p
+                for p in self.live.values()
+                if p["section_key"] == old and all(p[k] == r[k] for k in same)  # type: ignore[literal-required]
+            ),
+            None,
+        )
+
+    def relocate(self, r: AnchorRowIn, p: AnchorRow) -> None:
+        """`p` written under `r`'s key in the section it moved to: its follow state, its
+        mark and its baselines kept, as the text that describes the code did not change."""
+        dead = self.dead.get(full_key({**p, "anchor_key": r["anchor_key"]}))
+        row = anchor_row(
+            p,
+            version=version_after(dead["version"], self.at) if dead else version_ns(self.at),
+            anchor_key=r["anchor_key"],
+            section_key=r["section_key"],
+            section_path=r["section_path"],
+            section_sha256=r["section_sha256"],
+            actor=self.actor,
+        )
+        self.rows.extend([*tombstones([p], self.at, actor=self.actor), row])
+        self.final.append(row)
+        self.relocated.append((p, row))
 
     def still_cited(self, r: AnchorRowIn, p: AnchorRow) -> bool:
         """Whether `p` was followed once and its changed section still declares it, while
@@ -302,7 +381,9 @@ def plan(inp: PlanInput, resolved: Sequence[AnchorRowIn], *, at: datetime) -> An
     section_hashes = {s.key: s.text_hash for s in inp.sections}
     for r in resolved:
         m.merge(r)
-    resolved_keys = {r["anchor_key"] for r in resolved}
+    resolved_keys = {r["anchor_key"] for r in resolved} | {
+        old["anchor_key"] for old, _ in m.relocated
+    }
     wanted = {w.anchor_key: w for w in inp.wanted}
     for key, p in m.live.items():
         if key in resolved_keys:
@@ -316,5 +397,234 @@ def plan(inp: PlanInput, resolved: Sequence[AnchorRowIn], *, at: datetime) -> An
             path = m.paths.get(w.section_key, [])
             m.keep(p, path, section_hashes.get(w.section_key, ""))
     return AnchorPlan(
-        tuple(m.rows), tuple(m.removed), tuple(m.reanchored), tuple(m.final), m.changed
+        tuple(m.rows),
+        tuple(m.removed),
+        tuple(m.reanchored),
+        tuple(m.final),
+        m.changed,
+        tuple(m.relocated),
+        m.moved,
     )
+
+
+@dataclass(frozen=True)
+class MarkPlanInput:
+    org: str
+    namespace: str
+    source_uri: str
+    anchor_plan: AnchorPlan  # `plan`'s decisions for this write
+    sections_after: Sequence[DocSection]  # the new text's sections
+    previous_tokens: Mapping[str, str]  # section key -> token hash of the previous record
+    open_marks: Sequence[Mark]  # the document's open marks, of both causes
+    anchor_commit: Mapping[str, str]  # the map `plan` used
+    close: Close  # how a text or anchor change is attributed
+    deleted: bool = False
+    doc_version: int = 0  # the published row's version: a write-path open's row version
+
+
+@dataclass(frozen=True)
+class MarkPlan:
+    changes: list[tuple[Mark | None, Mark]]  # (the open mark read or None, its new version)
+    anchors: list[AnchorRow]  # `anchor_plan.rows`, each live row naming its open mark
+
+
+_LOST = ("missing", "unresolved")
+
+
+class _Closes:
+    """The part keys this write closes, each under its highest-precedence close."""
+
+    def __init__(self) -> None:
+        self.how: dict[str, CloseHow] = {}
+        self.format_only: set[str] = set()
+
+    def add(self, key: str, how: CloseHow) -> None:
+        held = self.how.get(key)
+        if held is None or CLOSE_ORDER.index(how) < CLOSE_ORDER.index(held):
+            self.how[key] = how
+
+    def apply(self, mark: Mark, close: Close) -> Mark:
+        """`mark` with its listed parts closed, lowest precedence first, so a mark this
+        write closes records its highest-precedence close."""
+        for how in reversed(CLOSE_ORDER):
+            keys = {k for k, h in self.how.items() if h == how}
+            for fmt in (False, True):
+                group = {k for k in keys if (k in self.format_only) == fmt}
+                if group:
+                    one = replace(close, how=how, format_only=fmt)
+                    mark = close_parts(mark, group, one) or mark
+        return mark
+
+
+def _place(row: AnchorRow) -> Place:
+    return Place(
+        path=row["anchored_path"] or row["path"],
+        name=row["anchored_name"] or row["qualified_name"],
+        start_line=row["start_line"],
+        end_line=row["end_line"],
+    )
+
+
+class _MarkPlanner:
+    def __init__(self, inp: MarkPlanInput, at: datetime) -> None:
+        self.inp = inp
+        self.at = at
+        self.after = {s.key: s for s in inp.sections_after}
+        self.closes = _Closes()
+        self.opens: dict[str, list[PartChange]] = defaultdict(list)
+        self.open_keys = {p["key"] for m in inp.open_marks for p in open_parts(m)}
+
+    def close_changed(self, row: AnchorRow, otherwise: CloseHow) -> None:
+        """`text_changed` when the row's section text changed (format only when its
+        visible words did not), else `otherwise`."""
+        sec = self.after.get(row["section_key"])
+        if sec is None or sec.text_hash == row["section_sha256"]:
+            self.closes.add(row["anchor_key"], otherwise)
+            return
+        self.closes.add(row["anchor_key"], "text_changed")
+        if sec.token_sha256 and sec.token_sha256 == self.inp.previous_tokens.get(sec.key):
+            self.closes.format_only.add(row["anchor_key"])
+
+    def removed(self, row: AnchorRow, cause: RemovalCause) -> None:
+        if cause == "section_removed":
+            self.closes.add(row["anchor_key"], "section_removed")
+        else:
+            other: CloseHow = "scope_changed" if cause == "context_changed" else "anchor_changed"
+            self.close_changed(row, other)
+
+    def reanchored(self, s: AnchorRow, n: AnchorRow, cause: ReanchorCause) -> None:
+        lost = n["state"] in _LOST and n["anchor_key"] == s["anchor_key"]
+        if cause == "section_changed" and lost:
+            self.still_cited(n)
+        elif cause == "section_changed":
+            self.close_changed(s, "text_changed")
+        else:
+            self.closes.add(
+                s["anchor_key"],
+                "anchor_changed" if cause == "declaration_changed" else "scope_changed",
+            )
+
+    def still_cited(self, n: AnchorRow) -> None:
+        """A followed anchor the changed text still cites, now resolving to nothing: its
+        open part stays open, or one opens."""
+        eligible = raises(
+            kind=n["kind"],
+            tracks=bool(n["tracks"]),
+            state=n["state"],
+            muted=n["muted_at"] is not None,
+            resolvable=bool(n["resolvable"]),
+            companion=is_companion(n),
+        )
+        if n["anchor_key"] in self.open_keys or not eligible:
+            return
+        self.opens[n["section_key"]].append(
+            PartChange(
+                key=n["anchor_key"],
+                kind=n["kind"],
+                channel=n["channel"],
+                declared=n["declared"],
+                declared_in=n["declared_in"],
+                state=cast(PartState, n["state"]),
+                change_kind="",
+                commit=self.inp.anchor_commit.get(n["code_namespace"], n["checked_commit"]),
+                author="",
+                place=None,
+                was=_place(n),
+                anchored_commit=n["anchored_commit"],
+                repo_id=n["repo_id"],
+                code_namespace=n["code_namespace"],
+                def_kind=n["def_kind"],
+                row_version=self.inp.doc_version,
+            )
+        )
+
+    def closed(self, m: Mark, rekey: Mapping[str, str]) -> Mark:
+        """`m` after this write's closes: every part on a delete or a removed section; a
+        section that only moved takes its new key."""
+        moved = self.inp.anchor_plan.sections_moved
+        if self.inp.deleted:
+            return (
+                close_parts(m, self.open_keys, replace(self.inp.close, how="document_deleted")) or m
+            )
+        if m.section_key != DOCUMENT_KEY and m.section_key not in self.after:
+            if m.section_key not in moved:
+                return (
+                    close_parts(m, self.open_keys, replace(self.inp.close, how="section_removed"))
+                    or m
+                )
+            m = replace(rekeyed(m, rekey), section_key=moved[m.section_key], changed_at=self.at)
+        return self.closes.apply(m, self.inp.close)
+
+    def raised(self, m: Mark | None, section_key: str) -> Mark | None:
+        """`m` (or a new episode) with the parts this write opens in the section."""
+        changes = opening_order(self.opens.pop(section_key, []), {})
+        if not changes:
+            return None
+        i, sec = self.inp, self.after.get(section_key)
+        return raise_parts(
+            m,
+            changes,
+            namespace=i.namespace,
+            source_uri=i.source_uri,
+            cause="code",
+            section_key=section_key,
+            section_path=tuple(sec.path) if sec else (),
+            section_sha256=sec.text_hash if sec else "",
+            at=self.at,
+            mark_id=episode_id(
+                i.org, i.namespace, i.source_uri, section_key, "code", opened_by(changes[0])
+            ),
+        )
+
+    def refreshed(self, m: Mark) -> Mark:
+        sec = self.after.get(m.section_key)
+        if not m.open or sec is None:
+            return m
+        return (
+            refreshed(m, section_path=tuple(sec.path), section_sha256=sec.text_hash, at=self.at)
+            or m
+        )
+
+
+def plan_marks(inp: MarkPlanInput, *, at: datetime) -> MarkPlan:
+    """The mark versions a write makes from `plan`'s decisions: a removed or re-anchored
+    anchor closes its part (`text_changed` when its section's text changed), a removed
+    section or a deleted document closes every part of its marks, a section that only
+    moved takes its marks along, and an anchor the changed text still cites that now
+    resolves to nothing opens a part in its section's code mark (a source mark takes no
+    code part). At most one version per mark."""
+    pl = _MarkPlanner(inp, at)
+    p = inp.anchor_plan
+    if not inp.deleted:
+        for row, removal in p.removed:
+            pl.removed(row, removal)
+        for s, n, reanchor in p.reanchored:
+            pl.reanchored(s, n, reanchor)
+    rekey = {old["anchor_key"]: new["anchor_key"] for old, new in p.relocated}
+    changes: list[tuple[Mark | None, Mark]] = []
+    for before in sorted(inp.open_marks, key=lambda m: m.section_key):
+        after = pl.closed(before, rekey)
+        if after.open and after.cause == "code":
+            after = pl.raised(after, after.section_key) or after
+        after = pl.refreshed(after)
+        if after != before:
+            changes.append((before, after))
+    for section_key in sorted(pl.opens):
+        if (new := pl.raised(None, section_key)) is not None:
+            changes.append((None, new))
+    return MarkPlan(changes, _with_marks(p.rows, [m for _, m in changes], inp.open_marks))
+
+
+def _with_marks(
+    rows: Sequence[AnchorRow], changed: Sequence[Mark], read: Sequence[Mark]
+) -> list[AnchorRow]:
+    """`rows` with each live row's `mark_id` the open mark holding its part ('' when
+    none): a closed part's row stops naming its mark."""
+    after = {m.mark_id: m for m in read} | {m.mark_id: m for m in changed}
+    holder = {p["key"]: m.mark_id for m in after.values() if m.open for p in open_parts(m)}
+    return [
+        r
+        if r["tombstoned_at"] is not None
+        else anchor_row(r, version=r["version"], mark_id=holder.get(r["anchor_key"], ""))
+        for r in rows
+    ]

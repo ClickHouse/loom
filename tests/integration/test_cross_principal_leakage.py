@@ -2267,6 +2267,44 @@ def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace
             assert not seed.leaked(r.text), (who, seed.leaked(r.text))
 
 
+def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, tokens) -> None:
+    """`property_equals` keeps documents of the namespaces the list reads only. A's
+    document holds a property whose value is a nonce: B's list of its own namespace by
+    that pair answers no row and no nonce, and naming namespace A, by `namespace` or in
+    `namespaces`, is a 403. A, listing by the same pair, finds its document, so the check
+    is not vacuous."""
+    nonce = _canary()
+    uri, pair = f"props://owned-{nonce}", {"owner": nonce}
+    r = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "knowledge.add",
+        {
+            "org": seed.org,
+            "namespace": seed.ns_a,
+            "source_uri": uri,
+            "content": f"---\nowner: {nonce}\n---\n# Owned\n",
+        },
+    )
+    assert r.status_code == 200, r.text[:200]
+
+    def listed(who: str, namespace: str, **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, "property_equals": pair, **extra}
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.list", body)
+
+    a_list = listed("a_writer", seed.ns_a)
+    assert a_list.status_code == 200, a_list.text[:200]
+    assert [row["source_uri"] for row in a_list.json()["rows"]] == [uri], a_list.text[:200]
+    for who in ("b_writer", "b_viewer"):
+        r = listed(who, seed.ns_b)
+        assert r.status_code == 200, r.text[:200]
+        assert r.json()["rows"] == [] and nonce not in r.text, (who, r.text[:200])
+    for who in ("b_writer", "b_viewer", "other_org"):
+        for r in (listed(who, seed.ns_b, namespaces=[seed.ns_a]), listed(who, seed.ns_a)):
+            assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])
+            assert nonce not in r.text, (who, r.text[:200])
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:

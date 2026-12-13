@@ -205,17 +205,17 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
-    # ---- a platform's own administration
-    dict.fromkeys(
-        ("org.create", "org.delete", "org.get", "org.list", "org.update"),
-        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
-        "router; a self-hosted dashboard has no org directory to show",
-    ),
+    # ---- an org's default retention
     dict.fromkeys(
         ("org.retention", "org.set_retention"),
         "an org admin sets the org's default retention from the API or an SDK; the "
         "Namespaces page shows each namespace's own retention, and the value the org "
         "default gives is in namespace.get's effective retention",
+    ),
+    dict.fromkeys(
+        ("org.sso.delete", "org.sso.get", "org.sso.set"),
+        "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
+        "with values from their identity provider's console",
     ),
     # ---- a chat client's own feature
     dict.fromkeys(

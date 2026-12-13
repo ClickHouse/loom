@@ -4,6 +4,7 @@
 import { memo } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import type { SearchHit } from "../api";
+import { eventPhrase } from "../lib/eventPhrase";
 
 /** What a dispute's state says of a definition. The words for definitions that both stand
  *  never say "disputed". */
@@ -34,14 +35,16 @@ export const DisputeChip = memo(function DisputeChip({ hit }: { hit: SearchHit }
   return state && <span className="inline-flex align-middle">{BADGES[state]}</span>;
 });
 
-/** How the server suggests a hit is used and, for a disputed definition, its state: one
- *  line with no control, so it fits inside an option button. */
+/** How the server suggests a hit is used, what makes it out of date (the PR, issue or
+ *  branch and when, as the server's label words it) and, for a disputed definition, its
+ *  state: one line with no control, so it fits inside an option button. */
 export function SuggestedUse({ hit }: { hit: SearchHit }) {
   const guidance = hit.use_guidance;
   if (!guidance) return null;
   return (
     <span className="block text-xs text-text-muted">
-      Suggested use: {guidance.next_step.replaceAll("_", " ")} <DisputeChip hit={hit} />
+      Suggested use: {guidance.next_step.replaceAll("_", " ")}
+      {hit.event && ` · Out of date: ${eventPhrase(hit.event)}`} <DisputeChip hit={hit} />
     </span>
   );
 }

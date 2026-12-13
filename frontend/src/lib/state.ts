@@ -50,6 +50,7 @@ export type View =
   | "admin:usage"
   | "admin:agents"
   | "admin:users"
+  | "admin:orgs"
   | "admin:settings"
   | "admin:transfers";
 
@@ -79,6 +80,7 @@ export const ALL_VIEWS: View[] = [
   "admin:usage",
   "admin:agents",
   "admin:users",
+  "admin:orgs",
   "admin:settings",
   "admin:transfers",
 ];

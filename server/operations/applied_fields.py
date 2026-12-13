@@ -18,7 +18,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
     # `line_count` null whether or not `lines` was applied.
     "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": ""},
+    "knowledge.list": {"delimiter": "", "property_equals": ""},
     "knowledge.update_metadata": {"expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
 }

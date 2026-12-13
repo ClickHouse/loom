@@ -20,7 +20,8 @@ from pydantic import BaseModel, ConfigDict
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
-from server.core.repo_base import _CHClient, _default_client
+from server.core.key_range import after_key_params, after_key_sql
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import list_order
@@ -28,6 +29,7 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store import document_parses
 from server.observability.store.event_reads import MASKED_EVENTS
 
 log = logging.getLogger(__name__)
@@ -320,7 +322,7 @@ async def _newest(
         rows = await _read(org, namespace, source_uris, True, ch, columns)
     newest = {r["source_uri"]: r for r in rows}
     # A head that owes nothing is published: a replica showing nothing at its version is
-    # behind, or a build that keeps no heads erased it (a purge leaves older writers'
+    # behind, or a build that keeps no heads erased it (an erasure leaves older writers'
     # rows). Confirmed with sequential consistency, then dropped.
     unbacked = [
         u
@@ -799,6 +801,9 @@ class DocumentListRow(TypedDict):
     source_link: str
     source_modified_at: str
     chunk_count: int
+    # Internal, never served: what the row's parse record must match to be current.
+    version: int
+    content_sha256: str
 
 
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
@@ -809,7 +814,8 @@ _LIST_COLUMNS = """namespace, source_uri, title, description, tags, ingested_at,
                superseded_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
                original_filename, content_preview, source_link,
-               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at"""
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               version, content_sha256"""
 
 
 def list_filters_sql(
@@ -886,6 +892,7 @@ async def list_with_chunk_counts(
     cursor: Position | None = None,
     limit: int = 50,
     exclude: Callable[[dict[str, Any]], str] | None = None,
+    property_equals: Mapping[str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
@@ -894,6 +901,8 @@ async def list_with_chunk_counts(
     source's date, or the write time of a document without one) is inside the range.
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
+    `property_equals` keeps the documents whose current parse record holds every pair,
+    read from the records alone: no document text is read.
 
     `order` names the time that is newest first: the write time (`ingested`) or
     `dated_at` (`recent`). The sort and the keyset are the order's three keys
@@ -927,6 +936,10 @@ async def list_with_chunk_counts(
         params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
+    if property_equals:
+        held = document_parses.property_terms(property_equals, params)
+        parsed = document_parses.current_semi_join(params, namespaces=namespaces, where=held)
+        extra_where += f" AND {parsed}"
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -1410,9 +1423,7 @@ class OlderNotRetired(BackendUnavailableError):
     published, and the old one serves beside it until the retirement runs again (a
     repeat of the write, or the delivery worker under the Postgres authority). Or of
     the write's own, which it retires where it finds a newer tombstone once its row is
-    in: a write that retires no older version (an add, a load without `replace`, under
-    the ClickHouse authority) stores a further version beside the first when repeated.
-    `cause` is the error."""
+    in. `cause` is the error."""
 
     def __init__(self, cause: Exception) -> None:
         super().__init__(
@@ -1514,3 +1525,92 @@ async def agent_opens(
             "uris": source_uris,
         },
     )
+
+
+async def document_orgs(*, ch: _CHClient | None = None) -> list[str]:
+    """Every org with a row in loom.documents, tombstones included: the LowCardinality
+    org column only, no FINAL."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT org FROM loom.documents ORDER BY org LIMIT 100000", {}
+    )
+    return [str(r["org"]) for r in rows]
+
+
+class ReconcileRow(TypedDict):
+    """A document as the anchor reconcile pages it: no text, the text's size."""
+
+    namespace: str
+    source_uri: str
+    version: int
+    revision: int
+    content_sha256: str
+    tags: list[str]
+    actor: str
+    superseded_at: datetime | None
+    content_bytes: int
+
+
+_RECONCILE_COLUMNS = (
+    "namespace, source_uri, version, revision, content_sha256, tags, actor, superseded_at,"
+    " content.size AS content_bytes"
+)
+
+
+async def reconcile_page(
+    org: str,
+    after: tuple[str, str] | None,
+    *,
+    batch: int,
+    namespaces: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[ReconcileRow]:
+    """Up to `batch` of the org's documents (of `namespaces` only, when given),
+    tombstones included, in (namespace, source_uri) order after `after`. `content.size`
+    reads the text's size stream, never the text: under FINAL `length(content)` would
+    read every document's text."""
+    since = (
+        f" AND {after_key_sql(('namespace', 'source_uri'), ('String', 'String'))}" if after else ""
+    )
+    if namespaces is not None:
+        since += " AND namespace IN {nss:Array(String)}"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_RECONCILE_COLUMNS} FROM loom.documents FINAL WHERE org = {{org:String}}{since}"
+        " ORDER BY namespace, source_uri LIMIT {batch:UInt32}",
+        {
+            "org": org,
+            "batch": int(batch),
+            "nss": list(namespaces or ()),
+            **after_key_params(after or ()),
+        },
+    )
+    return [cast(ReconcileRow, r) for r in rows]
+
+
+async def reconcile_rows(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[ReconcileRow]:
+    """`reconcile_page`'s rows of the documents `keys`, tombstones included, in key order:
+    the keys are bound a slice at a time (a probe's are wider than one form field)."""
+    wanted = sorted(set(keys))
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT {_RECONCILE_COLUMNS} FROM loom.documents FINAL WHERE org = {{org:String}}"
+        " AND (namespace, source_uri) IN {keys:Array(Tuple(String, String))}"
+        " ORDER BY namespace, source_uri LIMIT {n:UInt32}",
+        {"org": org, "keys": wanted, "n": len(wanted)},
+        "keys",
+    )
+    return [cast(ReconcileRow, r) for r in rows]
+
+
+async def written_since(
+    org: str, version: int, *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, int]]:
+    """(namespace, source_uri, version) of the org's rows written past `version`, oldest
+    first, at most `limit`: candidate keys (no FINAL)."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, version FROM loom.documents"
+        " WHERE org = {org:String} AND version > {v:UInt64} ORDER BY version LIMIT {lim:UInt32}",
+        {"org": org, "v": int(version), "lim": int(limit)},
+    )
+    return [(str(r["namespace"]), str(r["source_uri"]), int(r["version"])) for r in rows]

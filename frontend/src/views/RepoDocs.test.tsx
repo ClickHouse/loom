@@ -277,7 +277,7 @@ describe("RepoDocsList", () => {
     vi.mocked(listKnowledge)
       .mockResolvedValueOnce({ rows: [DOC], next_cursor: null })
       .mockResolvedValueOnce({ rows: [], next_cursor: null });
-    vi.mocked(deleteKnowledge).mockResolvedValue(undefined);
+    vi.mocked(deleteKnowledge).mockResolvedValue({});
     mount(true);
     fireEvent.click(await screen.findByRole("button", { name: "Remove On-call runbook" }));
     await waitFor(() =>

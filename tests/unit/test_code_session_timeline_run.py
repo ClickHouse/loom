@@ -88,3 +88,18 @@ def test_a_run_the_caller_cannot_read_answers_as_a_missing_one(wired: Any, runs:
     missing = base.ask(run_id="r-missing")
     unnamed = base.ask(run_id="r-unnamed")
     assert hidden.model_dump() == missing.model_dump() == unnamed.model_dump()
+
+
+def test_an_sdk_body_reads_the_runs_session_and_a_missing_run_names_none(
+    wired: Any, runs: Any
+) -> None:
+    """An SDK Agent sends session_id '-' beside the caller's run_id: the run's session is
+    read, and a run that names none the caller sees answers session_id '', never '-'."""
+    repo = wired(admin={"ns-b"}, own=[])
+    runs["rows"]["r1"] = [_run("ns-b", "s1")]
+    runs["readable"] = {"ns-b"}
+    repo.session("s1", base.ev(T0, namespace="ns-b"))
+    out = base.ask(session_id="-", run_id="r1")
+    assert (out.session_id, out.empty_reason, len(out.steps)) == ("s1", "", 1)
+    missing = base.ask(session_id="-", run_id="r-missing")
+    assert (missing.session_id, missing.empty_reason) == ("", "no_such_session")

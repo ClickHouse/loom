@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from typing import Any
@@ -38,6 +38,7 @@ from server.code.domain.index.repos import (
     repo_for_namespace,
     repo_members,
 )
+from server.code.domain.index.state import StateEntry
 from server.code.store.index import CodeRepo
 from server.code.store.index.files import GLOB_PREFIXES_MAX
 from server.settings import settings
@@ -560,6 +561,21 @@ async def set_checked_head(
     await CodeRepo().set_state(org, namespace, mark, head)
 
 
+def followed_trunks() -> set[tuple[str, str]]:
+    """(org, trunk namespace) of every configured repository this deployment indexes: a
+    trunk another Loom instance indexes has no mirror here, so no pass follows it."""
+    # One snapshot of the entries for the pass: deriving them costs a parse and a stat
+    # of every entry, and this runs on the event loop.
+    members: dict[tuple[str, str], list[RepoConfig]] = {}
+    for cfg in configured_repos():
+        members.setdefault((cfg.org, cfg.repo), []).append(cfg)
+    return {
+        (org, trunk.namespace)
+        for (org, repo), group in members.items()
+        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
+    }
+
+
 async def unchecked_heads(
     ch: Any | None = None, *, mark: str = MEMORY_CHECKED
 ) -> dict[tuple[str, str], str]:
@@ -570,16 +586,7 @@ async def unchecked_heads(
     anchors, since this deployment keeps no mirror of it."""
     marks = await CodeRepo(ch).state_values_for_keys(["git_head", mark])
     checked = marks[mark]
-    # One snapshot of the entries for the pass: deriving them costs a parse and a stat
-    # of every entry, and this runs on the event loop.
-    members: dict[tuple[str, str], list[RepoConfig]] = {}
-    for cfg in configured_repos():
-        members.setdefault((cfg.org, cfg.repo), []).append(cfg)
-    trunks = {
-        (org, trunk.namespace)
-        for (org, repo), group in members.items()
-        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
-    }
+    trunks = followed_trunks()
     return {
         entry: checked.get(entry, "")
         for entry, head in marks["git_head"].items()
@@ -618,3 +625,60 @@ async def link_cursor(name: str, *, namespace: str) -> str:
 
 async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
     await CodeRepo().set_state("", namespace, name, value)
+
+
+async def last_commits(
+    org: str, namespace: str, base: str, head: str, paths: Sequence[str]
+) -> dict[str, gitrepo.CommitRef]:
+    """path -> the newest first-parent commit of `base..head` that changed it (`base` ''
+    reads `head`'s history); {} without a mirror or when git cannot tell."""
+    cfg = repo_for_namespace(org, namespace)
+    if cfg is None or not head or not paths:
+        return {}
+    try:
+        return await gitrepo.last_commits(cfg.git_dir, base, head, paths)
+    except gitrepo.GitError as e:
+        log.warning(
+            "document anchors: commits of %s..%s in %s unread: %s", base, head, namespace, e
+        )
+        return {}
+
+
+async def index_states(
+    pairs: Sequence[tuple[str, str]], keys: Sequence[str]
+) -> dict[tuple[str, str], dict[str, StateEntry]]:
+    """(org, code namespace) -> its state rows of `keys`, for every pair, in one read."""
+    found = await CodeRepo().all_state_many(list(pairs))
+    wanted = set(keys)
+    return {pair: {k: v for k, v in state.items() if k in wanted} for pair, state in found.items()}
+
+
+async def state_rows_for_keys(
+    keys: Sequence[str],
+    ch: Any | None = None,
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
+) -> tuple[dict[str, dict[tuple[str, str], StateEntry]], int]:
+    """key -> (org, code namespace) -> the `keys` rows of every trunk (value, detail and
+    version), or of the (org, code namespace) `pairs` only, and ClickHouse's clock in ns,
+    in one read."""
+    return await CodeRepo(ch).state_rows_for_keys(
+        list(keys), None if pairs is None else list(pairs)
+    )
+
+
+async def write_states(key: str, rows: Mapping[tuple[str, str], tuple[str, str]]) -> None:
+    """(org, code namespace) -> (value, detail): one state insert for many trunks."""
+    await CodeRepo().write_key_rows(key, dict(rows))
+
+
+async def worker_cursors(prefix: str, *, namespace: str) -> dict[str, str]:
+    """name -> value of a worker's non-empty cursors under `namespace` whose name starts
+    with `prefix`."""
+    return await CodeRepo().state_with_prefix("", namespace, prefix)
+
+
+async def delete_worker_cursors(names: Sequence[str], *, namespace: str) -> None:
+    """Every version of those cursors."""
+    if names:
+        await CodeRepo().delete_state_keys("", namespace, list(names))

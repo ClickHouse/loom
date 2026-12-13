@@ -547,7 +547,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 
 ## `code.coverage`
 
-Report how much of a repository the index covers at its head: per language, per tier, and the gaps.
+What the index holds per language and how far it reads each: a language's `tier` is `compiler`, `fast` or `text_search_only`.
 
 `POST /v1/code.coverage` · MCP `loom_code_coverage` · role `viewer` · read
 
@@ -1329,9 +1329,9 @@ Read indexed lines.
 | `path` | `str \| None` | `None` | Repository-relative file for a single range or a batch of line pairs. |
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
-| `prefix` | `str \| None` | `None` | A scope bundle: every indexed file under this path prefix ('' = the whole repository) as one reply; not with path or ranges. |
-| `token_budget` | `int \| None` | `None` | The bundle's cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85 % and never over 12000 so the reply stays under 48000 characters. |
-| `count_only` | `bool` | `False` | With prefix: estimated tokens per child directory and whether the scope fits whole, no source. |
+| `prefix` | `str \| None` | `None` | Path prefix to read as one bundle ('' = whole repository); not with path or ranges. |
+| `token_budget` | `int \| None` | `None` | Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85% and never over 12000. |
+| `count_only` | `bool` | `False` | With prefix: token counts per child directory and whether the bundle fits, no source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

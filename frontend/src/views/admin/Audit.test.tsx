@@ -131,6 +131,7 @@ describe("Audit rows", () => {
       rows: [
         row("process:loom", '{"reason":"conflict_resolver","count":3,"retired":[]}', "memory.auto_supersede"),
         row("process:loom", '{"reason":"value_update","count":1,"retired":[]}', "memory.auto_supersede"),
+        row("alice", '{"reason":"kept_in_review","count":2,"retired":[]}', "memory.auto_supersede"),
         row("alice", '{"memory_key":"user_city","memory_id":"m1"}', "memory.unsupersede"),
       ],
     });
@@ -141,6 +142,9 @@ describe("Audit rows", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText("Loom retired 1 memory automatically (replaced by an updated value)")).toBeTruthy();
+    expect(
+      screen.getByText("Loom retired 2 memories automatically (replaced by a session memory kept in review)"),
+    ).toBeTruthy();
     expect(screen.getByText('Restored "user_city" after it was retired')).toBeTruthy();
   });
 

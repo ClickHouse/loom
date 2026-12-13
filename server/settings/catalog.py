@@ -335,8 +335,17 @@ class AuthSettings(BaseModel):
     oidc_platform_admin_group: str = ""
     # Seconds one call to an identity provider may take: OIDC discovery, the token, revocation
     # and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user
-    # issuer's JWKS fetch.
+    # issuer's JWKS fetch, for the deployment's own sign-in and an org's sign-in connection.
     identity_provider_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0)
+    # Seconds an issuer's signing keys keep verifying after their last successful fetch
+    # while its JWKS cannot be fetched; past it that issuer's tokens answer 503.
+    identity_provider_keys_stale_s: Annotated[float, LIVE] = Field(default=86400.0, ge=60)
+    # Seconds a process keeps an org's sign-in connection rows, and the set of orgs that
+    # have an enabled one, before it reads them again (Postgres authority only).
+    org_identity_cache_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=120)
+    # Orgs whose sign-in connection rows a process keeps at once, none included; also how
+    # many identity providers' discovery documents and signing key sets it keeps.
+    org_identity_cache_orgs: int = Field(default=10000, ge=1)
     # Bearer tokens (comma-separated, any one accepted) an identity provider presents to
     # deactivate and reactivate people over SCIM 2.0 (/scim/v2). Empty = off; needs auth on, oidc.
     # With LOOM_CELL set, at most two entries, named for that cell; only the observed first
@@ -618,16 +627,17 @@ class AuthSettings(BaseModel):
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
     # "https://…", "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its
     # tokens may name (exact names, or `prefix*`); its keys come from `jwks_url`
-    # (fetched every `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key
-    # here verifies only its own issuer's tokens, and only as an end user
+    # (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or
+    # `keys`. A key here verifies only its own issuer's tokens, and only as an end user
     # (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`),
     # never any other token. Empty: no end-user tokens. A non-loopback bind refuses
-    # an inline RSA key under 2048 bits (a key fetched from `jwks_url` is not checked).
+    # an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048
+    # bits, is dropped.
     jwt_end_user_issuers_json: str = ""
     # The longest an end-user token may live, from its `iat` to its `exp`.
     jwt_end_user_max_ttl_seconds: int = Field(default=300, ge=60, le=3600)
-    # Seconds between fetches of each end-user issuer's `jwks_url`; a key it
-    # rotates in is honoured from the next fetch.
+    # Seconds after which a process fetches an issuer's JWKS again at its next use: the
+    # deployment's sign-in, an org's connection, a machine trust and an end-user issuer.
     jwt_end_user_jwks_refresh_seconds: float = Field(default=300.0, ge=10.0)
 
     def end_user_issuers(self) -> dict[str, EndUserIssuer]:
@@ -1758,6 +1768,26 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
+    # --- document anchors (the code_doc_anchors worker) -----------------------
+    # Follow the code that documents' anchors name and mark the sections it changed. Off
+    # stops both anchor passes; document writes still close and open the marks they cause.
+    code_doc_anchors_enabled: bool = True
+    # Seconds between anchor passes (the follow pass and, separately, the reconcile pass).
+    code_doc_anchors_interval_seconds: int = 60
+    # Seconds a follow pass may run: following every repository with a new commit or new
+    # anchors, then their owed baselines and catch-up.
+    code_doc_anchors_max_pass_seconds: float = Field(default=120.0, gt=0)
+    # Repositories the follow pass checks at once, in the deployment's one worker process;
+    # raise it when workers.status shows repositories trailing for lack of time.
+    code_doc_anchors_follow_concurrency: int = Field(default=4, ge=1, le=32)
+    # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
+    # one core with the follow pass).
+    code_doc_anchors_reconcile_concurrency: int = Field(default=8, ge=1, le=32)
+    # Documents one reconcile page reads (re-parsing only those whose parse is behind).
+    code_doc_anchors_reconcile_batch: int = Field(default=2000, ge=100, le=20000)
+    # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
+    # crash-repair probe still runs every 10 minutes while it rests.
+    code_doc_anchors_reconcile_cycle_seconds: int = Field(default=21600, ge=600, le=604800)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,
@@ -6444,8 +6474,8 @@ class StorageSettings(BaseModel):
     # session when every one is in use, before it answers 503 OVERLOADED.
     pg_acquire_wait_ms: Annotated[int, LIVE] = Field(default=250, ge=1)
     # Postgres sessions a process opens outside the pool for request-bounded work (a
-    # document source write's lock, the capacity read) and a CLI command's work at once;
-    # more wait.
+    # document source write's lock, on a session kept idle up to 5 minutes; a regression
+    # suite write; the capacity read) and a CLI command's work at once; more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
     # Postgres sessions a process opens outside the pool for work with no statement
     # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy
@@ -6537,6 +6567,9 @@ class StorageSettings(BaseModel):
     pg_payload_clear_enabled: bool = False
     # Seconds between payload clearing passes.
     pg_payload_clear_interval_seconds: int = Field(default=60, ge=1)
+    # Seconds between passes of the suites_backfill worker, which copies the regression
+    # suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse.
+    suites_backfill_interval_seconds: int = Field(default=300, ge=1)
     # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
     # never under it plus 60.
     ch_backup_interval_minutes: Annotated[int, LIVE] = Field(default=1440, ge=1)
@@ -7799,6 +7832,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.
     "org.set_retention": 400,
+    # A Postgres read or one-row write; a set resolves the issuer's host once to vet it.
+    "org.sso.delete": 200,
+    "org.sso.get": 100,
+    "org.sso.set": 1000,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,
