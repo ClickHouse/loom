@@ -17,6 +17,7 @@ authority; the in-process cases run under the authority this process is configur
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import re
@@ -44,7 +45,7 @@ from server.memory.app.extract.handler import handle_memory_set_from_messages
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import review_policy
-from server.memory.store import pg_memory, pg_publish, review_gate
+from server.memory.store import pg_memory, pg_publish, reads, review_gate
 from tests.integration import test_memory_code_links as links
 from tests.integration._eventually import wait_until
 from tests.integration._memory import retire_reversibly
@@ -1132,7 +1133,12 @@ def test_a_service_accounts_private_scope_write_is_stored_as_before(space: _Spac
 
 
 async def _count(ch: Any, tag: str, needle: str) -> int:
-    """How many statements this process sent tagged `tag` hold `needle`."""
+    """How many statements this process sent tagged `tag` hold `needle`. A needle of
+    `_SENT_BY` must still be in the source of the function that sends it: a copy of a
+    statement that changed counts nothing, and would pass an assertion of `== 0`."""
+    if needle in _SENT_BY:
+        sender = _SENT_BY[needle]
+        assert needle in inspect.getsource(sender), f"{sender.__qualname__} sends no {needle!r}"
     row = await ch.query_one(
         "SELECT count() AS n FROM system.query_log WHERE type = 'QueryFinish' "
         "AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String})) "
@@ -1144,6 +1150,10 @@ async def _count(ch: Any, tag: str, needle: str) -> int:
 
 RULE_READ = "toString(review_policy) AS review_policy"
 HELD_KEYS_READ = "SELECT memory_key, groupArray(toString(memory_id)) AS ids"
+_SENT_BY: dict[str, Callable[..., Any]] = {
+    RULE_READ: review_gate.read,
+    HELD_KEYS_READ: reads.fact_ids_by_keys,
+}
 
 
 async def test_a_covered_set_issues_exactly_one_rule_read(
