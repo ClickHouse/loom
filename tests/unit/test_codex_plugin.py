@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import server
+from server.cli._client import DEFAULT_BASE_URL
 from server.identity.app.token_clients import codex_tool_limits
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -235,6 +236,12 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     assert entry["type"] == "http"
     defaults = json.loads((CODEX / "plugin-defaults.json").read_text())
     assert entry["url"] == f"{defaults['server_url']}/mcp?toolset=core,coding,tracker,tasks"
+    # `loom doctor --client` judges the plugin add by this URL, and install.sh
+    # prints it as the one the plugin always uses.
+    assert defaults["server_url"] == DEFAULT_BASE_URL
+    installer = (ROOT / "install.sh").read_text()
+    default = re.search(r"^\s*default_url=(\S+)$", installer, re.M)
+    assert default and default[1] == DEFAULT_BASE_URL
     # Codex runs the helper through `sh -c` on Unix and `cmd.exe /C` on
     # Windows, in the session's cwd with a cleared environment (no
     # PLUGIN_ROOT/CODEX_HOME). `node -e`, which both run, loads the newest

@@ -107,6 +107,8 @@ _CALLERS = {
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
     "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
     "rows still stand (storage-authority.md)",
+    "server/memory/app/graph_relink.py": "the oldest owed row's commit only moves a sweep's "
+    "start earlier; sends nothing",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",

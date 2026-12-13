@@ -20,7 +20,6 @@ each of its tokens holds the platform_admin role, which spans every org.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import json
@@ -387,14 +386,19 @@ def _unverified(token: str) -> dict[str, Any]:
 
 async def _signed(token: str, m: Machine) -> dict[str, Any]:
     """The token's claims, its signature checked with the keys `m` takes."""
-    from server.auth import oidc
+    from server.auth import issuer_keys, oidc
 
     try:
         jwks_uri = m["jwks_uri"] or await _jwks_uri(m["issuer"])
-        key = await asyncio.to_thread(oidc.signing_key, jwks_uri, token)
+        kid = jwt.get_unverified_header(token).get("kid")
+        found = await issuer_keys.key_for(
+            jwks_uri, kid if isinstance(kid, str) else "", sign_in=False
+        )
+        if found is None:
+            raise jwt.InvalidTokenError(f"the issuer has no signing key {kid!r}")
         claims: dict[str, Any] = jwt.decode(
             token,
-            key,
+            found.key,
             algorithms=_WORKLOAD_ALGORITHMS,
             audience=m["audience"],
             issuer=m["issuer"],

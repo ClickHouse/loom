@@ -90,7 +90,7 @@ REQUIREMENT_EVENT = "knowledge.suites.requirement"
 # The TTL of a publish's claim on its namespace's suites, which bounds the work under it.
 # The Postgres transaction's idle bound counts on it and on the take's `wait_s`
 # (`pg_suites._idle_ms`).
-_CLAIM_TTL_S = 30
+_CLAIM_TTL_S = 30  # not a setting: the statement bound under the claim is derived from it
 
 
 async def handle_knowledge_suites_publish(

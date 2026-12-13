@@ -15,6 +15,7 @@ from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, query_all_sliced
 
 # days a tombstone is kept before every version of its key is deleted
+# not a setting: `_REVIVE_WITHIN` (server/knowledge/app/anchoring.py) is derived from it
 TOMBSTONE_DAYS = 7
 
 

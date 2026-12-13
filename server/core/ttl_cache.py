@@ -54,6 +54,9 @@ CACHE_NAMES = frozenset(
         "auth.ended",
         "auth.grants",
         "auth.inheriting_tokens",
+        "auth.issuer_keys",
+        "auth.oidc_discovery",
+        "auth.org_connections",
         "auth.org_values",
         "auth.personal_namespace",
         "auth.sa_creators",
@@ -211,6 +214,9 @@ CACHE_NAMES = frozenset(
 # `process_cache_entries` entry naming one is logged and ignored.
 OWN_SETTING_CAPS = frozenset(
     {
+        "auth.issuer_keys",
+        "auth.oidc_discovery",
+        "auth.org_connections",
         "code.corpus_df",
         "embedding.vectors",
         "knowledge.query_history_breakers",

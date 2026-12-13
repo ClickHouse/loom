@@ -560,11 +560,13 @@ only the rows with a vector the search-document target.
 A pooled connection's release sends nothing to the server unless a transaction was left
 open, which it rolls back. Loom's own statements leave no pooled session state past their
 transaction: a session-level `SET`, advisory lock or `LISTEN`, or a `WITH HOLD` cursor, runs
-on a connection of its own. `tests/unit/test_pg_pooled_session_state.py` counts these
-statements in each file; it does not see a `SET` built elsewhere and passed by name, and a
-temporary table without `ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver
-turns `jit` off for its type lookups and restores the session's value after them; every
-Loom session starts with `jit` off, so neither changes it.
+on a connection outside the pool. The one such connection Loom reuses is a source write's
+lock session, after `pg_advisory_unlock_all` ended its locks; each hold sets its timeouts
+again. `tests/unit/test_pg_pooled_session_state.py` counts these statements in each file; it
+does not see a `SET` built elsewhere and passed by name, and a temporary table without
+`ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver turns `jit` off for its
+type lookups and restores the session's value after them; every Loom session starts with
+`jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
 Postgres work is its statements. A request's `Server-Timing` `pg` metric and its ledger
@@ -1029,6 +1031,17 @@ defaults for a pass that took no time. Over a backlog spread over many namespace
 cell's is after an outage, a pass publishes a namespace at a time and stops starting them a
 lease into it, so the time one namespace's publish takes sets the rate
 ([delivery drain rate](../benchmarks/results.md#delivery-drain-rate)).
+
+A memory row reaches ClickHouse after its commit and carries the time it was written. The
+`graph_relink` worker's later sweeps read the rows written since the sweep before began, so
+a sweep begins no later than the commit of the oldest memory row Postgres still owes
+ClickHouse (`pg_memory.oldest_owed_row_commit`). A row published after a sweep passed its
+namespace is then read by the next one. A parked delivery counts too, since a retry sends
+it, and holds every sweep's start back until it is retried or deleted (`parked_deliveries`
+counts them); one parked because its payload was cleared never sends and does not count.
+Deliveries of a suspended, deleting or deleted org do not count either: no claim takes them,
+and the sweep passes that org's namespaces. Under the ClickHouse authority a write is in
+ClickHouse when it answers, and a sweep begins at its own start.
 
 ### Only durable revisions are published
 

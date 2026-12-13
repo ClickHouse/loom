@@ -776,6 +776,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a revoked grant is, and no erasure deletes a row: org.update remove_org_admin "
         "revokes one. Move class: fenced."
     ),
+    "loom.org_oidc_connections": (
+        "auth plane: an org's own OIDC sign-in connections (issuer, client id, the sealed "
+        "client secret, email domains, roles, admin group), which the org's admin writes "
+        "with org.sso.set; no memory content; deleted with the org. Move class: fenced."
+    ),
     "loom.org_usage_counts": (
         "each org's counts of live memory heads and live sources, sharded, and when the org "
         "was last recounted; no memory content. An erasure's own deletes lower the counts."

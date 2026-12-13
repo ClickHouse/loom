@@ -1459,6 +1459,55 @@ run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1
 attempts are waiting async inserts, so a burst shares parts and cannot take the
 ClickHouse pool every route uses.
 
+### An org's own sign-in connection
+
+Under the Postgres memory authority an org's admin connects the org's own OIDC identity
+provider with `org.sso.set` (rows of `loom.org_oidc_connections`,
+`server/auth/org_connections.py`); `org.sso.get` lists them and `org.sso.delete` removes
+one. The client secret is sealed at rest, resealed by `loom secrets reseal`, and never
+answered, logged, replayed or written to the audit row. At most one connection of an org is
+enabled, and an enabled one names an admin group: it closes the org's other ways in, so
+without one nobody could sign in able to change it. A change keeps every field it leaves
+out. The issuer must be https at a public address, and is not the deployment's own; each
+later call to its discovery, keys, token or UserInfo endpoints is vetted the same way
+(`webhooks.pinned_target`) and ends within `LOOM_IDENTITY_PROVIDER_TIMEOUT_S`, its reply
+read included; the reply is taken only uncompressed and read up to 1 MiB. With ClickHouse
+alone there is no table, `org.sso.*` answers 409, and sign-in is the deployment's as before.
+
+A connection serves only with org hosts on (`LOOM_ORG_HOST_SUFFIX`), since its provider
+calls back on `https://<org>.<suffix>/oauth/callback`, and not on a cell that requires
+SCIM provisioning for every person, whose SCIM deprovisions only the cell provider's
+people. While one serves:
+
+- the org host is the org's OAuth issuer, and its sign-in, device and connect pages start
+  at the org's provider;
+- the org's other ways in are closed: password sign-in, self-signup, set-password links,
+  agent claims and password invites are refused in the org (`org_connections.sso_only`);
+- a sign-in through it reads and writes only the org's accounts and links, confers no
+  platform role, and carries the org's admin role when the ID token's `groups` lists the
+  connection's admin group, else the connection's role (viewer or writer). A first
+  sign-in whose verified email is at an admitted domain gets an account in the org, tagged
+  `org-sso`, whatever the deployment's JIT settings;
+- the deployment's own provider reads past every account and link a connection made and
+  every row of the org (`sso_links.env_scope`), so neither captures nor blocks the other.
+
+A session started through a connection keeps its id and issuer and refreshes at that
+provider. Its role at a refresh is the lower of the role it held and the connection's role
+now, and the admin role lasts only while the refreshed ID token still lists the group, so a
+refresh never raises a role. Once the connection is disabled, deleted, or points at another
+issuer, or connections stop serving, its sessions end at their next refresh with no call to
+any provider. A session the org's people started another way before the connection served is
+refused at its next refresh with "sign in again". A sign-in in flight finishes, at its
+callback and at a link or consent page after it, only at the connection version it started
+at. A device approval after the callback checks only that the same connection still serves
+at the same issuer, so a role the connection lowers in between holds from the session's
+first refresh.
+
+Each process keeps an org's rows and the set of orgs with an enabled connection for at
+most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every process within it. A set
+that could not be read again within that bound answers 503 rather than reopening a
+closed way in.
+
 ### The one user
 
 With auth off a call carries no token, and an op that a signed-in server answers only for
