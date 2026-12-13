@@ -24,19 +24,19 @@ def _detail(checks: list[tuple[str, str, str]], name: str) -> str:
     return next(d for n, _, d in checks if n == name)
 
 
-def _plugin_and_entry(home: Path, url: str = "https://loom.test/mcp") -> None:
+def _plugin_and_entry(home: Path, url: str = "https://loom.test/mcp", name: str = "loom") -> None:
     (home / ".claude" / "plugins" / "data" / "loom").mkdir(parents=True)
     (home / ".claude.json").write_text(
-        json.dumps({"mcpServers": {"loom": {"type": "http", "url": url}}})
+        json.dumps({"mcpServers": {name: {"type": "http", "url": url}}})
     )
 
 
 def test_plugin_plus_user_scope_entry_warns_registered_twice(tmp_path: Path) -> None:
-    _plugin_and_entry(tmp_path)
+    _plugin_and_entry(tmp_path, name="loom-team")
     checks = dc.claude_code_checks(tmp_path, "https://loom.test")
     assert _grades(checks)["client:claude-code:mcp-duplicate"] == "WARN"
     d = _detail(checks, "client:claude-code:mcp-duplicate")
-    assert "registered twice" in d and "claude mcp remove loom -s user" in d
+    assert "registered twice" in d and "`claude mcp remove loom-team -s user`" in d
     assert "toolset=core: a second roster" in d
 
 
