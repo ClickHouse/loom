@@ -1695,7 +1695,9 @@ full stop covers it.
     prepares no correction, and its `curator.status` answers no `corrections` on
     `last_pass`, which a client reads as empty. N-1 serves a correction N's pass
     opened to the namespace's admins as it serves any other, and accepts its plan
-    under the same rule. The step opens nothing until every live replica stores
+    under the same rule. Until the last replica of N-1 is replaced, it also serves
+    such a correction to a token whose principal is `process:curator` as its opener,
+    which N refuses. The step opens nothing until every live replica stores
     corrections (migration 150).
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does

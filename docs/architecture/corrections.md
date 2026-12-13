@@ -82,8 +82,9 @@ a report and the fact it names
 the ops, with an idle limit of 900 s and a spend limit of 1 USD, or what the curator's
 share of the namespace's daily cost cap leaves when that is less. Each stage stores the
 cost the server metered, and the close submits a plan of one `revise` item. A token whose
-principal is spelled as a pipeline's actor opens no correction and reads as no opener, so
-the namespace's admins are the readers of such a correction, and its plan is checked,
+principal is spelled as a pipeline's actor opens no correction: the open answers it 422
+with `reason: "signed_out"`, as it answers a call no token names. It reads as no opener,
+so the namespace's admins are the readers of such a correction, and its plan is checked,
 reviewed and accepted as any other plan is.
 
 ## Who reads a correction
