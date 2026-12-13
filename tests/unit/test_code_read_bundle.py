@@ -189,11 +189,11 @@ def test_a_bundle_carries_no_lessons(env: Env) -> None:
 # ---- over budget
 
 
-def over_budget_world(world: World) -> None:
-    # One file per child directory, each a dozen functions; `hot` is called most.
+def over_budget_world(world: World, body: int = 30) -> None:
+    # One file per child directory, each a dozen functions; `b0` is called most.
     for d, n in (("a", 2), ("b", 12), ("c", 3)):
         names = [f"{d}{i}" for i in range(12)]
-        text, units = py_file(names, body=30, width=40)
+        text, units = py_file(names, body=body, width=40)
         world.add(
             f"pkg/{d}/mod.py",
             text,
@@ -282,11 +282,12 @@ def test_fan_in_batches_keep_a_units_ids_together_within_both_bounds() -> None:
 
 
 def test_over_budget_a_file_declared_without_its_text_takes_no_body(env: Env) -> None:
+    # Its outline fits in the room the hand-written outlines and bodies leave.
     over_budget_world(env.world)
     _declared_only(env.world, "pkg/gen/types_pb2.py", 1_000)
-    out = env.call(prefix="pkg/", token_budget=2_500)
+    out = env.call(prefix="pkg/", token_budget=8_000)
     assert out.bundle is not None
-    assert_within(out, bundle.budget_for(2_500, mcp=False))
+    assert_within(out, bundle.budget_for(8_000, mcp=False))
     files = {f.path: f for f in out.bundle.files}
     generated = files["pkg/gen/types_pb2.py"]
     assert generated.mode == "outline" and "--- body" not in generated.text
@@ -297,6 +298,55 @@ def test_over_budget_a_file_declared_without_its_text_takes_no_body(env: Env) ->
         if line.startswith("--- body ")
     ]
     assert "b0" in bodies  # the most-called hand-written unit
+
+
+def test_a_generated_outline_takes_only_the_room_hand_written_code_leaves(env: Env) -> None:
+    # A generated module of 1,000 getters, each called from 1,000 sites, declared without
+    # its text: its outline alone would take about 9,400 of the ~10,400 tokens an MCP
+    # bundle has for files at the default budget, leaving the hottest hand-written body
+    # (b0, about 1,550) no room whether the outline ranked first or after the others.
+    over_budget_world(env.world, body=100)
+    names = [f"get_field_{i:04}" for i in range(1_000)]
+    text, units = py_file(names, body=1, width=10)
+    env.world.add(
+        "pkg/gen/api_pb2.py", text, units=units, fan_in=dict.fromkeys(names, 1_000), chunks=0
+    )
+    out = env.call(prefix="pkg/", mcp=True)
+    assert out.bundle is not None
+    assert_within(out, bundle.budget_for(None, mcp=True))
+    assert not [i for read in env.world.caller_reads for i in read if "/gen/" in i]
+    files = {f.path: f for f in out.bundle.files}
+    assert {p: f.mode for p, f in files.items()} == {
+        "pkg/a/mod.py": "outline",
+        "pkg/b/mod.py": "outline",
+        "pkg/c/mod.py": "outline",
+        "pkg/top.py": "full",
+    }
+    bodies = [
+        line.split(" ")[3]
+        for f in files.values()
+        for line in f.text.split("\n")
+        if line.startswith("--- body ")
+    ]
+    assert "b0" in bodies
+    assert [(r.path, r.reason) for r in out.bundle.left_out] == [("pkg/gen/api_pb2.py", "budget")]
+
+
+def test_the_exact_pass_leaves_out_a_generated_outline_first() -> None:
+    # Over by a little at its exact cost: the outline of the file declared without its
+    # text goes before the hand-written file whole is made an outline.
+    text, units_ = py_file(["f"], body=300)
+    hand = FilePlan("hand.py", "a" * 40, len(text), text.count("\n"), True, ["1-302 function f(x)"])
+    hand.units = [Unit("hand.py", 1, 302, "f", ("f",), 5)]
+    hand.text, hand.mode, hand.score = text, "full", 5
+    gen = FilePlan("gen_pb2.py", "b" * 40, 50_000, 2_000, False, ["1-1 function g(x)"] * 200)
+    gen.mode, gen.declared_only = "outline", True
+    budget = bundle.budget_for(None, mcp=False)
+    scope = Scope(prefix="", files=2, tokens=0, expected_output=0, no_mirror=False)
+    skeleton = (budget.effective - bundle.block_tokens("hand.py", text) - 100, 400)
+    fitted = bundle.fit([hand, gen], budget, scope, skeleton, skeleton)
+    assert [(r["path"], r["mode"]) for r in fitted.files] == [("hand.py", "full")]
+    assert [(r["path"], r["reason"]) for r in fitted.left_out] == [("gen_pb2.py", "budget")]
 
 
 def prose(size: int) -> str:
@@ -401,21 +451,25 @@ def test_the_child_a_summary_names_is_narrower_than_the_scope(
 
 def test_the_next_call_names_only_a_file_the_range_read_serves(env: Env) -> None:
     # An empty `__init__.py` has no chunks, so the range read does not serve it; a
-    # declared-only generated file has its declarations and no chunks either. The bodies
-    # take the room here, so the `__init__.py` is left out, not carried whole.
+    # declared-only generated file has its declarations and no chunks either. Bodies the
+    # budget cannot all carry leave less room than one of them costs, so not all of the
+    # empty files, which cost more than a body together, are carried whole.
     over_budget_world(env.world)
-    env.world.add("pkg/__init__.py", "", chunks=0)
+    for i in range(14):
+        env.world.add(f"pkg/0/d{i:02}/__init__.py", "", chunks=0)
     text, units = py_file([f"g{i}" for i in range(12)], body=30, width=40)
     env.world.add("pkg/0/gen_pb2.py", text, units=units, chunks=0)
-    out = env.call(prefix="pkg/", token_budget=2_500)
+    out = env.call(prefix="pkg/", token_budget=4_000)
     assert out.bundle is not None
     assert out.bundle.left_out_count == len(out.bundle.left_out)  # every row shown
     modes = {f.path: f.mode for f in out.bundle.files}
-    assert modes["pkg/0/gen_pb2.py"] == "outline" and "pkg/__init__.py" not in modes
     named = [p for p, m in modes.items() if m == "outline"]
     named += [r.path for r in out.bundle.left_out]
+    unserved = [p for p in named if not env.world.files[p]["chunk_count"]]
+    assert "pkg/0/gen_pb2.py" in unserved
+    assert [p for p in unserved if p.endswith("/__init__.py")]
     first = min(p for p in named if env.world.files[p]["chunk_count"])
-    assert "pkg/0/gen_pb2.py" < "pkg/__init__.py" < first  # both would sort first
+    assert max(unserved) < first  # each would sort first
     assert f'code.read path="{first}" with start_line and end_line' in out.bundle.summary
 
 

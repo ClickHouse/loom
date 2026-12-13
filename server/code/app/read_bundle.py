@@ -74,16 +74,13 @@ def _file_plan(row: dict[str, Any], cap: int) -> FilePlan:
     """A file row as the plan reads it. Readable when `read_blobs` serves its blob, an id
     within `cap` bytes, and the file is neither a notebook, whose lines in the index are
     its code cells, nor declared without its text (`bundle.declared_only`), which the
-    bundle carries as its outline. `prefix_token_counts` counts the files that are not
-    readable. An empty `__init__.py` has no chunks and is read; the range read also needs
-    chunks, so only a readable file with chunks is named as the next call."""
+    bundle carries as its outline in the room the other files leave (`bundle.plan`).
+    `prefix_token_counts` counts the files that are not readable. An empty `__init__.py`
+    has no chunks and is read; the range read also needs chunks, so only a readable file
+    with chunks is named as the next call."""
     path, size = row["path"], row["size_bytes"]
-    readable = (
-        bool(row["blob_sha"])
-        and size <= cap
-        and not is_notebook_path(path)
-        and not bundle.declared_only(row["chunk_count"], row["symbol_count"], size)
-    )
+    declared = bundle.declared_only(row["chunk_count"], row["symbol_count"], size)
+    readable = bool(row["blob_sha"]) and size <= cap and not is_notebook_path(path) and not declared
     return FilePlan(
         path=path,
         blob=row["blob_sha"],
@@ -91,6 +88,7 @@ def _file_plan(row: dict[str, Any], cap: int) -> FilePlan:
         loc=row["loc"],
         readable=readable,
         ranged=readable and row["chunk_count"] > 0,
+        declared_only=declared,
     )
 
 
@@ -584,7 +582,9 @@ def _caller_count_batches(units: list[Unit]) -> list[dict[str, str]]:
 
 def _outline_files(files: list[FilePlan], raw: dict[str, list[dict[str, Any]]]) -> None:
     """Each file's outline lines and units from its declaration rows: work that grows
-    with the rows, so it runs in a worker thread."""
+    with the rows, so it runs in a worker thread. A file declared without its text has
+    no units: the bundle never carries its bodies, and their fan-in (a generated file's
+    getters, called from everywhere) is not counted."""
     # Here, not at the top: the symbol package imports code.read's range reader.
     from server.code.app.symbol.outline import outline_entry
 
@@ -592,4 +592,5 @@ def _outline_files(files: list[FilePlan], raw: dict[str, list[dict[str, Any]]]) 
         rows = raw.get(f.path, [])
         entries = [outline_entry(r) for r in collapse_outline_rows(rows)]
         f.outline = [bundle.outline_line(e) for e in entries]
-        f.units = bundle.units_of(f.path, entries, rows, FUNCTION_KINDS)
+        if not f.declared_only:
+            f.units = bundle.units_of(f.path, entries, rows, FUNCTION_KINDS)

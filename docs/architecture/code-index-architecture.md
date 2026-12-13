@@ -1026,8 +1026,9 @@ so one spelling names the same scope in both ops.
   A notebook is not read either: its lines in the index are those of its code cells, not
   of its bytes. Nor is a generated file the index declares without its text
   (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the
-  40 characters the chunker keeps a run for. The bundle carries its outline only, so its
-  units, which hand-written code calls from everywhere, take no room from the bodies.
+  40 characters the chunker keeps a run for. The bundle carries its outline only, in the
+  room the other files leave, and reads no fan-in for its units, which hand-written code
+  calls from everywhere.
   Every other file with a blob id is read, whatever its chunks: an empty `__init__.py`
   has none and no declarations, and an `x = 1` module is under 40 characters. A
   hand-written file of short declarations between blank lines can have no chunk at 40
@@ -1058,16 +1059,22 @@ so one spelling names the same scope in both ops.
   pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
   characters and a non-ASCII character 6, so a file that escapes past 1.08 can still come
   back as an outline when `fits` is true.
-- **Plan.** When every readable file fits whole, every file is `full`. Otherwise files
-  are ranked by the fan-in of their units: outlines are kept in that order, then unit
-  bodies by fan-in, then a file whose whole text costs no more than its outline and
-  bodies becomes `full`, and the bodies that still fit are added. Last, the readable
-  files without an outline (no declarations, as in Markdown, configuration or an empty
-  `__init__.py`, or past the outline rows' cap) become `full` while they fit the room
-  left, smallest first: such a file is whole or left out. A unit is an outermost
-  function, method or fixture, so a nested body is never paid twice. Its fan-in is the
-  live call sites of every symbol id of its definition, both tiers. The summary names as
-  the next call only a file the range read serves: one with chunks (the range read's
+- **Plan.** When every readable file fits whole beside the outlines of the files the
+  bundle does not read whole, each readable file is `full` and each other file is its
+  outline (left out as `unreadable` without one). That check reserves the summary of
+  every file whole when every file is readable, else the longest summary the bundle can
+  write. Otherwise files are ranked by the fan-in of their units: outlines are kept in
+  that order, then unit bodies by fan-in, then a file whose whole text costs no more than
+  its outline and bodies becomes `full`, and the bodies that still fit are added. Then
+  the readable files without an outline (no declarations, as in Markdown, configuration
+  or an empty `__init__.py`, or past the outline rows' cap) become `full` while they fit
+  the room left, smallest first: such a file is whole or left out. A file declared
+  without its text has no units and is planned last: its outline, in path order, while
+  it fits the room left, so a generated module takes no room from hand-written outlines
+  or bodies. A unit is an outermost function, method or fixture, so a nested body is
+  never paid twice. Its fan-in is the live call sites of every symbol id of its
+  definition, both tiers. The summary names as the next call only a file the range read
+  serves: one with chunks (the range read's
   gate) whose blob was read when the plan asked for it, and none without a mirror. The
   child directory it names has the most tokens left out for the budget; files left out
   as unreadable do not count. It is always narrower than the scope: for a prefix without
@@ -1076,11 +1083,12 @@ so one spelling names the same scope in both ops.
   `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
   a block's length is a sum of its lines' and no block is serialized while fitting. A
   file block costs its escaped text at the file's rate plus its other fields. Until the
-  reply fits its effective tokens and, over MCP, its 48,000 characters, the weakest body
-  goes, else the lowest-ranked whole file becomes an outline (left out without one),
-  else the last outline is left out. Then the bodies that still fit are added at their
-  exact cost. The rest of the reply is costed with the numbers of the transport's
-  largest budget: the longest summary the scope can carry, the `degraded` notes the
+  reply fits its effective tokens and, over MCP, its 48,000 characters, the outline of a
+  file declared without its text is left out, else the weakest body goes, else the
+  lowest-ranked whole file becomes an outline (left out without one), else the last
+  outline is left out. Then the bodies that still fit are added at their exact cost. The
+  rest of the reply is costed with the numbers of the transport's largest budget: the
+  longest summary the scope can carry, the `degraded` notes the
   build recorded, what the request adds (its as_of block and the notes recorded before
   the build, rounded up to 250 characters), and 50 tokens for the fields the transport
   adds (`namespace_resolved`, a default-namespace note). A note recorded after the plan,

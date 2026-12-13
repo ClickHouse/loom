@@ -521,7 +521,7 @@ false at any budget the bundle refuses. A scope of more than 2,000 files answers
 its counts and an empty bundle (and `fits` false): read a child directory. Vendored and
 excluded paths are never indexed, so no bundle holds them; a generated file, whose
 declarations the index holds without its text, comes back as its outline, never with
-bodies or whole.
+bodies or whole, and over budget only when the other files leave room for it.
 Expected-output fixtures are counted in the summary and left out. A bundle carries no
 lessons. On a server without a mirror of the repository, a bundle holds outlines only
 and says so.

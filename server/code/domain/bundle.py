@@ -244,6 +244,9 @@ class FilePlan:
     # `code.read` serves its lines by range: readable, with chunks (the range read's gate),
     # and read when the plan asked for it. Only such a file is named as the next call.
     ranged: bool = False
+    # the index declares it without its text (`declared_only`), as it does a generated
+    # file: it has no units, and its outline takes only the room the other files leave
+    declared_only: bool = False
 
     @cached_property
     def outline_len(self) -> int:
@@ -339,8 +342,9 @@ def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env:
     they all fit (an unreadable one as its outline); else outlines by score, then bodies
     by fan-in, then a file whose whole text costs no more than its outline and bodies is
     promoted to whole, then the bodies that still fit, then the readable files without an
-    outline that still fit whole, smallest first. `reserve_env` is the reply besides its
-    files and left-out rows with the `summary_bound`; `whole_env` the same with the
+    outline that still fit whole, smallest first, and last the outlines of the files
+    declared without their text that fit what is left. `reserve_env` is the reply besides
+    its files and left-out rows with the `summary_bound`; `whole_env` the same with the
     summary of every file whole."""
     for f in files:
         f.reason = "budget" if f.readable or f.outline else "unreadable"
@@ -357,7 +361,9 @@ def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env:
     outline_cost = {f.path: _outline_cost(f) for f in files if f.outline}
     order = ranked(files)
     kept, _ = fill_budget(
-        [f for f in order if f.outline], lambda f: outline_cost[f.path], max(room, 0)
+        [f for f in order if f.outline and not f.declared_only],
+        lambda f: outline_cost[f.path],
+        max(room, 0),
     )
     for f in kept:
         f.mode = "outline"
@@ -391,6 +397,16 @@ def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env:
     )
     for p in fitting:
         plain[p].mode = "full"
+        room -= whole_cost[p]
+    # A file declared without its text, as a generated one is, takes only the room the
+    # other files leave: its outline, by path, while it fits.
+    generated, _ = fill_budget(
+        [f for f in order if f.declared_only and f.outline],
+        lambda f: outline_cost[f.path],
+        max(room, 0),
+    )
+    for f in generated:
+        f.mode = "outline"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -670,14 +686,14 @@ def fit(
     whole: tuple[int, int],
 ) -> Fitted:
     """The exact pass over a plan whose sources are read: a file whose text did not
-    arrive is an outline; then the weakest body, else the lowest-score whole file
-    (made an outline), else the last outline (left out) goes until the reply fits its
-    tokens and, over MCP, its characters; then the bodies that still fit are added at
-    their exact cost. `skeleton` is the (tokens, characters) of the reply without its
-    files and left-out rows, with the `summary_bound`, as_of and transport allowance;
-    `leaves_room` has checked that the one it was planned with leaves room. `whole` is
-    the same with the exact summary of every file whole, which costs the reply while no
-    file is demoted."""
+    arrive is an outline; then the outline of a file declared without its text (left
+    out), else the weakest body, else the lowest-score whole file (made an outline), else
+    the last outline (left out) goes until the reply fits its tokens and, over MCP, its
+    characters; then the bodies that still fit are added at their exact cost. `skeleton`
+    is the (tokens, characters) of the reply without its files and left-out rows, with
+    the `summary_bound`, as_of and transport allowance; `leaves_room` has checked that the
+    one it was planned with leaves room. `whole` is the same with the exact summary of
+    every file whole, which costs the reply while no file is demoted."""
     unread = _drop_unread(files, scope)
     # The left-out rows take their room, never more than the reply's own fields leave, so
     # a note recorded after the plan (a failed source read) comes out of it.
@@ -741,14 +757,18 @@ class _Reply:
         blocks = self.blocks.values()
         bodies = _by_fan_in(u for b in blocks for u in b.f.bodies)
         whole = ranked(b.f for b in blocks if b.f.mode == "full")
-        outlines = ranked(b.f for b in blocks if b.f.mode == "outline")
+        generated = ranked(b.f for b in blocks if b.f.declared_only)  # outlines, as planned
+        outlines = ranked(b.f for b in blocks if b.f.mode == "outline" and not b.f.declared_only)
         while self.over():
             if self.base != skeleton:  # a demotion lengthens the summary: cost its bound
                 self.tokens += skeleton[0] - self.base[0]
                 self.chars += skeleton[1] - self.base[1]
                 self.base = skeleton
                 continue
-            if bodies:
+            if generated:
+                b = self.blocks[generated.pop().path]
+                b.f.mode = "left_out"
+            elif bodies:
                 u = bodies.pop()
                 b = self.blocks[u.path]
                 b.f.bodies.remove(u)
