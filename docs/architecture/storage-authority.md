@@ -777,8 +777,8 @@ predicate evaluated in ClickHouse. Loom tracks it with generations:
   transaction, and numbers its revisions with it;
 - a blacklist change advances the policy generation of its scope; an admission
   compares both at commit. Its blacklist check reads the patterns again when a policy
-  generation it captured is newer than the process's copy covers, and reads no
-  `loom.blacklist_version` watermark.
+  generation it captured is newer than the process's copy covers, or the copy is past
+  its TTL, and reads no `loom.blacklist_version` watermark.
 
 When the namespace generation moved, the gap (the revisions committed after the
 captured one) is examined inside the commit, which holds the generation lock, so no
@@ -1746,9 +1746,9 @@ that already confirms a head ClickHouse does not show.
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
 get, a delete or a restore of a document, a write's read of the heads under its source's
-claim, the heads a proposal cites. A delete or a restore still reads its chunks and
-datasets with sequential consistency, since Postgres holds no copy of them. Under the
-ClickHouse authority each of these reads is sequentially consistent.
+claim, the heads a proposal cites. A delete or a restore still reads its other tables
+with sequential consistency, since Postgres holds no copy of them. Under the ClickHouse
+authority each of these reads is sequentially consistent.
 
 A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
 head delete for each head that confirmation does not find. A request costs at most 16

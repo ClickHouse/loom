@@ -806,10 +806,10 @@ curl -sX POST http://localhost:7777/v1/blacklist.add \
 bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it every
 `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), with a hard cache TTL
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
-still accept a newly refused value. Under the Postgres authority a memory write learns of
-a change from the policy generations it captured, and its commit refuses one that moved
-since ([storage authority](../../architecture/storage-authority.md)): it reads no
-watermark and stores no value refused before it committed.
+still accept a newly refused value. Under the Postgres authority a write that captures
+policy generations learns of a change from them, and its commit refuses one that moved
+since ([storage authority](../../architecture/storage-authority.md)). It reads no
+watermark, so a change whose generation bump failed reaches it within the cache TTL.
 
 The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
 section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's

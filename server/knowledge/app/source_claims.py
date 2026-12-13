@@ -178,11 +178,11 @@ class Heads:
 async def heads_under_claim(
     org: str, namespace: str, read: Mapping[str, DocumentRow | None]
 ) -> Heads:
-    """Each source's head, read under its claim as an own write (`documents._first_read`),
-    for a write that read `read` before the claim (source_uri -> the row it read, None for
-    none): one narrow read of every source's version, without its text, and the whole row
-    read again only for the sources whose version differs. A source that did not move
-    answers the row the caller read."""
+    """Each source's head, read under its claim as an own write (`own_write` of
+    `documents.get_many_by_uris`), for a write that read `read` before the claim
+    (source_uri -> the row it read, None for none): one narrow read of every source's
+    version, without its text, and the whole row read again only for the sources whose
+    version differs. A source that did not move answers the row the caller read."""
     uris = list(read)
     versions = await documents_repo.document_heads(
         org, namespace, uris, deleted=True, own_write=True

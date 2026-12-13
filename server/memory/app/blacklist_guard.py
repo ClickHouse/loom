@@ -5,7 +5,8 @@ Cross-replica invalidation rides a version watermark in CH
 (loom.blacklist_version): add/remove inserts a row with a fresh version,
 replicas refresh on their next staleness check when the watermark moved.
 Under the Postgres authority a write that captured the policy generations
-refreshes when one is newer than the cache covers, and reads no watermark.
+refreshes when one is newer than the cache covers, or past the TTL, and reads
+no watermark.
 find_match returns the FIRST match, and the cache holds the most specific
 scope first, so a namespace pattern beats an org pattern beats a global one.
 """
@@ -202,17 +203,21 @@ def invalidate_cache() -> None:
         _dirty = True
 
 
-async def _is_stale() -> bool:
+async def _is_stale(*, watermark: bool = True) -> bool:
     # Cheap path first: in-process dirty flag, then a hard TTL backstop, then
     # a version watermark read at most once per check interval. The throttle
     # bounds the CH read rate under busy memory.set traffic: an unchanged
     # version restarts the interval, so a write does not pay for the read.
+    # Without `watermark` the TTL still bounds a change no policy generation shows:
+    # one whose bump failed after its row and watermark were written.
     global _last_version_check
     if _dirty:
         return True
     now = time.monotonic()
     if (now - _loaded_at) > settings.blacklist_cache_ttl_seconds:
         return True
+    if not watermark:
+        return False
     if (now - _last_version_check) >= settings.blacklist_version_check_interval_seconds:
         current = await _current_version()
         if current != _cached_version:
@@ -300,9 +305,9 @@ async def _ensure_loaded(policy: Mapping[tuple[str, str], int] | None = None) ->
     # Under the Postgres authority the generations tell a write whether the patterns
     # moved, and its commit refuses one that moved since: it reads no watermark. A caller
     # without generations keeps the timed watermark check.
-    generations = policy is not None and pg.enabled()
-    if behind or (_dirty if generations else await _is_stale()):
-        await _refresh_cache(watermark=not generations)
+    by_generation = policy is not None and pg.enabled()
+    if behind or await _is_stale(watermark=not by_generation):
+        await _refresh_cache(watermark=not by_generation)
     if policy is not None:
         # Loaded after the write captured `policy`: every change through it is in.
         for s, g in policy.items():

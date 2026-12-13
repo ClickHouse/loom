@@ -969,10 +969,11 @@ async def handle_knowledge_delete(
     an already-deleted source with leftover chunks has them retired up to its tombstone
     and answers deleted=True when any were.
     The delete holds the source's claim from its first read to its last retirement, and
-    every read is sequentially consistent, as a restore's are, but the document's under
-    the Postgres authority, which its head answers for (`documents._first_read`): a
-    delete right after a write sees it on any replica. With `expected_revision` a live
-    document at another revision is kept and answered as a `conflict`.
+    every read is sequentially consistent, as a restore's are, so a delete right after a
+    write sees it on any replica. Under the Postgres authority the document read is not:
+    the source's head answers for the caller's own write (`own_write` of
+    `documents.get_many_by_uris`). With `expected_revision` a live document at another
+    revision is kept and answered as a `conflict`.
     """
     with own_write_reads():
         async with source_claims.holding_source(input.org, input.namespace, input.source_uri):

@@ -141,6 +141,26 @@ async def test_under_postgres_a_write_with_policy_generations_reads_no_watermark
     assert watermark_reads == [1, 1]  # the check, then the refresh it found due
 
 
+async def test_under_postgres_the_ttl_bounds_a_change_whose_generation_did_not_move(
+    store: MemoryStore, watermark_reads: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pattern whose policy bump failed after its row was written moves no generation:
+    a write that carries generations still reads it once the cache's TTL passed."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    seen = {("o", "*"): 0, ("", "*"): 0}
+    assert await bl.find_match(org="o", namespace="ns", value="a secret", policy=seen) is None
+    store.blacklist.append(_pattern("n", "namespace"))
+    assert await bl.find_match(org="o", namespace="ns", value="a secret", policy=seen) is None
+    monkeypatch.setattr(
+        bl, "_loaded_at", bl._loaded_at - bl.settings.blacklist_cache_ttl_seconds - 1
+    )
+    hit = await bl.find_match(org="o", namespace="ns", value="a secret", policy=seen)
+    assert hit is not None and hit.pattern_id == "n"
+    assert watermark_reads == []
+
+
 async def test_under_clickhouse_a_write_reads_the_watermark_once_its_check_is_due(
     store: MemoryStore, watermark_reads: list[int]
 ) -> None:

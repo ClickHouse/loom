@@ -48,7 +48,7 @@ class _Store:
     chunk versions only when asked, and under the Postgres authority a write over a
     version that is no longer the head is refused. A delete made on another replica
     reaches a read of the documents only when that read is sequentially consistent or
-    an own write's (`documents._first_read`).
+    an own write's (`own_write` of `documents.get_many_by_uris`).
     Source claims are taken in memory (`claims`) and exclude no other writer, as an
     older build's write takes none."""
 

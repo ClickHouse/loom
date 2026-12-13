@@ -147,7 +147,7 @@ def test_knowledge_get_list_outline_read_consistently(monkeypatch: pytest.Monkey
 
     async def _get_one(*_a: Any, **k: Any) -> None:
         # In a sequential scope, or an own write's read the store scopes itself (a get:
-        # `documents._first_read`).
+        # `own_write` of `documents.get_many_by_uris`).
         seen.append(sequential_reads_active() or k.get("own_write") is True)
         return None
 

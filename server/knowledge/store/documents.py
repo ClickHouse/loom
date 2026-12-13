@@ -310,13 +310,13 @@ async def _newest(
     if not source_uris:
         return {}
     if not pg.enabled():
-        with _first_read(own_write, authority=False):
+        with _first_read(own_write, postgres=False):
             rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
         return {str(r["source_uri"]): r for r in rows}
     from server.knowledge.store import pg_documents
 
     heads = await pg_documents.heads(org, namespace, source_uris, columns=columns)
-    with _first_read(own_write, authority=True):
+    with _first_read(own_write, postgres=True):
         rows = await _read(org, namespace, source_uris, True, ch, columns)
     newest = {r["source_uri"]: r for r in rows}
     # A head that owes nothing is published: a replica showing nothing at its version is
@@ -358,7 +358,7 @@ async def _newest(
     return newest
 
 
-def _first_read(own_write: bool, *, authority: bool) -> AbstractContextManager[None]:
+def _first_read(own_write: bool, *, postgres: bool) -> AbstractContextManager[None]:
     """The scope of a document read's first ClickHouse statement. An `own_write` read
     sees the caller's own acknowledged write on any replica: under the ClickHouse
     authority it reads with sequential consistency; under the Postgres authority the
@@ -366,7 +366,7 @@ def _first_read(own_write: bool, *, authority: bool) -> AbstractContextManager[N
     sequential scope too, and a live source with no head is read again (`_headless`)."""
     if not own_write:
         return nullcontext()
-    return plain_reads() if authority else own_write_reads()
+    return plain_reads() if postgres else own_write_reads()
 
 
 def _headless(own_write: bool, live: Iterable[str], heads: Collection[str]) -> list[str]:
@@ -574,7 +574,7 @@ async def revision_heads(
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    with _first_read(own_write, authority=authority):
+    with _first_read(own_write, postgres=authority):
         newest = await _revision_rows(ch, org, namespace, source_uris, authority)
     if authority:
         from server.knowledge.store import pg_documents
@@ -660,7 +660,7 @@ async def document_heads(
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    with _first_read(own_write, authority=authority):
+    with _first_read(own_write, postgres=authority):
         newest = await _head_rows(ch, org, namespace, source_uris, authority or deleted)
     if authority:
         from server.knowledge.store import pg_documents

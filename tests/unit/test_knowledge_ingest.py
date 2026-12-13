@@ -1725,7 +1725,7 @@ def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
     """Fails when the publish's read of the source under the claim may land on a replica
     that a write which released the claim just before has not reached: the publish would
     miss it and number the revision that write took. The store reads an own write where
-    every write is (`documents._first_read`)."""
+    every write is (`own_write` of `documents.get_many_by_uris`)."""
     claimed: list[str] = []
     reads: list[bool] = []
     world.in_claim = lambda: claimed.append("source")

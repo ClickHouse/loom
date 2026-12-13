@@ -114,7 +114,7 @@ _SET = ("memory.set", "memory.set.if_match", "memory.pin")
 _PROPOSED = "memory.set.proposed"
 _UPDATE = ("memory.update", "memory.update_by_id")
 _REDACT = ("memory.redact", "memory.redact.promoted")
-_KNOWLEDGE = (
+_DOCUMENT_READERS = (
     "knowledge.add",
     "knowledge.search",
     "knowledge.get",
@@ -203,7 +203,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
-    *_allowed((*_KNOWLEDGE, _PROPOSED), ["final:documents"], _HEADS),
+    *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
     *_allowed(
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
