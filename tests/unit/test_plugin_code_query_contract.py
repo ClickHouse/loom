@@ -253,15 +253,15 @@ def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():
     assert case["max_chars"] == QUERY_MAX_CHARS
 
 
-def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():
+def test_prompt_pack_reads_by_kind_only_source_the_index_parses_to_symbols():
     wire = _intent()
-    held = [*wire["definition_source_paths"], *wire["lane_source_paths"]]
-    for path in held:
+    by_kind = [*wire["definition_source_paths"], *wire["lane_source_paths"]]
+    for path in by_kind:
         assert _language(path) in _PARSERS, path
-    # An extension the server reads as one of those languages is held too, or the
-    # fixture names it as a file whose every unit counts.
-    languages = {_language(path) for path in held}
-    named = [path.lower() for path in (*held, *wire["other_paths"])]
+    # An extension the server reads as one of those languages is in one of the two lists
+    # too, or the fixture names it as a file whose every unit counts.
+    languages = {_language(path) for path in by_kind}
+    named = [path.lower() for path in (*by_kind, *wire["other_paths"])]
     for ext in sorted({*treesitter._CPP_EXTS, *lang_detect.LANG_BY_EXTENSION}):
         if _language(f"a{ext}") in languages:
             assert any(path.endswith(ext) for path in named), ext
