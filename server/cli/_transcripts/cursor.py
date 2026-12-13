@@ -3,10 +3,11 @@ and the cursor-agent CLI's chats in `$CURSOR_CONFIG_DIR/chats/*/<agent id>/store
 (default `~/.cursor`).
 
 The IDE store can be tens of gigabytes. A scan reads the composer headers, one `ItemTable`
-row, and the `composerData:` rows by a range of the unique key, never a `LIKE`; a
-conversation's `bubbleId:<composer id>:` rows are read the same way when it is listed or
-imported. A modern composer lists its bubbles in `fullConversationHeadersOnly`; an older
-one holds them inline in `conversation`.
+row, and the `composerData:` rows by a range of the unique key, never a `LIKE`. It reads no
+message except, by its key, the first one of a conversation the headers place in no folder,
+to find its project. A conversation's `bubbleId:<composer id>:` rows are read by a range
+of the key when it is listed or imported. A modern composer lists its bubbles in
+`fullConversationHeadersOnly`; an older one holds them inline in `conversation`.
 
 A cursor-agent store holds content-addressed blobs: the root blob is a protobuf message
 whose field 1 lists the 32-byte ids of the message blobs in order, and each message blob
@@ -368,14 +369,17 @@ def _agent_sessions(ctx: ScanContext) -> Iterator[SessionInfo]:
         if reason or head is None:
             ctx.skipped.append(Skipped(db, reason or UNKNOWN_AGENT))
             continue
-        if not head[1]:
+        store_meta, children = head
+        if not children:
             continue
         try:
             beside = json.loads((db.parent / "meta.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             beside = None
         meta = beside if isinstance(beside, dict) else {}
-        first = iso_from_ms(meta.get("createdAtMs")) or iso_from_ms(_ms(head[0].get("createdAt")))
+        first = iso_from_ms(meta.get("createdAtMs")) or iso_from_ms(
+            _ms(store_meta.get("createdAt"))
+        )
         cwd = meta.get("cwd")
         yield SessionInfo(
             client=CLIENT_ID,

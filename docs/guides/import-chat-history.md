@@ -281,11 +281,13 @@ Ranking and the excerpt length are in
   `sessions/`; import one with `--file`.
 - **cursor-agent records no time per message.** Its turns start at the time the chat was
   created, one millisecond apart, in their order.
-- **Cursor and Copilot CLI answers are imported as stored.** An answer the tool is still
-  writing when the import runs is stored cut short, and a later run does not replace it.
-  Let the answer finish first, or delete the thread and import it again.
+- **Only VS Code chat and opencode leave out an answer still being written.** Every other
+  client's answers are imported as stored: an answer the tool is still writing when the
+  import runs is stored cut short, and a later run does not replace it. Let the answer
+  finish first, or delete the thread and import it again.
 - **A Cursor conversation's size is its record's.** A listing shows the size of its
-  `composerData` row, not of its messages, so a scan of a large store reads no message.
+  `composerData` row, not of its messages. A scan reads no message except the first one of
+  a conversation the composer headers place in no folder, to find its project.
 - **Turns an earlier build imported keep their import time.** A later import finds them
   stored and leaves them as they are. Delete the thread and import it again to give its
   turns the times the tool recorded.

@@ -476,11 +476,16 @@ def test_vscode_project_from_working_directory_or_workspace_json(
     monkeypatch.chdir(tmp_path)
     for root in (Path("/srv/app"), checkout_root(Path.cwd())):
         assert select_sessions(list(found.values()), under=root) == []
+    for named in ("app", "vscode-remote://ssh-remote%2Bbox/srv/app"):
+        picked = select_sessions(list(found.values()), projects=[named])
+        assert [i.session_id for i in picked] == ["remote"]
     appdata = tmp_path / "appdata"
     win = ScanContext(home, {"APPDATA": str(appdata)}, "win32", [], say=lambda _t: None)
     mac = ScanContext(home, {}, "darwin", [], say=lambda _t: None)
     xdg = ScanContext(home, {"XDG_CONFIG_HOME": str(tmp_path)}, "linux", [], say=lambda _t: None)
+    linux = ScanContext(home, {}, "linux", [], say=lambda _t: None)
     assert user_dir(win, "Code") == appdata / "Code" / "User"
+    assert user_dir(linux, "Code") == home / ".config" / "Code" / "User"
     assert user_dir(mac, "Cursor") == home / "Library" / "Application Support" / "Cursor" / "User"
     assert user_dir(xdg, "Code") == tmp_path / "Code" / "User"
 
@@ -518,6 +523,7 @@ def test_copilot_cli_events_apply_rewind_and_skip_subagent(home: Path) -> None:
         {**_event("assistant.message", "eph", at[9], content="streaming"), "ephemeral": True},
         _event("user.message", "sk", at[10], content="skill prompt", source="skill-review"),
         _event("user.message", "ag", at[11], content="agent text", agentAuthored=True),
+        _event("user.message", "ap", at[11], content="continue", isAutopilotContinuation=True),
         _event("assistant.message", "a3", at[12], messageId="m-a3", content="dropped"),
         _event("session.snapshot_rewind", "rw2", at[13], upToEventId="u3", eventIds=["a3"]),
         _event("assistant.message", "a4", at[13], messageId="m-a4", content="second answer"),
@@ -546,6 +552,9 @@ def test_copilot_cli_merges_assistant_chunks(home: Path, tmp_path: Path) -> None
         _event("assistant.message", "e2", at[2], messageId="m", content="world", chunkIndex=1),
         _event("assistant.message", "e3", at[3], messageId="m", content="hello ", chunkIndex=0),
         _event("user.message", "e4", at[4], content="thanks"),
+        # Answers with neither a `messageId` nor an envelope `id` are joined to no other.
+        {"type": "assistant.message", "timestamp": iso(at[4]), "data": {"content": "one"}},
+        {"type": "assistant.message", "timestamp": iso(at[4]), "data": {"content": "two"}},
     ]
     events[0]["data"].pop("sessionId")  # the file name names the session
     write_copilot_cli_events(home, "flat", events, copilot_home=moved, flat=True)
@@ -558,8 +567,11 @@ def test_copilot_cli_merges_assistant_chunks(home: Path, tmp_path: Path) -> None
         ("user", "write it"),
         ("assistant", "hello world"),
         ("user", "thanks"),
+        ("assistant", "one"),
+        ("assistant", "two"),
     ]
     assert turns[1].timestamp == iso(at[2])
+    assert [t.native_id for t in turns[-2:]] == ["", ""]
     assert [i.session_id for i in copilot_cli.scan(_ctx(home))] == ["in-home"]
 
 
@@ -682,8 +694,9 @@ def test_cursor_agent_store_decodes_root_blob(home: Path, tmp_path: Path) -> Non
     assert [(t.timestamp, t.native_id) for t in got] == [("", "")] * 3
     assert ctx.skipped == []
     ids = ["ab" * 32, "cd" * 32]
-    # A varint field and a length-delimited field of another size are skipped.
-    assert cursor.child_ids(protobuf_children(ids, extra=b"\x10\x05\x1a\x02hi")) == ids
+    # Fields of wire types 0, 1 and 5, and a length-delimited one of another size, are skipped.
+    extra = b"\x10\x05\x1a\x02hi\x11" + b"\x00" * 8 + b"\x1d" + b"\x00" * 4
+    assert cursor.child_ids(protobuf_children(ids, extra=extra)) == ids
     assert cursor.child_ids(b"\x0b") is None  # wire type 3
     assert cursor.child_ids(b"\x0a\x20" + b"\x00" * 5) is None  # cut short
 
@@ -769,6 +782,15 @@ def _unknown_vscode_version(home: Path) -> Path:
     return write_vscode_json(vscode_user(home), "ws", "x", [], version=4)
 
 
+def _unknown_vscode_kind(home: Path) -> Path:
+    lines = [{"kind": 0, "v": vscode_state("x", [])}, {"kind": 4, "k": ["x"]}]
+    return write_vscode_jsonl(vscode_user(home), "ws", "x", lines)
+
+
+def _unknown_vscode_no_session(home: Path) -> Path:
+    return write_vscode_json(vscode_user(home), "ws", "x", [], sessionId=None)
+
+
 def _unknown_copilot(home: Path) -> Path:
     return write_copilot_cli_events(home, "x", [{"type": "tool.call", "id": "e1", "data": {}}])
 
@@ -793,6 +815,8 @@ def _unknown_cursor_agent(home: Path) -> Path:
         ("opencode", _unknown_opencode_parts, "unknown opencode database format"),
         ("vscode", _unknown_vscode, "unknown VS Code chat session format"),
         ("vscode", _unknown_vscode_version, "unknown VS Code chat session format"),
+        ("vscode", _unknown_vscode_kind, "unknown VS Code chat session format"),
+        ("vscode", _unknown_vscode_no_session, "unknown VS Code chat session format"),
         ("copilot-cli", _unknown_copilot, "unknown Copilot CLI session format"),
         ("cursor", _unknown_cursor_store, "unknown Cursor store format"),
         ("cursor", _unknown_cursor_agent, "unknown cursor-agent store format"),

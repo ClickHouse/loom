@@ -93,9 +93,11 @@ def _turns(events: list[dict[str, Any]]) -> list[SessionTurn]:
         piece = (index if isinstance(index, int) else 0, text)
         if native in chunks:
             chunks[native].append(piece)
-        else:
-            chunks[native] = [piece]
-            found.append((SessionTurn("assistant", "", ts, native), chunks[native]))
+            continue
+        pieces = [piece]
+        if native:  # an answer with no id is a turn of its own
+            chunks[native] = pieces
+        found.append((SessionTurn("assistant", "", ts, native), pieces))
     out = []
     for turn, pieces in found:
         if pieces:
