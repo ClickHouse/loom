@@ -9,6 +9,7 @@ import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-rec
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
 import { isLoomTool } from "../lib/mentor-hint.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
+import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-command.mjs";
 import { hostStarts } from "./hook-if.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -63,22 +64,117 @@ test("the host starts at most one process per event", () => {
   for (const tool of TOOLS) assert.deepEqual(wired("PostToolUse", tool), ["loom-record"], tool);
 });
 
-test("before a shell command the host starts a process only for one that runs gh or names pytest", () => {
-  // The shunt reads a shell command for one thing under Claude Code, a GitHub
-  // issue search the tracker record answers. Its reads and searches are the
-  // Read and Grep tools': a shell command the agent chose is never refused,
-  // and waits for no process. A command that names pytest starts the script
-  // that may give its call a longer timeout (loom-test-limit).
+// The programs whose shell reads and searches the code hook judges under
+// Claude Code, one `if` handler each: a read (`cat` … `tac`, a `head`, `tail`
+// or `sed -n` slice), a search (`grep`, `rg`), an issue search (`gh`).
+const SHELL_PROGRAMS = ["cat", "bat", "less", "more", "nl", "tac", "head", "tail", "sed", "grep", "rg", "gh"];
+
+/** The handlers of the Bash group that start the code hook. */
+const shellShunts = () =>
+  manifest.hooks.PreToolUse.filter((g) => g.matcher === "Bash")
+    .flatMap((g) => g.hooks)
+    .filter((h) => h.args[0].endsWith("/hooks/loom-code-shunt.mjs"));
+
+test("the code hook has one Bash handler per program it judges, each the same command under a one-word if", () => {
+  const shunts = shellShunts();
+  // One program word per rule: a rule naming more than the command (`git grep *`)
+  // starts the hook for every command with `$()`, backticks or a `$VAR`.
+  assert.deepEqual(
+    shunts.map((h) => h.if),
+    SHELL_PROGRAMS.map((p) => `Bash(${p} *)`),
+  );
+  for (const h of shunts) assert.match(h.if, /^Bash\([a-z]+ \*\)$/);
+  // Identical command, arguments and timeout: whichever starts, the same entry
+  // runs, ends by its 4 s deadline, and the host's 5 s stops a stuck one.
+  const [{ if: _first, ...first }] = shunts;
+  assert.deepEqual(first, {
+    type: "command",
+    command: "node",
+    args: ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+    timeout: 5,
+  });
+  for (const { if: _rule, ...rest } of shunts) assert.deepEqual(rest, first);
+  const readGrep = manifest.hooks.PreToolUse.find((g) => g.matcher === "Read|Grep").hooks;
+  assert.deepEqual(readGrep, [first]);
+  // Each program is one the shell parser reads a call of: a handler never
+  // starts a process that could judge nothing.
+  const reads = {
+    cat: "cat a.py",
+    bat: "bat a.py",
+    less: "less a.py",
+    more: "more a.py",
+    nl: "nl a.py",
+    tac: "tac a.py",
+    head: "head -n 40 a.py",
+    tail: "tail -n +40 a.py",
+    sed: "sed -n '1,40p' a.py",
+    grep: "grep -n renameTempPartAndAdd a.py",
+    rg: "rg renameTempPartAndAdd src",
+  };
+  for (const program of SHELL_PROGRAMS) {
+    const command = reads[program];
+    if (program === "gh") assert.ok(ghIssueSearchInCommand('gh issue list --search "merge hangs"'));
+    else assert.equal(parseBashBulkSegments(command).length, 1, command);
+  }
+});
+
+test("before a shell command the host starts the code hook only for a listed program, and the test limit for pytest", () => {
   const before = (command) => wired("PreToolUse", "Bash", { command });
-  for (const command of [
-    'grep -n "SerializedInstances" tests/db/test_writer.py',
-    "sed -n '120,160p' app/db/models/base.py",
-    "cat src/app.py",
-    "cd /work/app && git diff --stat; ls",
+  // Thirty commands of a session that read no file through a listed program:
+  // none starts the code hook, so none waits for a process.
+  const quiet = [
+    "ls",
+    "ls -la src",
+    "git status",
+    "git status --short",
+    "git diff --stat",
+    "git log --oneline -20",
+    "git add -A",
+    'git commit -m "fix parser"',
+    "git checkout -b fix/parser",
+    "git grep -n renameTempPartAndAdd",
+    "npm test",
+    "npm run build",
+    "npm ci",
+    "make lint",
+    "make test-unit",
+    "cargo build",
+    "go test ./...",
     "python -m mypy --no-incremental src/app.py",
-    "sed -i s/a/b/ src/app.py",
-    "echo gh issue list",
+    "python3 scripts/check.py",
+    "node tests/run.mjs",
+    "pwd",
+    "echo done",
+    "mkdir -p build/out",
+    "rm -rf build",
+    "cp src/a.py /tmp/a.py",
+    "mv old.py new.py",
+    "find . -name '*.py'",
+    "wc -l src/app.py",
+    "awk 'NR>=1 && NR<=40' src/app.py",
+    "cd /work/app && git diff --stat; ls",
+  ];
+  assert.equal(quiet.length, 30);
+  for (const command of quiet) assert.deepEqual(before(command), [], command);
+  // A listed program anywhere in the command starts its handler: once per
+  // program, so a command running two starts two, and the call's claim makes
+  // one of them judge it.
+  for (const [command, shunts] of [
+    ['grep -n "SerializedInstances" tests/db/test_writer.py', 1],
+    ["sed -n '120,160p' app/db/models/base.py", 1],
+    ["cat src/app.py", 1],
+    ["cd /work/app && head -40 src/app.py", 1],
+    ["FOO=1 rg needle src", 1],
+    ["sed -i s/a/b/ src/app.py", 1],
+    ['gh issue list --search "crash on startup"', 1],
+    ["cd /repo && gh search issues crash --repo acme/app", 1],
+    ["GH_PAGER=cat gh issue list --search crash | head", 2],
+    ["cat src/app.py | grep -n parse", 2],
   ]) {
+    assert.deepEqual(before(command), Array(shunts).fill("loom-code-shunt"), command);
+  }
+  // A program's name inside another word or an argument starts nothing.
+  for (const command of ["echo gh issue list", "catalog --list", "git log --grep fix", "less_is_more"]) {
     assert.deepEqual(before(command), [], command);
   }
   for (const command of [
@@ -86,29 +182,24 @@ test("before a shell command the host starts a process only for one that runs gh
     "cd /work/app && TZ=UTC .venv/bin/pytest -q tests 2>&1 | tail -3",
     "sed -i s/a/b/ src/app.py; python -m pytest -q -n8 tests/test_big.py tests/test_app.py",
   ]) {
-    assert.deepEqual(before(command), ["loom-test-limit"], command);
+    assert.deepEqual(
+      before(command).filter((s) => s === "loom-test-limit"),
+      ["loom-test-limit"],
+      command,
+    );
   }
-  for (const command of [
-    'gh issue list --search "crash on startup"',
-    "cd /repo && gh search issues crash --repo acme/app",
-    "GH_PAGER=cat gh issue list --search crash | head",
-  ]) {
-    assert.deepEqual(before(command), ["loom-code-shunt"], command);
-  }
+  assert.deepEqual(before("python -m pytest tests/test_app.py -q"), ["loom-test-limit"]);
   // A command that does both starts both.
   assert.deepEqual(before("gh pr checks; python -m pytest tests/test_app.py"), ["loom-code-shunt", "loom-test-limit"]);
   // The Read and Grep tools start it for every call: no `if` narrows them.
   assert.deepEqual(wired("PreToolUse", "Read", { file_path: "/repo/src/app.py" }), ["loom-code-shunt"]);
   assert.deepEqual(wired("PreToolUse", "Grep", { pattern: "x", path: "/repo" }), ["loom-code-shunt"]);
-  // The two `if`s in the wiring, each in the form the host reads: one permission rule.
+  // Every `if` in the wiring is one permission rule, of the two shapes the host reads.
   const narrowed = Object.values(manifest.hooks)
     .flat()
     .flatMap((g) => g.hooks.map((h) => [g.matcher, h.if]))
     .filter(([, rule]) => rule !== undefined);
-  assert.deepEqual(narrowed, [
-    ["Bash", "Bash(gh *)"],
-    ["Bash", "Bash(*pytest*)"],
-  ]);
+  assert.deepEqual(narrowed, [...SHELL_PROGRAMS.map((p) => ["Bash", `Bash(${p} *)`]), ["Bash", "Bash(*pytest*)"]]);
 });
 
 test("a script the launcher runs is never wired beside it", () => {

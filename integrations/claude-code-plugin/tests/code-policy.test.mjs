@@ -16,6 +16,7 @@ import { DECISIONS, RAN_LOCALLY_REASONS, TOOL_RE, judge } from "../lib/code-poli
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
 import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 import { tmpStatePath } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -66,6 +67,24 @@ function checkout() {
 
 const headOf = (dir) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
 
+/** The hook's environment in a session of `tmp` against `url`: every Loom
+ *  setting and plugin option of this process unset, `env` on top. */
+function sessionVars(tmp, url, env = {}) {
+  const settings = Object.fromEntries(
+    Object.keys(process.env)
+      .filter((k) => /^(LOOM_|CLAUDE_PLUGIN_OPTION_|CLAUDE_PLUGIN_ROOT$)/.test(k))
+      .map((k) => [k, undefined]),
+  );
+  return hostEnv({
+    ...settings,
+    TMPDIR: tmp,
+    LOOM_BASE_URL: url,
+    LOOM_API_KEY: "t",
+    LOOM_SHUNT_REPORT: "off",
+    ...env,
+  });
+}
+
 /** `fn(ctx)` against a stub server, in a fresh checkout and TMPDIR whose
  *  repository entry (with `entry` on top) is seeded, with the hook's settings
  *  reset and `env` on top. An answer that is a function is called with the
@@ -105,19 +124,7 @@ async function inSession(answers, env, fn, entry = {}) {
     asOf,
   });
   placeCache(tmp, url, "t");
-  const settings = Object.fromEntries(
-    Object.keys(process.env)
-      .filter((k) => /^(LOOM_|CLAUDE_PLUGIN_OPTION_|CLAUDE_PLUGIN_ROOT$)/.test(k))
-      .map((k) => [k, undefined]),
-  );
-  const vars = hostEnv({
-    ...settings,
-    TMPDIR: tmp,
-    LOOM_BASE_URL: url,
-    LOOM_API_KEY: "t",
-    LOOM_SHUNT_REPORT: "off",
-    ...env,
-  });
+  const vars = sessionVars(tmp, url, env);
   const log = () => {
     try {
       return fs.readFileSync(tmpStatePath("shunt-log", process.getuid?.() ?? "", { ext: ".log", tmp }), "utf8");
@@ -336,6 +343,41 @@ test("a git call the deadline leaves under 50 ms for is skipped: the call runs a
     );
     assert.equal((await judge(read, ample())).action, "deny");
   });
+});
+
+test("a repository lookup the cache cannot answer waits at most 2 s, whatever the resolve bound", async () => {
+  // A cold lookup costs a judged call 2 s at most: past it the call runs
+  // unjudged, with no event, and the lookup is recorded as unresolved, so the
+  // next call within a minute waits for nothing.
+  const dir = checkout();
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: dir });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
+  const seen = [];
+  const server = http.createServer((req) => seen.push(req.url)); // never answers
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const vars = sessionVars(tmp, url, { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "8000" });
+  try {
+    await withEnv(vars, async () => {
+      const started = Date.now();
+      const v = await judge(readCall(dir, "src/a.cpp"), ample());
+      const ms = Date.now() - started;
+      assert.deepEqual(v, { action: "allow", events: [] });
+      assert.ok(ms >= 1900 && ms < 3000, `${ms} ms`);
+      assert.deepEqual(seen, ["/v1/code.repos"]);
+      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      assert.deepEqual([entry.indexed, entry.unresolved], [false, true]);
+      const again = Date.now();
+      assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
+      assert.ok(Date.now() - again < 1000, "the unresolved entry is read from the cache");
+      assert.equal(seen.length, 1);
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("a one-file grep that asks for lines runs as content, and a symbol grep is answered once per session", async () => {

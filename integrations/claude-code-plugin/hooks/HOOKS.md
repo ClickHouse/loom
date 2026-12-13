@@ -87,9 +87,10 @@ is JSON on stdin.
   run state (**loom-run**, below), with the checkout lookup the scripts
   share. Before a tool call the host starts the one script wired for the
   tool, the shunt or the file context, and before a shell command none,
-  unless the command runs `gh`.
+  unless the command runs a program the shunt reads (**loom-code-shunt**).
 - **Where a hook has nothing to add, less is waited for.** Under Claude Code
-  a shell command starts no process before it unless it runs `gh` and, after
+  a shell command starts no process before it unless it runs a program the
+  shunt reads and, after
   one that only reads, a process that loads no code script; a tool call that
   leaves nothing to add and nothing to record starts one process, which
   reads the payload and exits, and no second one (in code mode every call
@@ -207,7 +208,7 @@ receives on stdout.
 | UserPromptSubmit, in loom-record                              | loom-prompt-recall    | prompt, cwd, session_id                | its context                                         | context.pack                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_PROMPT_RECALL=off`                                                                         |
 | UserPromptSubmit, detached                                    | loom-run              | prompt, session_id                     | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_RUN_LEDGER=off`                                                                            |
 | UserPromptSubmit, detached                                    | loom-namespace-health | cwd, session_id                        | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `LOOM_NAMESPACE_HEALTH=off` (the audit); the capture-review line follows capture review's switch |
-| PreToolUse Read\|Grep, and Bash for a command that runs `gh`  | loom-code-shunt       | tool_name, tool_input, cwd             | JSON permission decision                            | code.repos; behind the index, code.changed_paths once per checkout, HEAD and indexed commit; before a deny one code.outline, or code.symbol then the definition file's code.outline, or tracker.duplicate_check; deny text; $TMPDIR code-local, code-changed, code-answers                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_CODE_SHUNT=off`, `git config loom.codeShunt off`, `local_first`                            |
+| PreToolUse Read\|Grep, and Bash running a program it reads    | loom-code-shunt       | tool_name, tool_input, cwd             | JSON permission decision                            | code.repos; behind the index, code.changed_paths once per checkout, HEAD and indexed commit; before a deny one code.outline, or code.symbol then the definition file's code.outline, or tracker.duplicate_check; deny text; $TMPDIR code-local, code-changed, code-answers                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_CODE_SHUNT=off`, `git config loom.codeShunt off`, `local_first`                            |
 | PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | session_id, tool_name, tool_input, cwd | JSON updatedInput                                   | none: reads the test cost row the session's prompt kept; gives a call that runs that file whole the timeout the line names, where a call can ask for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_TEST_REPORT=off`                                                                           |
 | PreToolUse Edit\|Write\|MultiEdit\|NotebookEdit               | loom-file-context     | tool_input, session_id, agent_id       | JSON additionalContext                              | memory.for_file, unless this agent context was shown the file in the last 30 min                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_FILE_CONTEXT=off`                                                                          |
 | PreToolUse loom tools                                         | loom-tool-hold        | tool_name, session_id                  | JSON permission decision                            | none: denies a Loom tool call while the session is off the record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | none                                                                                             |
@@ -276,7 +277,8 @@ record: the run and its usage counters.
   `loom-record` loads the scripts the host waits for only where the mode
   runs their plane and, for a prompt's three scripts and the test gate at
   Stop, the options turn them on. In code mode a shell command starts no
-  process before it, unless it runs `gh`, and `loom-record` after it, which
+  process before it, unless it runs a program the shunt reads, and
+  `loom-record` after it, which
   runs the test line, only for a command that may have written a file, and
   the test report, only for one that starts a test runner or shows a pytest refusing the report's option; no tool call is handed to a detached process unless the session
   asked the index something (**loom-capture**, below); a Stop runs the test
@@ -859,13 +861,21 @@ in.
   `memory_for_file_whole_tokens`. Fail-open; never a permission decision.
   LOOM_FILE_CONTEXT=off disables.
 - **loom-code-shunt.** Under Claude Code the shunt judges the Read and Grep
-  tools, and a shell command only for a GitHub issue search: `hooks.json`
-  starts it before a Bash call whose command runs `gh` (the handler's `if`,
-  `Bash(gh *)`), so any other shell command waits for no process and is
-  never refused. A `cat`, `sed -n` or `grep` in the shell is a read or a
-  search the agent chose, and a refusal of one costs the session a model
-  request. The shell rules below apply under Codex, whose shell is its only
-  way to read a file.
+  tools, and a shell command one of whose parts runs cat, bat, less, more,
+  nl, tac, head, tail, sed, grep, rg or gh: `hooks.json` holds one handler
+  per program, each the same command under a one-word `if` (`Bash(cat *)`),
+  so any other shell command waits for no process. A command that runs two
+  of them starts two, and one the host cannot split into parts (a heredoc,
+  a `case` block) starts all twelve, since the host then skips the `if`:
+  the first claims the call with an O_EXCL file in $TMPDIR named by the
+  session and the tool call (loom-code-call-<hash>.claim), and the others
+  print the allow output and exit. A call with no tool_use_id is judged by
+  each. `git grep` and awk slices are judged under Codex only, which starts
+  the shunt before every shell command: an `if` that names more than the
+  program (`Bash(git grep *)`) starts its hook for every command holding
+  `$()`, backticks or a variable. Each handler has `"timeout": 5`; the
+  script ends within 4 s (a lookup the cache cannot answer waits at most
+  2 s), and a host that stops it runs the call.
   A second handler of the same group starts **loom-test-limit** before a
   Bash call whose command names `pytest` (its `if`, `Bash(*pytest*)`): a
   command that names both starts both scripts.
@@ -884,9 +894,11 @@ in.
   never denied, since a denial withholds every part; its reads and greps are
   counted as passes, under compound_command where the same call alone would
   have asked the index, and cost no lookup. A shell command with no read,
-  no search of files and no issue search in it is not judged: it costs no
-  git call while the checkout's repository lookup is current, and renews one
-  that is ten minutes old (the file context then finds it current).
+  no search of files and no issue search in it is not judged: under Claude
+  Code it exits before the policy loads, with no git call or request; under
+  Codex it costs no git call while the checkout's repository lookup is
+  current, and renews one that is ten minutes old (the file context then
+  finds it current).
   Only a file unchanged since the indexed commit is answered: one in neither
   `git diff` from a base commit both sides hold to HEAD nor the server's
   code.changed_paths from that base to the indexed commit, and clean in
@@ -916,7 +928,8 @@ in.
   then it passes as cap_spent. The deny text never names
   LOOM_CODE_SHUNT=off. The once-per-10-min repository lookup names
   the checkout's repo (code.repos repo=owner/name), has its own bound
-  (LOOM_SHUNT_RESOLVE_TIMEOUT_MS, default 8000) and, when it does not answer,
+  (LOOM_SHUNT_RESOLVE_TIMEOUT_MS, default 8000, of which the shunt waits at
+  most 2 s) and, when it does not answer,
   is recorded as unresolved and retried within a minute, never cached as
   not-indexed. A sed -n 'A,Bp' / head -n N / tail -n +A / awk NR-range slice
   of one indexed file in Bash is a ranged read under the same cap;

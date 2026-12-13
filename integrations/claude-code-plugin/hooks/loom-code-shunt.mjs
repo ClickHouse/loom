@@ -15,10 +15,17 @@
 // named, or one with no adapter, it is Claude Code.
 //
 // Claude Code starts it before a Read or a Grep, and before a shell command
-// only when the command runs `gh` (hooks.json): any other shell command is a
-// read or a search the agent chose, waits for no process and is never
-// refused. Codex reads files through its shell and starts it before every
-// shell command.
+// one of whose subcommands runs a program hooks.json lists, one handler per
+// program: `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
+// `grep`, `rg` and `gh`. Any other shell command starts no process. Codex
+// reads files through its shell and starts it before every shell command.
+// A shell command with no read, search or issue search in it is not judged:
+// under Claude Code it ends here, before the policy loads.
+//
+// One call may start several processes: a command that runs two listed
+// programs, or one Claude Code cannot split into subcommands, starts each
+// handler. The first to claim the call (claimCall) judges it; the others
+// print the allow output, so the call is judged and recorded once.
 //
 // The code rules run while planeEnabled("code") and LOOM_CODE_SHUNT are on;
 // the issue search asks the tracker, which also needs planeEnabled("memory")
@@ -30,8 +37,8 @@
 // Whatever fails or hangs (the adapter's import, the payload, the policy), the
 // hook prints the allow output and exits 0 by DEADLINE_MS. This file and the
 // modules it imports statically import nothing that could fail or hang.
+import fs from "node:fs";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { resolveTimeoutMs } from "../lib/hook-bounds.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinObject } from "../lib/hook-stdin.mjs";
 import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-command.mjs";
@@ -41,9 +48,10 @@ const ADAPTERS = Object.freeze({
   codex: "../lib/adapters/codex.mjs",
 });
 const START = Date.now();
-// The whole hook, network included, ends within the repository lookup's
-// bound plus room for one answer; past it the tool call proceeds unjudged.
-const DEADLINE_MS = resolveTimeoutMs() + 4000;
+// The whole hook, network included, ends within this, under the 5 s timeout
+// hooks.json gives each handler: the repository lookup has at most 2 s of it
+// (lib/code-policy.mjs), an answer what is left. Past it the call runs unjudged.
+const DEADLINE_MS = 4000;
 const named = hookClient();
 const client = Object.hasOwn(ADAPTERS, named) ? named : "claude-code";
 const allow = ALLOW_BY_CLIENT[client] ?? "";
@@ -65,23 +73,45 @@ process.stdout.on("error", () => process.exit(0));
 // the allow output rather than an exit with none.
 setTimeout(() => finish(allow), DEADLINE_MS);
 
+/** Whether this process judges the call: the first of the processes started
+ *  for it creates its claim file, keyed by session and tool call, and the
+ *  others find it there. A call with no id, or a claim file that cannot be
+ *  created for any other reason, is judged: judging twice is safe. tmp-state
+ *  loads node:crypto, so it is imported only for a call there is to judge. */
+async function claimCall(call) {
+  if (!call.tool_use_id) return true;
+  try {
+    const { tmpStatePath } = await import("../lib/tmp-state.mjs");
+    const file = tmpStatePath("code-call", `${call.session_id}|${call.tool_use_id}`, { ext: ".claim" });
+    fs.closeSync(fs.openSync(file, "wx", 0o600));
+    return true;
+  } catch (e) {
+    return e?.code !== "EEXIST";
+  }
+}
+
 async function main() {
   const payload = await readStdinObject();
-  const { noRecallNow, offView } = await import("../lib/session-switches.mjs");
-  const view = offView(payload);
-  if (view.off || noRecallNow(payload, view, "PreToolUse")) return finish(allow);
   const adapter = await import(ADAPTERS[client]);
   const call = adapter.parse(payload);
   if (!call) return finish(adapter.ALLOW_OUTPUT);
   const ctx = { deadline: START + DEADLINE_MS, segments: [], mcpTool: adapter.mcpTool };
+  const search = call.kind === "shell" && ghIssueSearchInCommand(call.shell.command);
   if (call.kind === "shell") {
-    const search = ghIssueSearchInCommand(call.shell.command);
-    if (search) {
-      const { judgeTracker } = await import("../lib/tracker-shunt.mjs");
-      const verdict = await judgeTracker(call, search, ctx);
-      if (verdict) return finish(adapter.reply(verdict).stdout);
-    }
     ctx.segments = parseBashBulkSegments(call.shell.command);
+    // Nothing to judge. Codex goes on: it starts this before every shell
+    // command, and the judge renews the checkout's lapsed repository entry.
+    if (!search && !ctx.segments.length && client !== "codex") return finish(adapter.ALLOW_OUTPUT);
+  }
+  const { noRecallNow, offView } = await import("../lib/session-switches.mjs");
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "PreToolUse")) return finish(adapter.ALLOW_OUTPUT);
+  const judged = call.kind !== "shell" || search || ctx.segments.length;
+  if (judged && !(await claimCall(call))) return finish(adapter.ALLOW_OUTPUT);
+  if (search) {
+    const { judgeTracker } = await import("../lib/tracker-shunt.mjs");
+    const verdict = await judgeTracker(call, search, ctx);
+    if (verdict) return finish(adapter.reply(verdict).stdout);
   }
   const { judge } = await import("../lib/code-policy.mjs");
   return finish(adapter.reply(await judge(call, ctx)).stdout);

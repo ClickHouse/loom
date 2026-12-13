@@ -18,9 +18,9 @@
 // did not answer in full, a file that may differ from the indexed commit, a
 // targeted read, a shell command of several parts → the call runs.
 // Bounds: the repository lookup (cached 10 min, 1 min when unanswered) has
-// LOOM_SHUNT_RESOLVE_TIMEOUT_MS (8 s); a symbol or outline answer 2.5 s;
-// code.changed_paths 1.5 s and each git call 1.5 s. None runs into the last
-// moments before the caller's deadline.
+// 2 s, or LOOM_SHUNT_RESOLVE_TIMEOUT_MS when lower; a symbol or outline answer
+// 2.5 s; code.changed_paths 1.5 s and each git call 1.5 s. None runs into the
+// last moments before the caller's deadline.
 //
 // Side effects, all in $TMPDIR: the shared repository cache
 // (lib/repo-scope.mjs); per-session denial budgets for the read-window cap,
@@ -63,6 +63,7 @@ import {
   symbolAnswer,
   symbolInPattern,
 } from "./code-shunt.mjs";
+import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { lookupDue, readCache, resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
 import { isCompoundCommand } from "./shell-command.mjs";
 import { SHUNT_CONSUMER, estimateTokensRead, estimateTokensSaved, recordDecisions } from "./shunt-ledger.mjs";
@@ -123,6 +124,10 @@ export function timeLeft(deadline, capMs) {
 
 // One repository lookup per call: the tracker shunt and the code rules both ask.
 const checkouts = new WeakMap();
+// A judged call waits at most this long for a repository lookup the cache
+// cannot answer: past it the call runs unjudged, and the lookup, recorded as
+// unresolved, is asked again within a minute.
+const LOOKUP_CEILING_MS = 2000;
 
 /** The indexed repository of the call's checkout, with its `root` and `off`
  *  (the developer turned the hook off: shuntOn, or `git config
@@ -145,7 +150,9 @@ async function lookUpCheckout(call, deadline) {
   const root = gitToplevel(call.cwd);
   if (!root) return null;
   const off = !shuntOn() || repositoryOff(root, deadline);
-  const repo = off ? readCache(root) : await resolveIndexedRepo(root);
+  const repo = off
+    ? readCache(root)
+    : await resolveIndexedRepo(root, { timeoutMs: Math.min(LOOKUP_CEILING_MS, resolveTimeoutMs()) });
   return repo?.indexed ? { ...repo, root, off } : null;
 }
 
