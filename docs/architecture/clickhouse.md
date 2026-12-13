@@ -1768,6 +1768,28 @@ The tie group's statement (case 3) takes its candidates from the same aggregate 
 `HAVING` the group's score bits, as an `IN` subquery on
 `(sipHash64(namespace, source_uri, doc_version), chunk_idx)`.
 
+**The pruned first window.** A token in more than half the chunks the statistics count
+(`df > N / 2`, a weight below `ln 2`) is _skipped_; the others are _essential_. A query
+that holds both reads its first window through the candidates: one statement ranks the
+chunks by the essential tokens alone, under the ranking's scope and filters, keeps the
+first 1,000 by that partial score, and reads the postings of every token of the query
+filtered to those candidates' `(version_id, chunk_idx)`, so a skipped token's range is
+aggregated at the candidates only. Each candidate is scored by the ranking's own
+expression over every token in the query's order, so its score has the same bits. The
+statement also returns the most a chunk outside the candidates can score: the lowest
+partial score among the candidates (0 when fewer than 1,000 chunks hold an essential
+token, since each of them is then a candidate) plus `2.2 × idf` for each skipped token,
+the limit of one token's BM25 factor (`k1 + 1`); a token of negative weight adds 0,
+because a chunk may lack it. The window is kept when it is full and its last row scores
+above that bound: no chunk outside the candidates reaches the window or ties its last
+row, so the window is the full ranking's. Otherwise the full ranking runs in the same
+search. It also runs alone for a query with no skipped token or no essential one, for a
+window above 1,000 ids, and for every window after the first.
+`loom.knowledge.lexical_prune` counts each ranking under `outcome`: `pruned`, `fallback`
+or `full`. Pruning saves aggregation, not reading: the statement still reads the
+granules of a skipped token's range that hold a candidate, and a fallback costs both
+statements.
+
 **The windows.** The first window is `2 × top_k` ids. When every id the page needs has a
 row, the page is decided from that window: one ranking, one key read and one row read.
 Otherwise every id of the window is read and the ids without a row are skipped; while

@@ -2358,8 +2358,9 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The lexical leg's statements over a namespace's postings: the read of the
     statistics with the counts the leg compares, the ranking and its next window, the
-    key read and the statement that orders one tie group. `filtered` adds the key set
-    of the request's filters to the ranking."""
+    first window read through the candidates of the essential token, the key read and
+    the statement that orders one tie group. `filtered` adds the key set of the
+    request's filters to the ranking."""
     from server.knowledge.app import bm25 as knowledge_bm25
     from server.knowledge.app.search import HybridSearchQuery, _common_where
     from server.knowledge.store import chunk_terms
@@ -2394,6 +2395,7 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     await knowledge_bm25.corpus_stats(ch, org=ORG, namespaces=[NS], embedding_model=MODEL)
     await chunk_terms.ranked(ch, params, window=8, **scope)
     await chunk_terms.ranked(ch, params, window=16, after=(1, 2, 0), **scope)
+    await chunk_terms.ranked_pruned(ch, params, window=8, skipped=[0], **scope)
     await chunk_terms.keys(ch, ORG, [NS], [(1, 0), (2, 3)])
     await chunk_terms.group_nearest(
         ch, where, params, tokens=len(tokens), bits=1, places=3, shared_only=c["shared_only"]

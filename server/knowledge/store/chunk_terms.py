@@ -7,9 +7,10 @@ deletes a version's (that purge's read of whether a namespace holds a posting is
 sweep's reads and its fill, the read of the versions whose chunks are gone, and the
 `terms` row of `loom.chunk_vector_state`, which that worker alone writes. It also holds
 what knowledge.search's ranked lexical leg reads of a namespace whose postings are
-complete: the ranking, the keys of the ranked ids, the statement that orders one tie
-group by distance, and the count of chunk rows a search compares with the namespace's
-chunks before it trusts the postings. Last, it holds what a report of the postings
+complete: the ranking, its first window read through the candidates of the query's
+rarer tokens, the keys of the ranked ids, the statement that orders one tie group by
+distance, and the count of chunk rows a search compares with the namespace's chunks
+before it trusts the postings. Last, it holds what a report of the postings
 reads (`knowledge.inspect`, `loom lexical-postings-status`), whose two counts are the
 ones a search compares, built from the same fragments, and the `terms_reset` row,
 which `loom lexical-postings-reset` alone writes."""
@@ -485,32 +486,34 @@ def score_sql(tokens: int) -> str:
     length, each of the type that statement computes, so the two scores are equal bit
     for bit. The counts are in the request's token order, one bound token each; `maxIf`
     and `any` read a posting stored twice as one."""
-    counts = ", ".join(
-        f"toUInt64(maxIf(term_count, term = {{t{i}:String}}))" for i in range(tokens)
-    )
+    return _score_sql(range(tokens), "{idfs:Array(Float32)}")
+
+
+def _score_sql(tokens: Sequence[int], idfs: str) -> str:
+    """`score_sql` over the query's tokens at the positions `tokens` alone, whose
+    weights `idfs` binds in that order."""
+    counts = ", ".join(f"toUInt64(maxIf(term_count, term = {{t{i}:String}}))" for i in tokens)
     return bm25.bm25_sum_sql(
-        f"[{counts}]",
-        "{idfs:Array(Float32)}",
-        dl="toUInt64(any(doc_len))",
-        avgdl="{avgdl:Float32}",
+        f"[{counts}]", idfs, dl="toUInt64(any(doc_len))", avgdl="{avgdl:Float32}"
     )
 
 
-def _candidates(*, shared_only: bool, key_set: Sequence[str] = ()) -> str:
+def _candidates(*, shared_only: bool, key_set: Sequence[str] = (), terms: str = "toks") -> str:
     """The postings a ranking aggregates: those of the query's tokens in the request's
     namespaces, so a chunk is a candidate exactly when a token has a positive count in
     its words. `shared_only` reads the posting's flag. `key_set` is the WHERE of the
     request over loom.chunks when it holds any other filter: only the chunks it keeps
-    are candidates, and the postings read is still the namespaces' term ranges."""
-    terms = [_IN_NAMESPACES, "term IN {toks:Array(String)}", _NOT_RETIRED]
+    are candidates, and the postings read is still the namespaces' term ranges. `terms`
+    names the parameter that binds the tokens read."""
+    where = [_IN_NAMESPACES, f"term IN {{{terms}:Array(String)}}", _NOT_RETIRED]
     if shared_only:
-        terms.append("shared = 1")
+        where.append("shared = 1")
     if key_set:
-        terms.append(
+        where.append(
             f"(version_id, chunk_idx) IN (SELECT {VERSION_ID_SQL}, chunk_idx "
             f"FROM loom.chunks WHERE {' AND '.join(key_set)})"
         )
-    return " AND ".join(terms)
+    return " AND ".join(where)
 
 
 async def ranked(
@@ -541,6 +544,82 @@ async def ranked(
         WHERE {_candidates(shared_only=shared_only, key_set=key_set)}
         GROUP BY version_id, chunk_idx
         {having}
+        ORDER BY lexical DESC, version_id, chunk_idx
+        LIMIT {{window:UInt32}}
+        """,
+        params=bound,
+        **lexical.text_index_settings(list(key_set)),
+    )
+
+
+# The chunks a pruned ranking scores in full: those that rank first by the essential
+# tokens alone.
+CANDIDATES = 1000  # not a setting: set with the leg's skip rule from one measurement
+# The most the tokens bound as `<idfs>` add to a chunk's score: `k1 + 1` times its
+# weight for each, the limit of a token's factor as its count grows. A token of negative
+# weight adds 0 at most: a chunk may lack it.
+_MOST = f"arraySum(arrayMap(idf -> greatest(toFloat64(idf), 0) * ({bm25.K1} + 1), <idfs>))"
+# The bound of a pruned ranking is raised by this share: one chunk's terms summed in two
+# orders differ by rounding, a few parts in 10^16.
+_ROUNDING = "1e-9"
+
+
+async def ranked_pruned(
+    ch: lexical._Reader,
+    params: dict[str, Any],
+    *,
+    tokens: int,
+    skipped: Sequence[int],
+    window: int,
+    shared_only: bool = False,
+    key_set: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """The first `window` rows of `ranked` among the candidates, each with `outside`:
+    the most a chunk that is not a candidate can score. The tokens at the positions
+    `skipped` are read only at the candidates' ids; the others are the essential ones.
+
+    The candidates are the `CANDIDATES` chunks that rank first by the essential tokens
+    alone, under the scope and filters of `ranked`: their ids are the set the outer
+    read takes, so the range of a skipped token is filtered to them before the
+    aggregation, and `key_set` and the retired versions are read once. Each candidate
+    is scored over every token, by the expression and in the order of `ranked`, so its
+    score has the bits `ranked` gives it.
+
+    A chunk outside them scores at most the lowest of the candidates' scores by the
+    essential tokens (0 when fewer than `CANDIDATES` chunks hold an essential token:
+    every such chunk is a candidate) plus the most each skipped token can add. When the
+    last row of a full window scores above `outside`, the rows are the first window of
+    `ranked`."""
+    left = set(skipped)
+    essential = [i for i in range(tokens) if i not in left]
+    partial = _score_sql(essential, "{essential_idfs:Array(Float32)}")
+    scope = [_IN_NAMESPACES, "term IN {toks:Array(String)}", *(["shared = 1"] * shared_only)]
+    candidates = (
+        "SELECT version_id, chunk_idx FROM loom.chunk_terms "
+        f"WHERE {_candidates(shared_only=shared_only, key_set=key_set, terms='essential')} "
+        f"GROUP BY version_id, chunk_idx ORDER BY {partial} DESC, version_id, chunk_idx "
+        "LIMIT {candidates:UInt32}"
+    )
+    idfs = [float(x) for x in params["idfs"]]
+    bound = lexical._without(params, "q", "top_k") | {
+        "window": int(window),
+        "candidates": CANDIDATES,
+        "essential": [params[f"t{i}"] for i in essential],
+        "essential_idfs": [idfs[i] for i in essential],
+        "skipped_idfs": [idfs[i] for i in sorted(left)],
+    }
+    return await ch.query_all(
+        f"""
+        SELECT version_id, chunk_idx, lexical, reinterpretAsUInt64(lexical) AS lexical_bits,
+            (if(count() OVER () < {{candidates:UInt32}}, 0, min(partial) OVER ())
+                + {_MOST.replace("<idfs>", "{skipped_idfs:Array(Float32)}")})
+                * (1 + {_ROUNDING}) AS outside
+        FROM (
+            SELECT version_id, chunk_idx, {score_sql(tokens)} AS lexical, {partial} AS partial
+            FROM loom.chunk_terms
+            WHERE {" AND ".join(scope)} AND (version_id, chunk_idx) IN ({candidates})
+            GROUP BY version_id, chunk_idx
+        )
         ORDER BY lexical DESC, version_id, chunk_idx
         LIMIT {{window:UInt32}}
         """,

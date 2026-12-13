@@ -592,6 +592,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
 | `loom.knowledge.lexical_rank`           | counter   | namespaces the lexical leg of `knowledge.search` ranked, by `method`: `postings` or `text`                                                                                                      |
 | `loom.knowledge.lexical_page_short`     | counter   | lexical pages of `knowledge.search` returned short: the postings ranked more ids without a row than one search reads                                                                            |
+| `loom.knowledge.lexical_prune`          | counter   | postings rankings of `knowledge.search`, by `outcome`: whether the first window was read from the candidates of the query's rarer words                                                         |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                                                                                |
 | `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages, `facts.related` reads and the entity tests of `namespace.summary` and `memory.outline` read a second time under the support test, by `loom.operation` |
 
@@ -614,6 +615,13 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   of ranked ids and found fewer rows than the page asked for. The postings fill removes
   the postings of deleted chunks at its next check
   ([postings](../../architecture/clickhouse.md#postings)).
+- `outcome` of `loom.knowledge.lexical_prune`: `pruned` (the first window was read from
+  the candidates and its bound proved it the ranking's own), `fallback` (the bound did
+  not hold, and the full ranking ran after the pruned one in the same search) and
+  `full` (the query was not split: none of its words is in more than half the chunks,
+  every one is, or the window is larger than the candidates). One search adds one for
+  each postings ranking it sent. A `fallback` costs both statements
+  ([rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
 
 ### Memory writes
 

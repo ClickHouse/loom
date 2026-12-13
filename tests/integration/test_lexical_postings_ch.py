@@ -1,13 +1,15 @@
 """knowledge.search's lexical leg over a namespace whose postings are complete, on a
-live ClickHouse: its pages equal the text statement's on real text, the ranking reads
-the ranges of the query's terms and no column of loom.chunks, the key read and the row
-read stay at the keys, the retired versions cost their own rows, and ten searches a
-second beside writes, a delete, an erasure and a merge return no row they should not.
+live ClickHouse: its pages equal the text statement's on real text, with and without
+the pruned read of the first window, the ranking reads the ranges of the query's terms
+and no column of loom.chunks, the key read and the row read stay at the keys, the
+retired versions cost their own rows, and ten searches a second beside writes, a
+delete, an erasure and a merge return no row they should not.
 
 A defect these fail on: a posting that scores another number than the chunk's text, a
-ranking that scans a namespace's postings or its chunks, a key read that is not one, a
-retired set read by address, and a search that returns a retired, erased or foreign
-chunk while the postings and the chunks change under it.
+pruned window that differs from the full ranking's, a ranking that scans a namespace's
+postings or its chunks, a key read that is not one, a retired set read by address, and
+a search that returns a retired, erased or foreign chunk while the postings and the
+chunks change under it.
 
 Each test writes an org of its own. Skips without LOOM_CH_HOST; the soak also needs
 LOOM_BASE_URL."""
@@ -16,6 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import math
+import random
+import re
 import secrets
 import time
 from collections.abc import Iterator
@@ -199,6 +204,90 @@ async def test_the_real_text_replay_gives_the_text_statement_s_pages(
     assert pages >= 120 and ranked_by == [("postings", 1)] * pages
 
 
+def _replay_queries(rows: list[dict[str, Any]], headings: list[str], n: int) -> list[list[str]]:
+    """`n` queries of two to eight words, each a run of the tokens of one heading or
+    one sentence of the chunks, drawn by a seeded rule."""
+    rng = random.Random(1232)
+    sentences = [s for row in rows for s in re.split(r"(?<=[.:;])\s+|\n+", row["content"])]
+    sources = [
+        tokens
+        for text in [*headings, *sentences]
+        if len(tokens := knowledge_bm25.tokenize(text)) >= 2
+    ]
+    queries: dict[tuple[str, ...], None] = {}
+    for _ in range(20 * n):
+        tokens = rng.choice(sources)
+        length = rng.randint(2, min(8, len(tokens)))
+        at = rng.randrange(len(tokens) - length + 1)
+        queries[tuple(tokens[at : at + length])] = None
+        if len(queries) == n:
+            break
+    return [list(tokens) for tokens in queries]
+
+
+def _ranking_cpu_us(statements: list[dict[str, Any]]) -> int:
+    return sum(int(s["cpu_us"]) for s in _kinds(statements)["ranking"])
+
+
+async def test_the_real_text_replay_gives_the_same_pages_with_pruning(
+    ch: CHClient,  # noqa: F811
+    exact_group_order: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chunks of this repository's `docs/` pages, asked 240 queries of two to
+    eight words out of their headings and sentences. Each is ranked twice: with the
+    first window read from the candidates of its rarer words, and by the full statement
+    alone. Fails when the two pages differ in a row, its order, a score, a distance or
+    a hit column, when a page differs from the one statement over the chunks' text,
+    when no query kept a pruned window, or when the full statement ran after the
+    pruned one for more than a tenth of the queries."""
+    org, model, run = unique_org("postings-prune"), "fake-ngram-fixture", secrets.token_hex(4)
+    set_query_tag("test.lexical_postings.seed")
+    rows, headings = _real_rows(org, model)
+    for at in range(0, len(rows), 250):
+        await chunks_repo.insert_chunks(rows[at : at + 250], ch=ch)
+    await _complete(ch, org, model)
+    queries = _replay_queries(rows, headings, 240)
+    assert len(queries) >= 200 and all(2 <= len(tokens) <= 8 for tokens in queries)
+
+    outcomes: list[str] = []
+
+    def add(name: str, n: int, attributes: dict[str, str] | None = None) -> None:
+        if name == "lexical_prune":
+            outcomes.append((attributes or {})["outcome"])
+
+    monkeypatch.setattr(lexical_leg, "_add", add)
+    from server.embedding.fake import FakeNGramEmbedder
+
+    embedder = FakeNGramEmbedder(dim=DIM)
+    pruned_tag, full_tag = (f"test.lexical_postings.{run}.{arm}" for arm in ("pruned", "full"))
+    for i, tokens in enumerate(queries):
+        vector = [round(x, 4) for x in embedder._embed_raw(" ".join(tokens))]
+        q = await _query(ch, org, model, tokens, vector=vector, top_k=10)
+        set_query_tag(pruned_tag)
+        page = await lexical_leg.rank(q, ch=ch)
+        with monkeypatch.context() as every_token_essential:
+            every_token_essential.setattr(lexical_leg, "_SKIPPED_BELOW", -math.inf)
+            every_token_essential.setattr(lexical_leg, "_add", lambda *_a, **_k: None)
+            set_query_tag(full_tag)
+            full = await lexical_leg.rank(q, ch=ch)
+        set_query_tag("")
+        assert page.hits == full.hits, tokens
+        if i % 4 == 0:
+            assert page.hits == await lexical_reference.page(q, ch=ch), tokens
+    kept, fell_back = outcomes.count("pruned"), outcomes.count("fallback")
+    assert len(outcomes) == len(queries) and kept >= len(queries) // 10, outcomes
+    assert fell_back <= len(queries) // 10, outcomes
+    with_pruning = _ranking_cpu_us(await _tagged(ch, pruned_tag))
+    alone = _ranking_cpu_us(await _tagged(ch, full_tag))
+    print(
+        f"\n{len(queries)} queries over {len(rows)} chunks: {kept} pruned, {fell_back} fell "
+        f"back, {outcomes.count('full')} not split; mean CPU of the ranking "
+        f"{with_pruning / len(queries) / 1000:.2f} ms with pruning, "
+        f"{alone / len(queries) / 1000:.2f} ms by the full statement"
+    )
+
+
 async def test_the_ranking_reads_only_the_query_terms_ranges(
     ch: CHClient,  # noqa: F811
     ranked_by: list[tuple[str, int]],
@@ -258,19 +347,25 @@ async def test_the_ranking_reads_only_the_query_terms_ranges(
     page, sent = await _leg(ch, narrowed, f"test.lexical_postings.{run}.prefix")
     assert page.hits == await lexical_reference.page(narrowed, ch=ch)
     assert page.hits and all(h.source_uri.startswith("kb://words/0000") for h in page.hits)
-    [ranking] = sent["ranking"]
-    assert "loom.chunks" in ranking["tables"]
-    assert not _columns(ranking, "loom.chunks") & {
-        "embedding",
-        "content",
-        "context",
-        "content_lc",
-        "context_lc",
-        "chunk_metadata",
-    }
+    # Fewer chunks under the prefix hold the rare word than the window has rows: the
+    # pruned ranking, then the full one.
+    rankings = sent["ranking"]
+    assert len(rankings) == 2
+    for ranking in rankings:
+        assert "loom.chunks" in ranking["tables"]
+        assert not _columns(ranking, "loom.chunks") & {
+            "embedding",
+            "content",
+            "context",
+            "content_lc",
+            "context_lc",
+            "chunk_metadata",
+        }
     print(
-        f"the same under a source prefix of 100 chunks: read {ranking['read_rows']} rows, "
-        f"{ranking['read_bytes']} B, {ranking['cpu_us']} us CPU"
+        "the same under a source prefix of 100 chunks: read "
+        f"{sum(int(r['read_rows']) for r in rankings)} rows, "
+        f"{sum(int(r['read_bytes']) for r in rankings)} B, "
+        f"{sum(int(r['cpu_us']) for r in rankings)} us CPU in two statements"
     )
 
 

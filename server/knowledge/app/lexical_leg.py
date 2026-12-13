@@ -13,7 +13,10 @@ Two statements rank, and a namespace takes one of them (`bm25.postings_namespace
   returns version ids, whose keys one read of the chunk rows gives. The postings only
   rank: `loom.chunks` decides what is returned, so an id whose row the request's scope
   does not hold is skipped and, when that leaves the page short, the ranking's next
-  window is read.
+  window is read. A query that holds both a token in more than half the chunks and a
+  rarer one is ranked first among the chunks its rarer tokens rank best
+  (`store.chunk_terms.ranked_pruned`), and that window is kept only when its bound
+  proves it the ranking's own.
 - Every other namespace is ranked over the two lower-case text columns of its chunks
   (`store.lexical.ranked`).
 
@@ -25,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
+import math
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -45,6 +49,10 @@ _PAGES_RANKED = 2
 # the page in all. Past them the page is returned short. The postings worker removes
 # the ids whose chunks are gone, at most 500 versions of a namespace every two minutes.
 _WINDOWS = 5  # not a setting: bounds the statements of one search
+# A token whose weight is below this is in more than half the chunks the statistics
+# count, `df > N / 2`: the weight is `ln((N + 1) / (df + 0.5))`. The first window reads
+# such a token only at the candidates' ids (`chunk_terms.ranked_pruned`).
+_SKIPPED_BELOW = math.log(2)  # not a setting: set with `CANDIDATES` from one measurement
 # What the row read returns beside a hit's columns.
 _FIELDS = (
     source_candidates.HIT_FIELDS + ", cosineDistance(embedding, {q:Array(Float32)}) AS distance"
@@ -251,21 +259,42 @@ class _Postings:
         """The ranking's next window: twice the page first, then twice the one before,
         after the last row of that one."""
         self.window = 2 * self.window or _PAGES_RANKED * int(self.q.top_k)
-        rows = await chunk_terms.ranked(
-            self.ch,
-            self.params,
-            tokens=len(self.q.tokens),
-            window=self.window,
-            shared_only=self.q.shared_only,
-            key_set=self.where if self.narrowed else (),
-            after=self.after,
-        )
+        scope: dict[str, Any] = {
+            "tokens": len(self.q.tokens),
+            "window": self.window,
+            "shared_only": self.q.shared_only,
+            "key_set": self.where if self.narrowed else (),
+        }
+        rows = None if self.windows else await self._pruned(scope)
+        if rows is None:
+            rows = await chunk_terms.ranked(self.ch, self.params, after=self.after, **scope)
         self.windows += 1
         self.full = len(rows) == self.window
         if rows:
             last = rows[-1]
             self.after = (int(last["lexical_bits"]), *_id(last))
         return rows
+
+    async def _pruned(self, scope: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """The ranking's first window, read from the candidates of the query's essential
+        tokens: those that are not skipped. None when no token is skipped, when every
+        one is, when the window is larger than the candidates, or when the bound does
+        not prove the window: the full statement then ranks, in the same request.
+
+        The window is the ranking's own when it is full and its last row scores above
+        `outside`, the most a chunk that is not a candidate can score: no such chunk
+        reaches the window or ties its last row. Counted by outcome."""
+        skipped = [i for i, idf in enumerate(self.q.idfs) if idf < _SKIPPED_BELOW]
+        split = 0 < len(skipped) < len(self.q.idfs) and self.window <= chunk_terms.CANDIDATES
+        if not split:
+            _count_pruned("full")
+            return None
+        rows = await chunk_terms.ranked_pruned(self.ch, self.params, skipped=skipped, **scope)
+        proven = len(rows) == self.window and float(rows[-1]["lexical"]) > float(
+            rows[-1]["outside"]
+        )
+        _count_pruned("pruned" if proven else "fallback")
+        return rows if proven else None
 
     async def read(self, ranked: list[dict[str, Any]]) -> None:
         """Read the key of each of `ranked` not read yet, then the rows at those keys
@@ -307,7 +336,8 @@ def _plan(ranked: list[dict[str, Any]], top_k: int, *, full: bool) -> ranked_pag
 async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
     """The page of namespaces ranked from their postings. One ranking statement, one
     key read and one row read when every id the page needs has its row; a tie group
-    that runs past the ranked ids adds the statement that orders it by distance.
+    that runs past the ranked ids adds the statement that orders it by distance, and a
+    first window whose pruned read the bound does not prove adds the full ranking.
 
     An id the row read does not return (a chunk under another model, a version retired
     since, a posting whose chunk is gone) is skipped: every id of the window is then
@@ -457,6 +487,8 @@ _DESCRIPTIONS = {
     "ranked them (postings|text)",
     "lexical_page_short": "Lexical pages of knowledge.search returned short: the "
     "postings ranked more ids without a row than the windows of one search read",
+    "lexical_prune": "Postings rankings of knowledge.search, by how the first window "
+    "was read (pruned|fallback|full)",
 }
 
 
@@ -489,3 +521,10 @@ def _count_ranked(method: str, namespaces: int) -> None:
 def _count_short() -> None:
     """One `loom.knowledge.lexical_page_short` count."""
     _add("lexical_page_short", 1)
+
+
+def _count_pruned(outcome: str) -> None:
+    """One `loom.knowledge.lexical_prune` count for a postings ranking: `pruned` when
+    the candidates' window was kept, `fallback` when the full statement ran after it,
+    `full` when the query was not split."""
+    _add("lexical_prune", 1, {"outcome": outcome})
