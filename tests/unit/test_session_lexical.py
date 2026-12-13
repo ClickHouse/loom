@@ -307,10 +307,10 @@ async def test_session_writers_read_every_row_of_the_session() -> None:
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
 async def test_session_writers_against_the_schema() -> None:
     ch = LocalCH(
-        # The embeddings' codec is experimental on some clickhouse-local builds.
-        "SET allow_experimental_codecs = 1",
         ddl("conversations"),
-        ddl("conversation_embeddings"),
+        # the writers read never touches the vector; without its codec the table
+        # needs no setting that differs by ClickHouse version
+        ddl("conversation_embeddings").replace(" CODEC(Quantized('rabitq', 3072, 0))", ""),
         ddl("memory_evidence"),
         "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
         " writer, tombstoned_at) VALUES"
