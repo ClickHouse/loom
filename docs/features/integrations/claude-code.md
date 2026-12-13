@@ -118,7 +118,8 @@ end of this section are the exceptions. The plugin sends:
   of the whole context window (up to 15,000 characters) and a log of the session's events,
   with each ask and reply, command, file read or edited, search pattern, web address or
   query, subagent prompt, error, todo list, other tool's name, check (its command, result
-  line and the output lines that name what failed), and pull request and commit identifier. The server stores none of it, summary or log, when the namespace has
+  line and the output lines that name what failed), and pull request and commit
+  identifier. The server stores none of it, summary or log, when the namespace has
   conversation logging off (`LOOM_SESSION_BRIEF=off` stops sending it);
 - token usage and the model name (Claude Code only);
 - after each edit in an indexed checkout, the outline of that file's uncommitted diff

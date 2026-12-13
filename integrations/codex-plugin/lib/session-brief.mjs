@@ -88,21 +88,24 @@ const VERIFICATION = "verification: ";
 const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*\))?$/gm;
 // What failed, in the tool's words: pytest's summary lines, unittest's
 // headers and mypy's error lines, else pytest's `E` lines.
-const FAILING = /^(?:FAILED|ERROR) [^\s(]|^(?:FAIL|ERROR): \S|^\S+:\d+(?::\d+)?: error: /;
+const FAILING = /^(?:FAILED|ERROR) [^\s(]|^(?:FAIL|ERROR): \S+ \(|^\S+:\d+(?::\d+)?: error: /;
 const REASON = /^E {2,}\S/;
 // The checkers whose summary lines CHECK_SUMMARY reads and that are no test
 // runner, at a part's start: bare, by a path or through `uv run`, `poetry run`
 // or `python -m`. A file path such as `mypy/build.py` is none.
-const CHECKER = /^\s*\(?\s*(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
+const CHECKER = /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
 const PART_END = /\n|;|&&|\|\|/g;
-const SETS_UP = /^\s*\(?\s*(?:cd|export|source|\.)\s/;
+const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
+const COMMAND_MAX = 220;
 const NOTE_MAX = 400; // the server cuts a brief note at this length
 
-// A session that edits and tests in one command leads it with the edit: the
-// check is the command from its first part that starts a runner or a checker,
-// with the `cd`, `export` and `source` parts right before it.
-// ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or not; a quoted script that starts a part with a runner's name begins the check early, and the text is cut at 220 characters either way.
+// A session that edits and tests in one command leads it with the edit, and
+// the cut then hides the run: a command too long for the note is shown from
+// its first part that names a runner or starts a checker, with the `cd`,
+// `export` and `source` parts right before it. A command that fits is whole.
+// ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or not; a script line or a part that only names a runner begins the check early, and a long command that leads with a checker CHECKER does not know is shown from its runner. The text is cut at 220 characters either way.
 function runnerPart(command) {
+  if (command.length <= COMMAND_MAX) return command;
   const text = command.replace(/\\\n/g, " "); // a backslash at a line's end joins the next line
   const starts = [0, ...[...text.matchAll(PART_END)].map((m) => m.index + m[0].length)];
   const part = (i) => text.slice(starts[i]).split(PART_END, 1)[0];
@@ -124,7 +127,7 @@ function recordVerification(call, text, ts, ref, out) {
   const lines = tail.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
   const summary = [...lines.filter((line) => CHECK_SUMMARY.test(line)), ...(tail.match(UNITTEST) || [])].join("; ");
   if (!summary) return;
-  let note = `${VERIFICATION}${clip(runnerPart(call.command), 220)} — ${clip(summary, 160)}`;
+  let note = `${VERIFICATION}${clip(runnerPart(call.command), COMMAND_MAX)} — ${clip(summary, 160)}`;
   // A count of failures sends the next session to run the tests again; their
   // names and messages do not. A run that passed gets none: its output's
   // `ERROR:` lines are another tool's.

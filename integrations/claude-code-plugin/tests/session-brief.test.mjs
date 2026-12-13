@@ -301,7 +301,7 @@ test("the last check is the session's last recognised run, passed or failed", ()
   const broken = runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -q", "E   ImportError\n1 error in 0.52s\n", true]);
   assert.equal(lastCheck(broken), "pytest -q — 1 error in 0.52s; E ImportError");
   // A session that edits and tests in one command: the check is the runner's part, not the edit script's head.
-  const patch = "python - <<'E'\np='src/calc.py'\ns=open(p).read()\nopen(p,'w').write(s.replace('a','b'))\nE";
+  const patch = `python - <<'E'\np='src/calc.py'\ns=open(p).read()\n${"s=s.replace('alpha','beta')\n".repeat(8)}open(p,'w').write(s)\nE`;
   const both = runs([
     `${patch}\npython -m pytest tests -q 2>&1 | tail -3; git status --short`,
     "2 passed in 0.19s\n M src/calc.py\n",
@@ -340,7 +340,7 @@ test("the last check is the session's last recognised run, passed or failed", ()
   assert.equal(lastCheck(runs(["echo OK", "OK\n"])), "");
   // The edit and the run on one line, and a checker after an edit script: the check starts at the run.
   const oneLine = runs([
-    "sed -i 's/a/b/; s/c/d/' src/calc.py && python -m pytest tests -q | tail -3",
+    `sed -i ${"-e 's/alpha/beta/' ".repeat(12)}src/calc.py && python -m pytest tests -q | tail -3`,
     "2 passed in 0.19s\n",
   ]);
   assert.equal(lastCheck(oneLine), "python -m pytest tests -q | tail -3 — 2 passed in 0.19s");
@@ -358,28 +358,44 @@ test("the last check is the session's last recognised run, passed or failed", ()
     "pip install -e . -q && pytest -q",
     "ERROR: pip's dependency resolver does not take this into account\n12 passed in 3.40s\n",
   ]);
-  assert.equal(lastCheck(noisy), "pytest -q — 12 passed in 3.40s");
+  assert.equal(lastCheck(noisy), "pip install -e . -q && pytest -q — 12 passed in 3.40s");
   const expected = runs([
     "pip install -e . -q && pytest -q",
     "ERROR: pip's dependency resolver does not take this into account\n12 passed, 1 xfailed in 3.40s\n",
   ]);
-  assert.equal(lastCheck(expected), "pytest -q — 12 passed, 1 xfailed in 3.40s");
+  assert.equal(lastCheck(expected), "pip install -e . -q && pytest -q — 12 passed, 1 xfailed in 3.40s");
+  // A failing run names its tests, not another tool's `ERROR:` line.
+  const mixed = runs([
+    "pip install -e . -q && pytest -q",
+    "ERROR: pip's dependency resolver does not take this into account\nFAILED tests/test_a.py::test_one - KeyError\n1 failed in 0.30s\n",
+    true,
+  ]);
+  assert.equal(
+    lastCheck(mixed),
+    "pip install -e . -q && pytest -q — 1 failed in 0.30s; FAILED tests/test_a.py::test_one - KeyError",
+  );
+  // A command that fits the note is whole: a checker the plugin does not know may lead it.
+  const unknown = runs(["make lint && make test", "Found 3 errors.\n", true]);
+  assert.equal(lastCheck(unknown), "make lint && make test — Found 3 errors.");
   // The parts that set the run up stay with it, joined by lines, by `&&` at a line's end, or in a subshell.
-  const joined = runs(["cd services/api && \\\nsource .venv/bin/activate &&\npytest -q", "2 passed in 0.19s\n"]);
+  const joined = runs([
+    `${patch}\ncd services/api && \\\nsource .venv/bin/activate &&\npytest -q`,
+    "2 passed in 0.19s\n",
+  ]);
   assert.equal(lastCheck(joined), "cd services/api && source .venv/bin/activate && pytest -q — 2 passed in 0.19s");
   assert.equal(
-    lastCheck(runs(["(cd services/api && pytest -q)", "2 passed in 0.19s\n"])),
+    lastCheck(runs([`${patch}\n(cd services/api && pytest -q)`, "2 passed in 0.19s\n"])),
     "(cd services/api && pytest -q) — 2 passed in 0.19s",
   );
   // A checker started through a wrapper or a path is the check: the result is not put under a later runner alone.
-  const wrapped = runs(["uv run ruff check . && uv run pytest -q", "Found 3 errors.\n", true]);
+  const wrapped = runs([`${patch}\nuv run ruff check . && uv run pytest -q`, "Found 3 errors.\n", true]);
   assert.equal(lastCheck(wrapped), "uv run ruff check . && uv run pytest -q — Found 3 errors.");
   const pathed = runs([
     `${patch}\n.venv/bin/python -m mypy mypy/build.py`,
     "Success: no issues found in 1 source file\n",
   ]);
   assert.equal(lastCheck(pathed), ".venv/bin/python -m mypy mypy/build.py — Success: no issues found in 1 source file");
-  const setUp = runs(["cd services/api\nsource .venv/bin/activate\npytest -q", "2 passed in 0.19s\n"]);
+  const setUp = runs([`${patch}\ncd services/api\nsource .venv/bin/activate\npytest -q`, "2 passed in 0.19s\n"]);
   assert.equal(lastCheck(setUp), "cd services/api source .venv/bin/activate pytest -q — 2 passed in 0.19s");
   // A run of no tests is a result, in unittest's capitals too.
   const none = runs(["python -m unittest", "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n"]);
@@ -398,6 +414,11 @@ test("the last check is the session's last recognised run, passed or failed", ()
     runs(["pytest -q", `FAILED tests/test_a.py::test_one - AssertionError: ${secret}\n1 failed in 0.30s\n`, true]),
   );
   assert.ok(!leaked.includes(secret.slice(4)) && leaked.includes("[redacted]"), leaked);
+  // A secret that spans lines is redacted before the output is split: no line of it is a failing line.
+  const pem =
+    "E   -----BEGIN RSA PRIVATE KEY-----\nE   MIIEowIBAAKCAQEA7x\nE   -----END RSA PRIVATE KEY-----\n1 failed in 0.30s\n";
+  const keyed = lastCheck(runs(["pytest -q", pem, true]));
+  assert.ok(!keyed.includes("MIIEow") && keyed.includes("[redacted private key]"), keyed);
   // One command that runs two checks names both results, the failure with the pass.
   const two = runs(["pytest -q; ruff check .", "1 failed, 1 passed in 0.24s\nAll checks passed!\n"]);
   assert.equal(lastCheck(two), "pytest -q; ruff check . — 1 failed, 1 passed in 0.24s; All checks passed!");

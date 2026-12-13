@@ -157,7 +157,8 @@ space on the server that your token writes to. The hooks and scripts send:
   its file paths, hunk line ranges and usually the enclosing function's name; no
   other part of a changed line is sent), a record of the session's first prompt
   and last reply, a note with the goal, git status, files edited, the last check's
-  command, result line and, when it failed, up to three output lines that name what failed, and last reply,
+  command, result line and, when it failed, up to three output lines that name
+  what failed, and last reply,
   token usage and the model name;
 - the repository's identity (each remote's owner and name, the branch and `HEAD`
   commit) and the working directory's absolute path;

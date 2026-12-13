@@ -2615,16 +2615,17 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   output holds a test runner's or checker's summary line in its last 4,000
   characters, passed or failed, every such line when a command ran several
   checks, unittest's `Ran N tests` line with the `OK` or `FAILED (...)`
-  under it; the command from its first part (a line, or what follows `;`,
-  `&&` or `||`) that starts a test runner, or mypy or ruff (bare, by a path,
-  or through `uv run`, `poetry run` or `python -m`), with the `cd`, `export`
-  and `source` parts right before it, so an edit that leads the command is
-  left out, cut at 220 characters, the summary at 160,
-  then, when the summary reports a failure or an error, at most three lines
-  of the output that name what failed (pytest's `FAILED` and `ERROR` lines,
-  unittest's `FAIL:` and `ERROR:`, mypy's `path:line: error:` lines, else
-  pytest's `E` lines), each cut at 120 and added while the line stays within
-  400 characters, with
+  under it; the command whole when it is 220 characters or less, else from
+  its first part (a line, or what follows `;`, `&&` or `||`) that names a
+  test runner or starts mypy or ruff (bare, by a path, or through `uv run`,
+  `poetry run` or `python -m`), with the `cd`, `export` and `source` parts
+  right before it, so an edit that leads a long command is left out, cut at
+  220 characters, the summary at 160, then, when the summary reports a
+  failure or an error, at most three lines of the output that name what
+  failed (pytest's `FAILED` and `ERROR` lines, unittest's `FAIL:` and
+  `ERROR:` headers, mypy's `path:line: error:` lines, else pytest's `E`
+  lines), each cut at 120 and added while the command, the summary and
+  these lines together stay within 386 characters, with
   `(files were edited after it)` when an edit tool call of the main thread
   follows it; the run and the edits are read from the transcript's last MiB
   alone, which reaches the session's end unbroken) and the last
