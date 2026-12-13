@@ -32,13 +32,7 @@ from server.code.domain.anchor_globs import (
 )
 from server.code.domain.index.remote import repo_id_of
 from server.knowledge.domain.frontmatter import TOO_LARGE, Frontmatter
-from server.knowledge.domain.section_split import (
-    MARKER_LINE,
-    blank_markers,
-    closes_fence,
-    fence_marker,
-    frontmatter_end,
-)
+from server.knowledge.domain.section_split import blank_markers, marker_lines
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, keyed
 
 # Raised by one each time what a parse yields changes, so stored records re-parse.
@@ -223,24 +217,6 @@ def code_names(body: str) -> list[str]:
     return list(dict.fromkeys(s.name for s in spans if mention_worthy(s.name)))
 
 
-def _inline_lines(text: str) -> list[tuple[int, str]]:
-    """(offset, line) of each marker line outside the frontmatter and fenced code."""
-    body_start = frontmatter_end(text)
-    found: list[tuple[int, str]] = []
-    offset = 0
-    fence = ""
-    for line in text.split("\n"):
-        if offset >= body_start:
-            if fence:
-                fence = "" if closes_fence(line, fence) else fence
-            elif opened := fence_marker(line):
-                fence = opened
-            elif MARKER_LINE.match(line):
-                found.append((offset, line))
-        offset += len(line) + 1
-    return found
-
-
 def _tokens(anchors: str) -> list[str]:
     return [next(g for g in m.groups() if g is not None) for m in _TOKEN.finditer(anchors)]
 
@@ -285,7 +261,7 @@ class _Declarations:
                 self.add(entry, DOCUMENT_KEY, "frontmatter", declared_in=key)
 
     def inline(self, text: str) -> None:
-        for offset, line in _inline_lines(text):
+        for offset, line in marker_lines(text):
             section = self.sections.at(offset)
             section_key = section.key if section is not None else DOCUMENT_KEY
             covers = INLINE_COVERS.match(line)

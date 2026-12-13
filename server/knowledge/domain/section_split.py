@@ -17,6 +17,7 @@ import hashlib
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
 # The closing `#` run is stripped in `_without_closing_hashes` (a pattern tail
@@ -367,11 +368,10 @@ def frontmatter_end(text: str) -> int:
     return frontmatter_block(text)[2]
 
 
-def blank_markers(text: str) -> str:
-    """`text` with each MARKER_LINE outside fenced code and outside the frontmatter
-    replaced by spaces (every character but the newline), so offsets are kept."""
+def marker_lines(text: str) -> Iterator[tuple[int, str]]:
+    """(offset, line) of each MARKER_LINE outside fenced code and outside the frontmatter,
+    in text order."""
     body_start = frontmatter_end(text)
-    out: list[str] = []
     offset = 0
     fence = ""
     for line in text.split("\n"):
@@ -381,10 +381,20 @@ def blank_markers(text: str) -> str:
             elif opened := fence_marker(line):
                 fence = opened
             elif MARKER_LINE.match(line):
-                line = " " * len(line)
-        out.append(line)
+                yield offset, line
         offset += len(line) + 1
-    return "\n".join(out)
+
+
+def blank_markers(text: str) -> str:
+    """`text` with each line `marker_lines` finds replaced by spaces (every character but
+    the newline), so offsets are kept."""
+    parts: list[str] = []
+    end = 0
+    for offset, line in marker_lines(text):
+        parts += (text[end:offset], " " * len(line))
+        end = offset + len(line)
+    parts.append(text[end:])
+    return "".join(parts)
 
 
 def _without_markers(body: str) -> str:

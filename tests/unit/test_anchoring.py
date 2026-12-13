@@ -5,6 +5,7 @@ and the two stores are in-memory fakes."""
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -350,6 +351,70 @@ async def test_tagged_repositories_the_writer_cannot_read_warn_per_tag(world: _W
         AnchorWarning("repository_unknown", f"repo:{BILLING.repo_id}", detail="tag"),
         AnchorWarning("repository_unknown", f"repo:{PRIVATE.repo_id}", detail="tag"),
     ]
+
+
+async def test_a_writer_who_cannot_read_the_repository_is_answered_as_for_an_unknown_one(
+    world: _World,
+) -> None:
+    """A reader's record holds warnings that name the repository's commit. A writer who
+    cannot read the repository, sending the same text (the record is current) or only a
+    new title (the reader's rows are kept), is answered what a repository Loom does not
+    know draws, and the record keeps what its rows say."""
+    text = "---\npaths: [src/gone.py]\n---\n# Guide\n\n<!-- loom:covers #nowhere_found -->\n"
+    unknown_id = "0a1b2c3d4e"
+    unknown = await _plan(_doc(text, namespace="docs", tags=[f"repo:{unknown_id}"]), reads=_reads())
+    first = _doc(text, namespace="docs", tags=[f"repo:{BILLING.repo_id}"])
+    reader = await _plan(first)
+    assert [(w.code, w.detail) for w in reader.outcome.warnings] == [
+        ("glob_matches_nothing", HEAD),
+        ("symbol_unresolved", f"not_found@{HEAD}"),
+    ]
+    world.store(reader)
+    alike = [AnchorWarning("repository_unknown", f"repo:{BILLING.repo_id}", detail="tag")]
+    assert unknown.outcome.warnings == [
+        AnchorWarning("repository_unknown", f"repo:{unknown_id}", detail="tag")
+    ]
+    at = T0 + timedelta(minutes=1)
+    same = await _plan(first.model_copy(update={"version": 2}), reads=_reads(), prior=first, at=at)
+    assert same.parse is None and same.anchors == []
+    assert same.outcome.warnings == alike
+    retitled = first.model_copy(update={"version": 2, "title": "Billing guide"})
+    kept = await _plan(retitled, reads=_reads(), prior=first, at=at)
+    assert kept.outcome.warnings == alike
+    assert kept.parse is not None
+    assert [w["detail"] for w in json.loads(kept.parse["anchor_warnings"])] == [
+        HEAD,
+        f"not_found@{HEAD}",
+    ]
+    # a reader sending the same text is answered the record's warnings
+    again = await _plan(first.model_copy(update={"version": 2}), prior=first, at=at)
+    assert again.outcome == reader.outcome
+
+
+async def test_a_writer_who_reads_some_scope_repositories_is_answered_only_their_rows(
+    world: _World,
+) -> None:
+    """Rows a reader of both repositories resolved in one the writer cannot read draw no
+    warning for the writer; those of the one they read still do."""
+    text = "---\npaths: [src/gone.py]\n---\n# Guide\n\n<!-- loom:covers #nowhere_found -->\n"
+    first = _doc(
+        text, namespace="docs", tags=[f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    )
+    both = _reads(BILLING.code_namespace, PRIVATE.code_namespace)
+    reader = await _plan(first, reads=both)
+    world.store(reader)
+    rows = _by_declared(reader)
+    assert {r["code_namespace"] for r in rows.values()} == {BILLING.code_namespace}
+    assert [w.code for w in reader.outcome.warnings] == [
+        "glob_matches_nothing",
+        "symbol_unresolved",
+    ]
+    later = first.model_copy(update={"version": 2})
+    at = T0 + timedelta(minutes=1)
+    billing = await _plan(later, reads=_reads(BILLING.code_namespace), prior=first, at=at)
+    assert billing.outcome == reader.outcome
+    private = await _plan(later, reads=_reads(PRIVATE.code_namespace), prior=first, at=at)
+    assert private.outcome.warnings == []
 
 
 async def test_warnings_are_bounded(world: _World) -> None:

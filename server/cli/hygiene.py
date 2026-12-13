@@ -602,7 +602,7 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
 
     org = str(row["org"])
     if row["scope_type"] == "session":
-        # Its three checks are of tables a session saga never reaches.
+        # Its checks are of tables a session saga never reaches.
         print(f"  {row['id']} {org}/session completed: nothing to re-check")
         return 0
     scope_type, scope_value, _purge, _external = _re_verify_scope(row)

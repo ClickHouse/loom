@@ -3146,7 +3146,8 @@ A document scoped to more than eight repositories keeps the first eight. Anchors
 resolved on the code index of the scope's repositories the writer reads, and taken at
 the commit the repository was last fetched at. A repository the writer cannot read answers as one Loom
 does not know: the anchor stays unresolved with reason `repository_unknown`, and the
-warning reads the same for both.
+warning reads the same for both, also when a reader of the repository wrote the same
+text before.
 
 ### What a write answers
 

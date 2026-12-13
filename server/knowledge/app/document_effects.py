@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -90,16 +91,31 @@ async def _plan(ctx: WriteContext, at: datetime) -> RevisionPlan:
     )
 
 
-def _deferred(ctx: WriteContext, e: BaseException) -> AnchorOutcome:
+def _deferred(ctx: WriteContext, e: BaseException, ms: float) -> AnchorOutcome:
     log.warning(
         "anchoring deferred %s/%s/%s: %s", ctx.org, ctx.namespace, ctx.source_uri, type(e).__name__
     )
-    record_document_anchoring(outcome="deferred")
+    record_document_anchoring(outcome="deferred", ms=ms, rows_written=0)
     return AnchorOutcome()
+
+
+def _recorded(ctx: WriteContext, plan: RevisionPlan, ms: float) -> AnchorOutcome:
+    if ctx.row is None:
+        outcome = "deleted"
+    else:
+        outcome = "parsed" if plan.parse is not None else "restamped"
+    rows = len(plan.anchors) + (plan.parse is not None)
+    record_document_anchoring(outcome=outcome, ms=ms, rows_written=rows)
+    return plan.outcome
+
+
+def _ms_since(started: float) -> float:
+    return (time.perf_counter() - started) * 1000
 
 
 async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     """Plan `ctxs` a few at a time, then insert their plans at once."""
+    started = time.perf_counter()
     at = naive_utc_now_ms()
     plans = await bounded_gather(
         EFFECTS_CONCURRENCY, [_plan(c, at) for c in ctxs], return_exceptions=True
@@ -117,15 +133,13 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     except ClaimNested:
         raise
     except Exception as e:  # noqa: BLE001 — a published write's side effects must not fail it; the next parse repairs them
-        return [_deferred(c, e) for c in ctxs]
-    outcomes: list[AnchorOutcome] = []
-    for c, p in zip(ctxs, plans, strict=True):
-        if isinstance(p, RevisionPlan):
-            record_document_anchoring(outcome="recorded")
-            outcomes.append(p.outcome)
-        else:
-            outcomes.append(_deferred(c, p))
-    return outcomes
+        ms = _ms_since(started)
+        return [_deferred(c, e, ms) for c in ctxs]
+    ms = _ms_since(started)
+    return [
+        _recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(c, p, ms)
+        for c, p in zip(ctxs, plans, strict=True)
+    ]
 
 
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:

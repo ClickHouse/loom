@@ -8,15 +8,17 @@ insert per table, anchors before parse records: the record is the next write's p
 revision, so it lands last. A metadata-only write in an unchanged scope plans nothing.
 
 Resolution reads only repositories the writer reads. A declaration in one the writer
-cannot read is stored refused (`resolvable = 0`), and the writer's warnings are those of
-an unknown repository.
+cannot read is stored refused (`resolvable = 0`). The record stores the warnings its rows
+draw, whoever resolved them; the write answers a writer who does not read every scope
+repository as an unknown repository would, so the rows another writer resolved there
+tell them nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
@@ -156,25 +158,19 @@ def decode_warnings(text: str) -> list[AnchorWarning]:
     return [AnchorWarning(**w) for w in json.loads(text or "[]")]
 
 
-async def _unknown_now_readable(org: str, rec: ParseRow, writer_reads: WriterReads) -> bool:
+def _unknown_now_readable(org: str, rec: ParseRow, readable: Collection[str]) -> bool:
     """Whether a repository a stored `repository_unknown` warning names is one the writer
-    reads now: the record then holds refused rows this writer can resolve."""
-    refs = [
-        w.declared
+    reads now (`readable`, repo ids): the record then holds refused rows this writer can
+    resolve."""
+    return any(
+        w.code == "repository_unknown"
+        and bool(w.declared)
+        and frontmatter_repo_id(org, w.declared) in readable
         for w in decode_warnings(rec["anchor_warnings"])
-        if w.code == "repository_unknown"
-    ]
-    if not refs:
-        return False
-    by_id = repositories_by_id(org)
-    for ref in refs:
-        repo = by_id.get(frontmatter_repo_id(org, ref) if ref else "")
-        if repo is not None and await writer_reads(repo.code_namespace):
-            return True
-    return False
+    )
 
 
-async def _fast_path(
+def _current(
     org: str,
     row: DocumentRow,
     rec: ParseRow | None,
@@ -182,15 +178,15 @@ async def _fast_path(
     prior: DocumentRow | None,
     scope: RepoScope,
     rules: AnchorRules,
-    writer_reads: WriterReads,
-) -> bool:
-    """Whether the stored record already says everything this revision would: the same
+    readable: Collection[str],
+) -> ParseRow | None:
+    """The stored record when it already says everything this revision would: the same
     text and title, parse version, inputs, rules and scope, and no refused repository
-    the writer now reads."""
+    the writer now reads; else None."""
     if rec is None or not document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
     ):
-        return False
+        return None
     same = (
         (prior is None or prior.title == row.title)
         and rec["parse_version"] >= grammar.PARSE_VERSION
@@ -198,7 +194,13 @@ async def _fast_path(
         and rec["rules_digest"] == rules.digest()
         and list(scope.repo_ids) == list(rec["repo_ids"])
     )
-    return same and not await _unknown_now_readable(org, rec, writer_reads)
+    return rec if same and not _unknown_now_readable(org, rec, readable) else None
+
+
+def _unchanged(row: DocumentRow, rec: ParseRow, warnings: list[AnchorWarning]) -> RevisionPlan:
+    """The plan of a write its current record already describes: nothing to insert."""
+    outcome = AnchorOutcome(warnings, list(rec["properties_skipped"]))
+    return RevisionPlan(row.namespace, row.source_uri, anchors=[], parse=None, outcome=outcome)
 
 
 async def plan_revision(
@@ -218,29 +220,20 @@ async def plan_revision(
     fm = read_frontmatter(row.content)
     inputs = _ScopeInputs.of(org, ns, fm)
     scope = inputs.scope(row, fm)
-    reads = writer_reads or worker_reads(org, ns, row, scope)
     targets = await anchor_targets(org, scope.repo_ids)
     rules = _rules(targets)
-    if await _fast_path(org, row, rec, prior=prior, scope=scope, rules=rules, writer_reads=reads):
-        assert rec is not None  # the fast path holds only for a current record
-        outcome = AnchorOutcome(
-            decode_warnings(rec["anchor_warnings"]), list(rec["properties_skipped"])
-        )
-        return RevisionPlan(ns, uri, anchors=[], parse=None, outcome=outcome)
+    readable = await _readable(targets, writer_reads or worker_reads(org, ns, row, scope))
+    reads_scope = all(rid in readable for rid in scope.repo_ids)
+    current = _current(org, row, rec, prior=prior, scope=scope, rules=rules, readable=readable)
+    if current is not None and reads_scope:
+        return _unchanged(row, current, decode_warnings(current["anchor_warnings"]))
     parsed, stored = await asyncio.gather(
         _parse(row, fm, inputs, rec, prior), _stored(org, row, rec, scope)
     )
+    if current is not None:  # the record's warnings may name what this writer cannot read
+        return _unchanged(row, current, _answered(parsed, stored, readable))
     return await _plan_parsed(
-        row,
-        parsed,
-        stored,
-        rec,
-        targets,
-        rules,
-        writer=writer,
-        writer_reads=reads,
-        at=at,
-        prior=prior,
+        row, parsed, stored, rec, targets, readable, rules, writer=writer, at=at, prior=prior
     )
 
 
@@ -326,14 +319,13 @@ async def _plan_parsed(
     stored: list[AnchorRow],
     rec: ParseRow | None,
     targets: Mapping[str, AnchorTarget],
+    readable: Mapping[str, AnchorTarget],
     rules: AnchorRules,
     *,
     writer: str,
-    writer_reads: WriterReads,
     at: datetime,
     prior: DocumentRow | None,
 ) -> RevisionPlan:
-    readable = await _readable(targets, writer_reads)
     heads = {
         rid: _Head(t.repository.code_namespace, t.tip or t.head)
         for rid, t in readable.items()
@@ -354,12 +346,13 @@ async def _plan_parsed(
     )
     merged = plan(inp, resolved, at=at)
     warnings = _warnings(parsed, merged.live, refused)
+    answered = _answered(parsed, merged.live, readable) if refused else warnings
     return RevisionPlan(
         row.namespace,
         row.source_uri,
         anchors=list(merged.rows),
         parse=record_of(row, parsed, rules, warnings, writer=writer, at=at, rec=rec, prior=prior),
-        outcome=AnchorOutcome(warnings, list(parsed.frontmatter.skipped)),
+        outcome=AnchorOutcome(answered, list(parsed.frontmatter.skipped)),
         anchor_commit=inp.anchor_commit,
         read_index=bool(explicit and heads),
     )
@@ -642,12 +635,9 @@ class _Resolver:
         return sorted(n for n in cited if n in defined)[: grammar.CITED_NAMES_MAX]
 
 
-def _row_warnings(
-    parsed: ParsedDocument, rows: Sequence[AnchorRow], refused: Sequence[str]
-) -> list[AnchorWarning]:
-    """The warnings the final live rows draw: a file or a glob that matched nothing, a
-    symbol with no definition or several, and one `repository_unknown` per reference
-    the writer cannot resolve, worded alike for an unknown and an unreadable one."""
+def _row_warnings(parsed: ParsedDocument, rows: Sequence[AnchorRow]) -> list[AnchorWarning]:
+    """The warnings live rows draw: a file or a glob that matched nothing, a symbol with
+    no definition or several."""
     multi = len(parsed.scope.repo_ids) > 1
     where = SectionLookup(parsed.sections)
     found: list[AnchorWarning] = []
@@ -675,8 +665,6 @@ def _row_warnings(
             found.append(
                 AnchorWarning("symbol_unresolved", r["declared"], channel, section, detail)
             )
-    if any(r["resolvable"] == 0 for r in rows):
-        found.extend(_unknown_references(parsed.scope, refused))
     return found
 
 
@@ -691,8 +679,35 @@ def _unknown_references(scope: RepoScope, refused: Sequence[str]) -> list[Anchor
 def _warnings(
     parsed: ParsedDocument, rows: Sequence[AnchorRow], refused: Sequence[str]
 ) -> list[AnchorWarning]:
-    """The text warnings, then the row warnings, each once, at most WARNINGS_MAX."""
-    unique = list(dict.fromkeys([*parsed.warnings, *_row_warnings(parsed, rows, refused)]))
+    """The warnings the record stores: the text's, those the final live `rows` draw, and,
+    when a row is refused, one `repository_unknown` per reference the writer could not
+    resolve, worded alike for an unknown and an unreadable one."""
+    unknown = (
+        _unknown_references(parsed.scope, refused)
+        if any(r["resolvable"] == 0 for r in rows)
+        else []
+    )
+    return _bounded([*parsed.warnings, *_row_warnings(parsed, rows), *unknown])
+
+
+def _answered(
+    parsed: ParsedDocument, rows: Sequence[AnchorRow], readable: Mapping[str, AnchorTarget]
+) -> list[AnchorWarning]:
+    """The warnings a writer who does not read every scope repository is answered, worded
+    as an unknown repository would draw them: the stored rows of a repository they cannot
+    read draw none, and when they read none of the scope, the live rows draw one
+    `repository_unknown` per reference, since resolution then refuses every row."""
+    read = {t.repository.code_namespace for t in readable.values()}
+    live = [r for r in rows if r["tombstoned_at"] is None]
+    seen = [r for r in live if r["code_namespace"] in read]
+    scope = parsed.scope
+    unknown = _unknown_references(scope, scope.repo_ids) if live and not readable else []
+    return _bounded([*parsed.warnings, *_row_warnings(parsed, seen), *unknown])
+
+
+def _bounded(warnings: Sequence[AnchorWarning]) -> list[AnchorWarning]:
+    """`warnings` each once, in order, at most WARNINGS_MAX."""
+    unique = list(dict.fromkeys(warnings))
     if len(unique) <= grammar.WARNINGS_MAX:
         return unique
     kept = unique[: grammar.WARNINGS_MAX - 1]

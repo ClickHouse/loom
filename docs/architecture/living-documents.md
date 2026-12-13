@@ -114,8 +114,17 @@ the cause. Every new version lands past the one read, tombstones included.
 
 A metadata-only write in an unchanged scope plans nothing: when the record is current
 for the text and holds the same title, parse version, `repo:` tags, scope and indexed
-repositories, and no refused repository is now readable by the writer, the write answers
-the record's warnings and inserts no row.
+repositories, and no refused repository is now readable by the writer, the write inserts
+no row and answers the record's warnings.
+
+The record stores the warnings its live rows draw, whoever resolved them. A writer who
+does not read every repository of the scope is answered the warnings an unknown
+repository would draw, on the fast path too, where the write then parses the text and
+reads the rows but still inserts nothing: a row in a repository they cannot read draws
+no warning, and when they read none of the scope's repositories, the rows draw one
+`repository_unknown` per reference, since resolution would refuse them all. A reader's
+commits never reach them through a kept row or a current record. With several
+repositories, a writer who reads some is answered the warnings of the rows in those.
 
 ### When it runs
 
@@ -125,7 +134,7 @@ or `after_delete` inside its claim, right after its insert (a route's list:
 at once: they are planned eight at a time and inserted in waves of 100, one insert per
 table a wave, anchors before parse records, since the record names the revision its
 anchors were written for. A failure is logged and counted
-(`loom.knowledge.document_anchoring{outcome}`), the write stands and answers no
+(`loom.knowledge.anchoring{outcome}`), the write stands and answers no
 warnings, and the next write parses again; a nested claim is raised.
 
 `knowledge.outline` reads the record and the live rows of the repositories it names, and

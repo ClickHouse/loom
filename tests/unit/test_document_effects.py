@@ -42,13 +42,15 @@ def _ctx(i: int, *, deleted: bool = False) -> WriteContext:
 
 
 def _plan_of(uri: str, *, parse: bool = True) -> RevisionPlan:
+    """A plan that parses `uri` (one anchor row and its record), or that finds its record
+    current (nothing to insert)."""
     anchor = anchor_row({"source_uri": uri, "anchor_key": "a1"}, version=1)
     record = cast(ParseRow, {"source_uri": uri})
     warning = AnchorWarning("no_repository_scope", declared=uri)
     return RevisionPlan(
         "docs",
         uri,
-        anchors=[anchor],
+        anchors=[anchor] if parse else [],
         parse=record if parse else None,
         outcome=AnchorOutcome([warning]),
     )
@@ -57,8 +59,11 @@ def _plan_of(uri: str, *, parse: bool = True) -> RevisionPlan:
 class _Planner:
     """`plan_revision` and `delete_plan`: a plan per document, and how many ran at once."""
 
-    def __init__(self, fail: dict[str, BaseException] | None = None) -> None:
+    def __init__(
+        self, fail: dict[str, BaseException] | None = None, current: frozenset[str] = frozenset()
+    ) -> None:
         self.fail = fail or {}
+        self.current = current  # the documents whose record already describes them
         self.running = 0
         self.most = 0
 
@@ -69,7 +74,7 @@ class _Planner:
         self.running -= 1
         if uri in self.fail:
             raise self.fail[uri]
-        return _plan_of(uri)
+        return _plan_of(uri, parse=uri not in self.current)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _Planner:
         async def revision(row: DocumentRow, **_: Any) -> RevisionPlan:
@@ -124,17 +129,27 @@ async def test_deletes_run_in_the_same_waves(monkeypatch: pytest.MonkeyPatch) ->
     ]
 
 
-async def test_a_failed_plan_defers_only_its_document(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_failed_plan_defers_only_its_document_and_each_is_counted_by_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ch = RecordingCH().install(monkeypatch)
-    _Planner({"doc://d1.md": RuntimeError("index read failed")}).install(monkeypatch)
-    counted: list[str] = []
-    monkeypatch.setattr(
-        document_effects, "record_document_anchoring", lambda *, outcome: counted.append(outcome)
-    )
-    outcomes = await document_effects.after_publish_many([_ctx(0), _ctx(1), _ctx(2)])
-    assert [len(o.warnings) for o in outcomes] == [1, 0, 1]
+    failed = {"doc://d1.md": RuntimeError("index read failed")}
+    _Planner(failed, current=frozenset({"doc://d3.md"})).install(monkeypatch)
+    counted: list[tuple[str, int]] = []
+    waits: list[float] = []
+
+    def record(*, outcome: str, ms: float, rows_written: int) -> None:
+        counted.append((outcome, rows_written))
+        waits.append(ms)
+
+    monkeypatch.setattr(document_effects, "record_document_anchoring", record)
+    ctxs = [_ctx(0), _ctx(1), _ctx(2, deleted=True), _ctx(3)]
+    outcomes = await document_effects.after_publish_many(ctxs)
+    assert [len(o.warnings) for o in outcomes] == [1, 0, 1, 1]
     assert _inserts(ch) == [("loom.document_anchors", 2), ("loom.document_parses", 2)]
-    assert counted == ["recorded", "deferred", "recorded"]
+    assert counted == [("parsed", 2), ("deferred", 0), ("deleted", 2), ("restamped", 0)]
+    # every document of a wave waited for the wave's plans and inserts
+    assert len(set(waits)) == 1 and waits[0] > 0
 
 
 async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
