@@ -321,10 +321,28 @@ def test_the_scope_is_bounded() -> None:
 
 
 def test_each_section_records_the_names_it_writes_as_code() -> None:
-    text = "# Guide\n\nCall `charge_card()` and `Invoice.total`.\n\n## Other\n\nSee `refund`.\n"
-    parsed = _parse(text)
+    """A symbol at the document level may be a container, which follows the names of
+    every section."""
+    body = "# Guide\n\nCall `charge_card()` and `Invoice.total`.\n\n## Other\n\nSee `refund`.\n"
+    parsed = _parse(f"---\npaths: ['#Invoice']\n---\n{body}")
     by_title = {s.path[-1]: s.key for s in parsed.sections if s.path}
-    assert parsed.cited[by_title["Guide"]] == ("charge_card", "total")
-    assert parsed.cited[by_title["Other"]] == ("refund",)
+    assert parsed.cited == {
+        by_title["Guide"]: ("charge_card", "total"),
+        by_title["Other"]: ("refund",),
+    }
+
+
+def test_only_sections_that_declare_a_file_or_a_symbol_are_tokenized() -> None:
+    """A write without such an anchor reads no cited name, so tokenizes nothing."""
+    body = (
+        "# Free\n\nSee `refund`.\n"
+        "# Filed\n<!-- loom:covers src/billing.py -->\nSee `charge`.\n"
+        "# Named\n<!-- loom:covers #Invoice -->\nSee `total`.\n"
+        "# Globbed\n<!-- loom:covers src/** -->\nSee `tax`.\n"
+    )
+    assert _parse(body.split("# Filed")[0]).cited == {}
+    parsed = _parse(f"---\npaths: ['src/billing.py']\n---\n{body}")
+    by_title = {s.path[-1]: s.key for s in parsed.sections if s.path}
+    assert parsed.cited == {by_title["Filed"]: ("charge",), by_title["Named"]: ("total",)}
     marked = "`charge_card` and `charge_card`\n<!-- loom:covers `refund_all` -->\n"
     assert code_names(marked) == ["charge_card"]

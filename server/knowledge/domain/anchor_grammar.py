@@ -130,7 +130,8 @@ class ParsedDocument:
     sections: list[DocSection]
     scope: RepoScope
     explicit: list[Declared]  # frontmatter and inline, at most EXPLICIT_ANCHORS_MAX
-    # section key -> the bare names the section writes as code, at most CITED_NAMES_MAX
+    # section key -> the bare names the section writes as code, at most CITED_NAMES_MAX,
+    # for the sections resolution may read them of (`_citing`)
     cited: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     warnings: list[AnchorWarning] = field(default_factory=list)  # from the text alone
 
@@ -316,6 +317,17 @@ class _Declarations:
         self.warnings.append(AnchorWarning("limit_exceeded", detail=detail))
 
 
+def _citing(sections: Sequence[DocSection], explicit: Sequence[Declared]) -> list[DocSection]:
+    """The sections whose cited names a resolved anchor reads: those that declare a file
+    or a symbol, and every one when the document level declares a symbol (a container
+    there follows the names of every section). A document without such an anchor has
+    none, so its write tokenizes nothing."""
+    if any(d.kind == "symbol" and d.section_key == DOCUMENT_KEY for d in explicit):
+        return list(sections)
+    keys = {d.section_key for d in explicit if d.kind != "glob"}
+    return [s for s in sections if s.key in keys]
+
+
 def _cited(text: str, sections: Sequence[DocSection]) -> dict[str, tuple[str, ...]]:
     """section key -> the bare names its own body writes as code, at most CITED_NAMES_MAX."""
     cited: dict[str, tuple[str, ...]] = {}
@@ -359,4 +371,5 @@ def parse_document(
     explicit = decl.bounded()
     if explicit and scope.via == "none":
         decl.warnings.append(AnchorWarning("no_repository_scope"))
-    return ParsedDocument(fm, sections, scope, explicit, _cited(text, sections), decl.warnings)
+    cited = _cited(text, _citing(sections, explicit))
+    return ParsedDocument(fm, sections, scope, explicit, cited, decl.warnings)
