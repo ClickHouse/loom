@@ -537,7 +537,7 @@ def claude_code_checks(
                     if entry.get("headersHelper") or not entry.get("headers")
                     else "no Authorization header in the entry"
                 ),
-                fix="`claude mcp remove <name> -s user` then "
+                fix=f"`claude mcp remove {hit[0]} -s user` then "
                 "`loom install --client claude-code --token <new>`, "
                 "or Settings → Claude Code in the dashboard",
             )
