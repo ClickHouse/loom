@@ -105,15 +105,16 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # knowledge.schema_checks.list and knowledge.dedup_list stay in knowledge.add: each reads
 # the whole namespace (knowledge.dedup_list groups every live document, and on request
 # every live chunk, by content hash), so the tight bucket bounds it. Every op named here
-# is `read_only` except twelve that change nothing. Nine read above the viewer floor:
-# the three knowledge.suites reads, knowledge.gaps.list, knowledge.query_history.list
-# and knowledge.source.worker_profiles (admin); knowledge.corrections.get and
-# knowledge.corrections.list (writer); and knowledge.source.worker_resources (writer),
-# where a person pages and searches an account several times in a row, and the worker
-# channel's four slots bound each call. Three are not idempotent, so that an answer is
-# never replayed: knowledge.reports.list (viewer), knowledge.source.push_status (admin)
-# and knowledge.source.worker_assign_preview (admin), so a dialog that previews before
-# each save leaves the bucket the assignment itself draws on full.
+# is `read_only` except twelve that change nothing. Nine are idempotent and read above
+# the viewer floor: the three knowledge.suites reads, knowledge.gaps.list,
+# knowledge.query_history.list and knowledge.source.worker_profiles (admin);
+# knowledge.corrections.get and knowledge.corrections.list (writer); and
+# knowledge.source.worker_resources (writer), where a person pages and searches an
+# account several times in a row, and the worker channel's four slots bound each call.
+# Three are not idempotent, so that an answer is never replayed: knowledge.reports.list
+# (viewer), knowledge.source.push_status (admin) and
+# knowledge.source.worker_assign_preview (admin). With the preview here, a dialog that
+# previews before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.corrections.get",

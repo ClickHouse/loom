@@ -287,7 +287,7 @@ def test_a_knowledge_write_burst_refuses_no_listing() -> None:
 
 def test_an_override_of_the_read_class_bounds_the_listings() -> None:
     """`admin/ratelimit.set` on knowledge.read resizes the bucket the listings draw on;
-    one on knowledge.add leaves them their default."""
+    one on knowledge.add does not bound them."""
     clk = FakeClock()
     lim = Limiter(clock=clk)
     lim.set_namespace_limit("ns", "knowledge.add", Limit(capacity=1, rate=1))
@@ -302,8 +302,8 @@ def test_an_override_of_the_read_class_bounds_the_listings() -> None:
 
 def test_whole_namespace_reads_stay_in_the_add_bucket() -> None:
     """knowledge.inspect, knowledge.schema_checks.list and knowledge.dedup_list each read
-    every live document of the namespace (the last one every live chunk too, on
-    request), so the tight bucket bounds them. knowledge.dedup_list is not `read_only`,
+    the whole namespace (knowledge.dedup_list every live document and, on request, every
+    live chunk), so the tight bucket bounds them. knowledge.dedup_list is not `read_only`,
     so the registry walk alone would not notice it moved."""
     registered = {o.name for o in ALL_OPERATIONS}
     for op in ("knowledge.inspect", "knowledge.schema_checks.list", "knowledge.dedup_list"):
