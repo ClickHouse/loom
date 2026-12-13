@@ -408,7 +408,9 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
  *  whole payload bounded. The last MAX_CONTEXT_TURNS turns before the window
  *  (`opts.before`) ride as `last_messages`: read, not extracted again, so a
  *  reference to an earlier turn resolves. `defer: true` so the hook returns as
- *  soon as the request is queued; the extraction worker does the model work. */
+ *  soon as the request is queued; the extraction worker does the model work.
+ *  `opts.review` holds capture review's fields (`captureFields` in
+ *  lib/capture-review.mjs), sent as they are. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -455,5 +457,6 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     defer: true,
     // The text this session's Loom calls carried: restating it is an echo.
     ...(opts.echoes && opts.echoes.values && opts.echoes.values.length ? { session_values: opts.echoes.values } : {}),
+    ...opts.review,
   };
 }

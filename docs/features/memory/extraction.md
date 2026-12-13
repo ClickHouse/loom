@@ -1149,8 +1149,9 @@ decision listing or the memory excerpts of `code.ask`. A search still finds it,
 labelled, and `memory.list undecided_only=true` lists every one, as the dashboard's
 Memories page does under Status → Undecided. An agent that meets an undecided line asks
 the user before acting on it and never rewrites it as decided; the user decides it by
-pinning it, by editing it on the dashboard, or by saying so, which the session's capture
-[adopts](#a-users-decision-adopts-a-stored-idea). The dashboard's pin and edit write the
+pinning it, by editing it on the dashboard, by saying so, which the session's capture
+[adopts](#a-users-decision-adopts-a-stored-idea), or, for a capture held in capture
+review, a keep. The dashboard's pin and edit write the
 `kept_tags` that `memory.get` serves for a memory undecided by its tags, so the memory
 then reads decided whether or not it is pinned
 ([undecided memories on the dashboard](../dashboard.md#undecided-memories)).
@@ -1164,8 +1165,9 @@ labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by 
 assistant alone are read the same way. To make one standing context, decide it: say so
 in a session ("yes, move CI caching to the Redis sidecar"), and the session's capture
 adopts it; or pin it, or edit it on the dashboard. To see them all, filter the
-dashboard's Memories by Status → Undecided. `memory.get` shows a memory's `stage` and
-`said_by`, and `memory.list undecided_only` lists them.
+dashboard's Memories by Status → Undecided. A capture held in capture review, when that
+is on, is decided by keeping it. `memory.get` shows a memory's `stage` and `said_by`, and
+`memory.list undecided_only` lists them.
 
 ## When captures keep task-only instructions
 

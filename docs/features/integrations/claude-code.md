@@ -394,6 +394,7 @@ plugin, not the server.
 | `stop_test_gate`  | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                                                               |
 | `record_sessions` | `false`                                                                                                                          | `true` keeps full session transcripts in a namespace that is yours alone: the session start turns its recording on once, unless someone already set it (same as `LOOM_RECORD_SESSIONS=true`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start)) |
 | `native_memory`   | empty                                                                                                                            | `both` keeps Claude Code auto memory beside Loom: no session-start line about it, and its notice only after it is newly turned on or written while off (same as `LOOM_NATIVE_MEMORY=both`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start))   |
+| `capture_review`  | `false`                                                                                                                          | `true` holds the memories Loom learns from your sessions until you keep them, in a namespace that is yours alone ([capture review](#capture-review))                                                                                                                                           |
 | `test_report`     | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
@@ -1366,14 +1367,16 @@ would go over loses whole lines from the end of the memory primer, and nothing e
 cut. A primer already over the budget without the section, as when `context.pack`
 serves the other namespaces' section on top of it, loses only the section's size.
 
-| Line                                                                                                                     | When                                                            | How often                                |
-| ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------- |
-| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`        | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
-| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`        | the server's `/v1/health` says its extraction worker is off     | once a week                              |
-| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                                | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
-| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                  | auto memory is on and this project's folder holds notes         | once a week, sooner when the count rises |
-| `Claude Code auto memory was written although settings say off; …`                                                       | a note is newer than the time auto memory was first seen off    | once a week                              |
-| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).` | a background plan counted 2 or more rules for the repository    | once a week at most, per repository      |
+| Line                                                                                                                                  | When                                                                          | How often                                |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------- |
+| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`                     | `conflicts.list` counts conflicted memory rows in the namespace               | once a week, sooner when the count rises |
+| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`                     | the server's `/v1/health` says its extraction worker is off                   | once a week                              |
+| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                                             | the server's `/v1/health` says it runs the fake embedder                      | once a week                              |
+| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                               | auto memory is on and this project's folder holds notes                       | once a week, sooner when the count rises |
+| `Claude Code auto memory was written although settings say off; …`                                                                    | a note is newer than the time auto memory was first seen off                  | once a week                              |
+| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).`              | a background plan counted 2 or more rules for the repository                  | once a week at most, per repository      |
+| `<n> memories from the user's recent sessions are waiting for review. Do not ask now; if the user asks, follow loom-memory "Review".` | [capture review](#capture-review) holds memories in a namespace that is yours | every session start while some wait      |
+| `unavailable: capture review — …`                                                                                                     | capture review is on, and the namespace is not yours under this token         | once per token                           |
 
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
 of the repository's rules.
@@ -1397,6 +1400,9 @@ The notice is the first of these that is due:
   answer `own_with_personal_token` never shows it.
 - **`record_sessions` in a shared namespace.** Once: "Loom: record_sessions turns recording
   on only in a namespace you own; _namespace_'s recording is set by its admin."
+- **Memories waiting for review.** With the waiting line in the section: "Loom: _n_
+  memories from your sessions are waiting for review. Say "review Loom memories" when
+  you have a minute.", at most once a day.
 - **Conflicted memory rows.** "Loom memory review needed: _n_ conflicted rows need
   attention. Review the namespace queue: _link_", at most once a day unless the count
   changes.
@@ -1429,6 +1435,60 @@ weekly markers are files under `~/.loom/state/` (directory mode 0700), so a rebo
 cleared temp directory does not show them again; remove one there to see its line or
 notice again. `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
 primer.
+
+### Capture review
+
+With capture review on, memories Loom learns from your sessions are not used until you
+keep them, and what your agent saves on purpose is not held. It applies in a namespace
+that is yours alone, under a token that acts as you: a sign-in, a "My coding agent" token
+from Settings → Tokens, or `loom mint-token --user-token`. A Standard dashboard token or a
+default `loom mint-token` token is its own writer, so in your `personal-*` or self sign-up
+namespace capture review is unavailable with it, and the session start's
+`unavailable: capture review` line names the token. A personal namespace another person
+shares with you reads as shared: memories from your sessions there are saved and used as
+before.
+
+**Turning it on.** The first of these that is set wins:
+
+1. `LOOM_CAPTURE_REVIEW` (`on` or `off`) in the shell that starts Claude Code.
+2. `capture_review` in `~/.loom/config.json`, which saying "hold Loom memories" or "stop
+   holding Loom memories" in a session writes. It covers every session on this machine.
+3. The `capture_review` plugin option, off by default.
+
+**Going through them.** Say "review Loom memories". The agent runs the plugin's script
+(`bin/loom-memories-waiting.mjs`, through the `loom-memory` skill), shows up to ten
+memories, oldest first, and suggests keeping, dropping or rewriting each. Nothing is
+applied until you answer: "ok" applies the suggestion, "ok, but keep 4" changes one,
+"2: <new text>" rewrites one, and "later" applies nothing. Keeping a memory that updates
+an older one replaces the older one. The agent relays one line of what
+was kept, edited and dropped; say "undo" to bring the dropped ones back. Ask for another
+round whenever you like. A sensitive memory is never listed in the session: the line
+names its key for `loom proposals show` or the dashboard.
+
+**Waiting and dropping.** A memory that was offered to you and has waited 14 days is
+dropped, with one last offer 3 days before. The session start counts what waits with one
+`memory.proposals` call: the primer's needs-attention line tells the agent, and the
+notice tells you. At most once a session, at a natural break (an interactive session,
+after 10 turns or a commit, at a reply that asks you nothing), the agent's reply ends
+with one line from Loom: the offer once 3 or more memories wait or some are dropped in 3
+days; with capture review off, after you corrected memories Loom saved this week, the
+switch; after two offers in 3 weeks that you left, how to stop holding. Agent mode, CI
+and `claude -p` sessions get no such line.
+
+**Turning it off with memories still waiting.** "stop holding Loom memories" has new
+memories used right away. The memories already waiting in the current namespace stay
+held until you keep them, and its line names how many; each other namespace's are counted
+at the next session there. They are dropped once they have waited 14 days, with one last
+offer 3 days before. While `LOOM_SESSION_MEMORY=off` no capture runs, so nothing is
+dropped; with capture review off, Loom then stops mentioning them except in
+`/clickhouse-loom:loom-status`.
+
+**Status.** `/clickhouse-loom:loom-status` has a `capture review` line: on or off and
+which switch set it, and in a namespace that is yours, how many memories wait and how
+many are dropped in 3 days. `loom doctor --client` checks the same switch and namespace.
+
+Capture review needs a server that holds session memories for review; with an older one,
+the line reads `unavailable: capture review — the server does not support it yet`.
 
 ### What a prompt gets
 
@@ -1747,6 +1807,7 @@ Beyond the off switches in the table:
 | `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                                                              |
 | `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                                                             |
 | `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate                                              |
+| `LOOM_CAPTURE_REVIEW`              | unset                     | `on` or `off`: [capture review](#capture-review), over `capture_review` in `~/.loom/config.json` and the `capture_review` option                                                                                                          |
 | `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                                                                                                                                                          |
 | `LOOM_TEST_REPORT`                 | `on`                      | `off`: no result-file option in `PYTEST_ADDOPTS`, no failure digest after a cut pytest run, no test cost, command convention or command cost noted or printed and no timeout given to a whole run's shell call (the `test_report` option) |
 | `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                                                                                                                                                        |

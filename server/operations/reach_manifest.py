@@ -957,6 +957,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.get_by_id": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.health": (
@@ -1027,10 +1028,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.proposal_decide": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.proposals": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.provenance": (
@@ -1123,6 +1126,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.update_by_id": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.verify": (

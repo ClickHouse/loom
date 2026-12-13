@@ -88,6 +88,14 @@ SERVED: dict[str, dict[str, Served]] = {
                     " by pinning it.",
                     "The user decides it\n  by pinning it.",
                 ),
+                (  # capture review holds what the plugin's session capture writes
+                    '- Memories waiting for review (capture review): "Review" in reference.md.\n',
+                    "",
+                ),
+                (
+                    "when a task ends, and to review or hold Loom memories.",
+                    "and when a task ends.",
+                ),
                 (  # the `loom:` switches are read by the plugin's prompt hook
                     "If the user asks you not to remember something or not to use memory, give\n"
                     "them the switches to type: `loom: off-record` keeps the rest of the session\n"
@@ -99,7 +107,7 @@ SERVED: dict[str, dict[str, Served]] = {
             ),
         ),
         "reference.md": Served(
-            drop_sections=("## Team file rules",),
+            drop_sections=("## Team file rules", "## Review: memories waiting for review"),
             replace=(
                 (
                     "run `namespace.audit` and the\n"

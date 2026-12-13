@@ -2193,3 +2193,36 @@ test("session start passes recordRoot to startSession", async (t) => {
   await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
   assert.equal(record(codex.home).main_root, "", "no reader needs Codex's");
 });
+
+test("with capture review on, a session start in an own namespace counts what waits and prints the line and the notice", async (t) => {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom({
+    answers: {
+      "namespace.get": () => ({ found: true, own: true, own_with_personal_token: true }),
+      "memory.proposals": () => ({ total: 4, expiring_3d: 0, corrected_7d: 0, capture_ttl_days: 14 }),
+    },
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: { LOOM_CAPTURE_REVIEW: "on" } });
+  assert.match(
+    out,
+    /\n4 memories from the user's recent sessions are waiting for review\. Do not ask now; if the user asks, follow loom-memory "Review"\./,
+  );
+  assert.match(out, /Tell the user once: Loom: 4 memories from your sessions are waiting for review\./);
+  assert.deepEqual(loom.bodies["memory.proposals"], {
+    org: "o",
+    namespace: "code-x",
+    count_only: true,
+    mine: true,
+    consumer: "capture-review-start",
+  });
+  const entries = JSON.parse(fs.readFileSync(path.join(home, ".loom", "capture-review.json"), "utf8"));
+  assert.equal(entries[`${loom.url}|o|code-x`].own, true);
+
+  // Review off and no correction to offer the switch for: no count.
+  loom.ops.length = 0;
+  writePrivateFile(path.join(home, ".loom", "config.json"), JSON.stringify({ capture_review: false }));
+  const off = await startSession(loom.url, dir, home, {});
+  assert.doesNotMatch(off, /waiting for review/);
+  assert.equal(loom.ops.includes("memory.proposals"), false);
+});

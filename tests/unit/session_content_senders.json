@@ -45,6 +45,14 @@
       "category": "scope",
       "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
     },
+    "integrations/claude-code-plugin/lib/capture-review.mjs:memory.proposals:95755f18525289743ecf:1": {
+      "category": "scope",
+      "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
+    },
+    "integrations/claude-code-plugin/lib/capture-review.mjs:namespace.get:165374c77517a7193df0:1": {
+      "category": "scope",
+      "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
+    },
     "integrations/claude-code-plugin/lib/first-session.mjs:<dynamic>:ce3aa2a6f37ca937fc43:1": {
       "category": "bootstrap",
       "reason": "Registers the plugin identity through the signup endpoint; no session text is selected."
@@ -134,6 +142,14 @@
       "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
     },
     "integrations/codex-plugin/hooks/loom-session-start.mjs:task.counts:9ddffe52a0683540021b:1": {
+      "category": "scope",
+      "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
+    },
+    "integrations/codex-plugin/lib/capture-review.mjs:memory.proposals:95755f18525289743ecf:1": {
+      "category": "scope",
+      "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
+    },
+    "integrations/codex-plugin/lib/capture-review.mjs:namespace.get:165374c77517a7193df0:1": {
       "category": "scope",
       "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
     },
@@ -432,9 +448,10 @@
   },
   "reviewed_source_sha256": {
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "a7634c8a3115aa98f0d7f5d098469cc3a87af4018fb2737c1a90fd27fc19c6e0",
-    "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "5de4c8ec5310e6dcb8c4bc98ab06fd5d2b5870fe85efc75e58a831d779cd1294",
+    "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "8257dbec01ebdc34dbc8efab94bd9e266577f512d77d49a3a4c855770156f264",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "eadf924d749e8fb2e891e6552bfdb6a2d4e8d6c3676016494edb7d78fe9d40c5",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "da6948fa1f9331bd3d4c1148519d45ad941381fb3d0e1b858fe1ffe9a831ae73",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "20e13248d7095331111f4f154130696d3121677122ef740890ca120dc89664c7",
+    "integrations/claude-code-plugin/lib/capture-review.mjs": "ecb0547b1ff57a49515d061fe5fe6efcfc9ad7995e42740fca260716eb665508",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/claude-code-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/claude-code-plugin/lib/command-flags.mjs": "2e2f456eefbefe4799009812e425b02e3ce9f78f9ff0d2e32df267efeeae9cce",
@@ -452,9 +469,10 @@
     "integrations/claude-code-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "3129796dd2099427c93877979add585cf9cd315999b5b411c58a0cfa4b1aceec",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "a7634c8a3115aa98f0d7f5d098469cc3a87af4018fb2737c1a90fd27fc19c6e0",
-    "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "5de4c8ec5310e6dcb8c4bc98ab06fd5d2b5870fe85efc75e58a831d779cd1294",
+    "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "8257dbec01ebdc34dbc8efab94bd9e266577f512d77d49a3a4c855770156f264",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "eadf924d749e8fb2e891e6552bfdb6a2d4e8d6c3676016494edb7d78fe9d40c5",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "da6948fa1f9331bd3d4c1148519d45ad941381fb3d0e1b858fe1ffe9a831ae73",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "20e13248d7095331111f4f154130696d3121677122ef740890ca120dc89664c7",
+    "integrations/codex-plugin/lib/capture-review.mjs": "ecb0547b1ff57a49515d061fe5fe6efcfc9ad7995e42740fca260716eb665508",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/codex-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/codex-plugin/lib/command-flags.mjs": "2e2f456eefbefe4799009812e425b02e3ce9f78f9ff0d2e32df267efeeae9cce",

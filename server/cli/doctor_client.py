@@ -151,6 +151,73 @@ def session_gap_checks(health: dict[str, Any]) -> list[Check]:
     return [("client:session_search", WARN, gap) for gap in gaps]
 
 
+_ON_WORDS = frozenset({"on", "true", "1", "yes"})
+_OFF_WORDS = frozenset({"off", "false", "0", "no"})
+
+
+def capture_review_switch(home: Path, env: Mapping[str, str]) -> bool | None:
+    """Capture review's switch as the plugin's hooks read it, None when nothing sets it:
+    LOOM_CAPTURE_REVIEW, then `capture_review` in ~/.loom/config.json. The plugin option
+    reaches the plugin's hooks alone."""
+    word = env.get("LOOM_CAPTURE_REVIEW", "").strip().lower()
+    if word in _ON_WORDS:
+        return True
+    if word in _OFF_WORDS:
+        return False
+    value = loom_config(home, dict(env)).get("capture_review")
+    return value if isinstance(value, bool) else None
+
+
+def capture_review_checks(
+    switch: bool | None,
+    own: bool | None,
+    counts: dict[str, Any] | None,
+    namespace: str,
+    *,
+    shaped: bool = False,
+) -> list[Check]:
+    """The capture review gap a client with the switch on meets, one WARN line, else none:
+    the namespace is not the token's own (`own` false from `namespace.get`; `shaped`, its
+    `own_with_personal_token`, names the token as the cause), or the server's count lacks
+    `expiring_3d`, so the server does not serve capture review yet."""
+    name = "client:capture_review"
+    gap = "unavailable: capture review — "
+    if not switch:
+        return []
+    if own is False and shaped:
+        cause = f'this token does not act as {namespace}\'s owner; use a "My coding agent" token'
+        return [(name, WARN, gap + cause)]
+    if own is False:
+        used = "memories from your sessions there are saved and used as before"
+        return [(name, WARN, f"{gap}{namespace} is shared; {used}")]
+    if counts is not None and "expiring_3d" not in counts:
+        return [(name, WARN, gap + "the server does not support it yet; upgrade the server")]
+    return []
+
+
+def capture_review_probe(
+    base_url: str,
+    token: str,
+    org: str,
+    namespace: str,
+    post_json: PostJson,
+    switch: bool | None,
+) -> list[Check]:
+    """Ask the server what `capture_review_checks` needs, only with the switch on: one
+    `namespace.get` and one `memory.proposals` count of the caller's waiting memories."""
+    if not switch:
+        return []
+    where = {"org": org, "namespace": namespace}
+    status, ns = post_json(base_url, "namespace.get", where, token, 10.0)
+    found = status == 200 and isinstance(ns, dict) and ns.get("found") is True
+    own = ns.get("own") if found and isinstance(ns.get("own"), bool) else None
+    shaped = found and ns.get("own_with_personal_token") is True
+    count_body = {**where, "count_only": True, "mine": True}
+    status, counts = post_json(base_url, "memory.proposals", count_body, token, 10.0)
+    answered = counts if status == 200 and isinstance(counts, dict) else None
+    return capture_review_checks(switch, own, answered, namespace, shaped=shaped)
+
+
 def _agent_token_fix(base_url: str) -> str:
     # An agent's token came from --token or LOOM_API_KEY, and `loom init` refuses in agent mode.
     return (
@@ -1508,6 +1575,10 @@ def client_checks(
         checks.append(namespace_check(target, rows, token, auth[1] == PASS))
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
         checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
+        if auth[1] == PASS:
+            org = str(claims.get("org") or "dev")
+            switch = capture_review_switch(home, env)
+            checks.extend(capture_review_probe(base_url, token, org, target, post_json, switch))
     probe = post_json if server[1] != FAIL else None
     checks.extend(
         claude_code_checks(home, base_url, post_json=probe, now=now, project=project, env=env)

@@ -137,6 +137,31 @@ message as this review, never as a separate question. Act only on the answer:
 one). To list every out-of-date memory in the namespace, call `loom_op memory.health` with
 `events_only: true` and read `staleness.event_flagged_rows` (`by` names each writer).
 
+## Review: memories waiting for review
+
+With capture review on, memories Loom learns from the user's sessions wait for their OK.
+Loom offers a round at most once a session; run one whenever the user asks ("review Loom
+memories" or a clear request), as many as they ask for, never on a bare "yes". Helper:
+`LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/null | sort -V | tail -1)}"; LW="${LR%/}/bin/loom-memories-waiting.mjs"; LN="${LR%/}/bin/loom-node"`
+
+1. `sh "$LN" "$LW" list --json`. Say its `empty` or `unavailable` line if set; else its `header`.
+2. Show the rows numbered, one line each: `text`, then `(note)` when set. Then `legend` and
+   `sensitive` when set. Never show refs or hashes.
+3. Suggest a decision per number with a few words of why. Drop status lines, task-only notes
+   and ideas nobody adopted. Keep a rule only when the repository confirms it (check the
+   file it names), the user said it, or it recurred; never keep a `said=assistant` row on
+   its own word. When a row complements the one it replaces, suggest a merging edit; of
+   rows replacing the same memory, keep or edit at most one. End with: Reply "ok" to apply
+   that, "ok, but keep 4" to change one, "2: <new text>" to rewrite one, or "later".
+4. Wait for the user's reply; never apply without it. "ok" is your suggestion; a reply
+   naming only changes ("keep 4") means "ok, but keep 4": say so. "later" applies nothing.
+   Ask once if unclear.
+5. Pipe the decisions to `sh "$LN" "$LW" apply` (shape: `apply --help`), step 3 as
+   `suggested`; relay its line. After "run list again", list and show again.
+
+"undo" runs `… undo`; "hold Loom memories" `… on`; "stop holding Loom memories" `… off`.
+Relay what they print. Let a Loom line the user ignores pass.
+
 ## The gate: verify before you claim, and say so when you cannot
 
 A claim about memory is only as good as the check behind it. Before you tell
