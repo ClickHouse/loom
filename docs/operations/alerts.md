@@ -5,7 +5,8 @@ The Helm chart ships alert rules for the Prometheus Operator, one `PrometheusRul
 exports Loom's metrics over OTLP into Prometheus ([kubernetes](kubernetes.md#alert-rules)).
 Each section below is one rule's runbook: what it means, the first step, and where to look
 next. The [telemetry](../features/observability/telemetry.md) page lists the metrics they
-read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule covers.
+read. [What to alert on](monitoring.md#what-to-alert-on) gives each rule's signal, and its
+[Watch](monitoring.md#watch) table the signals no rule reads, each with the reason.
 
 ## How the rules read Loom's metrics
 
@@ -37,14 +38,15 @@ read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule cover
   (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `retention` and `meter` always render; `postgres` and `delivery` render with
-  `postgres.host`, under the Postgres memory authority. The thresholds are starting values:
-  the ones the chart takes from `alerts.prometheusRule` state their formula in
+  `vector-index`, `retention` and `meter` always render; `postgres` and `delivery` render
+  with `postgres.host`, under the Postgres memory authority. The thresholds are starting
+  values: the ones the chart takes from `alerts.prometheusRule` state their formula in
   `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
   ([billing](billing.md#what-can-be-lost)).
-- The HyperDX and ClickStack alerts in `deploy/dashboards` are separate from these.
+- The HyperDX and ClickStack alerts in `deploy/dashboards` are separate from these: each
+  names the rule it mirrors or is a [Watch](monitoring.md#watch) row.
 
 ## LoomInstanceBackendUnavailable
 
@@ -58,6 +60,17 @@ and LoomServerFaultFastBurn fires instead; with one replica it never fires.
 First step: the alert's `pod`, its log for the ClickHouse error, and `GET /v1/health` on
 that pod. Restarting it moves it off the broken path; if the next one fails the same way,
 look at the node.
+
+## LoomSliRollupMissedRows
+
+Request rows of the last day reached the ledger after the SLI rollup's mark had passed
+them: their insert committed late, so `loom_telemetry.sli_minute` never counts them, and
+`ops.incidents`, the objective rules and the SLO dashboards undercount those minutes. The
+storage probe counts them every five minutes on the workers-lease holder.
+
+First step: refold the rollup, which reads the last 31 days of the ledger again
+([the SLI rollup's database](../architecture/clickhouse.md)); a refold takes about 12
+hours, and `loom.sli.rollup_lag_s` shows how far it is.
 
 ## LoomLatencyBudgetFastBurn
 
@@ -230,6 +243,51 @@ pass fails, is cut or is skipped, so memories keep the link states of older comm
 
 First step: `/v1/health` (`memory_links_behind`) names the cause, and the
 `memory_code_links` worker's partial failures name the repositories.
+
+## LoomCodeContentDrift
+
+More entries than the chart's floor and share of the ingest tier's entries have more
+stale paths than one reconcile pass heals (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3
+hours: content drifts faster than the hourly reconcile repairs it, or the heal fails, so
+positional answers (`code.symbol` lines, `code.enclosing`) are wrong for those files.
+Every tier lag can read 0 meanwhile, since a watermark counts commits walked, not rows
+refreshed.
+
+First step: the `code_ingest` worker's log for a failing heal.
+`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal`
+re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
+still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
+
+## LoomVectorIndexCacheTooSmall
+
+A vector index build failed with `cache_too_small`: the graphs of the ready indexes and
+this one would fill more than 80% of ClickHouse's `vector_similarity_index_cache_size`,
+and a graph the cache cannot hold is loaded again by every read. `index` names the index
+table: for `chunk_vectors` the document namespace's searches rank by the exact scan
+meanwhile, correct and slower; no memory search reads `memory_vectors`. The worker takes
+the check again on each pass and builds the index once it fits, so the alert holds while
+the cache stays too small.
+
+First step: the build row in the index's state table (`loom.chunk_vector_state`,
+`loom.memory_vector_state`) carries both figures, `graph_bytes` and `cache_bytes`. Raise
+`vector_similarity_index_cache_size` on every replica
+([document vector index](deployment.md#document-vector-index)); a document namespace set
+back to `brute_force` gives its graph's room to the others.
+
+## LoomDocumentIndexCacheMisses
+
+On one ClickHouse replica, the document searches of the last 10 minutes (the statements
+that read `loom.chunk_vectors`, outside the workers) missed the vector index cache more
+often than `documentIndexCacheMissesPerRead` (0.5) per search, with at least 20 searches,
+for 30 minutes: the document graphs do not stay in that replica's
+`vector_similarity_index_cache_size`, so a search loads its graphs from disk again and
+takes seconds instead of milliseconds. The census probe reads every replica's
+`system.query_log` through `clusterAllReplicas` over `LOOM_CH_CLUSTER`, once a minute on
+the workers-lease holder.
+
+First step: the cache size and the graphs' bytes on that replica. The other replicas'
+figures tell a replica whose cache was restarted or set smaller from one that is too
+small for every graph ([document vector index](deployment.md#document-vector-index)).
 
 ## LoomRetentionRestampBehind
 

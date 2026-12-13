@@ -220,3 +220,31 @@ tests:
       - eval_time: 25m
         alertname: LoomInstanceBackendUnavailable
         exp_alerts: []
+  - name: request rows the SLI rollup missed, read on the workers-lease holder
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x10 3x30
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: 3 request rows of the last day are missing from the SLI rollup
+              description: "Their ledger insert committed after loom_telemetry.sli_minute's mark had passed them, so ops.incidents and the SLO dashboards undercount. A refold of the rollup counts them."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslirollupmissedrows
+  - name: a rollup that missed no row
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []

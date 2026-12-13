@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
@@ -309,6 +310,28 @@ def _count_build(spec: IndexSpec, reason: str) -> None:
 
 
 _BUILDS: Any = None
+
+# The builds this process wrote as failed since it started, by index table and reason;
+# `loom.vector_index.failed_builds_total` exports them. The gauge is read on the metric
+# reader's thread.
+_FAILED: Counter[tuple[str, str]] = Counter()
+_FAILED_LOCK = threading.Lock()
+_FAIL_REASONS = (vi.CACHE_TOO_SMALL, vi.RECALL_CHECK_FAILED)
+
+
+def failed_builds() -> dict[tuple[str, str], int]:
+    """The builds this process wrote as failed, by (index table, reason): each reason
+    of an index whose worker ran a pass here, from 0."""
+    with _FAILED_LOCK:
+        return dict(_FAILED)
+
+
+def _count_reasons(spec: IndexSpec) -> None:
+    """Export a 0 for each reason before the first failure, so a rule that reads the
+    increase sees that failure too."""
+    with _FAILED_LOCK:
+        for reason in _FAIL_REASONS:
+            _FAILED.setdefault((spec.index_name, reason), 0)
 
 
 async def _drop(plane: Plane, org: str, namespace: str) -> None:
@@ -575,20 +598,28 @@ async def _settle(turn: _Turn) -> str:
     if graphs > vi.INDEX_CACHE_SHARE * cache:
         # A graph larger than the cache is loaded again by every read, silently. The
         # next pass takes the check again: the other graphs or the cache may change.
-        d.update(reason=vi.CACHE_TOO_SMALL, graph_bytes=graphs, cache_bytes=cache)
-        return await turn.write(vi.FAILED)
+        d.update(graph_bytes=graphs, cache_bytes=cache)
+        return await _fail(turn, vi.CACHE_TOO_SMALL)
     checked = await _recall(turn)
     if checked is None:
         return await turn.write(vi.BUILDING)  # the next pass goes on with the check
     d["checked_recall"] = checked
     if checked < vi.RECALL_FLOOR:
-        d["reason"] = vi.RECALL_CHECK_FAILED
-        return await turn.write(vi.FAILED)
+        return await _fail(turn, vi.RECALL_CHECK_FAILED)
     d.update(missing=0, dead=counts["dead"])
     for key in _PROGRESS_KEYS:
         d.pop(key, None)
     env.ready_graphs[turn.graph] = parts["graph_bytes"]
     return await turn.write(vi.READY, vi.AUDITED_AT, vi.READY_AT)
+
+
+async def _fail(turn: _Turn, reason: str) -> str:
+    """Write the build as failed for `reason`, and count it (`failed_builds`)."""
+    turn.detail["reason"] = reason
+    written = await turn.write(vi.FAILED)
+    with _FAILED_LOCK:
+        _FAILED[(turn.plane.spec.index_name, reason)] += 1
+    return written
 
 
 async def _sample(turn: _Turn) -> tuple[list[Key], int, int]:
@@ -781,6 +812,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     alone, and hourly the read of the index table's partitions. With the index turned
     off for the deployment no index is built or verified, and every namespace whose
     method is `hnsw` is turned off as one set to `brute_force` is."""
+    _count_reasons(plane.spec)
     with own_write_reads():
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()

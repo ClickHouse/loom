@@ -255,6 +255,29 @@ def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         )
 
 
+def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The document index reads of the last ten minutes and their vector index cache
+    misses, per ClickHouse replica. No probe, no gauges. Cached one minute."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.vector_index.document_reads",
+        callbacks=[_cached_series(cache, "document_index_reads")],
+        description="Statements of the last 10 minutes that read the document vector index "
+        "(loom.chunk_vectors) for an op, not for its build, by ClickHouse replica",
+        unit="{read}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.document_cache_misses",
+        callbacks=[_cached_series(cache, "document_index_cache_misses")],
+        description="VectorSimilarityIndexCacheMisses of those statements, by ClickHouse "
+        "replica: one graph a part, so a read misses once for each part whose graph the "
+        "replica did not hold",
+        unit="{miss}",
+    )
+
+
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
     """A gauge callback reading one attributed series out of a TTL cache."""
 
@@ -602,6 +625,26 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         description="Share of the last 30 min of memory_embeddings vector reads "
         "that opened the HNSW index (0 = brute force served them all)",
         unit="1",
+    )
+
+    def _failed_builds_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.vectors.index.build import failed_builds
+
+        return [
+            Observation(n, attributes={"index": index, "reason": reason})
+            for (index, reason), n in failed_builds().items()
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.failed_builds_total",
+        callbacks=[_failed_builds_cb],
+        description="Vector index builds this process wrote as failed, by index table and "
+        "reason (cumulative): cache_too_small when the ready graphs would fill more than "
+        "their share of ClickHouse's vector index cache, recall_check_failed below the "
+        "recall floor",
+        unit="{build}",
     )
 
 
@@ -1131,6 +1174,7 @@ def register_state_gauges(
     code_probe: Callable[[], CodeSeries] | None = None,
     storage_probe: Callable[[], CodeSeries] | None = None,
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
+    index_cache_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1143,6 +1187,9 @@ def register_state_gauges(
 
     `code_probe` feeds the fleet code-tier lag counts and the stale-files count:
     one read of the small code_index_state table, on its own one-minute cache.
+
+    `index_cache_probe` feeds the document index reads and their cache misses, per
+    ClickHouse replica, from one `system.query_log` read on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -1153,6 +1200,7 @@ def register_state_gauges(
 
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
+        _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_store_gauges(meter, reading)

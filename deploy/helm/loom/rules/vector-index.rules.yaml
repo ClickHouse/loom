@@ -1,0 +1,38 @@
+# The vector indexes' room in ClickHouse's vector index cache, in both modes. A build that
+# finds the ready graphs and its own would fill more than their share of the cache fails,
+# and a document namespace's searches scan instead; a replica that cannot hold the document
+# graphs loads them again on every read. The failed builds are counted by the process
+# that ran the build; the document reads are read on the lease holder, one series per
+# ClickHouse replica.
+groups:
+  - name: loom-vector-index
+    rules:
+      # A failed build is checked again by each pass with budget left, so the count keeps
+      # rising while the graphs do not fit; the hour covers passes that ran out first.
+      - alert: LoomVectorIndexCacheTooSmall
+        expr: |
+          sum by (index) (increase(loom_vector_index_failed_builds_total{job="__JOB__",reason="cache_too_small"}[1h])) > 0
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A {{ $labels.index }} build failed: the graphs do not fit ClickHouse's vector index cache"
+          description: "The ready graphs and this one would fill more than 80% of vector_similarity_index_cache_size, so the build failed and the index is not ready: a document namespace's searches scan instead."
+          runbook_url: __RUNBOOK_URL__#loomvectorindexcachetoosmall
+      # Once a replica holds a namespace's graphs, a read misses only on a part a merge
+      # or an insert made since; a replica that cannot hold them misses on every part a
+      # read touches. The floor keeps a quiet replica's first reads after a restart out.
+      - alert: LoomDocumentIndexCacheMisses
+        expr: |
+          max by (replica) (loom_vector_index_document_cache_misses{job="__JOB__"})
+            / max by (replica) (loom_vector_index_document_reads{job="__JOB__"})
+            > __DOCUMENT_INDEX_CACHE_MISSES_PER_READ__
+          and max by (replica) (loom_vector_index_document_reads{job="__JOB__"}) >= 20
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "ClickHouse replica {{ $labels.replica }} loads document index graphs again for most document searches"
+          description: "Document searches on this replica miss the vector index cache more often than the threshold allows: its graphs do not stay in vector_similarity_index_cache_size, so each read loads them again."
+          runbook_url: __RUNBOOK_URL__#loomdocumentindexcachemisses

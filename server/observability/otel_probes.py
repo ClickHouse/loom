@@ -14,8 +14,10 @@ from collections.abc import Callable
 from datetime import UTC
 from typing import Any
 
+from server.core.ch_errors import error_code
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
+from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -477,15 +479,55 @@ def _probe_agent_trusts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+# Ops' reads of the document vector index in the last ten minutes, and their vector index
+# cache misses, per replica. A worker's statements carry `worker.<name>` and stay out: the
+# build's reads load graphs on purpose. `system.query_log` is per server, so the read goes
+# through every replica of LOOM_CH_CLUSTER, a name its pattern keeps to [A-Za-z0-9_.-].
+_INDEX_CACHE_SQL = """
+SELECT hostName() AS replica,
+       count() AS reads,
+       sum(ProfileEvents['VectorSimilarityIndexCacheMisses']) AS misses
+FROM {source}
+WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE)
+  AND event_time > now() - INTERVAL 10 MINUTE
+  AND type = 'QueryFinish'
+  AND query_kind = 'Select'
+  AND has(tables, concat({{loom_db:String}}, '.chunk_vectors'))
+  AND NOT startsWith(log_comment, 'worker.')
+GROUP BY replica
+SETTINGS skip_unavailable_shards = 1
+"""
+
+
+def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The document index reads and their cache misses, by replica; cached one minute.
+    With no LOOM_CH_CLUSTER, or one this server does not know, this server's alone."""
+    client = _probe_client()
+    cluster = settings.ch_cluster
+    source = f"clusterAllReplicas('{cluster}', system.query_log)" if cluster else "system.query_log"
+    try:
+        rows = client.query(_INDEX_CACHE_SQL.format(source=source)).result_rows
+    except Exception as e:
+        if not cluster or error_code(e) != CLUSTER_DOESNT_EXIST:
+            raise
+        rows = client.query(_INDEX_CACHE_SQL.format(source="system.query_log")).result_rows
+    return {
+        "document_index_reads": [(float(n), {"replica": str(r)}) for r, n, _ in rows],
+        "document_index_cache_misses": [(float(m or 0), {"replica": str(r)}) for r, _, m in rows],
+    }
+
+
 def _state_gauge_probes() -> dict[str, Any]:
     """The probe callables `register_state_gauges` wires, named once."""
     # The fast probe (per-replica counters, 30 s) runs in
-    # every process; the whole-table censuses run where the lease is.
+    # every process; the whole-table censuses and the replica-wide cache read run where
+    # the lease is.
     return {
         "ch_probe": _probe_state,
         "code_probe": _census_only(_probe_code_state),
         "storage_probe": _census_only(_probe_storage),
         "agent_trusts_probe": _census_only(_probe_agent_trusts),
+        "index_cache_probe": _census_only(_probe_index_cache),
     }
 
 

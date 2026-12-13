@@ -744,8 +744,8 @@ Loom's metrics over OTLP into Prometheus. It holds one group per file of the cha
 `rules/` directory: one pod's own ClickHouse path (`requests`), the burn rates of the
 latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickhouse`),
 missing telemetry and file descriptors (`process`), failing workers and the audit verifier
-(`workers`), the code-index fleet (`code-tiers`), retention TTLs (`retention`) and the usage
-meter (`meter`).
+(`workers`), the code-index fleet (`code-tiers`), the vector index cache (`vector-index`),
+retention TTLs (`retention`) and the usage meter (`meter`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
@@ -767,8 +767,14 @@ change them with those settings. The code-index rules' ratios and floors are the
 `codeTier*` and `codeLinksBehindRiseRatio` values; when an entry counts as failing is the
 `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
+`documentIndexCacheMissesPerRead` is the share of a replica's document searches that may
+miss the vector index cache.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
-`make check-alerts` renders the rules and runs their promtool tests.
+`make check-alerts` renders the rules and runs their promtool tests, and
+`tests/unit/test_alert_inventory.py` fails on a rule without a row in
+[what to alert on](./monitoring.md#what-to-alert-on) that links its runbook, and on an
+alert the docs or a dashboard ask for that is neither a rule nor a
+[Watch](./monitoring.md#watch) row.
 
 ## Checks
 

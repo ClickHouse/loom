@@ -1,5 +1,6 @@
-# A pod whose own ClickHouse path fails, over the request ledger's counters. The
-# server-fault objective's burn rates are in objectives.rules.yaml.
+# A pod whose own ClickHouse path fails, over the request ledger's counters, and ledger
+# rows the SLI rollup never counts. The server-fault objective's burn rates are in
+# objectives.rules.yaml.
 groups:
   - name: loom-requests
     rules:
@@ -38,3 +39,15 @@ groups:
           summary: "{{ $labels.pod }} answers BACKEND_UNAVAILABLE far more often than the other pods"
           description: "Over 20% of this pod's requests answer 503 BACKEND_UNAVAILABLE, four times the other pods' share: its own path to ClickHouse is broken, not ClickHouse."
           runbook_url: __RUNBOOK_URL__#loominstancebackendunavailable
+      # Read on the workers-lease holder every five minutes, over the rows of the last
+      # day: one late commit keeps it above 0 for a day, or until a refold.
+      - alert: LoomSliRollupMissedRows
+        expr: max(loom_sli_rollup_missed_rows_ratio{job="__JOB__"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} request rows of the last day are missing from the SLI rollup"
+          description: "Their ledger insert committed after loom_telemetry.sli_minute's mark had passed them, so ops.incidents and the SLO dashboards undercount. A refold of the rollup counts them."
+          runbook_url: __RUNBOOK_URL__#loomslirollupmissedrows

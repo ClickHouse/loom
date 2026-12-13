@@ -123,7 +123,7 @@ of the request SLI rollup. Only the replica-version and system-table reads and t
 when boot migrations are off. A server that does not migrate warns without `SELECT` on
 `loom_telemetry.*`: `/v1/admin/schema.status` then reports the rollup missing, the view
 refresh gauges leave its refresh out, and `loom.sli.rollup_lag_s` and
-`loom.sli.rollup_missed_rows` are never reported, so alerts on them cannot fire.
+`loom.sli.rollup_missed_rows` are never reported, so `LoomSliRollupMissedRows` cannot fire.
 `loom doctor` reports the checks as `clickhouse_preflight`.
 
 ### Local stack from a clone
