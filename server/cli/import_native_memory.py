@@ -40,7 +40,6 @@ from server.cli._ingest_sessions import BATCH_RE, NO_TOKEN, StatusLine, new_batc
 from server.cli._transcript_exports import redact_secrets
 from server.cli._transcripts import checkout_root
 from server.cli.client_state import SessionRecord, Unreadable, ever_off_records, turn_ms
-from server.cli.doctor_client import intended_namespace
 from server.cli.native_entries import NativeEntry, claude_entries, codex_entries, slug
 from server.cli.native_memory import (
     NativeState,
@@ -53,7 +52,7 @@ from server.cli.native_memory import (
     native_memory_line,
 )
 from server.code.domain.index.remote import repo_tag
-from server.core.hashing import sha256_value
+from server.core.hashing import sha256_text, sha256_value
 
 # not a setting: one op call
 CALL_TIMEOUT_S: Final = 30.0
@@ -67,7 +66,8 @@ RUN_BUDGET: Final = 500
 _LIST_PAGE: Final = 1000
 # not a setting: grants.list's largest page; a fuller namespace is not read alone
 _GRANTS_PAGE: Final = 500
-# not a setting: revisions an undo reads back to find the import's version
+# not a setting: revisions one history page of an undo reads; it reads on while the
+# oldest read carries the batch tag
 _UNDO_HISTORY: Final = 10
 # not a setting: probes and writes in flight; each thread waits out its own 429
 _THREADS: Final = 4
@@ -87,7 +87,7 @@ REVIVED = "was deleted in Loom; written again because of --include-deleted"
 DUPLICATE = "stored in Loom as a duplicate"
 CHANGED_MEANWHILE = "changed in Loom during the import; run it again"
 NO_HASH = "Loom served no content hash for the key, so a write could overwrite it; not written"
-OUT_OF_SCOPE = "held by a row outside your read scope"
+OUT_OF_SCOPE = "held by a row outside your read scope, which your recall does not return"
 # The row key `read_hashes` notes a failed hash read under.
 _UNHASHED: Final = "unhashed"
 # A deletion makes Loom refuse the deleted text, under any key and inside a longer one.
@@ -119,10 +119,8 @@ class OpCaller:
     waited out and sent again; every other answer, a 5xx included (a write may have
     landed), is the caller's. Safe across threads: each call sleeps on its own."""
 
-    def __init__(
-        self, base: str, token: str, *, sleep: Callable[[float], None] | None = None
-    ) -> None:
-        self._base, self._token, self._sleep = base, token, sleep or time.sleep
+    def __init__(self, base: str, token: str) -> None:
+        self._base, self._token = base, token
 
     def send(self, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         def post() -> tuple[int, dict[str, Any]]:
@@ -132,7 +130,7 @@ class OpCaller:
         for _ in range(BUSY_RETRIES):
             if status != 429:
                 break
-            self._sleep(wait_s(out))
+            time.sleep(wait_s(out))
             status, out = post()
         return status, out
 
@@ -179,7 +177,14 @@ def readers(call: OpCaller, org: str, ns: str, me: str) -> Readers:
     """From `namespace.get` and one `grants.list` page; any failure reads as not alone."""
     status, info = call.send("namespace.get", {"org": org, "namespace": ns})
     if status != 200:
-        return Readers(ns, False, None, False, (), failure_line(status, info))
+        return Readers(
+            namespace=ns,
+            alone=False,
+            count=None,
+            public=False,
+            admins=(),
+            reason=failure_line(status, info),
+        )
     public = info.get("visibility") == "public"
     days = info.get("retention_days")
     window = days if isinstance(days, int) and not isinstance(days, bool) and days > 0 else 0
@@ -187,7 +192,15 @@ def readers(call: OpCaller, org: str, ns: str, me: str) -> Readers:
     rows = got.get("rows") if status == 200 else None
     if not isinstance(rows, list):
         why = failure_line(status, got) if status != 200 else "grants.list sent no rows"
-        return Readers(ns, False, None, public, (), why, window)
+        return Readers(
+            namespace=ns,
+            alone=False,
+            count=None,
+            public=public,
+            admins=(),
+            reason=why,
+            retention_days=window,
+        )
     live = [r for r in rows if isinstance(r, dict) and r.get("status", "active") == "active"]
 
     def mine(r: dict[str, Any]) -> bool:
@@ -550,7 +563,8 @@ def _home() -> Path:
 
 
 def _target(args: argparse.Namespace, token: str) -> _Target:
-    """The import's identity, as the plugin hooks resolve theirs (`scopeFor`)."""
+    """The import's identity: the namespace and agent the plugin hooks write under from
+    the project (`scopeFor`), so its sessions recall the notes, and the token's org."""
     env, home = os.environ, _home()
     claims = jwt_claims(token)
     config = {} if agent_mode(env) else loom_config(home, env)
@@ -560,11 +574,19 @@ def _target(args: argparse.Namespace, token: str) -> _Target:
         token=token,
         # The token's org: authz checks the body's org against it.
         org=str(args.org or claims.get("org") or "default"),
-        namespace=str(args.namespace or intended_namespace(home, dict(env), claims)),
+        namespace=str(args.namespace or _hooks_namespace(args, home, claims)),
         agent=agent or args.client,
         client=args.client,
         me=str(claims.get("sub") or ""),
     )
+
+
+def _hooks_namespace(args: argparse.Namespace, home: Path, claims: dict[str, Any]) -> str:
+    """The namespace the plugin hooks write to from the project: under
+    LOOM_PROJECT_SCOPE=namespace the project's own, else `intended_namespace`'s. Only the
+    plugin's half of the ledger scope is read, so its target is left empty."""
+    hooks = ledger_scope("", home=home, env=os.environ, claims=claims)
+    return hooks.plugin_for(str(_project(args))) or "default"
 
 
 def _remote(project: Path) -> str:
@@ -579,16 +601,27 @@ def _remote(project: Path) -> str:
 
 
 def project_scope(project: Path) -> tuple[str, str]:
-    """The key scope of a project's notes and the tag they carry: its repository's
-    `repo:<10 hex>`, the tag the plugin's captures carry, else `p-<name>` and
-    `project:<name>`. The scope's name is the main checkout's, which also names Claude
-    Code's notes folder, so a linked worktree keys the folder's notes as its main checkout
-    does; the tag's is the checkout's own, as the plugin's captures carry it."""
+    """The key scope of a project's notes and the tag they carry. The scope is the main
+    checkout's name and 8 hex of its real path: Claude Code keeps one notes folder per
+    main checkout, so a linked worktree keys the notes as its main checkout does, while a
+    second clone or another project of the same name keys its own. The tag is the
+    repository's `repo:<10 hex>`, which the plugin's captures carry, else
+    `project:<name>` with the checkout's own name, as they carry it."""
+    root = os.path.realpath(native_memory.main_root(project).path)
+    scope = f"{slug(Path(root).name or 'default')}-{sha256_text(root)[:8]}"
     if tag := repo_tag(_remote(project)):
-        return tag.removeprefix("repo:"), tag
+        return scope, tag
     override = os.environ.get("LOOM_PROJECT_NAME", "").strip()
-    root = override or native_memory.main_root(project).path.name or "default"
-    return f"p-{slug(root)}", f"project:{override or project.name or 'default'}"
+    return scope, f"project:{override or project.name or 'default'}"
+
+
+def checkouts(project: Path) -> tuple[Path, ...]:
+    """The main checkout of `project` and its linked worktrees (`git worktree list`),
+    whose Codex task groups are this project's; `project` alone where git gives no
+    answer."""
+    out, head = _git(["worktree", "list", "--porcelain"], project) or "", "worktree "
+    found = [Path(line[len(head) :]) for line in out.splitlines() if line.startswith(head)]
+    return tuple(found) or (project,)
 
 
 def _entries(state: NativeState, project: Path, scope: str, token: str) -> list[NativeEntry]:
@@ -598,7 +631,7 @@ def _entries(state: NativeState, project: Path, scope: str, token: str) -> list[
     if state.client == "claude-code":
         raw = claude_entries(state.dir, scope)
     else:
-        raw = codex_entries(state.dir, project, scope)
+        raw = codex_entries(state.dir, checkouts(project), scope)
     return [e if e.skip else replace(e, value=redact_secrets(e.value, token)) for e in raw]
 
 
@@ -745,7 +778,10 @@ class _Report:
         self.apply, self.batch = apply, batch
         self.counts = {s: sum(p.status == s for p in planned) for s in _ORDER}
         self.counts["removed"] = len(removed)
-        self.idle = not any(self.counts[s] for s in ("new", "changed", "later"))
+        # A write that came back a duplicate is `in Loom` but still needs its undo line.
+        self.idle = not any(self.counts[s] for s in ("new", "changed", "later")) and not any(
+            p.wrote for p in planned
+        )
 
     def _readers_line(self, include_personal: bool) -> str:
         r, ns = self.who, self.t.namespace
@@ -828,7 +864,7 @@ class _Report:
             )
             lines.append(f"Keep {_NAMES[t.client]} on until they are accepted.")
         listed = [p for p in self.planned if p.status != "skipped"]
-        served = sum(p.status in _SERVED and not p.proposed for p in listed)
+        served = sum(map(_served, listed))
         lines.append(f"Now served: {served} of {len(listed)} entries in {t.namespace}.")
         if any(p.wrote for p in self.planned):
             lines.append(f"Undo this import: {t.undo_command(self.batch)}")
@@ -861,7 +897,10 @@ class _Report:
             print(line)
         print(self._total())
         if self.idle:
-            held = all(p.status in ("unchanged", "in Loom", "pending") for p in self.planned)
+            held = all(
+                p.status in ("unchanged", "in Loom", "pending") and p.detail != OUT_OF_SCOPE
+                for p in self.planned
+            )
             print(
                 f"Nothing to write: every entry is already in {t.namespace}."
                 if held
@@ -876,7 +915,32 @@ def _by_key(p: Planned) -> str:
     return p.entry.key
 
 
+def _served(p: Planned) -> bool:
+    """Whether the caller's recall returns the note now: not a proposal, and not held
+    only by a row outside their read scope."""
+    return p.status in _SERVED and not p.proposed and p.detail != OUT_OF_SCOPE
+
+
 # ---- undo --------------------------------------------------------------------------------
+
+
+def _versions(call: OpCaller, ident: dict[str, Any], tag: str) -> list[dict[str, Any]] | str:
+    """The key's history, newest first, read page by page while the oldest version read
+    carries `tag`, so that it holds the import's version and the one before it: a pin, a
+    check or a status change after the import is a version with the same text and tags.
+    The failure line otherwise."""
+    rows: list[dict[str, Any]] = []
+    page: dict[str, Any] = {**ident, "limit": _UNDO_HISTORY}
+    while True:
+        status, got = call.send("memory.history", page)
+        listed = got.get("rows") if status == 200 else None
+        if not isinstance(listed, list):
+            return failure_line(status, got) if status != 200 else "memory.history sent no rows"
+        rows += [r for r in listed if isinstance(r, dict)]
+        cursor = got.get("next_cursor")
+        if not cursor or not rows or tag not in (rows[-1].get("tags") or []):
+            return rows
+        page["cursor"] = cursor
 
 
 def _undo_row(
@@ -889,24 +953,27 @@ def _undo_row(
         "agent": t.agent,
         "memory_key": row["memory_key"],
     }
-    status, got = call.send("memory.history", {**ident, "limit": _UNDO_HISTORY})
-    rows = got.get("rows") if status == 200 else None
-    if not isinstance(rows, list) or not rows:
-        return "failed", failure_line(status, got) if status != 200 else "no history"
     tag = f"import-batch:{batch}"
+    rows = _versions(call, ident, tag)
+    if isinstance(rows, str):
+        return "failed", rows
+    if not rows:
+        return "failed", "no history"
     ours = [r for r in rows if tag in (r.get("tags") or [])]
     head = rows[0]
     if not ours or head.get("content_sha256") != ours[-1].get("content_sha256"):
         return "kept", "changed since the import"
     at = rows.index(ours[-1])
     prior = rows[at + 1] if at + 1 < len(rows) else None
+    # Restored only from a text history serves: a redacted version's value is the
+    # redaction marker, and a withheld one (anonymized, refused) has none.
     if (
         prior is not None
         and not prior.get("tombstoned_at")
+        and not prior.get("redacted_at")
         and prior.get("value") is not None
-        and tag not in (prior.get("tags") or [])
     ):
-        if not head.get("content_sha256"):  # history withholds a redacted or refused text
+        if not head.get("content_sha256"):  # history serves no hash of a withheld text
             return "failed", NO_HASH
         restored = f"(version {prior.get('version')})"
         if not apply:
@@ -1043,8 +1110,9 @@ def _add_native_import_parser(sub: Any) -> None:
     p.add_argument(
         "--namespace",
         default="",
-        help="default: where the plugin hooks write (LOOM_NAMESPACE, ~/.loom/config.json, the "
-        "token's first namespace, coding)",
+        help="default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the "
+        "project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, "
+        "~/.loom/config.json, the token's first namespace, coding",
     )
     p.add_argument(
         "--agent",

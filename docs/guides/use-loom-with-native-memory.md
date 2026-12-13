@@ -71,8 +71,9 @@ reads the server URL and token as the plugin does
 ## Import the notes
 
 Run the import from the project, with `--client codex` for Codex's memories, or name
-another project with `--project`. Without `--apply` it lists what it would write and
-writes nothing:
+another project with `--project`. It writes to the namespace the plugin hooks write to
+from that project, the project's own under `LOOM_PROJECT_SCOPE=namespace`; `--namespace`
+names another. Without `--apply` it lists what it would write and writes nothing:
 
 ```console
 $ loom import-native-memory --client claude-code
@@ -80,8 +81,8 @@ Importing Claude Code auto memory (dry run)
   from:    ~/.claude/projects/-home-you-src-acme/memory (3 files)
   into:    coding on http://localhost:7777 as agent claude-code; project notes tagged repo:aa6c006e85
   readers: coding is not your own namespace; 0 people and agents with a grant on it; personal notes are skipped
-  new        native/claude-code/aa6c006e85/feedback-testing  (feedback_testing.md)
-  new        native/claude-code/aa6c006e85/project-layout  (project_layout.md)
+  new        native/claude-code/acme-dafbd2a5/feedback-testing  (feedback_testing.md)
+  new        native/claude-code/acme-dafbd2a5/project-layout  (project_layout.md)
   skipped    user_role.md — personal note; coding is not your own namespace (--include-personal imports it)
 Total: 2 new, 1 skipped.
 dry run: nothing was written; re-run with --apply to write
@@ -89,14 +90,14 @@ dry run: nothing was written; re-run with --apply to write
 
 Each Claude Code topic file becomes one memory, and each section of Codex's
 `memory_summary.md` (all projects) and of the project's task groups in Codex's
-`MEMORY.md` becomes one. A memory's key names the client, the project's repository, the
-file and the section, never the text, so the next import finds it again. Writes are
-`imported` content tagged `source:native-memory`, `native-type:<the note's type>`, the
-batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag the
-plugin's captures carry. Secrets are redacted before anything is sent. Without a git
-remote the project tag is `project:<folder name>`, and the keys name the main checkout's
-folder, so an import from a linked worktree finds the keys an import from the main
-checkout wrote.
+`MEMORY.md` becomes one. A memory's key names the client, the project, the file and the
+section, never the text, so the next import finds it again. The project is the main
+checkout's folder name and a short hash of its path: an import from a linked worktree
+finds the keys an import from the main checkout wrote, while a second clone of the
+repository keeps its own. Writes are `imported` content tagged `source:native-memory`,
+`native-type:<the note's type>`, the batch (`import-batch:imp_<16 hex>`) and, for a
+project note, the repository tag the plugin's captures carry, or `project:<folder name>`
+without a git remote. Secrets are redacted before anything is sent.
 
 Two kinds of note stay on your machine unless you name a flag:
 
@@ -146,8 +147,8 @@ the rest are left as they are:
 ```console
 $ loom import-native-memory --client claude-code --apply
 ...
-  changed    native/claude-code/aa6c006e85/feedback-testing  (feedback_testing.md)
-  unchanged  native/claude-code/aa6c006e85/project-layout  (project_layout.md)
+  changed    native/claude-code/acme-dafbd2a5/feedback-testing  (feedback_testing.md)
+  unchanged  native/claude-code/acme-dafbd2a5/project-layout  (project_layout.md)
 ...
 Total: 1 changed, 1 unchanged, 1 skipped.
 ```
@@ -156,12 +157,13 @@ Total: 1 changed, 1 unchanged, 1 skipped.
 
 `--undo` with the batch id the import printed removes what that import wrote. A key it
 created is deleted, a proposal it made is withdrawn, a key it revised gets its earlier
-value back, and a key changed in Loom since is kept. Without `--apply` it lists them:
+value back (or is deleted when that value was redacted), and a key changed in Loom since
+is kept. Without `--apply` it only lists them; with `--apply` it removes them:
 
 ```console
 $ loom import-native-memory --client claude-code --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
-  removed    native/claude-code/aa6c006e85/feedback-testing
-  removed    native/claude-code/aa6c006e85/project-layout
+  removed    native/claude-code/acme-dafbd2a5/feedback-testing
+  removed    native/claude-code/acme-dafbd2a5/project-layout
 Undo of imp_40de03264309814e: 2 removed, 0 withdrawn, 0 restored, 0 kept.
 Loom now refuses the removed text: a later import lists these notes as deleted, and with --include-deleted writes one again once its text no longer holds what was removed.
 ```
@@ -253,6 +255,9 @@ counts off with the session's run.
   which part. A note that changed after an off-the-record session of the same project
   began is skipped, whichever session made the change. Codex keeps one folder for all
   projects, so any Codex off-the-record session counts.
+- A note held only by a memory outside your read scope, such as another person's, is
+  listed `in Loom` and not written, and your sessions do not recall it; the
+  `Now served` count leaves it out.
 - A dry run cannot tell that Loom refuses a note's text because it was deleted; it lists
   the note as `new`, and the run with `--apply` lists it as `deleted`.
 - `deleted` lasts while Loom keeps the key's tombstone. The import names only the

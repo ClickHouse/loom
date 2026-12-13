@@ -51,7 +51,7 @@ class Machine:
         return path
 
     def key(self, stem: str) -> str:
-        return f"native/claude-code/p-acme/{stem}"
+        return f"native/claude-code/{inm.project_scope(self.project)[0]}/{stem}"
 
     def run(self, *argv: str, token: str | None = None) -> tuple[int, str]:
         parser = argparse.ArgumentParser(prog="loom")

@@ -12,7 +12,7 @@ import hashlib
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -76,13 +76,18 @@ def entry_key(client: str, scope: str, stem: str, section: tuple[str, ...] = ())
 
 
 def _unique(names: Iterable[str]) -> list[str]:
-    """Each slug once, in order: a repeat gets `-2`, `-3`."""
-    seen: dict[str, int] = {}
+    """Each slug once, in order: a repeat takes the first free `-2`, `-3`, …, free of
+    another name's own slug too (`a b`, `a-b-2`, `a-b` → `a-b`, `a-b-2`, `a-b-3`)."""
+    used: set[str] = set()
     out = []
     for name in names:
-        base = slug(name)
-        seen[base] = seen.get(base, 0) + 1
-        out.append(base if seen[base] == 1 else f"{base}-{seen[base]}")
+        cand = base = slug(name)
+        n = 1
+        while cand in used:
+            n += 1
+            cand = f"{base}-{n}"
+        used.add(cand)
+        out.append(cand)
     return out
 
 
@@ -129,7 +134,9 @@ def _claude_entry(folder: Path, rel: str, key: str, mtime_ms: int) -> NativeEntr
     front, body, found = split_frontmatter(text)
     try:
         meta = yaml.safe_load(front) if found else {}
-    except yaml.YAMLError:
+    # A date-shaped scalar that is no date (`2024-02-30`) raises ValueError, deep nesting
+    # RecursionError: either is a note the import cannot read, never the run's end.
+    except (yaml.YAMLError, ValueError, RecursionError):
         return _skipped(key, rel, UNKNOWN_FORMAT, written_at)
     meta = meta if isinstance(meta, dict) else {}
     nested = meta.get("metadata")
@@ -265,16 +272,16 @@ def _applies_to(lines: list[str]) -> str:
     return next((m.group(1) for line in lines if (m := _APPLIES_TO.match(line.strip()))), "")
 
 
-def _under(cwd: str, project: Path) -> bool:
+def _under(cwd: str, roots: Sequence[Path]) -> bool:
     if not cwd.strip():
         return False
     path = Path(os.path.normpath(cwd.strip()))
-    return path.is_absolute() and (path == project or project in path.parents)
+    return path.is_absolute() and any(path == r or r in path.parents for r in roots)
 
 
-def _memory_entries(folder: Path, project: Path, scope: str) -> list[NativeEntry]:
-    """`MEMORY.md`: the task groups that apply to a directory under `project`, one entry
-    per section of what was learned (its `## Task` logs are not)."""
+def _memory_entries(folder: Path, roots: Sequence[Path], scope: str) -> list[NativeEntry]:
+    """`MEMORY.md`: the task groups that apply to a directory under one of `roots`, one
+    entry per section of what was learned (its `## Task` logs are not)."""
     rel = "MEMORY.md"
     stem = entry_key("codex", scope, "MEMORY")
     got = _codex_file(folder, rel, stem)
@@ -289,9 +296,10 @@ def _memory_entries(folder: Path, project: Path, scope: str) -> list[NativeEntry
             groups[-1][1].append(line)
     if not groups:
         return [_skipped(stem, rel, UNKNOWN_FORMAT, written_at)]
-    project = Path(os.path.normpath(project))
-    # Numbered among this project's groups only: another project's never shift its keys.
-    mine = [(name, lines) for name, lines in groups if _under(_applies_to(lines), project)]
+    roots = [Path(os.path.normpath(r)) for r in roots]
+    # Numbered among this project's groups only: another project's never shift its keys,
+    # and every checkout of the project, passing the same roots, numbers them alike.
+    mine = [(name, lines) for name, lines in groups if _under(_applies_to(lines), roots)]
     out = []
     for (_, lines), part in zip(mine, _unique(name for name, _ in mine), strict=True):
         out += _section_entries(
@@ -306,8 +314,8 @@ def _memory_entries(folder: Path, project: Path, scope: str) -> list[NativeEntry
     return out
 
 
-def codex_entries(folder: Path, project: Path, scope: str) -> list[NativeEntry]:
+def codex_entries(folder: Path, roots: Sequence[Path], scope: str) -> list[NativeEntry]:
     """Codex's memories: `memory_summary.md` sections (all projects, keyed under
-    `global`) and the `MEMORY.md` task groups of `project` (keyed under `scope`). The
-    per-rollout files are not imported."""
-    return _summary_entries(folder) + _memory_entries(folder, project, scope)
+    `global`) and the `MEMORY.md` task groups of the project whose checkouts are `roots`
+    (keyed under `scope`). The per-rollout files are not imported."""
+    return _summary_entries(folder) + _memory_entries(folder, roots, scope)

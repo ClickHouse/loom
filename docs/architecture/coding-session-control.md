@@ -508,13 +508,17 @@ a record without the key reads as `""`, and one whose `main_root` is not a strin
 
 `loom import-native-memory` (`server/cli/import_native_memory.py`) writes the notes as
 memories, one per Claude Code topic file and one per section of a Codex memory file
-(`server/cli/native_entries.py`). A key names the client, the project scope (the
-repository's `repo:` tag without its prefix, else `p-<main checkout's folder name>`, which
-a linked worktree shares, Codex's summary `global`), the file and the section, never the
-text, so a later run finds it again and compares the live row's `content_sha256` with the
-note's. `memory.list` withholds a `high` row's hash, so the import reads that key's with
-`memory.get`; a key whose hash it cannot read is `failed`, never written without a
-precondition. Every op but the ledger's `run.list` (which `ledger_mark` waits out the same
+(`server/cli/native_entries.py`), into the namespace the plugin hooks write to from the
+project (`scopeFor`, `LOOM_PROJECT_SCOPE=namespace` included). A key names the client, the
+project scope, the file and the section, never the text, so a later run finds it again and
+compares the live row's `content_sha256` with the note's. The scope is the main checkout's
+folder name and 8 hex of its real path, as Claude Code keeps one notes folder per main
+checkout: every linked worktree shares it, and a second clone or a project of the same
+name does not. Codex's summary is keyed `global`, and a Codex task group is the project's
+when it applies under the main checkout or one of its linked worktrees (`git worktree
+list`), numbered among those, so every checkout produces the same keys. `memory.list`
+withholds a `high` row's hash, so the import reads that key's with `memory.get`; a key
+whose hash it cannot read is `failed`, never written without a precondition. Every op but the ledger's `run.list` (which `ledger_mark` waits out the same
 way) goes through one caller (`OpCaller`) that waits out a 429 by its `retry_after_s` and
 sends again; any other answer, a 5xx included, is the entry's.
 
@@ -545,9 +549,11 @@ which the import lists as `deleted` rather than failed.
 Each run tags its writes `import-batch:imp_<16 hex>` and prints the undo command with the
 namespace and agent (and the server and org when they are not the defaults), also on stderr
 when a run with `--apply` stops after sending a write. `--undo` lists the batch's rows and
-reads each key's history: a key changed since the import is kept, one the import revised
-gets the version before it back through `memory.set` with `if_match_sha256`, and one it
-created is deleted with `memory.delete_version` at the version it read.
+reads each key's history, page after page while the oldest version read carries the batch
+tag: a key changed since the import is kept, one the import revised gets the version
+before it back through `memory.set` with `if_match_sha256` (unless history serves no text
+of that version: a redacted or withheld one), and one it created, or whose earlier text is
+gone, is deleted with `memory.delete_version` at the version it read.
 
 ## Transcript import
 

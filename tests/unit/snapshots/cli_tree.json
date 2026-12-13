@@ -14832,7 +14832,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "default: where the plugin hooks write (LOOM_NAMESPACE, ~/.loom/config.json, the token's first namespace, coding)",
+       "help": "default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, ~/.loom/config.json, the token's first namespace, coding",
        "metavar": null
       },
       {

@@ -237,7 +237,7 @@ def _offhold_at(path: Path) -> SessionRecord | Missing | Unreadable:
         and isinstance(value.get("transcript", ""), str)
         and _is_number(value.get("at_ms", 0))
     ):
-        return Unreadable(f"{path.name} is not an offhold file")
+        return Unreadable("not an offhold file")
     spans = tuple((int(s), None if e is None else int(e)) for s, e in value["spans"])
     return SessionRecord(session=value["session"], ever_off=True, spans=spans)
 
@@ -265,10 +265,11 @@ def ever_off_records(*, home: Path, tmp: Path) -> list[SessionRecord] | Unreadab
     if isinstance(holds, Unreadable):
         return holds
     out: list[SessionRecord] = []
+    # Each reason names its file: the one file to fix among hundreds.
     for entry in records:
         record = _record_at(Path(entry.path))
         if isinstance(record, Unreadable):
-            return record
+            return Unreadable(f"{entry.name}: {record.reason}")
         if isinstance(record, SessionRecord) and record.ever_off:
             out.append(record)
     for entry in holds:
@@ -282,7 +283,7 @@ def ever_off_records(*, home: Path, tmp: Path) -> list[SessionRecord] | Unreadab
             continue
         hold = _offhold_at(Path(entry.path))
         if isinstance(hold, Unreadable):
-            return hold
+            return Unreadable(f"{entry.name}: {hold.reason}")
         if isinstance(hold, SessionRecord):
             out.append(hold)
     return out

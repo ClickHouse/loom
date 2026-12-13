@@ -166,10 +166,15 @@ class LedgerScope:
     target: str
     plugin: str
 
+    def plugin_for(self, project: str) -> str:
+        """The namespace the plugin hooks record to from `project`; "" when the plugin
+        names it after a project that is not known."""
+        return self.plugin or (checkout_root(Path(project)).name if project else "")
+
     def namespaces(self, project: str) -> tuple[str, ...] | None:
         """The ledgers of a session of `project`. None: the plugin names its namespace
         after a project this session does not record."""
-        plugin = self.plugin or (checkout_root(Path(project)).name if project else "")
+        plugin = self.plugin_for(project)
         if not plugin:
             return None
         return (self.target,) if plugin == self.target else (self.target, plugin)

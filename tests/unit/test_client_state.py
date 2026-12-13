@@ -153,6 +153,7 @@ def test_ever_off_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case:
     home, tmp = tmp_path / "home", tmp_path / "tmp"
     tmp.mkdir()
     want: list[cs.SessionRecord] | type[cs.Unreadable] = []
+    bad = Path()  # the file an Unreadable names
     if case not in ("missing_directory", "offhold_of_another_user"):
         write_session_record(home, "never", ever_off=False)
     off = cs.SessionRecord("s1", True, ((5, 9),), client="claude-code", main_root="/h/acme")
@@ -166,16 +167,18 @@ def test_ever_off_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case:
         path = _offhold(tmp, "s2", [[3, None]])
         _other_uid(path, monkeypatch)
     elif case == "unreadable_record":
-        write_session_record(home, "s1", spans=[(5, 9)]).write_text('{"v": 1,')
+        bad = write_session_record(home, "s1", spans=[(5, 9)])
+        bad.write_text('{"v": 1,')
         want = cs.Unreadable
     elif case == "torn_offhold":
-        _offhold(tmp, "s2", [[3, None]]).write_text('{"v": 1, "sess')
+        bad = _offhold(tmp, "s2", [[3, None]])
+        bad.write_text('{"v": 1, "sess')
         want = cs.Unreadable
     elif case == "no_main_root":
         write_session_record(home, "s1", spans=[(5, 9)])
         want = [cs.SessionRecord("s1", True, ((5, 9),), client="claude-code")]
     elif case == "main_root_not_a_string":
-        write_session_record(home, "s1", spans=[(5, 9)], main_root=["/h/acme"])
+        bad = write_session_record(home, "s1", spans=[(5, 9)], main_root=["/h/acme"])
         want = cs.Unreadable
     elif case == "unknown_extra_key":
         write_session_record(home, "s1", spans=[(5, 9)], main_root="/h/acme", later={"x": 1})
@@ -196,7 +199,8 @@ def test_ever_off_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case:
         ]
     got = cs.ever_off_records(home=home, tmp=tmp)
     if want is cs.Unreadable:
-        assert isinstance(got, cs.Unreadable) and got.reason, got
+        # The reason names the file: the one to fix among every record.
+        assert isinstance(got, cs.Unreadable) and got.reason.startswith(f"{bad.name}: "), got
     else:
         assert got == want
 

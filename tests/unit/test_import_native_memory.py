@@ -36,7 +36,7 @@ from server.cli._ingest_off_record import (
 )
 from server.cli._ingest_sessions import StatusLine
 from server.cli.client_state import offhold_path, session_record_path
-from server.core.hashing import sha256_value
+from server.core.hashing import sha256_text, sha256_value
 from tests.unit.transcript_source_fixtures import clean_client_env, ms, write_session_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -243,7 +243,14 @@ class Loom:
         return 200, {"found": True, "content_sha256": head["content_sha256"]}
 
     def _memory_history(self, b: dict[str, Any]) -> tuple[int, Any]:
-        return 200, {"rows": [dict(r) for r in self.heads.get(b["memory_key"], [])[: b["limit"]]]}
+        versions = self.heads.get(b["memory_key"], [])
+        start = int(b.get("cursor") or 0)
+        page = versions[start : start + b["limit"]]
+        more = start + len(page) < len(versions)
+        return 200, {
+            "rows": [dict(r) for r in page],
+            "next_cursor": str(start + len(page)) if more else None,
+        }
 
     def _memory_delete_version(self, b: dict[str, Any]) -> tuple[int, Any]:
         head = self.heads[b["memory_key"]][0]
@@ -266,6 +273,7 @@ class Env:
     tmp: Path
     loom: Loom
     slept: list[float]
+    scope: str  # the project's key scope
 
     @property
     def folder(self) -> Path:
@@ -283,7 +291,7 @@ class Env:
         return self.home / ".codex" / "memories_v2"
 
     def key(self, stem: str) -> str:
-        return f"native/claude-code/p-acme/{stem}"
+        return f"native/claude-code/{self.scope}/{stem}"
 
 
 @pytest.fixture
@@ -307,7 +315,8 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Env:
     monkeypatch.setattr(time, "sleep", sleep)
     loom = Loom()
     monkeypatch.setattr(urllib.request, "urlopen", loom.urlopen)
-    return Env(home, project.resolve(), tmp_path / "tmp", loom, slept)
+    project = project.resolve()
+    return Env(home, project, tmp_path / "tmp", loom, slept, inm.project_scope(project)[0])
 
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -611,8 +620,9 @@ def test_apply_writes_imported_rows_with_tags(
     assert imp(env, "--apply") == 0
     out = out_of(capsys)
     batch = batch_of(out)
-    scope = inm.project_scope(env.project)[0]
-    assert re.fullmatch(r"[0-9a-f]{10}", scope)
+    scope, tag = inm.project_scope(env.project)
+    # The remote names the tag; the key scope is the checkout's, whatever its remote.
+    assert scope == env.scope and re.fullmatch(r"repo:[0-9a-f]{10}", tag)
     writes = {b["memory_key"]: b for b in env.loom.writes()}
     feedback = writes[f"native/claude-code/{scope}/feedback-tests"]
     assert feedback == {
@@ -626,7 +636,7 @@ def test_apply_writes_imported_rows_with_tags(
             "source:native-memory",
             "native-type:feedback",
             f"import-batch:{batch}",
-            f"repo:{scope}",
+            tag,
         ],
         "source_class": "imported",
         "source_resource_id": "claude-code-memory:feedback_tests.md",
@@ -638,7 +648,7 @@ def test_apply_writes_imported_rows_with_tags(
         "native-type:user",
         f"import-batch:{batch}",
     ]
-    assert f"project notes tagged repo:{scope}" in out
+    assert f"project notes tagged {tag}" in out
     assert "Now served: 2 of 2 entries in acme." in out
     assert (
         f"Undo this import: loom import-native-memory --client claude-code --server-url "
@@ -775,24 +785,78 @@ def test_undo_command_names_where_the_rows_are(
     )
 
 
-def test_worktree_keys_notes_as_its_main_checkout(
-    env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("case", ["token", "env", "project_scope", "project_named", "flag"])
+def test_default_namespace_is_where_the_hooks_write(
+    env: Env, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """Fails when an import from a linked worktree of a repository without a remote keys
-    the main checkout's notes folder under another scope, which writes every note twice."""
-    monkeypatch.delenv("LOOM_PROJECT_NAME", raising=False)
-    main, tree = tmp_path / "work" / "acme", tmp_path / "work" / "feature-x"
+    """Fails when the import writes the notes to another namespace than the one the
+    plugin hooks write to and recall from in the project (`scopeFor`)."""
+    if case == "env":
+        monkeypatch.setenv("LOOM_NAMESPACE", "team")
+    if case in ("project_scope", "project_named", "flag"):
+        monkeypatch.setenv("LOOM_NAMESPACE", "team")
+        monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+    if case == "project_named":
+        monkeypatch.setenv("LOOM_PROJECT_NAME", "Acme Server")
+    flag = ("--namespace", "chosen") if case == "flag" else ()
+    argv = ("--server-url", "http://x", "--token", TOKEN, "--client", "claude-code", *flag)
+    args = _args(*argv, "--project", str(env.project))
+    want = {
+        "token": NS,
+        "env": "team",
+        "project_scope": "acme",
+        "project_named": "Acme Server",
+        "flag": "chosen",
+    }[case]
+    assert inm._target(args, TOKEN).namespace == want
+
+
+def _git_repo(main: Path, *trees: Path) -> None:
     main.mkdir(parents=True)
     for argv in (
         ["init", "-q"],
         ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"],
-        ["worktree", "add", "-q", str(tree)],
+        *(["worktree", "add", "-q", str(tree)] for tree in trees),
     ):
         subprocess.run(["git", *argv], cwd=main, check=True, capture_output=True)
-    assert inm.project_scope(main) == ("p-acme", "project:acme")
-    assert inm.project_scope(tree) == ("p-acme", "project:feature-x")
-    monkeypatch.setenv("LOOM_PROJECT_NAME", "Acme Server")
-    assert inm.project_scope(tree) == ("p-acme-server", "project:Acme Server")
+
+
+def test_every_checkout_keys_notes_as_its_main_checkout(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when two checkouts of one project key its notes apart (each import would then
+    write them again and list the other's as removed), or when a second clone of the same
+    repository, or another project of the same name, keys its own notes as this one's (each
+    import would then rewrite the other's notes)."""
+    monkeypatch.delenv("LOOM_PROJECT_NAME", raising=False)
+    monkeypatch.setenv("LOOM_REPO_REMOTE", "git@github.com:acme/server.git")
+    main, tree = tmp_path / "work" / "acme", tmp_path / "work" / "feature-x"
+    clone = tmp_path / "other" / "acme"
+    _git_repo(main, tree)
+    _git_repo(clone)
+    scope = f"acme-{sha256_text(os.path.realpath(main))[:8]}"
+    assert inm.project_scope(main)[0] == inm.project_scope(tree)[0] == scope
+    assert inm.project_scope(clone)[0] not in (scope, "")
+    assert inm.checkouts(main) == inm.checkouts(tree) == (main.resolve(), tree.resolve())
+    # Codex keeps one MEMORY.md for every project: each checkout reads the task groups of
+    # all of them, numbered alike.
+    (env.home / ".codex" / "memories").mkdir(parents=True)
+    (env.home / ".codex" / "config.toml").write_text("[features]\nmemories = true\n")
+    (env.home / ".codex" / "memories" / "MEMORY.md").write_text(
+        "".join(
+            f"# Task Group: build\napplies_to: cwd={where}\n\n## General tips\n{tip}\n\n"
+            for where, tip in ((main, "make lint"), (tree, "make test"), (clone, "clone"))
+        )
+    )
+    assert run("--client", "codex", "--project", str(main), "--apply") == 0
+    stem = f"native/codex/{scope}/MEMORY"
+    assert env.loom.live() == {
+        f"{stem}#build/general-tips": "make lint",
+        f"{stem}#build-2/general-tips": "make test",
+    }
+    capsys.readouterr()
+    assert run("--client", "codex", "--project", str(tree)) == 0
+    assert "Total: 2 unchanged.\n" in out_of(capsys)
 
 
 def test_undo_removes_exactly_the_batch(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
@@ -850,6 +914,39 @@ def test_undo_restores_prior_version(env: Env, capsys: pytest.CaptureFixture[str
     assert f"import-batch:{first}" in restore["tags"]
     assert env.loom.live() == {env.key("a"): "first"}
     assert "refuses" not in out
+
+
+def test_undo_reads_history_past_its_first_page(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import's version that is the last row of a history page reads as the
+    key's first, so the undo deletes the key instead of giving back the value it replaced."""
+    env.loom.put(env.key("a"), "first", [])
+    note(env.folder, "a.md", "second")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    for _ in range(inm._UNDO_HISTORY - 1):  # pins and checks keep the text and the tags
+        env.loom.put(env.key("a"), "second", env.loom.head(env.key("a"))["tags"])
+    assert undo(batch, "--apply") == 0
+    assert f"  restored   {env.key('a')} (version 1)" in out_of(capsys)
+    assert env.loom.live() == {env.key("a"): "first"}
+    pages = env.loom.posted("memory.history")
+    assert [p.get("cursor") for p in pages] == [None, str(inm._UNDO_HISTORY)]
+
+
+def test_undo_never_restores_a_redacted_version(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the redaction marker history serves for a redacted version is written
+    back as the key's value."""
+    env.loom.put(env.key("a"), "[REDACTED]", [], redacted_at="2026-01-01T00:00:00Z")
+    note(env.folder, "a.md", "second")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    assert undo(batch, "--apply") == 0
+    assert f"  removed    {env.key('a')}\n" in out_of(capsys)
+    assert all(w["value"] != "[REDACTED]" for w in env.loom.writes())
+    assert env.loom.live() == {}
 
 
 def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1242,7 +1339,8 @@ def test_off_record_entries_skipped(
     assert imp(env, "--apply", client=client) == 0
     out = out_of(capsys)
     if case == "unreadable":
-        assert "could not tell whether it was written off the record (not JSON)" in out
+        name = session_record_path("O", home=env.home).name
+        assert f"could not tell whether it was written off the record ({name}: not JSON)" in out
         assert env.loom.posted("memory.set") == []
         return
     if case == "offhold_of_origin":
@@ -1386,6 +1484,23 @@ def test_merge_on_write_is_not_counted_as_a_write(
     assert "Undo this import" not in out
 
 
+def test_write_stored_as_a_duplicate_names_its_undo(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run whose every write came back a duplicate reads as one that wrote
+    nothing: the rows carry the batch tag, and the undo line is the only place its id shows."""
+    note(env.folder, "a.md", "one")
+    env.loom.scripted[("memory.set", env.key("a"))] = [
+        (200, {"dry_run": True, "conflict_verdict": "new"}),
+        (200, {"status": "duplicate", "version": 1, "noop": False}),
+    ]
+    assert imp(env, "--apply") == 0
+    out = out_of(capsys)
+    assert f"  in Loom    {env.key('a')}  (a.md) — stored in Loom as a duplicate" in out
+    assert "Nothing to write" not in out
+    assert "Undo this import: " in out
+
+
 def test_duplicate_probe_is_not_written(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     note(env.folder, "a.md", "one")
     env.loom.probe[env.key("a")] = {
@@ -1403,8 +1518,8 @@ def test_probe_into_a_row_it_cannot_name(
     env: Env, capsys: pytest.CaptureFixture[str], case: str
 ) -> None:
     """Fails when a note absorbed by a row outside the caller's read scope (which the
-    server names by no key or id) reads as unchanged under its own key, or as held under
-    an empty key."""
+    server names by no key or id) reads as unchanged under its own key, as held under
+    an empty key, or as served to a caller whose recall cannot return it."""
     note(env.folder, "a.md", "one")
     env.loom.probe[env.key("a")] = {
         "merge_out_of_scope": {"conflict_verdict": "merge", "merged_into_key": "", "memory_id": ""},
@@ -1415,12 +1530,19 @@ def test_probe_into_a_row_it_cannot_name(
     out = out_of(capsys)
     if case == "merge_own":
         assert f"  unchanged  {env.key('a')}  (a.md)\n" in out
+        assert "Nothing to write: every entry is already in acme." in out
     else:
         assert (
-            f"  in Loom    {env.key('a')}  (a.md) — held by a row outside your read scope; "
-            "not written"
+            f"  in Loom    {env.key('a')}  (a.md) — held by a row outside your read scope, "
+            "which your recall does not return; not written"
         ) in out
+        assert "Nothing to write.\n" in out
     assert env.loom.writes() == []
+    # Beside a note it writes: the count of served notes leaves out the one held out of scope.
+    note(env.folder, "b.md", "two")
+    assert imp(env, "--apply") == 0
+    served = 2 if case == "merge_own" else 1
+    assert f"Now served: {served} of 2 entries in acme." in out_of(capsys)
 
 
 def test_duplicate_row_is_in_loom(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
