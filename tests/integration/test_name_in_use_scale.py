@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.core.ch import query_tag
+from server.core.schema import status as schema_status
 from server.identity.store import namespace_census
 from tests.integration._resources import unique_org
 
@@ -121,18 +122,16 @@ async def _fill(ch: Any, db: str, statements: list[str]) -> None:
 async def _read_rows(ch: Any, db: str) -> tuple[int, list[str]]:
     """The rows one lookup of the fresh name reads, and the projections it reads."""
     tag = f"name-in-use-{secrets.token_hex(4)}"
+    # The guard reads the ledger again inside the lookup: the client's own read, no row of this tag.
+    schema_status.reset_cache()
     with query_tag(tag):
         assert not await namespace_census.in_use(ORG, FRESH, [], ch=_Scratch(ch, db))
     for _ in range(50):
         await ch.execute("SYSTEM FLUSH LOGS query_log")
-        # The migrations ledger read is left out: once a minute the client makes it inside
-        # whichever statement finds its schema guard stale, under that statement's tag
-        # (`ch_schema_guard.pending_tables`).
         rows = await ch.query_all(
             "SELECT read_rows, projections FROM system.query_log"
             " WHERE type = 'QueryFinish' AND event_date >= yesterday()"
-            " AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))"
-            " AND NOT has(tables, 'loom._migrations')",
+            " AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
             params={"tag": tag, "tag_sp": f"{tag} "},
         )
         if rows:

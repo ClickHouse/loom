@@ -137,6 +137,39 @@ async def test_an_assigned_row_reads_back_with_every_column(worker_source_org: A
         await ch.disconnect()
 
 
+@pytest.mark.asyncio
+async def test_no_restore_check_counts_an_assignment(worker_source_org: Any) -> None:
+    """An assignment names no owner, so no owner's deletion can have removed it: the
+    inventory a restore verifies leaves out its active row and its retired one, and the
+    registrations the restore would remove for an account name none of them."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core.ch import get_client, sequential_reads
+    from server.knowledge.store import sources
+
+    ch = get_client()
+    org = worker_source_org(unique_org("assigned-restore"))
+    row = _row(org)
+
+    async def raw() -> list[Any]:
+        with sequential_reads():
+            return await ch.query_all(
+                "SELECT * FROM loom.knowledge_sources WHERE org = {org:String} ORDER BY version",
+                params={"org": org},
+            )
+
+    try:
+        await ch.connect()
+        await sources.insert_assigned_source(row)
+        await sources.insert_source(dataclasses.replace(row, active=False))
+        stored = await raw()
+        assert [r["active"] for r in stored] == [True, False]
+        assert org not in {named for named, _, _ in await sources.worker_restore_inventory()}
+        assert await sources.worker_account_sources(org, [row.connection_id]) == []
+        assert await raw() == stored
+    finally:
+        await ch.disconnect()
+
+
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
     return httpx.post(
         f"{base}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=30

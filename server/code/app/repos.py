@@ -16,6 +16,7 @@ from server.code.api.models_repos import (
     CodeReposOutput,
     CodeRepoSummary,
 )
+from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import groups
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
@@ -196,14 +197,21 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             states = await CodeRepo().all_state_many([(c.org, c.namespace) for c in cold])
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
+    # The rows below read the warmed statuses from here, not the cache: a listing of more
+    # entries than the cache holds would otherwise miss every one of them again, in order. A
+    # warm-up that raised leaves none, and its row asks again.
+    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
+
+    async def warm(c: Any) -> None:
+        key = (c.org, c.namespace)
+        statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
+
+    async def status_of(c: Any) -> CodeIndexStatusOutput:
+        st = statuses.get((c.org, c.namespace))
+        return st if st is not None else await _repo_status_cached(c)
+
     _, branches = await asyncio.gather(
-        asyncio.gather(
-            *(
-                _repo_status_cached(c, state=states.get((c.org, c.namespace)), listing=True)
-                for c in readable_entries
-            ),
-            return_exceptions=True,
-        ),
+        asyncio.gather(*(warm(c) for c in readable_entries), return_exceptions=True),
         _default_branches(readable_entries),
     )
     every = list(configured_repos())  # every entry, not only the listed ones
@@ -218,7 +226,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         # None) says "maintained" so the page never offers adopt on a guess.
         has_maintainer = state.maintained is None or key in state.maintained
         if readable:
-            st = await _repo_status_cached(cfg)
+            st = await status_of(cfg)
             stage = st.state.get(STAGE_KEY) or {}
             members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
@@ -227,7 +235,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             trunk_state = (
                 st.state
                 if trunk_ns == cfg.namespace
-                else (await _repo_status_cached(members[0])).state
+                else (await status_of(members[0])).state
                 if (cfg.org, trunk_ns) in readable_keys
                 else None
             )

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from typing import Any
 
 import pydantic
@@ -83,7 +84,7 @@ class _World:
             build_detail=json.dumps(held),
         )
         state = vi.index_state(self.row)
-        now = vector_index_read.time.monotonic()
+        now = time.monotonic()
         index_state._cache[(DOCUMENT_INDEX, ORG)] = (
             math.inf,
             index_state._State([], frozenset({NS}), WIDTH),

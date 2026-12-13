@@ -210,8 +210,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   (`test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile`
   and the test of the reads beside it) are in `tests/integration/test_restore_reconcile.py`,
   because they run `loom reconcile`, which acts on the whole deployment: CI runs that
-  file alone, in file order (`pytest -p no:randomly`), as the last step of each storage
-  part, over that part's database.
+  file and `tests/integration/test_worker_restore_reconcile.py` (the drills over worker
+  sources) apart from the rest, in file order (`pytest -p no:randomly`), as the last
+  step of each storage part, over that part's database.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:
@@ -298,8 +299,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   table with an `org` column and the residue is counted; residue fails the run.
   `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
   registry row for a source worker names its org to the `worker_source_org` fixture, which
-  deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
-  one, and the restore drills run before the purge. A connected source row a test writes
+  deletes those rows when the test ends: after a ClickHouse restore `loom reconcile`
+  removes a registration whose account Postgres does not hold and refuses a worker row no
+  account can vouch for, and the restore drills run before the purge. A connected source
+  row a test writes
   by hand carries a connection id of its own, minted as an account's is
   (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
   on any other.

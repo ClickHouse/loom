@@ -237,6 +237,31 @@ def test_a_link_in_flight_is_no_account_to_its_owner_and_one_to_both_erasures() 
 
 
 @pytest.mark.asyncio
+async def test_a_link_in_flight_is_an_account_row_to_a_restore_reconcile() -> None:
+    """A reconcile after a restore reads and deletes the row of a link in flight, inside
+    its deadline or past it, as it does a disconnected account's: the row answers as
+    held for the connection, names its owner, and goes with its owner's other rows under
+    the same cutoff. A statement that tested the deadline or the standing would skip it."""
+    # After a ClickHouse restore: held or absent by organization and connection alone.
+    absent = enrollment._ABSENT_ACCOUNTS
+    assert "SELECT FROM loom.mcp_worker_accounts WHERE org = $1 AND connection_id = c" in absent
+    # After a Postgres restore: the owners read, and the namespaces the delete locks.
+    for read in (absent, enrollment._IDENTITIES, enrollment._SUBJECT_NAMESPACES):
+        assert "loom.mcp_worker_accounts" in read
+        assert "link_until" not in read and "active" not in read
+    conn = _Erasing([set()])
+    removed = await enrollment._delete_subject(conn, _ORG, _REQUESTER, 700)  # type: ignore[arg-type]
+    assert removed == 2 * len(enrollment.SUBJECT_TABLES)
+    deletes = {sql.split()[5]: (sql, args) for _, sql, args in conn.calls}
+    assert deletes["loom.mcp_worker_accounts"] == (
+        "WITH gone AS (DELETE FROM loom.mcp_worker_accounts WHERE org = $1 AND subject = $2"
+        " AND ($3::bigint IS NULL OR extract(epoch FROM updated_at) < $3) RETURNING 1)"
+        " SELECT count(*) FROM gone",
+        (_ORG, _REQUESTER, 700),
+    )
+
+
+@pytest.mark.asyncio
 async def test_revocation_uses_same_lock_and_preserves_the_generation(conn: Mock) -> None:
     conn.fetchval.return_value = None
     assert not await enrollment.revoke_account(

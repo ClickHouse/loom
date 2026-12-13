@@ -155,7 +155,13 @@ A history row carries `version` (the write's nanosecond epoch), `written_at`, `v
 `confidence`, `pinned`, `expires_at`, `tombstoned_at`, `redacted_at`,
 `redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. `created_at`
 is the row's first write and repeats on every version. `agent="*"` spans every writer of
-the key.
+the key. `content_sha256` is the hash of the value the version serves: the hash
+`memory.get` answers for it as the head, which `if_match_sha256` and a required suite's
+results take. Under the ClickHouse authority an object's stored text can hold a null
+member, an empty object, a whole float or a dotted key that the served value drops or
+renders otherwise, so the hash of that text can differ. Under the Postgres authority a
+head serves its stored text. A history row's `value` is the stored text, so for such an
+object under ClickHouse `content_sha256` is not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
 `memory.reject` was called with, or the one stored for a rejected proposal, which is

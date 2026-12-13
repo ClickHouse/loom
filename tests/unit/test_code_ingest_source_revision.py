@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -84,7 +83,6 @@ class Repo:
 def test_cached_source_views_follow_the_revision(revisions, monkeypatch, kind: str) -> None:
     git_dir, heads, paths = revisions
     repo: Any = Repo(paths)
-    monkeypatch.setitem(ir._LIVE_PATHS_CACHE, ("org", "ns"), (time.monotonic(), paths))
 
     async def read(name: str) -> None:
         if kind == "text":
@@ -153,7 +151,7 @@ def test_first_python_file_keeps_its_revision_entrypoint(
     name = ("first", "second")[revision]
     path = f"{name}/cli.py"
     source = f"def main():\n    return {revision + 1}\n".encode()
-    monkeypatch.setitem(ir._LIVE_PATHS_CACHE, ("org", "ns"), (time.monotonic(), paths))
+    ir._LIVE_PATHS_CACHE.put(("org", "ns"), paths)
     ch = RecordingCH()
     for table in [
         "code_chunks",

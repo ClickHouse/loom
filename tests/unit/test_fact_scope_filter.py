@@ -725,6 +725,27 @@ def test_unknown_tags_drop_with_partial() -> None:
     assert dropped == 1 and _keys(hits) == ["everywhere"]
 
 
+def test_a_memory_left_off_its_line_is_counted_at_the_fact_scope_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `loom.memory.drops` stage of a memory left off its line is renamed,
+    or a serving path stops counting it: a query on the counter reads that label."""
+    from server.memory.app import procedure
+
+    counted: list[tuple[str, str, int]] = []
+
+    def record(*, stage: str, reason: str, n: int = 1) -> None:
+        counted.append((stage, reason, n))
+
+    monkeypatch.setattr(serve_line, "record_memory_drop", record)
+    monkeypatch.setattr(procedure, "record_memory_drop", record)
+    rows = [{"memory_key": "other_session", "tags": ["scope:session"], "session_id": "s-other"}]
+    serve_line.drop_out_of_line(rows, LINE, op="memory.for_file", surface="for_file")
+    other = _procedure_row("other", "s-other", ["procedure", "scope:session"])
+    assert procedure._on_line({("ns", "other"): other}, LINE) == {}
+    assert counted == [("fact_scope", "for_file", 1), ("fact_scope", "procedures", 1)]
+
+
 @pytest.fixture
 def list_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     from server.memory.app.query import reset_list_counts_cache
