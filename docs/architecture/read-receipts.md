@@ -336,8 +336,10 @@ sends there, lets `run.complete` overwrite it, and drops the server's value on a
 sent again ([rolling upgrades](#rolling-upgrades)). The value may therefore choose which
 receipts a run is read by and never whose ([invariants](#invariants)).
 
-A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
-the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
+A request that names its `run_id`, `agent`, `user_id` or `session_id` with a lone
+surrogate is refused with 422 `VALIDATION_FAILED`
+([security invariants](security.md#invariants)). A reader string from a token's claim
+that UTF-8 cannot hold is stored with `?` in place of the surrogate.
 
 ### A read scope that does not resolve
 
@@ -419,6 +421,15 @@ ORDER BY ts
 
 For a document, filter `kind = 'document'` with the source URI as `item_key`, and select
 `version AS revision, doc_version, chunk_idx`.
+
+A session capture that counts [user corrections](../features/memory/user-corrections.md)
+reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
+pack, prompt recall and file context the session's reads were labelled with. The statement
+filters on `run_id` alone, which `run_id_bloom_idx` serves; an `OR session_id` would read
+the namespace's receipts of the whole month. For a correction of a memory the corrections
+call was shown but the session was not served, one more statement asks whether the session
+or its run read that key (`keys_read_in_session`). Both return key names only, which never leave the
+server.
 
 A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
 when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by

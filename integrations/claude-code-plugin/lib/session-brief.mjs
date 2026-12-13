@@ -16,8 +16,18 @@
 // revises the brief (session.brief_save). The hook sends only the events
 // after its cursor, so each save carries one window of the session.
 
-import { contentText, envSwitch, extractFiles, git, redactHead, resolveToken } from "./loom-client.mjs";
+import {
+  contentText,
+  envSwitch,
+  extractFiles,
+  git,
+  redactHead,
+  redactSecrets,
+  redactTail,
+  resolveToken,
+} from "./loom-client.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
+import { startsRunner } from "./test-gate.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 
 export const MAX_EVENTS = 3000;
@@ -82,21 +92,74 @@ export function outputPointers(text) {
 const CHECK_SUMMARY =
   /^(?:(?:Tests\s+)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?)(?:(?:,| \|) \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*|no tests ran)(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Found \d+ errors?\.|Success: no issues found in \d+ source files?|Found \d+ errors? in \d+ files? \(checked \d+ source files?\))$/i;
 const VERIFICATION = "verification: ";
+// unittest ends a run with two lines: `Ran 3 tests in 0.2s`, then `OK` or
+// `FAILED (failures=1)`. Neither line alone says a test run ended.
+const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*\))?$/gm;
+// What failed, in the tool's words: pytest's summary lines, unittest's
+// headers and mypy's error lines, else pytest's `E` lines.
+const FAILING = /^(?:FAILED|ERROR) [^\s(]|^(?:FAIL|ERROR): \S+ \(|^\S+:\d+(?::\d+)?: error: /;
+const REASON = /^E {2,}\S/;
+// The checkers whose summary lines CHECK_SUMMARY reads and that are no test
+// runner, at a part's start: bare, by a path or through `uv run`, `poetry run`
+// or `python -m`. A file path such as `mypy/build.py` is none.
+const CHECKER = /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
+const PART_END = /\n|;|&&|\|\|/g;
+const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
+const COMMAND_MAX = 220;
+const TAIL = 4000; // the output's end the summary and the failing lines are read from
+const NOTE_MAX = 400; // the server cuts a brief note at this length
+
+// A session that edits and tests in one command leads it with the edit, and
+// the cut then hides the run: a command too long for the note is shown from
+// its first part that names a runner or starts a checker, with the `cd`,
+// `export` and `source` parts right before it. A command that fits is whole.
+// ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or
+// not, since a heredoc body's apostrophe would open a quote that hides the
+// run. So a script line or a part that only names a runner begins the check
+// early, a wrapper around a quoted run (`sh -c '...'`) is left out, and a
+// long command that leads with a checker CHECKER does not know is shown from
+// its runner. The text is cut at 220 characters either way.
+function runnerPart(command) {
+  if (command.length <= COMMAND_MAX) return command;
+  const text = command.replace(/\\\n/g, " "); // a backslash at a line's end joins the next line
+  const starts = [0, ...[...text.matchAll(PART_END)].map((m) => m.index + m[0].length)];
+  const parts = text.split(PART_END);
+  let at = parts.findIndex((part) => startsRunner(part) || CHECKER.test(part));
+  if (at < 0) return command;
+  // `cd pkg &&` at a line's end leaves an empty part before the run.
+  while (at > 0 && (!parts[at - 1].trim() || SETS_UP.test(parts[at - 1]))) at -= 1;
+  return text.slice(starts[at]).trim();
+}
 
 function recordVerification(call, text, ts, ref, out) {
   if (!call.command) return;
-  // Every summary line of the output's end, in order: a command that runs
-  // two checks must not report the second's pass over the first's failure.
-  const summary = text
-    .slice(-4000)
-    .split(/\r?\n/)
-    .map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""))
-    .filter((line) => CHECK_SUMMARY.test(line))
-    .join("; ");
-  if (summary) {
-    const verification = `${VERIFICATION}${clip(call.command, 220)} — ${clip(summary, 160)}`;
-    out.push({ kind: "note", text: verification, ts, ref });
+  // Every summary line of the output's end, unittest's results after the
+  // others: a command that runs two checks must not report the second's pass
+  // over the first's failure. Read before any redaction, which can take a
+  // summary line with the secret before it.
+  const split = (tail) => tail.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
+  const end = text.slice(-TAIL);
+  const summary = [...split(end).filter((line) => CHECK_SUMMARY.test(line)), ...(end.match(UNITTEST) || [])].join("; ");
+  if (!summary) return;
+  // The command is redacted whole, then cut: a part of a secret is no secret to the patterns.
+  token ??= resolveToken();
+  const command = runnerPart(redactSecrets(call.command, token));
+  let note = `${VERIFICATION}${clip(command, COMMAND_MAX)} — ${clip(summary, 160)}`;
+  // A count of failures sends the next session to run the tests again; their
+  // names and messages do not. A run that passed gets none: its output's
+  // `ERROR:` lines are another tool's. The lines are those nearest the
+  // summary, where a runner prints its own, from the output redacted before
+  // its cut and its split, less the first, which the cut may have broken.
+  if (/\b(?:failed|errors?)\b/i.test(summary)) {
+    const lines = split(redactTail(text, TAIL, token).slice(-TAIL)).slice(text.length > TAIL ? 1 : 0);
+    const named = lines.filter((line) => FAILING.test(line));
+    for (const line of (named.length ? named : lines.filter((line) => REASON.test(line))).slice(-3)) {
+      const longer = `${note}; ${clip(line, 120)}`;
+      if (longer.length > NOTE_MAX) break;
+      note = longer;
+    }
   }
+  out.push({ kind: "note", text: note, ts, ref });
 }
 
 function todoNote(input) {

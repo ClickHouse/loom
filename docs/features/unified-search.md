@@ -312,19 +312,21 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 ## `loom_search` or `memory.search`
 
-| You need                                      | Call                                                                          |
-| --------------------------------------------- | ----------------------------------------------------------------------------- |
-| An agent answering a user's question          | `loom_search`                                                                 |
-| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, … |
-| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                 |
-| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                |
-| An answer written from memory, with citations | `memory.ask`                                                                  |
-| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)            |
-| The all-plane search from HTTP or an SDK      | `search.query`                                                                |
+| You need                                      | Call                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------- |
+| An agent answering a user's question          | `loom_search`                                                                    |
+| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, …    |
+| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                    |
+| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                   |
+| An answer written from memory, with citations | `memory.ask`                                                                     |
+| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)               |
+| An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
+| The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
 `memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
 over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
-calls it through `loom_op` to search past sessions by words, phrase or time window.
+calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
+documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 
 ## `context.pack`
 

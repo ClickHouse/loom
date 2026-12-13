@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from typing import Any
 
-from server.core import ch_params, pg
+from server.core import ch_params, org_names, pg
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.polled_copy import PolledCopy
 from server.core.provider_process import process_identity
@@ -314,23 +314,18 @@ def org_host_org(org: str) -> bool:
 
 
 async def work_refused() -> list[str] | None:
-    """The sorted live orgs that are not active, which a pass's pick reads leave out; None
-    when this process may pick nothing (its cell gate is shut: no read landed, or the view
-    is older than the stale bound). [] off a cell. A deleted org is not listed: the
-    Postgres picks leave it out by `pg_refused_sql`'s lookup, so the list follows the orgs
-    suspended now, not every org the cell ever deleted. From the map in a process that
-    holds it; else one read, refused (503) when Postgres cannot answer it. Off a cell, the
-    orgs the deployment's own directory does not hold active (`gates_locally`), or None
-    once its copy is past the stale bound."""
+    """The sorted orgs a pass's picks leave out: suspended or deleting, never deleted
+    (`takes_work` refuses those); None while this process may pick nothing."""
     from server.core import cell
 
     if not settings.cell:
         if not gates_locally():
             return []
         try:
-            return sorted(await local_states())
+            states = await local_states()
         except BackendUnavailableError:
             return None
+        return sorted(org for org, state in states.items() if state != org_names.DELETED)
     if _holds:
         if cell.gate_reason():
             return None
@@ -345,12 +340,19 @@ async def work_refused() -> list[str] | None:
     return [r["org"] for r in rows]
 
 
+def retired(org: str) -> bool:
+    """Whether this process last read `org` deleting or deleted: on a cell, a `deleting`
+    row or no row in a required registry; with no router, in its copy of the directory."""
+    if not settings.cell:
+        return (_local.in_hand() or {}).get(org) in org_names.RETIRED
+    if not _loaded:
+        return False
+    state = _orgs.get(org)
+    return state == org_names.DELETING or (state is None and _required)
+
+
 def takes_work(org: str, refused: Collection[str] | None) -> bool:
-    """Whether a pass may act on an item of `org` now, after reading or claiming it and
-    before its first write for it; never when `refused` is None (the cell gate was shut).
-    A process that holds the map reads the live map, so a change applied since
-    `work_refused` refuses the next item; another process, and one with no router, answers
-    from `refused`, the list its pass read."""
+    """Whether a pass may act on an item of `org` now; never while `refused` is None."""
     from server.core import cell
     from server.core.cell import ORG_FREE
 
@@ -358,7 +360,9 @@ def takes_work(org: str, refused: Collection[str] | None) -> bool:
         return False
     if org in ORG_FREE:
         return True
-    if not settings.cell or not _holds:
+    if not settings.cell:
+        return org not in refused and not retired(org)  # the list leaves out a deleted org
+    if not _holds:
         return org not in refused
     if cell.gate_reason():
         return False

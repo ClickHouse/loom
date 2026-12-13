@@ -145,6 +145,9 @@ class NamespaceRegisterInput(BaseModel):
     # None = the density gates decide per ingest; True/False override them.
     # Omitted keeps the stored choice; an explicit null returns it to the gates.
     coverage_sweep: bool | None = None
+    # False records no user correction from this namespace's session captures; None keeps
+    # the stored value (a fresh row counts them).
+    user_corrections: bool | None = None
     consolidation_enabled: bool | None = None  # background memory.consolidate
     # 0.0 inherits the global cap.
     daily_cost_cap_usd: float | None = Field(default=None, ge=0.0)
@@ -316,6 +319,8 @@ class _NamespaceEntry(BaseModel):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str = "off"
+    # False when user-correction counting is off here; None when never set.
+    user_corrections: bool | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -369,6 +374,9 @@ class NamespaceGetOutput(BaseModel):
     capture_generation_io: bool | None = None
     # Forces the extraction coverage sweep on or off; None lets the density gates decide.
     coverage_sweep: bool | None = None
+    # False when an administrator turned user-correction counting off here; None when never
+    # set (counted while the server setting is on).
+    user_corrections: bool | None = None
     # True when background `memory.consolidate` runs on this namespace.
     consolidation_enabled: bool | None = None
     # Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits

@@ -295,6 +295,13 @@ Without it, the new pods stop at their preflight:
   no background loop runs (erasure recovery, retention, embeddings, code indexing) until
   an admin grants it.
 
+## The document extractor
+
+The extractor holds no state, and a server reads only the capabilities and artifact fields it knows. When a release
+adds an extractor capability, such as hidden-text detection (`hidden_text`), upgrade the Loom servers first and the
+extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
+in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -1279,7 +1286,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 239). A namespace erasure the previous build runs leaves the
+(rule 243). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

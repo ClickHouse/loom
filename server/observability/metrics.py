@@ -141,6 +141,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_auth_instruments(meter)
         _init_usage_meter_instruments(meter)
         _init_org_usage_instruments(meter)
+        _init_org_delete_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -1211,6 +1212,27 @@ def _init_org_usage_instruments(meter: Any) -> None:
     )
 
 
+_org_delete_waiting: Any = None
+_org_delete_stuck: Any = None
+
+
+def _init_org_delete_instruments(meter: Any) -> None:
+    global _org_delete_waiting, _org_delete_stuck
+    # No org attribute: one series each, however many orgs are deleted.
+    _org_delete_waiting = meter.create_gauge(
+        name="loom.org_delete.waiting_orgs",
+        description="Orgs due for the org_delete job's ClickHouse delete past the 1,000 a pass "
+        "names, left for the next pass",
+        unit="1",
+    )
+    _org_delete_stuck = meter.create_gauge(
+        name="loom.org_delete.stuck",
+        description="Org deletions whose count still found rows after three rounds; each is "
+        "named in a log line, and `loom org erase` runs it again",
+        unit="1",
+    )
+
+
 def record_org_usage_recount_drift(unit: str, heads: int) -> None:
     if _org_usage_drift is not None:
         _org_usage_drift.add(int(heads), attributes={"unit": unit})
@@ -1219,6 +1241,12 @@ def record_org_usage_recount_drift(unit: str, heads: int) -> None:
 def record_org_usage_recount_timeout(unit: str) -> None:
     if _org_usage_timeouts is not None:
         _org_usage_timeouts.add(1, attributes={"unit": unit})
+
+
+def record_org_delete(*, waiting: int, stuck: int) -> None:
+    if _org_delete_waiting is not None and _org_delete_stuck is not None:
+        _org_delete_waiting.set(waiting)
+        _org_delete_stuck.set(stuck)
 
 
 def record_meter_lost(reason: str, increments: int) -> None:

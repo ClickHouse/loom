@@ -14,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { CACHE_TTL_MS, UNRESOLVED_TTL_MS, cachePathFor } from "../lib/repo-scope.mjs";
+import { CACHE_TTL_MS, UNRESOLVED_TTL_MS } from "../lib/repo-due.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
 

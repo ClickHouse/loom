@@ -321,7 +321,9 @@ against (a code op's default is the deployment's code namespace), so the row is 
 tenant's: its SLIs, the cost rollup, `subject_last_seen` and the history policy's counts
 all see it there. A call that names no org and is refused before the gate is recorded
 under the token's org (`-` for an org-wide token or with auth off), so `cost.summary`,
-the connected-agents view and `subject_last_seen` count it in that org too.
+the connected-agents view and `subject_last_seen` count it in that org too. A refused call
+in a deleting or deleted org names no org, so its deletion finds no row of it ([deleting an
+org](../../architecture/cells.md#deleting-an-org)).
 
 What counts against the server:
 
@@ -507,6 +509,16 @@ them.
 | `loom.auth.trusts_at_cap`      | gauge   | active trusts that have made their `--max-agents`: every new agent of one is refused                                                                                            |
 | `loom.auth.trusts_surging`     | gauge   | active trusts that made `LOOM_OTEL_TRUST_SURGE_AGENTS` (50) or more agents in the last `LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s): a leaked issuer key or a runaway control plane |
 
+### Org deletion
+
+The `org_delete` worker sets both gauges at the end of each pass
+([deleting an org](../../architecture/cells.md#deleting-an-org)), with no attributes.
+
+| Metric                         | Type  | Meaning                                                                                                                    |
+| ------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------- |
+| `loom.org_delete.waiting_orgs` | gauge | orgs due for the ClickHouse delete past the 1,000 one pass names, left for the next pass                                   |
+| `loom.org_delete.stuck`        | gauge | deletions whose count still found rows after three rounds; each is named in a log line, and `loom org erase` runs it again |
+
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
@@ -578,6 +590,8 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
 | `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
+| `loom.knowledge.lexical_rank`           | counter   | namespaces the lexical leg of `knowledge.search` ranked, by `method`: `postings` or `text`                                                                                                      |
+| `loom.knowledge.lexical_page_short`     | counter   | lexical pages of `knowledge.search` returned short: the postings ranked more ids without a row than one search reads                                                                            |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                                                                                |
 | `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages, `facts.related` reads and the entity tests of `namespace.summary` and `memory.outline` read a second time under the support test, by `loom.operation` |
 
@@ -587,6 +601,19 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   its nearest: [rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
   A rising share of `shortlist` means many chunks tie: one text stored many times, or
   chunks of one length that hold the query's words equally often.
+- `method` of `loom.knowledge.lexical_rank`: `postings` (the namespace's postings are
+  complete, and the ranking read the stored counts of the query's words) and `text`
+  (the ranking split the chunks' text: the namespace's postings are still being
+  written, it holds fewer chunk rows than live chunks with a vector, its state or its
+  counts could not be read, or the search reads a past time). One search
+  adds one for each namespace it ranked. A share of `text` that does not fall means
+  namespaces stay `filling`:
+  [`loom.knowledge.chunk_terms.namespaces`](#backlogs-and-process-state) says how many.
+- `loom.knowledge.lexical_page_short` rises when a namespace holds many postings whose
+  chunks are gone or stored under another embedding model: a search read five windows
+  of ranked ids and found fewer rows than the page asked for. The postings fill removes
+  the postings of deleted chunks at its next check
+  ([postings](../../architecture/clickhouse.md#postings)).
 
 ### Memory writes
 

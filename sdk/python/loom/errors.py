@@ -226,6 +226,38 @@ class PastTimeNotAnswered(LoomError):
         self.fields = fields
 
 
+class NotAppliedError(LoomError):
+    """A field the call sent was not applied: the server that answered does not know it,
+    as an older build does during a rolling upgrade. `.fields` names them (`.field` the
+    first); `.stored` is True when the call was a write the server made without them. The
+    SDK raises it on a 2xx answer (`loom._not_applied.check_applied`); retryable only when
+    nothing was stored."""
+
+    code = "NOT_APPLIED"
+    fields: tuple[str, ...] = ()
+    stored: bool = False
+
+    def __init__(
+        self, message: str = "", fields: tuple[str, ...] = (), stored: bool = False
+    ) -> None:
+        super().__init__(message)
+        self.fields = fields
+        self.stored = stored
+        _set_sdk_class(self, "dependency", not stored)
+
+    @property
+    def field(self) -> str:
+        return self.fields[0] if self.fields else ""
+
+
+class OlderReplicaError(NotAppliedError):
+    """A write sent `expected_revision` and the server that answered did not check it: it
+    stored the write unguarded (an older replica during a rolling upgrade). Read the
+    document back and compare its revision and hash with what you meant to write."""
+
+    code = "GUARD_NOT_APPLIED"
+
+
 class IdempotentConflict(LoomError):
     """An Idempotency-Key was reused with a different request body."""
 

@@ -608,7 +608,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 10_017
+CODING_CEILING = 10_035
 COMPACT_CEILING = 3_700
 
 
@@ -637,19 +637,21 @@ def test_listing_budget_chars_over_four():
     # where it is listed (38 tokens a tool): an agent that writes a fact about the world
     # sets when it wants the fact looked at again.
     # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
-    assert _tok({"tools": _listing("core", True)}) <= 10_260
+    # `loom_search`'s last sentence names knowledge.grep (23 tokens), on every listing
+    # here: no curated listing carries the op an exact string or a regex in documents needs.
+    assert _tok({"tools": _listing("core", True)}) <= 10_267
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_803
+    assert _tok({"tools": _listing("core", False)}) <= 6_809
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it (51 tokens).
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_122
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_137
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

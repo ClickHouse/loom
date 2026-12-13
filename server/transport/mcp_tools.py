@@ -195,7 +195,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "Memory namespaces and readable trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "receive a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help."
+                "knowledge, arithmetic, or code/syntax help. For an exact string or a "
+                "regex in documents, line by line, use knowledge.grep."
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the

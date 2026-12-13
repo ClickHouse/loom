@@ -2617,6 +2617,8 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every extracted fact, merged with the LLM-extracted tags. |
 | `session_values` | `list[str]` | *(computed)* | The text the session's own Loom tool calls carried — the values they wrote, the queries they asked, the results they got (the plugin reads them from the transcript at SessionEnd). |
 | `changed_files` | `list[_ChangedFile] \| None` | `None` | The files of the checkout that differ from their state when the session began, with the time each was last written (the plugin reads them from git at SessionEnd). |
+| `count_user_corrections` | `bool` | `False` | True records the turns where the user corrects the agent as that person's user-correction events, for a coding session's capture; default false. |
+| `served_keys` | `list[str]` | *(computed)* | The memory keys the session was served, first served first, which the corrections call sees when count_user_corrections is true; default none. |
 | `max_tokens` | `int` | `4096` | Ceiling on the extraction call; default gives headroom for ~40+ facts. |
 | `judge_extraction` | `bool` | `False` | Optional second-pass extractor judge (adds an LLM call); off by default. |
 | `record_schema` | `dict[str, str \| list[str]] \| None` | `None` | Typed extraction. |
@@ -2921,6 +2923,29 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
+
+## `memory.user_corrections.list`
+
+List the user corrections session captures recorded in a namespace, with the namespace's totals.
+
+`POST /v1/memory.user_corrections.list` · MCP `loom_memory_user_corrections_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `scope` | `Literal['mine', 'all']` | `'mine'` | "mine" lists the caller's own corrections; "all" lists every author's for an admin of the namespace and answers totals only to anyone else; default "mine". |
+| `weeks` | `int` | `12` | How many ISO weeks back, this one included, the totals and events reach (1-12); default 12. |
+| `include_dismissed` | `bool` | `False` | True also lists dismissed corrections; default false. |
+| `limit` | `int` | `50` | The most events returned, newest first (1-200); default 50. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `counting` | `bool` | Whether a session capture here that declares it counts user corrections now: the server settings allow it, the namespace's switch is not off and every replica is ready. |
+| `shown` | `Literal['own', 'all', 'totals']` | "own" (the caller's events), "all" (every author's) or "totals" (no event). |
+| `corrections` | `int` | The namespace's corrections over `weeks`, dismissed ones left out. |
+| `turns` | `int` | The namespace's user turns captures examined over `weeks`. |
+| `events` | `list[UserCorrectionEvent]` | The events `shown` names, newest first; empty for totals. |
 
 ## `memory.verify`
 

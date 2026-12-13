@@ -863,7 +863,11 @@ async def delete_term_aggregates_by_namespace(
 # call parks the whole request JSON in loom.memory_extraction_queue until the
 # extraction_queue worker replays it. Neither table carries tombstoned_at;
 # both are ReplacingMergeTree → ALTER DELETE.
-_RAW_EVIDENCE_TABLES = ("loom.memory_evidence", "loom.memory_extraction_queue")
+_RAW_EVIDENCE_TABLES = (
+    "loom.memory_evidence",
+    "loom.memory_extraction_queue",
+    "loom.memory_user_corrections",
+)
 
 
 async def delete_raw_evidence_by_user(
@@ -872,8 +876,8 @@ async def delete_raw_evidence_by_user(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a user's raw transcripts (evidence rows + queued
-    extraction requests) across namespaces. Returns rows deleted."""
+    """Hard-delete a user's raw transcripts (evidence rows, queued extraction requests and
+    the user corrections read from them) across namespaces. Returns rows deleted."""
     total = 0
     for table in _RAW_EVIDENCE_TABLES:
         total += await count_then_mutate(
@@ -893,8 +897,8 @@ async def delete_raw_evidence_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a namespace's raw transcripts (evidence rows + queued
-    extraction requests). Returns rows deleted."""
+    """Hard-delete a namespace's raw transcripts (evidence rows, queued extraction requests
+    and the user corrections read from them). Returns rows deleted."""
     total = 0
     for table in _RAW_EVIDENCE_TABLES:
         total += await count_then_mutate(
@@ -915,8 +919,8 @@ async def delete_raw_evidence_by_session(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete one session's raw transcript (evidence rows + queued extraction
-    requests). Returns rows deleted."""
+    """Hard-delete one session's raw transcript (evidence rows, queued extraction requests
+    and the user corrections read from them). Returns rows deleted."""
     where = f"org = {{org:String}} AND {session_pred('session_id')}"
     total = 0
     for table in _RAW_EVIDENCE_TABLES:

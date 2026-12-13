@@ -38,6 +38,7 @@ STORED: dict[str, Any] = {
     "default_conflict_policy": "manual_review",
     "captured_conflict_policy": "resolver_update",
     "captured_conflict_confidence": 0.99,
+    "user_corrections": False,
 }
 FRESH: dict[str, Any] = {
     "description": "",

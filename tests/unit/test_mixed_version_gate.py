@@ -70,7 +70,8 @@ def test_an_isolated_container_name_is_removed_only_after_a_successful_start(
     else:
         with mixed_version.clickhouse(False) as port:
             assert port == 18123
-        assert calls[-1] == ["docker", "rm", "-f", "test-mixed-isolated"]
+        # `-v`: the image keeps its data in an anonymous volume the removal must take.
+        assert calls[-1] == ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
 
 

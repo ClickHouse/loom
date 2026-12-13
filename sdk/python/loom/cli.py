@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | worklist | memory | namespace | instructions |
-repo-group`:
+repo-group | docs`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -63,6 +63,10 @@ read, and with `--check` names each copy that drifted (`loom instructions --help
 creates a group or sets or changes its members, and `loom repo-group delete` deletes one
 (`loom repo-group --help`).
 
+`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
+document or a range of its lines, and `loom docs grep` prints the lines that match a
+pattern as `path:line:text` (`loom docs --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -95,6 +99,7 @@ from loom import (
     cli_copy_rule,
     cli_corrections,
     cli_curator,
+    cli_docs,
     cli_history,
     cli_instructions,
     cli_memory,
@@ -136,6 +141,7 @@ COMMANDS = (
     "namespace",
     "instructions",
     "repo-group",
+    "docs",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -523,6 +529,8 @@ def _run(args: argparse.Namespace) -> int:
             return cli_instructions.run(args)
         elif args.cmd == "repo-group":
             return cli_repo_groups.run(args, _server(args))
+        elif args.cmd == "docs":
+            return cli_docs.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -635,6 +643,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
         cli_namespace,
         cli_instructions,
         cli_repo_groups,
+        cli_docs,
     ):
         command.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
