@@ -320,6 +320,19 @@ async def test_the_gate_leaves_a_fan_out_naming_an_unreadable_namespace_to_its_h
     assert repo.reads == ["all_state_many"]
 
 
+async def test_the_gate_leaves_a_group_call_to_the_group_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call naming a repository group is checked for publication where the group is
+    authorized, member by member, after its readability: the gate reads nothing, not even
+    the publication of the namespace the call names."""
+    repo = _world(monkeypatch, by_ns=_BY_NS)
+    _unreadable(monkeypatch, set())
+    inp = SimpleNamespace(org="o", namespace="code-feat", namespaces=[], repo_group="g")
+    await gates.refuse_unpublished(_op("code.search"), inp)
+    assert repo.reads == []
+
+
 async def test_the_http_transport_serves_a_fan_out_the_caller_reads_whole_and_published(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -393,10 +406,10 @@ def _group_world(monkeypatch: pytest.MonkeyPatch, unreadable: set[str]) -> None:
     monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
 
 
-def _group_search(ran: list[Any]) -> tuple[Any, Any]:
+def _group_search(ran: list[Any], lead: str = "code-main") -> tuple[Any, Any]:
     """The real `code.search` operation, its handler replaced by the group's own
     authorization (`groups.scope_of`) followed by a recording of the members it returns, and
-    a call that names `code-main` and the group."""
+    a call that names the group and `lead`, one of its members."""
     from server.code.app import groups
     from server.operations.registry import ALL_OPERATIONS
 
@@ -406,22 +419,27 @@ def _group_search(ran: list[Any]) -> tuple[Any, Any]:
         ran.append((await groups.scope_of(inp, op=op.name))[1])
         return op.output_model.model_construct()
 
-    payload = op.input_model(query="q", org="o", namespace="code-main", repo_group="g")
+    payload = op.input_model(query="q", org="o", namespace=lead, repo_group="g")
     return dataclasses.replace(op, handler=handler), payload
 
 
-# (the member the caller cannot read, the refusal, its HTTP status): a caller that cannot
-# read a member is refused as for any group; one that reads them all is told the member being
-# seeded is not published, though the request named another namespace.
+# (the namespace the request names, the member the caller cannot read, the refusal, its HTTP
+# status): a caller that cannot read a member is refused as for any group, whichever member
+# the request names, the one being seeded included; one that reads them all is told the member
+# being seeded is not published.
 _GROUP_REFUSALS = [
-    ({"code-feat"}, AuthInsufficientError, 403),
-    (set(), BackendUnavailableError, 503),
+    ("code-main", {"code-feat"}, AuthInsufficientError, 403),
+    ("code-main", set(), BackendUnavailableError, 503),
+    ("code-feat", {"code-main"}, AuthInsufficientError, 403),
+    ("code-feat", set(), BackendUnavailableError, 503),
 ]
 
 
-@pytest.mark.parametrize(("unreadable", "status"), [(u, s) for u, _, s in _GROUP_REFUSALS])
+@pytest.mark.parametrize(
+    ("lead", "unreadable", "status"), [(n, u, s) for n, u, _, s in _GROUP_REFUSALS]
+)
 async def test_the_http_transport_refuses_a_group_with_a_seeding_member(
-    monkeypatch: pytest.MonkeyPatch, unreadable: set[str], status: int
+    monkeypatch: pytest.MonkeyPatch, lead: str, unreadable: set[str], status: int
 ) -> None:
     from fastapi import HTTPException
 
@@ -431,30 +449,36 @@ async def test_the_http_transport_refuses_a_group_with_a_seeding_member(
     _group_world(monkeypatch, unreadable)
     monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
     ran: list[Any] = []
-    op, payload = _group_search(ran)
+    op, payload = _group_search(ran, lead)
     with pytest.raises(HTTPException) as refused:
         await http._run_handler(op, payload, http._HttpCall(request_id="r"))
     assert refused.value.status_code == status
     assert ran == []
 
 
-@pytest.mark.parametrize(("unreadable", "refusal"), [(u, r) for u, r, _ in _GROUP_REFUSALS])
+@pytest.mark.parametrize(
+    ("lead", "unreadable", "refusal"), [(n, u, r) for n, u, r, _ in _GROUP_REFUSALS]
+)
 async def test_the_mcp_transport_refuses_a_group_with_a_seeding_member(
-    monkeypatch: pytest.MonkeyPatch, unreadable: set[str], refusal: type[Exception]
+    monkeypatch: pytest.MonkeyPatch, lead: str, unreadable: set[str], refusal: type[Exception]
 ) -> None:
     from server.transport import mcp_call
 
     _world(monkeypatch, by_ns=_BY_NS)
     _group_world(monkeypatch, unreadable)
     ran: list[Any] = []
-    op, payload = _group_search(ran)
+    op, payload = _group_search(ran, lead)
     with pytest.raises(refusal):
         await mcp_call._handle(op, payload)
     assert ran == []
 
 
+_LEADS = [("code-main", ["code-main", "code-feat"]), ("code-feat", ["code-feat", "code-main"])]
+
+
+@pytest.mark.parametrize(("lead", "members"), _LEADS)
 async def test_the_http_transport_serves_a_group_whose_members_are_all_published(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, lead: str, members: list[str]
 ) -> None:
     from server.transport import http
 
@@ -462,22 +486,23 @@ async def test_the_http_transport_serves_a_group_whose_members_are_all_published
     _group_world(monkeypatch, set())
     monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
     ran: list[Any] = []
-    op, payload = _group_search(ran)
+    op, payload = _group_search(ran, lead)
     await http._run_handler(op, payload, http._HttpCall(request_id="r"))
-    assert ran == [["code-main", "code-feat"]]
+    assert ran == [members]
 
 
+@pytest.mark.parametrize(("lead", "members"), _LEADS)
 async def test_the_mcp_transport_serves_a_group_whose_members_are_all_published(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, lead: str, members: list[str]
 ) -> None:
     from server.transport import mcp_call
 
     _world(monkeypatch, by_ns=_PUBLISHED)
     _group_world(monkeypatch, set())
     ran: list[Any] = []
-    op, payload = _group_search(ran)
+    op, payload = _group_search(ran, lead)
     await mcp_call._handle(op, payload)
-    assert ran == [["code-main", "code-feat"]]
+    assert ran == [members]
 
 
 @pytest.mark.parametrize("op_name", ["code.callers", "code.impact"])

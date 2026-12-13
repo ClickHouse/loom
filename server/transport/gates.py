@@ -486,7 +486,10 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     handler, after this gate, so they are checked here only when the caller reads every one:
     a caller that cannot read one gets the handler's authorization refusal first, whatever
     the others hold, never the refusal for a namespace it may not know of (`_readable`). A
-    read that does not pass this gate calls `common.require_published` itself: a namespace
+    call that names a `repo_group` is not checked here, the namespace it names included:
+    `groups.authorize` refuses a member the caller cannot read first, then one not
+    published, over every member, that namespace among them. A read that does not pass this
+    gate calls `common.require_published` itself: a namespace
     a handler reads that the input does not name (a configured release branch, a trunk, a
     `base_namespace`) is checked where the
     handler reaches it (`search_fanout.authorize` refuses it, `search_fanout.readable_subset`
@@ -499,6 +502,8 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     from server.code.app.common import require_published, resolve_code_identity
     from server.core.errors import LoomServerError
 
+    if getattr(input_obj, "repo_group", ""):
+        return  # `groups.authorize` refuses an unreadable member, then an unpublished one
     listed = list(getattr(input_obj, "namespaces", None) or [])
     named = getattr(input_obj, "namespace", "")
     org = getattr(input_obj, "org", "")
