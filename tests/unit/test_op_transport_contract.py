@@ -78,6 +78,11 @@ _BODIES: dict[str, dict[str, Any]] = {
             }
         ]
     },
+    # An offer's id is `uc_` and 16 lower-case hex characters.
+    "memory.user_corrections.accept": {"offer_id": "uc_" + _HEX},
+    "memory.user_corrections.decline": {"offer_id": "uc_" + _HEX},
+    # A dismiss names an event or a memory key: one of the two.
+    "memory.user_corrections.dismiss": {"event_id": "e"},
     "run.grade": {"run_id": "r", "grade": "pass"},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
