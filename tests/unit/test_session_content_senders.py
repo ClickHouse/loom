@@ -56,24 +56,33 @@ def _changed_sources(root, pins):
     return {
         path
         for path, digest in pins.items()
-        if hashlib.sha256((root / path).read_bytes()).hexdigest() != digest
+        if not (root / path).is_file()
+        or hashlib.sha256((root / path).read_bytes()).hexdigest() != digest
     }
 
 
 def test_shipped_automatic_senders_have_an_admission_class_or_reviewed_exception():
     classified = {name for name, op in OPERATIONS_BY_NAME.items() if op.session_content}
-    assert FLOOR <= classified
+    assert FLOOR <= classified, "These ops send session content: keep their session_content flag"
     sites = collect(ROOT)
     reviewed = json.loads(Path(__file__).with_name("session_content_senders.json").read_text())
     exceptions = reviewed["sites"]
-    assert not _unclassified(sites, classified, exceptions), "Review new sender content provenance"
-    assert set(exceptions) == {site.key for site in sites if site.op not in classified}
+    assert not _unclassified(sites, classified, exceptions), (
+        "A send with no entry. If it carries session content no agent chose (a prompt, "
+        "transcript, files or a figure derived from them), set its op's session_content flag, "
+        "which every caller of the op then passes, or stop sending it; otherwise add its key "
+        "to sites in session_content_senders.json with a reason and a category"
+    )
+    assert set(exceptions) == {site.key for site in sites if site.op not in classified}, (
+        "Delete each entry in sites whose send the census no longer finds"
+    )
     assert not _changed_sources(ROOT, reviewed["reviewed_source_sha256"]), (
-        "Review changed sender and body-builder provenance before renewing an exception"
+        "Review what every send these files hold or build a body for now carries, then renew "
+        "their digests, or drop the pin of a file that no longer holds or builds one"
     )
     assert {site.path for site in sites if site.key in exceptions} <= set(
         reviewed["reviewed_source_sha256"]
-    )
+    ), "Pin the file of each send in sites by its digest"
     assert all(
         entry["reason"]
         and entry["category"] in {"scope", "reference", "explicit", "delivery", "bootstrap"}
