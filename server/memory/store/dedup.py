@@ -1,7 +1,7 @@
 """Duplicate and supersession reads over loom.memory — clusters, pairs,
 orphans, canonicals and successors — and the in-place duplicate-tag clear.
-Under Postgres the canonicals, successors and live ids a read names come from the
-heads (`loom.memory_current`), with the read scope applied to the heads read.
+Under Postgres the canonicals, successors and live ids a read names come from the heads
+(`loom.memory_current`), each read filtered as its ClickHouse statement is.
 """
 
 from __future__ import annotations
@@ -9,18 +9,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from server.core import pg
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.identity.domain.read_scope import (
-    WHOLE_NAMESPACE,
-    ReadFilters,
-    row_in_read_scope,
-    scope_and,
-)
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
 from server.memory.store.embeddings import mirror_status_to_embeddings
@@ -351,28 +345,6 @@ def _uuid_strings(ids: list[str]) -> list[str]:
     return sorted({str(i) for i in ids if i and _UUID_RE.match(str(i))})
 
 
-async def _heads_in_scope(
-    org: str, namespaces: list[str], ids: list[str], scope: ReadFilters
-) -> list[dict[str, Any]]:
-    """Under Postgres, the live head of each id in each namespace, inside `scope`."""
-    heads: list[dict[str, Any]] = []
-    for ns in namespaces:
-        found = await pg_memory.heads_by_ids(org, ns, ids)
-        heads += [
-            h for h in found.values() if row_in_read_scope(scope, h["user_id"], h["session_id"])
-        ]
-    return heads
-
-
-_EPOCH = datetime(1970, 1, 1)
-
-
-def _time_text(at: Any) -> str:
-    """A head's time as ClickHouse's toString writes a DateTime, a missing one at the
-    epoch."""
-    return str(at or _EPOCH)
-
-
 async def status_by_rows(
     org: str,
     rows: list[RowKey],
@@ -441,8 +413,8 @@ async def canonical_rows_by_ids(
     if not ids or not nss:
         return []
     if pg.enabled():
-        heads = await _heads_in_scope(org, nss, ids, scope)
-        return [_canonical_row(h) for h in heads if h["status"] == "active"]
+        heads = await pg_memory.active_heads_by_ids(org, nss, ids, scope=scope)
+        return [_canonical_row(h) for h in heads]
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "nss": nss, "ids": ids}
     in_scope = scope_and(scope, params)
@@ -470,12 +442,14 @@ async def canonical_rows_by_ids(
 
 
 def _canonical_row(head: Mapping[str, Any]) -> CanonicalRow:
+    """A head as a `CanonicalRow`. A missing `valid_at` stays '': the substitute serves ''
+    for ClickHouse's epoch too (`served_duplicates`)."""
     return CanonicalRow.from_row(
         {
             **head,
             "canonical_id": str(head["memory_id"]),
-            "created_at": _time_text(head["created_at"]),
-            "valid_at": _time_text(head["valid_at"]),
+            "created_at": str(head["created_at"]),
+            "valid_at": str(head["valid_at"] or ""),
         }
     )
 
@@ -496,7 +470,7 @@ async def live_ids_in_scope(
     if not ids or not nss:
         return set()
     if pg.enabled():
-        return {str(h["memory_id"]) for h in await _heads_in_scope(org, nss, ids, scope)}
+        return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "nss": nss, "ids": ids}
     in_scope = scope_and(scope, params)
@@ -574,26 +548,18 @@ async def superseded_successors(
 async def _successors_from_heads(
     org: str, rows: list[RowKey], scope: ReadFilters
 ) -> list[SupersededSuccessor]:
-    """`superseded_successors` from the heads: the pooled rows' heads by key, then their
-    successors' by id in each namespace."""
-    found = await pg_memory.heads_by_keys([(org, *r) for r in rows])
-    old = [
-        h
-        for h in found.values()
-        if h["status"] == "superseded" and row_in_read_scope(scope, h["user_id"], h["session_id"])
-    ]
-    successor_key: dict[tuple[str, str], str] = {}
-    for ns in sorted({h["namespace"] for h in old}):
-        ids = _uuid_strings([h["superseded_by"] for h in old if h["namespace"] == ns])
-        for h in await _heads_in_scope(org, [ns], ids, scope):
-            successor_key[(ns, str(h["memory_id"]))] = h["memory_key"]
+    """`superseded_successors` from the heads: the pooled rows' heads by key, then the
+    successors' keys by id, both inside `scope`."""
+    old = await pg_memory.superseded_heads(org, rows, scope=scope)
+    successors = await pg_memory.keys_by_ids(
+        org,
+        sorted({h["namespace"] for h in old}),
+        _uuid_strings([h["superseded_by"] for h in old]),
+        scope=scope,
+    )
     return [
         SupersededSuccessor.from_row(
-            {
-                **h,
-                "successor_key": successor_key.get((h["namespace"], h["superseded_by"]), ""),
-                "superseded_at": _time_text(h["invalid_at"] or h["updated_at"] or h["created_at"]),
-            }
+            {**h, "successor_key": successors.get((h["namespace"], h["superseded_by"]), "")}
         )
         for h in old
     ]

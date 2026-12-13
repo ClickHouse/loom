@@ -248,12 +248,17 @@ def test_durable_transaction_writes_its_message_last_before_the_commit(
     assert log == ["begin", "read", "message", "commit"]
 
 
-def test_heads_by_ids_read_for_clickhouse_read_durably(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_heads_a_clickhouse_write_checks_are_read_durably(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Which rows are still 'high' decides a links delete, a head's sensitivity the
+    tombstones over copied vectors."""
     log: list[str] = []
     _fake_transaction(monkeypatch, log)
     mid = "00000000-0000-0000-0000-000000000001"
-    asyncio.run(pg_memory.heads_by_ids("o", "n", [mid], durable=True))
-    assert log == ["begin", "read", "message", "commit"]
+    asyncio.run(pg_memory.high_entities_by_ids("o", "n", [mid]))
+    asyncio.run(pg_memory.head_sensitivities([("o", "n", "a", "u", "s", "k")]))
+    assert log == ["begin", "read", "message", "commit"] * 2
 
 
 def _claim(version: int, sha: str = "a") -> pg_memory.Claimed:

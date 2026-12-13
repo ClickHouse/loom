@@ -1,8 +1,9 @@
 """Under Postgres, the reads of a duplicate's canonical, a superseded row's successor, the
-ids a scoped read may show, a 'high' row's entities and a copied key's sensitivity come
-from the heads (`pg_memory.heads_by_ids`, `heads_by_keys`), with the read scope applied
-to the heads read; ClickHouse is sent nothing. Under ClickHouse each still reads
-`loom.memory FINAL` and Postgres is sent nothing."""
+ids a scoped read may show, a 'high' row's entities and a copied key's sensitivity come from
+the heads, through `pg_memory` readers that filter as the ClickHouse statements do (their
+statements: test_pg_memory_reads.py; their answers on a real Postgres:
+tests/integration/test_pg_memory_reads_from_heads.py); ClickHouse is sent nothing. Under
+ClickHouse each still reads `loom.memory FINAL` and Postgres is sent nothing."""
 
 from __future__ import annotations
 
@@ -13,16 +14,14 @@ from typing import Any
 import pytest
 
 from server.core import pg
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import ReadFilters
 from server.memory.app import edge_links
 from server.memory.domain.search_types import RowKey
 from server.memory.store import dedup, embeddings, pg_memory
 from server.memory.store.dedup import SupersededSuccessor
-from server.memory.store.rows import IdentityKey, identity_key
 
 OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s")
 CREATED = datetime(2026, 1, 2, 3, 4, 5)
-UPDATED = datetime(2026, 2, 3, 4, 5, 6)
 
 
 def _mid(n: int) -> str:
@@ -45,47 +44,11 @@ def _head(mid: str, key: str, **over: Any) -> dict[str, Any]:
         "source_class": "user",
         "content_sha256": "c" * 64,
         "created_at": CREATED,
-        "updated_at": UPDATED,
-        "last_reinforced_at": UPDATED,
+        "updated_at": CREATED,
+        "last_reinforced_at": CREATED,
         **over,
     }
     return pg_memory.decode_row(pg_memory.sparse_row(pg_memory.encode_row(row)))
-
-
-class _Heads:
-    """`pg_memory`'s head readers over `heads`, recording each call."""
-
-    def __init__(self, heads: list[dict[str, Any]]) -> None:
-        self.heads = heads
-        self.calls: list[tuple[Any, ...]] = []
-
-    async def heads_by_ids(
-        self,
-        org: str,
-        namespace: str,
-        memory_ids: list[str],
-        *,
-        include_tombstoned: bool = False,
-        durable: bool = False,
-    ) -> dict[str, dict[str, Any]]:
-        self.calls.append(("ids", namespace, list(memory_ids), include_tombstoned, durable))
-        return {
-            h["memory_id"]: h
-            for h in self.heads
-            if (h["org"], h["namespace"]) == (org, namespace)
-            and h["memory_id"] in memory_ids
-            and (include_tombstoned or h["tombstoned_at"] is None)
-        }
-
-    async def heads_by_keys(
-        self, keys: list[IdentityKey], *, durable: bool = False
-    ) -> dict[IdentityKey, dict[str, Any]]:
-        self.calls.append(("keys", list(keys), durable))
-        return {
-            identity_key(h): h
-            for h in self.heads
-            if identity_key(h) in keys and h["tombstoned_at"] is None
-        }
 
 
 class _NoClickHouse:
@@ -102,156 +65,130 @@ class _ClickHouse:
         return []
 
 
-async def _no_postgres(*args: Any, **kwargs: Any) -> Any:
-    raise AssertionError("a Postgres read under ClickHouse")
+_READERS = (
+    "active_heads_by_ids",
+    "keys_by_ids",
+    "superseded_heads",
+    "high_entities_by_ids",
+    "head_sensitivities",
+)
 
 
-def _postgres(monkeypatch: pytest.MonkeyPatch, heads: list[dict[str, Any]]) -> _Heads:
-    store = _Heads(heads)
+def _postgres(monkeypatch: pytest.MonkeyPatch, **answers: Any) -> list[tuple[Any, ...]]:
+    """`pg_memory`'s readers answering `answers` by name, each call recorded."""
+    calls: list[tuple[Any, ...]] = []
+
+    def reader(name: str) -> Any:
+        async def read(*args: Any, **kwargs: Any) -> Any:
+            calls.append((name, *args, *sorted(kwargs.items())))
+            return answers[name]
+
+        return read
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "heads_by_ids", store.heads_by_ids)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", store.heads_by_keys)
-    return store
-
-
-def _clickhouse(monkeypatch: pytest.MonkeyPatch) -> _ClickHouse:
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pg_memory, "heads_by_ids", _no_postgres)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", _no_postgres)
-    return _ClickHouse()
+    for name in _READERS:
+        monkeypatch.setattr(pg_memory, name, reader(name))
+    return calls
 
 
 @pytest.mark.asyncio
-async def test_canonicals_under_postgres_are_active_heads_inside_the_scope(
+async def test_canonicals_under_postgres_are_the_active_heads_read_in_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = _postgres(
-        monkeypatch,
-        [
-            _head(_mid(1), "k1", tags=["t"], valid_at=datetime(2025, 5, 6)),
-            _head(_mid(2), "k2", user_id="other"),
-            _head(_mid(3), "k3", session_id="other"),
-            _head(_mid(4), "k4", status="duplicate", duplicate_of=_mid(1)),
-            _head(_mid(5), "k5", namespace="n2", sensitivity="high"),
-        ],
-    )
-    ids = [_mid(n) for n in (5, 4, 3, 2, 1)] + ["not-a-uuid"]
+    heads = [
+        _head(_mid(1), "k1", tags=["t"], valid_at=datetime(2025, 5, 6)),
+        _head(_mid(5), "k5", namespace="n2", sensitivity="high"),
+    ]
+    calls = _postgres(monkeypatch, active_heads_by_ids=heads)
+    ids = [_mid(5), _mid(1), "not-a-uuid"]
     rows = await dedup.canonical_rows_by_ids(
         "o", ["n2", "n", ""], ids, scope=OWN_SESSION, ch=_NoClickHouse()
     )
-    assert sorted((r.namespace, r.canonical_id) for r in rows) == [
-        ("n", _mid(1)),
-        ("n2", _mid(5)),
-    ]
-    one = next(r for r in rows if r.canonical_id == _mid(1))
+    assert [(r.namespace, r.canonical_id) for r in rows] == [("n", _mid(1)), ("n2", _mid(5))]
+    one, five = rows
     assert (one.memory_key, one.value, one.tags, one.version) == ("k1", "value of k1", ("t",), 3)
     assert (one.agent, one.user_id, one.session_id) == ("a", "u", "s")
     assert (one.source_class, one.content_sha256) == ("user", "c" * 64)
-    # Times as ClickHouse's toString writes them, a missing valid_at at the epoch.
     assert (one.created_at, one.valid_at) == ("2026-01-02 03:04:05", "2025-05-06 00:00:00")
-    five = next(r for r in rows if r.canonical_id == _mid(5))
-    assert (five.sensitivity, five.valid_at) == ("high", "1970-01-01 00:00:00")
-    wanted = sorted(_mid(n) for n in range(1, 6))
-    # A read's answer goes to the caller, not to ClickHouse: no standby wait.
-    assert store.calls == [("ids", "n", wanted, False, False), ("ids", "n2", wanted, False, False)]
+    # No valid_at: '', which the substitute serves as it does ClickHouse's epoch.
+    assert (five.sensitivity, five.valid_at) == ("high", "")
+    wanted = [_mid(1), _mid(5)]
+    assert calls == [("active_heads_by_ids", "o", ["n", "n2"], wanted, ("scope", OWN_SESSION))]
 
 
 @pytest.mark.asyncio
-async def test_live_ids_under_postgres_are_heads_of_any_status_inside_the_scope(
+async def test_live_ids_under_postgres_are_the_ids_keyed_in_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _postgres(
-        monkeypatch,
-        [
-            _head(_mid(1), "k1", status="superseded", superseded_by=_mid(9)),
-            _head(_mid(2), "k2", session_id="other"),
-            _head(_mid(3), "k3", tombstoned_at=UPDATED),
-        ],
-    )
-    ids = [_mid(1), _mid(2), _mid(3), "junk"]
-    got = await dedup.live_ids_in_scope("o", ["n"], ids, scope=OWN_SESSION, ch=_NoClickHouse())
-    assert got == {_mid(1)}
-    whole = await dedup.live_ids_in_scope("o", ["n"], ids, scope=WHOLE_NAMESPACE)
-    assert whole == {_mid(1), _mid(2)}
+    calls = _postgres(monkeypatch, keys_by_ids={("n", _mid(1)): "k1", ("m", _mid(2)): "k2"})
+    ids = [_mid(2), _mid(1), "junk"]
+    got = await dedup.live_ids_in_scope("o", ["n", "m"], ids, scope=OWN_SESSION, ch=_NoClickHouse())
+    assert got == {_mid(1), _mid(2)}
+    assert calls == [("keys_by_ids", "o", ["m", "n"], [_mid(1), _mid(2)], ("scope", OWN_SESSION))]
 
 
 @pytest.mark.asyncio
-async def test_successors_under_postgres_name_a_live_successor_inside_the_scope(
+async def test_successors_under_postgres_name_the_successor_key_read_in_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    retired = datetime(2026, 3, 1, 12, 0, 0)
-    store = _postgres(
-        monkeypatch,
-        [
-            _head(_mid(1), "old1", status="superseded", superseded_by=_mid(11), invalid_at=retired),
-            _head(_mid(2), "old2", status="superseded", superseded_by=_mid(12)),
-            _head(_mid(3), "old3"),
-            _head(_mid(4), "old4", user_id="other", status="superseded", superseded_by=_mid(11)),
-            _head(_mid(5), "old5", status="superseded", superseded_by="not-an-id"),
-            _head(_mid(11), "new1"),
-            _head(_mid(12), "new2", user_id="other"),
-        ],
-    )
-    pooled = [RowKey("n", "a", "u", "s", f"old{n}") for n in (1, 2, 3, 5)]
-    pooled += [RowKey("n", "a", "other", "s", "old4"), RowKey("n", "a", "u", "s", "")]
+    old = [
+        {**RowKey("n", "a", "u", "s", "old1")._asdict(), "superseded_by": _mid(11),
+         "superseded_at": "2026-03-01 12:00:00"},
+        {**RowKey("n", "a", "u", "s", "old2")._asdict(), "superseded_by": _mid(12),
+         "superseded_at": "2026-02-03 04:05:06"},
+        {**RowKey("m", "a", "u", "s", "old5")._asdict(), "superseded_by": "not-an-id",
+         "superseded_at": "2026-02-03 04:05:06"},
+    ]  # fmt: skip
+    calls = _postgres(monkeypatch, superseded_heads=old, keys_by_ids={("n", _mid(11)): "new1"})
+    pooled = [RowKey("n", "a", "u", "s", f"old{n}") for n in (1, 2)]
+    pooled += [RowKey("m", "a", "u", "s", "old5"), RowKey("n", "a", "u", "s", "")]
     got = await dedup.superseded_successors("o", pooled, scope=OWN_SESSION, ch=_NoClickHouse())
-    assert sorted(got, key=lambda s: s.memory_key) == [
+    assert got == [
         SupersededSuccessor("n", "a", "u", "s", "old1", _mid(11), "new1", "2026-03-01 12:00:00"),
-        # A successor outside the scope is unnamed; with no invalid_at, the row's update.
+        # No live successor inside the scope: unnamed.
         SupersededSuccessor("n", "a", "u", "s", "old2", _mid(12), "", "2026-02-03 04:05:06"),
-        SupersededSuccessor("n", "a", "u", "s", "old5", "not-an-id", "", "2026-02-03 04:05:06"),
+        SupersededSuccessor("m", "a", "u", "s", "old5", "not-an-id", "", "2026-02-03 04:05:06"),
     ]
-    assert store.calls == [
-        ("keys", [("o", *r) for r in sorted(pooled) if r.memory_key], False),
-        ("ids", "n", [_mid(11), _mid(12)], False, False),
+    assert calls == [
+        ("superseded_heads", "o", sorted(pooled[:3]), ("scope", OWN_SESSION)),
+        ("keys_by_ids", "o", ["m", "n"], [_mid(11), _mid(12)], ("scope", OWN_SESSION)),
     ]
 
 
 @pytest.mark.asyncio
-async def test_rows_still_high_under_postgres_read_the_heads_deleted_ones_too(
+async def test_rows_still_high_under_postgres_are_the_high_heads_entities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = _postgres(
-        monkeypatch,
-        [
-            _head(_mid(1), "k1", sensitivity="high", entities=["Alice", "Bob"]),
-            _head(_mid(2), "k2", entities=["Carol", "Dave"]),
-            _head(_mid(3), "k3", sensitivity="high", entities=["Eve"], tombstoned_at=UPDATED),
-        ],
-    )
+    calls = _postgres(monkeypatch, high_entities_by_ids={_mid(1): ["Alice", "Bob"], _mid(3): []})
     write = SimpleNamespace(org="o", namespace="n")
     ids = [_mid(1), _mid(2), _mid(3)]
     high = await edge_links._rows_still_high(write, ids, ch=_NoClickHouse())
-    assert high == {_mid(1): {"alice", "bob"}, _mid(3): {"eve"}}
-    # ClickHouse's read kept a deleted head that is still 'high', and read only what was
-    # published: the answer decides a ClickHouse delete, so it waits for the standbys.
-    assert store.calls == [("ids", "n", ids, True, True)]
+    assert high == {_mid(1): {"alice", "bob"}, _mid(3): set()}
+    assert calls == [("high_entities_by_ids", "o", "n", ids)]
 
 
 @pytest.mark.asyncio
-async def test_head_sensitivities_under_postgres_read_each_live_head(
+async def test_head_sensitivities_under_postgres_read_the_heads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = _postgres(
-        monkeypatch,
-        [
-            _head(_mid(1), "k1", sensitivity="high"),
-            _head(_mid(2), "k2"),
-            _head(_mid(3), "k3", sensitivity="high", tombstoned_at=UPDATED),
-        ],
-    )
-    keys = [("o", "n", "a", "u", "s", k) for k in ("k1", "k2", "k3", "k4")]
+    keys = [("o", "n", "a", "u", "s", k) for k in ("k1", "k2")]
+    calls = _postgres(monkeypatch, head_sensitivities={keys[0]: "high"})
     got = await embeddings.head_sensitivities(keys, ch=_NoClickHouse(), sequential=True)
-    assert got == {keys[0]: "high", keys[1]: ""}
-    # The answer decides ClickHouse tombstones, so it waits for the standbys.
-    assert store.calls == [("keys", keys, True)]
+    assert got == {keys[0]: "high"}
+    assert calls == [("head_sensitivities", keys)]
 
 
 @pytest.mark.asyncio
 async def test_each_reader_under_clickhouse_reads_loom_memory_final(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ch = _clickhouse(monkeypatch)
+    async def no_postgres(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a Postgres read under ClickHouse")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    for name in _READERS:
+        monkeypatch.setattr(pg_memory, name, no_postgres)
+    ch = _ClickHouse()
     ids = [_mid(1)]
     await dedup.canonical_rows_by_ids("o", ["n"], ids, scope=OWN_SESSION, ch=ch)
     await dedup.live_ids_in_scope("o", ["n"], ids, scope=OWN_SESSION, ch=ch)

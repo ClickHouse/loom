@@ -915,12 +915,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
   from its key's head before the window is cut, so a duplicate verdict is hidden from its
   commit on. The canonical that takes the duplicate's slot is read from the heads by id, and
   validation judges it against its own head. A superseded hit's successor, and the canonical
-  or successor `memory.get` and `memory.list` name, are read from the heads too, each kept
-  only inside the reader's scope. Two write-side checks read the heads durably
-  (`pg.durable_transaction`), since each answer decides a ClickHouse write: whether a row is
-  still `high` before its links to undeclared entities are deleted, and whether a copied
-  vector's key is `high` or deleted before the copy is tombstoned. None of these reads
-  ClickHouse's `loom.memory`.
+  or successor `memory.get` and `memory.list` name, are read from the heads too. Each read
+  applies its status and the reader's scope before it picks the newest copy of an id, as the
+  ClickHouse statement does, so an id held under two keys answers alike in both modes.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
@@ -1063,6 +1060,11 @@ its own wait covers every row its transaction read.
 - `decision.record` checks its writers this way after its record lands, and a delete of a
   decision retires its record this way in its flush, so each waits for one more standby
   round trip.
+- Two checks before a ClickHouse write read the heads this way: whether a row a write left
+  `high` still is, before its links to entities it no longer declares are deleted (after the
+  response), and whether a copied vector's key is `high` or deleted, before the copy is
+  tombstoned. The vector check also runs inside requests, `memory.touch` and a proposal
+  decision among them, which then hold a pooled connection through one standby round trip.
 - A knowledge job version ClickHouse lacks is projected again by the ingest run only when
   `pg_jobs.get(..., durable=True)` returns the same version: one only the primary holds
   would come back through `pg_jobs.adopt` after a failover lost it.

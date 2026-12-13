@@ -142,16 +142,11 @@ async def drop_undeclared_links(
 
 async def _rows_still_high(input: Any, ids: list[str], *, ch: Any) -> dict[str, set[str]]:
     """Of the rows `ids`, those 'high' now, each with the entities whose edges it keeps.
-    Under Postgres the heads answer, a deleted one included as ClickHouse's read keeps it,
-    read durably: the answer decides which links ClickHouse deletes."""
+    Under Postgres, read from the heads, deleted ones included (the ClickHouse read has
+    no tombstone filter), and durably: the answer decides which links ClickHouse deletes."""
     if pg.enabled():
-        heads = await pg_memory.heads_by_ids(
-            input.org, input.namespace, ids, include_tombstoned=True, durable=True
-        )
-        current = [h for h in heads.values() if h["sensitivity"] == "high"]
-        return {
-            str(h["memory_id"]): set(set_entities.declared_entities(h["entities"])) for h in current
-        }
+        high = await pg_memory.high_entities_by_ids(input.org, input.namespace, ids)
+        return {mid: set(set_entities.declared_entities(e)) for mid, e in high.items()}
     current = await query_all_sliced(
         ch,
         """
