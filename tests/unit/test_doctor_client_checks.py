@@ -497,7 +497,7 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
         "&& claude plugin install clickhouse-loom@loom "
         '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`, '
-        "with a `--config` for each other option that was set, `token=…` included."
+        "with a `--config` for each other option that was set, `token=…` too if one was set."
     )
     # A disabled loom@loom does not load. With nothing else installed the
     # doctor says so; clickhouse-loom@loom beside it still counts.
@@ -848,9 +848,10 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     (tmp_path / ".codex" / "plugins" / "cache" / "loom" / "loom" / "0.9.38").mkdir(parents=True)
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:plugin"] == "PASS"
     (tmp_path / ".codex" / "config.toml").write_text("")
-    assert "enable `loom@loom`" in _detail(
-        dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp"
-    )
+    assert (
+        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`, or "
+        "configure"
+    ) in _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp")
 
 
 def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path: Path) -> None:
@@ -898,6 +899,11 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
     )
     # With the marketplace added, the plugin add alone turns the plugin on.
+    # A config that does not parse keeps the step.
+    config.write_text("[marketplaces.loom\n")
+    assert "marketplace add ClickHouse/loom && " in _detail(
+        dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:plugin"
+    )
     for header in ("[marketplaces.loom]", '  [marketplaces."loom"]'):
         config.write_text(
             f'{header}\nsource = "ClickHouse/loom"\n[plugins."loom@loom"]\nenabled = false\n'

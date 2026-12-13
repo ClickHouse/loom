@@ -379,7 +379,7 @@ claude plugin install clickhouse-loom@loom \
 ```
 
 The plugin name is `clickhouse-loom`. An install listed as `loom@loom` gets no updates; replace it with
-`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, with a `--config` for each other option that was set, `token=…` included: the uninstall deletes the plugin's options. If your organization's managed settings keep `clickhouse-loom@loom` off, ask whoever sets them to turn it on first: the move would leave no plugin.
+`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, with a `--config` for each other option that was set, `token=…` too if one was set: the uninstall deletes the plugin's options. If your organization's managed settings keep `clickhouse-loom@loom` off, ask whoever sets them to turn it on first: the move would leave no plugin.
 
 Install either this plugin or `loom-code-skill`, not both; the plugin already ships the
 `loom-code` skill. Update with `claude plugin update clickhouse-loom@loom`: hooks ship with the

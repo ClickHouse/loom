@@ -773,6 +773,12 @@ def codex_checks(
         return []
     out: list[Check] = []
     text = _read(cfg)
+    # With the `loom` marketplace added (a deployment's own included), the
+    # plugin add alone installs or turns on the plugin; a cached copy outlives
+    # `codex plugin marketplace remove`, so it is no sign of one.
+    marketplace_step = (
+        "" if codex_marketplace_added(text) else "codex plugin marketplace add ClickHouse/loom && "
+    )
     env = dict(os.environ if env is None else env)
     plugin_url = codex_plugin_mcp_url(home, text)
     if re.search(r"^\[mcp_servers\.[^\]]+\]", text, re.M) and _same_server(
@@ -830,18 +836,13 @@ def codex_checks(
                 "client:codex:mcp",
                 WARN,
                 f"neither an enabled loom plugin MCP entry nor a [mcp_servers.*] entry "
-                f"points at {base_url}. Fix: enable `loom@loom`, or configure "
+                f"points at {base_url}. Fix: `{marketplace_step}codex plugin add loom@loom`, or "
+                "configure "
                 "[mcp_servers.loom] for a different server.",
             )
         )
     plugin = codex_plugin_enabled(text) and any(
         p.is_dir() for p in _codex_plugin_cache(home).glob("*")
-    )
-    # With the `loom` marketplace added (a deployment's own included), the
-    # plugin add alone installs or turns on the plugin; a cached copy outlives
-    # `codex plugin marketplace remove`, so it is no sign of one.
-    marketplace_step = (
-        "" if codex_marketplace_added(text) else "codex plugin marketplace add ClickHouse/loom && "
     )
     out.append(
         ("client:codex:plugin", PASS, "the loom plugin (hooks + skills) is present")
@@ -1358,7 +1359,7 @@ def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
         "`claude plugin marketplace update loom && claude plugin uninstall "
         f"{plugin_id} && claude plugin install clickhouse-loom@loom "
         f'--config "server_url={endpoint}"`, with a `--config` for each other option '
-        "that was set, `token=…` included"
+        "that was set, `token=…` too if one was set"
     )
 
 

@@ -1390,10 +1390,11 @@ def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "loom@loom is installed already" in result.stdout
     assert "keeps clickhouse-loom@loom off, ask whoever sets the managed settings" in result.stdout
-    # The command closes before the caution, so a copied command takes no period.
+    # The command closes before the option note, so a copied command takes no period.
     assert (
         'schema_profile=plugin"`, with a `--config` for each other option that was set, '
-        "`token=…` included (the uninstall deletes them). If your organization" in result.stdout
+        "`token=…` too if one was set (the uninstall deletes them). If your organization"
+        in result.stdout
     )
 
 
@@ -1459,7 +1460,7 @@ def test_a_clickhouse_loom_that_failed_to_load_is_told_to_reinstall(
     assert "for this server: `claude plugin marketplace update loom && " in result.stdout
     assert (
         'schema_profile=plugin"`, with a `--config` for each other option that was set, '
-        "`token=…` included (the uninstall deletes them)\n" in result.stdout
+        "`token=…` too if one was set (the uninstall deletes them)\n" in result.stdout
     )
 
 
@@ -1820,16 +1821,21 @@ def test_loom_connect_none_runs_no_agent_cli(install, installer_env: dict[str, s
         ),
     ],
 )
+@pytest.mark.parametrize("port", ["7777", "28977"])
 def test_a_codex_plugin_from_before_is_left_as_it_is(
-    install, installer_env: dict[str, str], status: str, line: str
+    install, installer_env: dict[str, str], status: str, line: str, port: str
 ) -> None:
     run, _ = install
     _start_stubs(installer_env)
     codex = _agent_cli(installer_env, "codex", f"loom@loom  {status}  1.2.21  /x")
-    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex")
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex", LOOM_PORT=port)
     assert result.returncode == 0, result.stderr
     assert codex.read_text().splitlines() == ["plugin list"]
     assert line in result.stdout
+    # Its URL is fixed, so another port is pointed at the docs.
+    assert ("Codex: its Loom plugin always uses http://localhost:7777" in result.stdout) == (
+        port != "7777"
+    )
     assert "Connected:" not in result.stdout
 
 

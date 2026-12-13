@@ -288,7 +288,7 @@ def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall "
         "clickhouse-loom@loom && claude plugin install clickhouse-loom@loom "
         '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
-        "was set, `token=…` included."
+        "was set, `token=…` too if one was set."
     )
 
 
@@ -377,7 +377,7 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
         "check does not judge. Fix: `claude plugin marketplace update loom && "
         "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
         '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
-        "was set, `token=…` included.",
+        "was set, `token=…` too if one was set.",
     )
     # The managed settings keep clickhouse-loom@loom off: moving first would
     # leave no plugin, so whoever sets them comes first.
@@ -397,7 +397,7 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
         "`claude plugin marketplace update loom && claude plugin uninstall loom@loom && "
         "claude plugin install clickhouse-loom@loom "
         '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
-        "was set, `token=…` included.",
+        "was set, `token=…` too if one was set.",
     )
     # The managed settings keep clickhouse-loom@loom off: whoever sets them first.
     remote = home / ".claude" / "remote-settings.json"
