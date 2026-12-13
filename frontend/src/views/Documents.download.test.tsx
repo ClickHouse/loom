@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   downloadKnowledge: vi.fn(),
   deleteKnowledge: vi.fn(),
-  liveRevision: vi.fn(async () => 2),
+  liveRevision: vi.fn(async () => ({ revision: 2, ingested_at: "2026-09-28T12:00:00Z" })),
   getKnowledge: vi.fn(),
   fetchKnowledgePreview: vi.fn(),
 }));
@@ -29,6 +29,7 @@ const ROWS = [
     original_filename: "handbook.pdf",
     description: "",
     tags: [],
+    ingested_at: "2026-09-28T12:00:00Z",
     has_blob: true,
   },
   {

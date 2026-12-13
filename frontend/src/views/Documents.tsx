@@ -38,6 +38,7 @@ import {
   textDownloadName,
   type KnowledgeEntry,
   type KnowledgeDocument,
+  type LiveRevision,
   type InlinePreview,
   type CollectionEntry,
 } from "../api";
@@ -54,7 +55,7 @@ import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from
 import { isPublicationPending } from "../lib/errors";
 import { confirmAction } from "../components/ConfirmDialog";
 import { WriteConflictDialog } from "../components/WriteConflictNotice";
-import { type WriteConflict, conflictOf, overRevision } from "../lib/guardedWrite";
+import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -180,6 +181,11 @@ async function findDocument(
     cursor = r.next_cursor ?? undefined;
   } while (cursor && !signal.aborted);
   return null;
+}
+
+/** What an open of a document no longer in the namespace says. */
+function sayGone(uri: string): void {
+  toast(`${uri} is no longer in this library`, "info");
 }
 
 /** What the browser tab names: the collection shown, else the namespace shown (`shelf`), else
@@ -494,7 +500,7 @@ export function Documents() {
   const [showText, setShowText] = useState(false);
   // The document a Replace writes over, with the revision the preview loaded (unset: the
   // dialog reads it as it opens).
-  const [replacing, setReplacing] = useState<{ entry: KnowledgeEntry; revision?: number } | null>(null);
+  const [replacing, setReplacing] = useState<{ entry: KnowledgeEntry; live?: LiveRevision } | null>(null);
   // A delete the document's revision refused: what is live now, over the page.
   const [deleteConflict, setDeleteConflict] = useState<{ entry: KnowledgeEntry; conflict: WriteConflict } | null>(null);
   // The documents being moved, their source and an optional destination picked by a drop.
@@ -867,8 +873,8 @@ export function Documents() {
     const source_uri = r.source_uri;
     const place = placeOf(r);
     // The revision the delete is guarded by, read while the person confirms.
-    const opened = liveRevision(place, source_uri).then(
-      (revision) => ({ revision }),
+    const reading = liveRevision(place, source_uri).then(
+      (live) => ({ live }),
       (error: unknown) => ({ error }),
     );
     if (
@@ -881,14 +887,22 @@ export function Documents() {
       }))
     )
       return;
-    const read = await opened;
+    const read = await reading;
     if ("error" in read) {
       toastError("Delete failed", read.error, { read: true });
       return;
     }
+    const { live } = read;
+    // Text written since the list was read: the person chose to delete a revision they never saw.
+    const changed = live && changedSinceListed(source_uri, r.ingested_at, live);
+    if (changed) {
+      setDeleteConflict({ entry: r, conflict: changed });
+      return;
+    }
     try {
-      // With nothing live the delete retires what is left at the address, as an unguarded one does.
-      const answer = await deleteKnowledge(place, source_uri, overRevision(read.revision ?? 0));
+      // With nothing live the delete retires what is left at the address, as an unguarded one
+      // does, and a document added since stays.
+      const answer = await deleteKnowledge(place, source_uri, live ? overRevision(live.revision) : CREATE_ONLY);
       const conflict = conflictOf(source_uri, answer);
       if (conflict) {
         setDeleteConflict({ entry: r, conflict });
@@ -1024,14 +1038,18 @@ export function Documents() {
     }
   };
   // A document by its address and place (the place shown unless given): from the rows
-  // loaded, else read on its own (a link or a passage past the first page), under one abort
-  // so a newer open wins; `onMissing` when the namespace does not hold it.
+  // loaded, else read on its own (a link or a passage past the first page).
   const openByUri = (uri: string, onMissing: () => void, ns = identity.namespace) => {
     const target = rows?.find((r) => r.source_uri === uri && placeOf(r).namespace === ns);
     if (target) {
       void onOpen(target);
       return;
     }
+    openRead(uri, onMissing, ns);
+  };
+  // A document with its row read on its own, as it is now, under one abort so a newer open
+  // wins; `onMissing` when the namespace `ns` does not hold it.
+  const openRead = (uri: string, onMissing: () => void, ns: string) => {
     linkRead.current?.abort();
     const ac = new AbortController();
     linkRead.current = ac;
@@ -1046,28 +1064,31 @@ export function Documents() {
         if (!ac.signal.aborted) toastError("Open failed", e, { read: true });
       });
   };
-  // A conflict's Reload: the dialog closes, the list is read again and the document opens as
-  // it is now; one no longer live only leaves the list.
+  // A conflict's Reload: the dialog closes, the list is read again and the document opens
+  // with its row as it is now, so its actions start from what is live; one no longer live
+  // only leaves the list.
   const reloadDocument = (entry: KnowledgeEntry, live: boolean) => {
     setReplacing(null);
     setEditEntry(null);
     setDeleteConflict(null);
     reloadAfterWrite();
-    if (live) void onOpen(entry);
+    if (live) openRead(entry.source_uri, () => sayGone(entry.source_uri), placeOf(entry).namespace);
   };
   // A Replace from the preview writes over the revision the preview loaded: the document as
   // it is now, not as read at a time or at a revision picked in its list.
   const replaceFromPreview = (entry: KnowledgeEntry) => {
-    const revision = previewDoc?.found && !previewDoc.history_coverage ? (previewDoc.revision ?? 0) : undefined;
+    const live =
+      previewDoc?.found && !previewDoc.history_coverage
+        ? { revision: previewDoc.revision ?? 0, ingested_at: previewDoc.ingested_at ?? "" }
+        : undefined;
     closePreview();
-    setReplacing({ entry, revision });
+    setReplacing({ entry, live });
   };
   const onMove = (r: KnowledgeEntry, action?: "add-to-collection") =>
     openMove(placeOf(r).namespace, [r.source_uri], { action });
   // Stable, so the passage list is not built again on each render of the page.
   const openPassage = useCallback(
-    (uri: string, ns?: string) =>
-      handlers.current.openByUri(uri, () => toast(`${uri} is no longer in this library`, "info"), ns),
+    (uri: string, ns?: string) => handlers.current.openByUri(uri, () => sayGone(uri), ns),
     [],
   );
 
@@ -2020,7 +2041,8 @@ export function Documents() {
           onAdded={reloadAfterWrite}
           replaceMode={{
             sourceUri: replacing.entry.source_uri,
-            revision: replacing.revision,
+            listedAt: replacing.entry.ingested_at,
+            live: replacing.live,
             title: replacing.entry.title,
             description: replacing.entry.description,
             tags: replacing.entry.tags,

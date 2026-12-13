@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { CREATE_ONLY, conflictOf, freeAddress, overRevision, writerLabel } from "./guardedWrite";
+import { CREATE_ONLY, changedSinceListed, conflictOf, freeAddress, overRevision, writerLabel } from "./guardedWrite";
 
 describe("guardedWrite", () => {
   it("an add creates only; a write over a document names its revision, but never 0", () => {
     expect(CREATE_ONLY).toEqual({ expected_revision: 0 });
     expect(overRevision(7)).toEqual({ expected_revision: 7 });
-    // No write numbered it: sent unguarded, which numbers it.
+    // No write numbered it: sent unguarded.
     expect(overRevision(0)).toEqual({});
   });
 
@@ -13,7 +13,7 @@ describe("guardedWrite", () => {
     const current = { revision: 4, content_sha256: "c", actor: "human:dana", written_at: "2026-12-12T10:04:00Z" };
     expect(conflictOf("a.md", { outcome: "conflict", current, note: "Not written." })).toEqual({
       sourceUri: "a.md",
-      current,
+      current: { revision: 4, actor: "human:dana", written_at: "2026-12-12T10:04:00Z" },
       note: "Not written.",
     });
     // Nothing live: a live revision always has its write time.
@@ -36,10 +36,24 @@ describe("guardedWrite", () => {
     expect(freeAddress("config/.env", new Set())).toBe("config/.env-2");
   });
 
+  it("a list row is current while its text's write time is the live one's, read as times", () => {
+    const live = { revision: 4, ingested_at: "2026-12-12T10:04:00" };
+    expect(changedSinceListed("a.md", "2026-12-12 10:04:00", live)).toBeNull();
+    expect(changedSinceListed("a.md", "2026-12-12T10:04:00Z", live)).toBeNull();
+    expect(changedSinceListed("a.md", "2026-12-12T09:00:00Z", live)).toEqual({
+      sourceUri: "a.md",
+      current: { revision: 4, actor: "", written_at: "2026-12-12T10:04:00" },
+      note: "",
+    });
+  });
+
   it("names a writer as the server's notes do", () => {
     expect(writerLabel("human:dana@example.com")).toBe("dana@example.com (person)");
     expect(writerLabel("process:ci-bot")).toBe("ci-bot (agent)");
-    expect(writerLabel("worker:knowledge-source-sync")).toBe("Loom (knowledge-source-sync)");
+    expect(writerLabel("process:sa:reporter-a1b2c3")).toBe("sa:reporter-a1b2c3 (agent)");
+    expect(writerLabel("worker:knowledge-source-sync")).toBe("a document source's sync");
+    expect(writerLabel("worker:code-repo-documents")).toBe("the code index, from a repository's Markdown file");
+    expect(writerLabel("worker:structured-profile")).toBe("Loom (structured-profile)");
     expect(writerLabel("")).toBe("");
   });
 });

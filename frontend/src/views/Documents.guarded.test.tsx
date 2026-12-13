@@ -9,14 +9,28 @@ import { Documents } from "./Documents";
 
 // The Library's writes over a document are guarded by the revision the person opened: a
 // row's Delete by the revision read as it is confirmed, a Replace from the preview by the
-// revision the preview loaded. A conflict stores nothing and says what is live instead.
+// revision the preview loaded, each only while its text is the one the list row showed. A
+// conflict stores nothing and says what is live instead.
 
+// When the text the list row shows was written.
+const LISTED_AT = vi.hoisted(() => "2026-09-28T12:00:00Z");
 const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   deleteKnowledge: vi.fn(),
-  liveRevision: vi.fn(async () => 3),
+  liveRevision: vi.fn(
+    async (): Promise<{ revision: number; ingested_at: string } | null> => ({
+      revision: 3,
+      ingested_at: LISTED_AT,
+    }),
+  ),
   addKnowledge: vi.fn(),
-  getKnowledge: vi.fn(async () => ({ found: true, source_uri: "docs/refunds.md", content: "text", revision: 7 })),
+  getKnowledge: vi.fn(async () => ({
+    found: true,
+    source_uri: "docs/refunds.md",
+    content: "text",
+    revision: 7,
+    ingested_at: LISTED_AT,
+  })),
   fetchKnowledgePreview: vi.fn(async () => null),
   documentRevisions: vi.fn(async () => null),
   knowledgeFormats: vi.fn(async () => null),
@@ -29,7 +43,7 @@ const ROW = {
   title: "Refund escalation",
   description: "",
   tags: [],
-  ingested_at: "2026-09-28T12:00:00Z",
+  ingested_at: LISTED_AT,
   chunk_count: 3,
   superseded: false,
   has_blob: false,
@@ -39,7 +53,7 @@ const ROW = {
 };
 const PLACE = { org: "acme", namespace: "team" };
 
-async function deleteRow() {
+async function rowAction(name: string) {
   const { container } = render(
     <>
       <ToastViewport />
@@ -48,13 +62,17 @@ async function deleteRow() {
   );
   await screen.findByText("Refund escalation");
   await userEvent.click(screen.getByRole("button", { name: "Actions for Refund escalation" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name }));
   return container;
 }
+const deleteRow = () => rowAction("Delete");
+// Revision 4, whose text was written after the list was read.
+const WRITTEN_SINCE = { revision: 4, ingested_at: "2026-09-28T13:00:00Z" };
 
 describe("Library writes guarded by the revision opened", () => {
   beforeEach(() => {
     api.listKnowledge.mockResolvedValue({ rows: [ROW], next_cursor: null });
+    api.liveRevision.mockResolvedValue({ revision: 3, ingested_at: LISTED_AT });
     useStore.setState({
       identity: { org: "acme", namespace: "team", agent: "loom-ui" },
       view: "knowledge",
@@ -77,7 +95,7 @@ describe("Library writes guarded by the revision opened", () => {
     await deleteRow();
     const dialog = await screen.findByRole("dialog", { name: "Not deleted" });
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
-      "docs/refunds.md changed since you opened it. Nothing was deleted.",
+      "docs/refunds.md changed since the list was read. Nothing was deleted.",
     );
     expect(within(dialog).getByRole("alert")).toHaveTextContent("Live now: revision 4 by dana (person)");
     expect(api.deleteKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", { expected_revision: 3 });
@@ -89,6 +107,58 @@ describe("Library writes guarded by the revision opened", () => {
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBeGreaterThan(reads));
     await waitFor(() => expect(api.getKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", {}));
     expect(screen.queryByRole("dialog", { name: "Not deleted" })).toBeNull();
+  });
+
+  it("a delete of a document whose text was written since the list was read sends nothing", async () => {
+    api.liveRevision.mockResolvedValueOnce(WRITTEN_SINCE);
+    await deleteRow();
+    const dialog = await screen.findByRole("dialog", { name: "Not deleted" });
+    const alert = within(dialog).getByRole("alert");
+    expect(alert).toHaveTextContent("docs/refunds.md changed since the list was read. Nothing was deleted.");
+    expect(alert).toHaveTextContent("Live now: revision 4");
+    expect(api.deleteKnowledge).not.toHaveBeenCalled();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("a delete that finds nothing live is sent create-only, so a document added since stays", async () => {
+    api.liveRevision.mockResolvedValueOnce(null);
+    api.deleteKnowledge.mockResolvedValue({
+      outcome: "conflict",
+      revision: 1,
+      current: { revision: 1, content_sha256: "c", actor: "process:ci-bot", written_at: "2026-12-12T10:04:00Z" },
+    });
+    await deleteRow();
+    const dialog = await screen.findByRole("dialog", { name: "Not deleted" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Live now: revision 1 by ci-bot (agent)");
+    expect(api.deleteKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", { expected_revision: 0 });
+  });
+
+  it("a row's Replace over text written since the list was read sends nothing and reloads the row", async () => {
+    api.liveRevision.mockResolvedValue(WRITTEN_SINCE);
+    await rowAction("Replace content");
+    const replace = await screen.findByRole("dialog", { name: "Replace content" });
+    expect(await within(replace).findByRole("alert")).toHaveTextContent(
+      "docs/refunds.md changed since the list was read.",
+    );
+    expect(within(replace).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    // Reload opens the document with its row read again, as it is now.
+    const reads = api.listKnowledge.mock.calls.length;
+    await userEvent.click(within(replace).getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(api.getKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", {}));
+    expect(
+      api.listKnowledge.mock.calls.slice(reads).some(([, opts]) => opts.uriPrefix?.[0] === "docs/refunds.md"),
+    ).toBe(true);
+    expect(api.addKnowledge).not.toHaveBeenCalled();
+  });
+
+  it("a row's Edit details over text written since the list was read sends nothing", async () => {
+    api.liveRevision.mockResolvedValue(WRITTEN_SINCE);
+    await rowAction("Edit details");
+    const edit = await screen.findByRole("dialog", { name: "Edit details" });
+    expect(await within(edit).findByRole("alert")).toHaveTextContent(
+      "docs/refunds.md changed since the list was read.",
+    );
+    expect(within(edit).getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it("a delete whose revision cannot be read deletes nothing", async () => {

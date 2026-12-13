@@ -424,8 +424,15 @@ The dashboard guards every Library write of one document through one helper,
 - **The guard.** An add sends `expected_revision: 0`. A replace, an edit of details and a
   delete send the revision the view loaded: the preview's `knowledge.get`, or else one
   read as the dialog opens or as the delete is confirmed (`liveRevision`, a
-  `knowledge.get` of the first line, so no text is sent). A document at revision 0 is
-  written without the field, as [the guard](#the-guard) asks.
+  `knowledge.get` of the first line, so no text is sent). A delete that finds nothing
+  live sends `0`. A document at revision 0 is written without the field, as
+  [the guard](#the-guard) asks.
+- **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
+  no revision and can be older than the revision read. `changedSinceListed` compares the
+  row's `ingested_at` with the read's: a write of the text renews it and an edit of
+  details keeps it, so a pair that differs means the text was written since the list was
+  read, and the dialog or the delete sends nothing. Neither the guard nor this check sees
+  an edit of details.
 - **A file.** An ingest meets its guard only when its job publishes, after the
   extraction, so the dialog compares the live revision with the guard before it uploads,
   and reads it again when the job fails `revision_conflict`; that read gives the
@@ -435,8 +442,8 @@ The dashboard guards every Library write of one document through one helper,
   and keeps the form as typed. An answer without `outcome` comes from a build a release
   behind, which stored the write, and is read as stored.
 
-The writes of many documents send no guard: a batch upload replaces what it found at
-its addresses whatever the revision, since `knowledge.list` serves none, and
+A batch upload sends no guard for the documents it replaces, since `knowledge.list`
+serves no revision, and `expected_revision: 0` for its new files.
 `knowledge.bulk_delete` and `knowledge.move` take no `expected_revision`.
 
 ### During a rolling upgrade
@@ -671,7 +678,8 @@ text says, and no model reads it.
   `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
   `live_of`.
 - `frontend/src/lib/guardedWrite.ts`: `CREATE_ONLY`, `overRevision`, `conflictOf`,
-  `liveConflict`, `useOpenedRevision`; `frontend/src/components/WriteConflictNotice.tsx`.
+  `liveConflict`, `changedSinceListed`, `useOpenedRevision`;
+  `frontend/src/components/WriteConflictNotice.tsx`.
 - `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
   cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
 - `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse

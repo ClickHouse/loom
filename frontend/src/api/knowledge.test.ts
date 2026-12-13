@@ -296,9 +296,12 @@ describe("guarded writes", () => {
     expect(sent).toEqual([undefined, 0, 4, undefined, 4]);
   });
 
-  it("reads the live revision with one line of the text, null when nothing is live", async () => {
-    const fetchMock = stubFetch(200, '{"found":true,"source_uri":"a","revision":6,"content":"# A"}');
-    await expect(liveRevision(id, "a")).resolves.toBe(6);
+  it("reads the live revision and its write time with one line of the text, null when nothing is live", async () => {
+    const fetchMock = stubFetch(
+      200,
+      '{"found":true,"source_uri":"a","revision":6,"ingested_at":"2026-12-12T10:04:00","content":"# A"}',
+    );
+    await expect(liveRevision(id, "a")).resolves.toEqual({ revision: 6, ingested_at: "2026-12-12T10:04:00" });
     // As the dashboard: no agent read is counted.
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
       consumer: "loom-ui",

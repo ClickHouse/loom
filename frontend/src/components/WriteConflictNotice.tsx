@@ -18,22 +18,28 @@ const NOTHING_DONE: Record<GuardedAct, string> = {
   delete: "Nothing was deleted.",
 };
 
-/** What the person finds in place of the document they opened. */
-function found(act: GuardedAct, { sourceUri, current }: WriteConflict): string {
+/** What the person finds in place of the document they opened. A delete, and a dialog as
+ *  it opens, find it changed against the list row they acted from. */
+function found(act: GuardedAct, { sourceUri, current }: WriteConflict, atOpen: boolean): string {
   if (!current) return `${sourceUri} is no longer in the Library.`;
-  return act === "add" ? `A document already exists at ${sourceUri}.` : `${sourceUri} changed since you opened it.`;
+  if (act === "add") return `A document already exists at ${sourceUri}.`;
+  return atOpen || act === "delete"
+    ? `${sourceUri} changed since the list was read.`
+    : `${sourceUri} changed since you opened it.`;
 }
 
 /** "Live now: revision 7 by dana (person), 5m ago.", each part when known. */
 function liveLine({ revision, actor, written_at }: NonNullable<WriteConflict["current"]>): string {
   const who = writerLabel(actor);
+  const when = relativeTime(written_at);
   const what = revision > 0 ? `revision ${revision}` : "a revision with no number";
-  return `Live now: ${what}${who ? ` by ${who}` : ""}${written_at ? `, ${relativeTime(written_at)}` : ""}.`;
+  return `Live now: ${what}${who ? ` by ${who}` : ""}${when ? `, ${when}` : ""}.`;
 }
 
 export function WriteConflictNotice({
   act,
   conflict,
+  atOpen = false,
   unsaved,
   onReload,
   onReplace,
@@ -41,6 +47,9 @@ export function WriteConflictNotice({
 }: {
   act: GuardedAct;
   conflict: WriteConflict;
+  /** Found as the dialog opened, before anything was sent: the notice does not say nothing
+   *  was stored. */
+  atOpen?: boolean;
   /** The person's text the write carried, to copy before a Reload leaves it. */
   unsaved?: string;
   /** Shows the document as it is now. */
@@ -59,7 +68,8 @@ export function WriteConflictNotice({
       text={
         <div className="flex flex-col gap-1.5">
           <strong>
-            {found(act, conflict)} {NOTHING_DONE[act]}
+            {found(act, conflict, atOpen)}
+            {!atOpen && ` ${NOTHING_DONE[act]}`}
           </strong>
           {current && <p className="m-0">{liveLine(current)}</p>}
           {note && <p className="m-0">{note}</p>}

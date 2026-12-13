@@ -1,15 +1,18 @@
 /**
  * Edit details: a save that committed with only lists and search behind closes the dialog and
  * reads the list again, as after a success; a failure keeps the dialog open. The edit is
- * guarded by the revision read as the dialog opens, and a conflict stores nothing.
+ * guarded by the revision read as the dialog opens, which must be the one the list row
+ * showed, and a conflict stores nothing.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// The list row's text was written at LISTED_AT, as revision 3's was.
+const LISTED_AT = vi.hoisted(() => "2026-12-12T10:04:00");
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   updateKnowledgeMetadata: vi.fn(),
-  liveRevision: vi.fn(async () => 3),
+  liveRevision: vi.fn(async () => ({ revision: 3, ingested_at: LISTED_AT })),
 }));
 
 import { liveRevision, updateKnowledgeMetadata, type KnowledgeEntry } from "../api";
@@ -23,9 +26,10 @@ const ENTRY = {
   title: "Refunds",
   description: "",
   tags: [],
+  ingested_at: LISTED_AT,
 } as unknown as KnowledgeEntry;
 
-async function mount() {
+function open() {
   const onSaved = vi.fn();
   const onOpenChange = vi.fn();
   const onReload = vi.fn();
@@ -42,12 +46,17 @@ async function mount() {
       />
     </>,
   );
+  return { onSaved, onOpenChange, onReload };
+}
+
+async function mount() {
+  const mounted = open();
   fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Refund escalation" } });
   const save = screen.getByRole("button", { name: "Save" });
   // Save waits for the revision the edit is guarded by.
   await waitFor(() => expect(save).toBeEnabled());
   fireEvent.click(save);
-  return { onSaved, onOpenChange, onReload };
+  return mounted;
 }
 
 describe("EditDocumentMetadataDialog", () => {
@@ -96,7 +105,7 @@ describe("EditDocumentMetadataDialog", () => {
   });
 
   it("a document no write numbered is edited without a guard", async () => {
-    vi.mocked(liveRevision).mockResolvedValueOnce(0);
+    vi.mocked(liveRevision).mockResolvedValueOnce({ revision: 0, ingested_at: LISTED_AT });
     vi.mocked(updateKnowledgeMetadata).mockResolvedValue({
       updated: true,
       title: "Refund escalation",
@@ -130,5 +139,34 @@ describe("EditDocumentMetadataDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(onReload).toHaveBeenCalledWith(true);
+  });
+
+  it("a document whose text was written since the list was read is not edited from the row", async () => {
+    // Revision 4's text, newer than the row's title the form shows.
+    vi.mocked(liveRevision).mockResolvedValueOnce({ revision: 4, ingested_at: "2026-12-12T11:30:00" });
+    const { onReload } = open();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("docs/refunds.md changed since the list was read.");
+    expect(alert).toHaveTextContent("Live now: revision 4");
+    // Nothing was sent, so the notice does not say nothing was saved.
+    expect(alert).not.toHaveTextContent("Nothing was saved.");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(onReload).toHaveBeenCalledWith(true);
+    expect(updateKnowledgeMetadata).not.toHaveBeenCalled();
+  });
+
+  it("a document deleted since the dialog opened says so and offers Reload", async () => {
+    vi.mocked(updateKnowledgeMetadata).mockRejectedValue(
+      new ApiError({ status: 404, code: "NOT_FOUND", message: "no live document with source_uri='docs/refunds.md'" }),
+    );
+    const { onSaved, onReload } = await mount();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("docs/refunds.md is no longer in the Library. Nothing was saved.");
+    expect(screen.queryByText(/^Save failed: /)).toBeNull();
+    expect(onSaved).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(onReload).toHaveBeenCalledWith(false);
   });
 });

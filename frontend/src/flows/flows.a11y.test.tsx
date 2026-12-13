@@ -28,7 +28,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(async () => ({ entries: [], truncated: false, total: 0 })),
-    liveRevision: vi.fn(async () => 3),
+    liveRevision: vi.fn(async () => ({ revision: 3, ingested_at: "2026-01-01T00:00:00Z" })),
     // A bulk expire's preview and its write: one row with every mark, one refused.
     applyMemories: vi.fn(async (_id: unknown, body: { dry_run: boolean }) => ({
       dry_run: body.dry_run,

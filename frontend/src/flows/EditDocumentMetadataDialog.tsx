@@ -8,6 +8,7 @@ import { toast } from "../components/Toast";
 import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { Alert } from "../components/ui/Alert";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { type WriteConflict, conflictOf, overRevision, useOpenedRevision } from "../lib/guardedWrite";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 
@@ -34,8 +35,9 @@ interface Props {
  * doc row updates immediately; chunks stay as-is until a reindex or a full
  * content re-upload. Note surfaced inline so the user understands.
  *
- * The edit is guarded by the revision read as the dialog opens: one written since stores
- * nothing, and the dialog keeps what was typed beside what is live now.
+ * The edit is guarded by the revision read as the dialog opens, which must be the one whose
+ * details the list row showed: one written since stores nothing, and the dialog keeps what
+ * was typed beside what is live now.
  */
 export function EditDocumentMetadataDialog({ open, onOpenChange, identity, entry, onSaved, onReload }: Props) {
   const [title, setTitle] = useState("");
@@ -44,7 +46,7 @@ export function EditDocumentMetadataDialog({ open, onOpenChange, identity, entry
   const [reindex, setReindex] = useState(false);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<WriteConflict | null>(null);
-  const opened = useOpenedRevision(identity, open && entry ? entry.source_uri : null);
+  const opened = useOpenedRevision(identity, open && entry ? entry.source_uri : null, entry?.ingested_at ?? "");
   const shownConflict = conflict ?? opened.conflict;
 
   useEffect(() => {
@@ -88,6 +90,11 @@ export function EditDocumentMetadataDialog({ open, onOpenChange, identity, entry
       onSaved();
       onOpenChange(false);
     } catch (e) {
+      // Deleted since the dialog opened: there is nothing to save over.
+      if (e instanceof ApiError && e.code === "NOT_FOUND") {
+        setConflict({ sourceUri: entry.source_uri, current: null, note: "" });
+        return;
+      }
       if (committedAnyway("Save failed", e)) {
         onSaved();
         onOpenChange(false);
@@ -156,6 +163,7 @@ export function EditDocumentMetadataDialog({ open, onOpenChange, identity, entry
             <WriteConflictNotice
               act="edit"
               conflict={shownConflict}
+              atOpen={!conflict}
               onReload={() => onReload(!!shownConflict.current)}
             />
           )}

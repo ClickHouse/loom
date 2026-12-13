@@ -10,6 +10,7 @@ import {
   type CollectionEntry,
   type Identity,
   type IngestCancelResult,
+  type LiveRevision,
   type RevisionGuard,
 } from "../api";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
@@ -76,9 +77,12 @@ interface Props {
    *  Omit for the standard add-new flow. */
   replaceMode?: {
     sourceUri: string;
+    /** When the text of the list row the fields below come from was written (its
+     *  `ingested_at`): a document whose text was written since is not replaced. */
+    listedAt: string;
     /** The revision the opener loaded, which the write is guarded by; unset, the dialog
      *  reads it as it opens. */
-    revision?: number;
+    live?: LiveRevision;
     title?: string;
     description?: string;
     tags?: string[];
@@ -173,7 +177,12 @@ export function AddDocumentDialog({
   // the first free one after them.
   const typedUri = useRef("");
   const takenUris = useRef(new Set<string>());
-  const opened = useOpenedRevision(identity, replaceMode?.sourceUri ?? null, replaceMode?.revision);
+  const opened = useOpenedRevision(
+    identity,
+    replaceMode?.sourceUri ?? null,
+    replaceMode?.listedAt ?? "",
+    replaceMode?.live,
+  );
   const shownConflict = conflict ?? opened.conflict;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
@@ -373,6 +382,7 @@ export function AddDocumentDialog({
 
   const submitFile = async (uri: string, guard: RevisionGuard) => {
     if (!file) return;
+    const adds = guard.expected_revision === 0;
     const ctrl = new AbortController();
     following.current = ctrl;
     setBusy("upload");
@@ -400,7 +410,7 @@ export function AddDocumentDialog({
         { signal: ctrl.signal, onQueued: setJobId },
       );
       if (status.state === "ready" || status.state === "partial") {
-        const what = `${guard === CREATE_ONLY ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
+        const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
         if (status.state === "ready") finish(what);
         else {
           const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
@@ -419,7 +429,7 @@ export function AddDocumentDialog({
       if (ctrl.signal.aborted) return; // closed while following: the job goes on
       if (e instanceof FollowLost) {
         // Queued, but no longer heard of: say it goes on rather than offer to send it again.
-        toast(goesOn(uri, guard !== CREATE_ONLY), "info");
+        toast(goesOn(uri, !adds), "info");
         reset();
         onOpenChange(false);
         return;
@@ -447,7 +457,7 @@ export function AddDocumentDialog({
       if (r.duplicate_of_uri && r.duplicate_of_uri !== uri) {
         toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");
       }
-      finish(guard === CREATE_ONLY ? `Added ${uri}` : `Replaced ${uri}`);
+      finish(guard.expected_revision === 0 ? `Added ${uri}` : `Replaced ${uri}`);
     } catch (e) {
       // Saved, with only lists and search behind: closed as after a success, not sent again.
       if (isPublicationPending(e)) {
@@ -724,6 +734,7 @@ export function AddDocumentDialog({
               <WriteConflictNotice
                 act={replaceMode ? "replace" : "add"}
                 conflict={shownConflict}
+                atOpen={!conflict}
                 unsaved={mode === "paste" ? content : undefined}
                 onReload={replaceMode && onReload ? () => onReload(!!shownConflict.current) : undefined}
                 onReplace={replaceMode ? undefined : replaceLive(shownConflict)}
