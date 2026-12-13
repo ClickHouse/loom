@@ -35,6 +35,9 @@ PERSON_PREFIX: Final = "person:"
 BRANCH_PREFIX: Final = "branch:"
 LINEAGE_PREFIX: Final = "lineage:"
 REPO_PREFIX: Final = "repo:"
+# The `loom.memory.drops` stage of a memory not served off its line: a drop stage, not
+# an LLM stage.
+DROP_STAGE: Final = "fact_scope"
 
 _BRANCH: Final = re.compile(r"^[a-z0-9._/+-]{1,200}$")
 _ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)

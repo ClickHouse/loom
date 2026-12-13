@@ -238,7 +238,7 @@ def _on_line(
         return rows
     kept = {k: r for k, r in rows.items() if fact_scope.in_line(r.tags, r.session_id, line)}
     if dropped := len(rows) - len(kept):
-        record_memory_drop(stage="fact_scope", reason="procedures", n=dropped)
+        record_memory_drop(stage=fact_scope.DROP_STAGE, reason="procedures", n=dropped)
     return kept
 
 

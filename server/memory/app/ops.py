@@ -385,7 +385,7 @@ async def _page_vectors(
     from server.embedding._provider import EmbedderInputTooLarge
 
     probed = False
-    reason = ""
+    reason: int | str = ""
 
     async def vectors(
         part: list[tuple[str, str, str]],
@@ -400,7 +400,7 @@ async def _page_vectors(
             if not _refused_text(e):
                 raise
             status = getattr(getattr(e, "response", None), "status_code", None)
-            reason = reason or str(status or type(e).__name__)
+            reason = reason or status or type(e).__name__
             if not probed and not isinstance(e, EmbedderInputTooLarge):
                 probed = True
                 word = "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))

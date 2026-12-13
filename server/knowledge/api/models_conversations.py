@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.naming import named
 from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
-from server.knowledge.domain.session_refs import NO_SESSION, parse_ref
+from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
@@ -299,9 +299,9 @@ class ConversationDeleteInput(BaseModel):
             return None
         try:
             parse_ref(v)
-        except ValueError as e:
-            if str(e) == NO_SESSION:
-                raise
+        except NoSession:
+            raise
+        except ValueError:
             raise ValueError(
                 "ref must look like session:<id>#<turn>, as a search hit gives it"
             ) from None
@@ -385,9 +385,9 @@ class ConversationGetInput(BaseModel):
             return None
         try:
             parse_ref(v)
-        except ValueError as e:
-            if str(e) == NO_SESSION:
-                raise
+        except NoSession:
+            raise
+        except ValueError:
             raise ValueError(
                 "ref must look like session:<id>#<turn>, as a search hit gives it"
             ) from None

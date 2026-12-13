@@ -50,8 +50,8 @@ CEILING_FACTOR = 3
 PROCESS_ACTOR = "process:capture_review"
 # How far ahead `expiring` looks: a waiting capture the expiry rule drops within this many
 # days.
-EXPIRING_WITHIN_DAYS = 3
-DAY_SECONDS = 86_400
+EXPIRING_WITHIN_DAYS = 3  # not a setting: the wire field is named `expiring_3d`
+DAY_SECONDS = 86_400  # not a setting: a unit
 
 
 def is_capture(row: Any) -> bool:

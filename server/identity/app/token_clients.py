@@ -116,7 +116,7 @@ CODEX_TOKEN_ENV = "LOOM_API_KEY"
 # Codex cuts an MCP tool's output to the model's default budget unless the tool's
 # table sets `output_token_limit`; the tools whose replies run to MCP_REPLY_MAX_CHARS
 # (about 17,000 estimated tokens) get room for a whole reply.
-CODEX_OUTPUT_TOKEN_LIMIT = 25_000
+CODEX_OUTPUT_TOKEN_LIMIT = 25_000  # not a setting: it follows MCP_REPLY_MAX_CHARS
 
 
 def codex_tool_limits() -> dict[str, dict[str, int]]:
