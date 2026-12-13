@@ -113,7 +113,8 @@ def test_each_listed_code_tool_is_a_long_reply_tool_or_left_at_the_default_limit
     code = {t["name"] for t in listed if t["name"].startswith("loom_code_")}
     assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS, (
         "a tool whose reply pages to MCP_REPLY_MAX_CHARS goes on the coding roster and joins "
-        "LARGE_REPLY_TOOLS; any other joins DEFAULT_LIMIT_CODE_TOOLS"
+        "LARGE_REPLY_TOOLS; any other joins DEFAULT_LIMIT_CODE_TOOLS; a tool that leaves the "
+        "listings leaves the set too"
     )
 
 
