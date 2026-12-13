@@ -2483,7 +2483,7 @@ const SHARED_RECORDING = {
   own_with_personal_token: false,
 };
 const OUT_OF_DATE_LINE =
-  'Out of date: project/status/auth "Auth refactor waiting on PR #4127." — PR #4127 merged 2026-12-09.';
+  'Out of date: project/status/auth "Auth refactor in progress in PR #4127." — PR #4127 merged 2026-12-09.';
 const OUT_OF_DATE_ASK =
   "Before relying on it, or at the end of the task, ask the user once whether to update, delete or keep it " +
   "(keep: loom_op memory.verify with the memory_id and content_sha256 from loom_memory_get); change nothing without an answer.";
@@ -2508,10 +2508,37 @@ test("codex start with X8 due sends attention_slot false, after the namespace re
   // The notice shown, the next start has room for slot 1.
   await startSession(shared.url, codex.dir, codex.home, { client: "codex" });
   assert.equal(shared.packs.at(-1).attention_slot, true);
-  // Claude Code shows the notice outside the section: always true.
+  // Claude Code's plugin shows the notice outside the section: always true.
   const claude = checkout(t);
-  await startSession(shared.url, claude.dir, claude.home);
+  await startSession(shared.url, claude.dir, claude.home, { env: PLUGIN });
   assert.equal(shared.packs.at(-1).attention_slot, true);
+});
+
+test("codex start with a due code-recording notice sends attention_slot false, after the repository lookup", async (t) => {
+  const loom = await fakeLoom({ pack: listedPack });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  // The code hook's recording notice (priority 1) is due at the first start in the indexed checkout.
+  const start = () => startSession(loom.url, dir, home, { client: "codex", env: { LOOM_SHUNT_REPORT: "on" } });
+  const first = await start();
+  assert.equal(loom.packs.at(-1).attention_slot, false);
+  assert.ok(loom.ops.indexOf("code.repos") < loom.ops.indexOf("context.pack"), loom.ops.join());
+  assert.match(first, new RegExp(`\n${HEADER}\nTell the user once: Loom records this session's code lookups`));
+  // Shown once per repository: the next start has room for slot 1, and prints it.
+  const second = await start();
+  assert.equal(loom.packs.at(-1).attention_slot, true);
+  assert.ok(second.endsWith(`\n${HEADER}\n${OUT_OF_DATE_LINE}\n${OUT_OF_DATE_ASK}\n`), second);
+});
+
+test("a hand-wired start, whose notices print in the section, sends attention_slot false", async (t) => {
+  const loom = await fakeLoom({ answers: { "conflicts.list": () => ({ total: 3 }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  // No CLAUDE_PLUGIN_ROOT: the conflicts notice is the section's first line.
+  const out = await startSession(loom.url, dir, home);
+  assert.match(out, new RegExp(`\n${HEADER}\nTell the user once: Loom memory review needed: 3 conflicted rows`));
+  assert.equal(loom.packs.at(-1).attention_slot, false);
+  assert.equal(loom.headers["context.pack"]["x-loom-client"], "claude-code");
 });
 
 test("slot 1 takes the session's question; a gap alone does not", async (t) => {

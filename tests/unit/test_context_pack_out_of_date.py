@@ -708,6 +708,7 @@ def test_slot_survives_checked_pack_render(
         assert [i.memory_key for i in out.out_of_date.items] == ["m3", "m2"], fresh
         stack = out.sections["memory_stack"]
         assert "pinned/m1" in stack and "pinned/m2" not in stack and "pinned/m3" not in stack
+        assert out.section_meta["memory_stack"]["source_count"] == 1, fresh
         assert _keys(out.sections["memories"]) == ["m1"]
 
 

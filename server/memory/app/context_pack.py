@@ -505,7 +505,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         rows=rows,
         receipts=receipts,
         guidance=guidance,
-        source_count=len(out.entries),
+        source_count=len(citations),
         extra_meta={
             "stack_layers": layers,
             "tokens_used": out.tokens_used,

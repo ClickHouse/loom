@@ -1401,8 +1401,9 @@ of the repository's rules.
 
 **Out-of-date memories.** The out-of-date lines come first in the section and never fold
 into `Also waiting:`: up to two memories under Claude Code and one under Codex, the newest
-first, with the others counted. They are your own memories of the checkout's repository
-that a merged or closed PR or issue made
+first, with the others counted. A hand-wired client, whose notice is the section's first
+line, gets no out-of-date lines: its memories stay in the primer with their label. They are
+your own memories of the checkout's repository that a merged or closed PR or issue made
 [out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue): ones you
 wrote, or any in a namespace that is yours, neither of high sensitivity nor waiting for
 review. A teammate's keeps its label in the primer. The line under them asks the agent to
@@ -1410,7 +1411,8 @@ ask you once, before relying on one or at the end of the task, whether to update
 or keep each, and to change nothing without an answer; the question is the session's one
 question, so no other line asks one. A memory listed here is left out of the primer's own
 sections. The checks need the repository indexed with PR history
-(`LOOM_CODE_PR_HISTORY_ENABLED=true`), and a token that reads closed issues for issues. On
+(`LOOM_CODE_PR_HISTORY_ENABLED=true`), a token that reads closed issues for issues and,
+for a repository added through self-service, a token given when it is added. On
 a server without sign-in, memories written with no token are yours, and keeping one names
 `actor "process:you"`. When nothing is out of date and the checks are off or partial for a
 reason the operator can fix, the gap line says so instead. `loom-status` shows the

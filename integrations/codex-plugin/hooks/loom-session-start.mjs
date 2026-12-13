@@ -290,12 +290,11 @@ async function main() {
   // One namespace.get serves the recording line, the notices and capture
   // review's ownership (`captureReviewItems`), which waits for it.
   const nsRead = memory ? namespaceState(scope, token, serverUrl) : null;
-  // Whether the pack may take slot 1's memories out of its sections
-  // (`attentionSlotFits`): under Codex the pack waits for the namespace read.
-  const attentionSlot =
-    client === "codex" && nsRead
-      ? nsRead.then((state) => attentionSlotFits(scope, scopeKey, state, view.startWriteLost))
-      : Promise.resolve(true);
+  // The checkout's repository lookup (LOOM_CODE_MAP=false drops the code block
+  // and the lookup): the code block builds on it, and under Codex the pack
+  // waits for it and the namespace read (`slotDecision`).
+  const codeLookup = code && envSwitch("LOOM_CODE_MAP", true) ? lookupCheckout(token, checkoutDir(payload)) : null;
+  const attentionSlot = slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view });
   const [
     { versionLine, body: healthBody },
     result,
@@ -313,11 +312,9 @@ async function main() {
           startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot: slot }),
         )
       : null,
-    // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
-    // drops it; the map's budget is additive to the primer's).
-    code && envSwitch("LOOM_CODE_MAP", true)
-      ? buildCodeBlock(scope, token, checkoutDir(payload), endpoint, headerMay(payload) ? project : null)
-      : null,
+    // Code-plane orientation for an indexed checkout (the map's budget is
+    // additive to the primer's).
+    codeLookup ? buildCodeBlock(scope, token, codeLookup, endpoint, headerMay(payload) ? project : null) : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     // Read whenever memory runs, not only where the recording line is
@@ -481,14 +478,31 @@ function startNotices(scope, nsState, startWriteLost) {
   ];
 }
 
-/** Whether the startup pack may take slot 1's memories out of its sections
- *  (`attention_slot`). Under Codex a due start notice of priority 1 or 2 is the
- *  section's first line and never gives way, which leaves no room for a slot-1
- *  item and its instruction: the memories then stay in the primer with their
- *  label. `nsState` is this start's `namespaceState`. */
-function attentionSlotFits(scope, scopeKey, nsState, startWriteLost) {
-  const due = dueNotice(startNotices(scope, nsState, startWriteLost), { scopeKey });
-  return !(due && due.priority <= 2);
+/** The promise of whether the startup pack may take slot 1's memories out of
+ *  its sections (`attention_slot`); where it is false they stay in the primer
+ *  with their label. Claude Code's plugin shows the notice as a systemMessage,
+ *  outside the section: always true. Elsewhere the notice is the section's
+ *  first line. Under Codex the server lists one item, beside which a
+ *  priority-3 notice fits and a priority-4 one gives way (lib/attention.mjs
+ *  `keptNotice`), but a due priority-1 or -2 notice leaves it no room: the pack
+ *  waits for the namespace read and the repository lookup, which decide the
+ *  start's and the code hook's notices of those priorities. A hand-wired
+ *  client is served as the client it names (Claude Code by default), so the
+ *  server lists two items, which a notice line can leave no room for: false. */
+function slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view }) {
+  if (ownsMcpEntry() || !nsRead) return Promise.resolve(true);
+  if (client !== "codex") return Promise.resolve(false);
+  return Promise.all([nsRead, codeLookup]).then(([state, found]) => {
+    const notices = [...startNotices(scope, state, view.startWriteLost), indexedRecordingNotice(found?.entry)];
+    const due = dueNotice(notices, { scopeKey });
+    return !(due && due.priority <= 2);
+  });
+}
+
+/** The code hook's recording notice where the lookup found the checkout in an
+ *  index (the code block carries it then); null otherwise. */
+function indexedRecordingNotice(entry) {
+  return entry?.indexed && !entry.unresolved ? codeRecordingNotice(entry) : null;
 }
 
 const SYNC_WAIT_MS = 1000;
@@ -648,26 +662,39 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The primer's code block as {text, indexed, entry, bound, notices}:
- *  `indexed` is true when this hook's lookup found the checkout in an index,
- *  `entry` that lookup's answer (what `promptsGetPointers` reads), `bound`
- *  when the MCP connection carries that repository (`project`: null unless
- *  `headerMay`), `notices` the code hook's for the person. */
-async function buildCodeBlock(scope, token, cwd, endpoint, project) {
-  const serverUrl = resolveServerUrl();
-  // `cwd` is the payload's checkout (checkoutDir), never this process's own
-  // directory: the hook's process.cwd() is the plugin's, not the project's.
+/** The checkout's repository lookup as {root, remotes, entry, status}: `cwd`
+ *  is the payload's checkout (checkoutDir), never this process's own
+ *  directory, since the hook's process.cwd() is the plugin's, not the
+ *  project's. The checkout's candidates — origin, upstream, the other remotes
+ *  (or the repository LOOM_CODE_REPO / `code_repo` names, which stands in for
+ *  the checkout's remotes and works outside any checkout) — are resolved by
+ *  the one lookup every hook shares (lib/repo-scope.mjs), which also fills the
+ *  cache the shunt and the MCP headers helper read. A fork resolves to its
+ *  upstream's index. Without a remote nothing is asked: `entry` is null. */
+async function lookupCheckout(token, cwd) {
   const root = gitToplevel(cwd);
-  // The checkout's candidates — origin, upstream, the other
-  // remotes (or the repository LOOM_CODE_REPO / `code_repo` names) — resolved by the one lookup every hook
-  // shares (lib/repo-scope.mjs), which also fills the cache the shunt and the
-  // MCP headers helper read. A fork resolves to its
-  // upstream's index. When the block cannot be built, say
-  // why in one line.
-  // A repository named by LOOM_CODE_REPO / the `code_repo` option stands in
-  // for the checkout's remotes, and works outside any checkout.
   const remotes = checkoutRemotes(root);
-  if (!remotes.length) {
+  if (!remotes.length) return { root, remotes, entry: null, status: null };
+  const serverUrl = resolveServerUrl();
+  const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
+  const { entry, status } = await lookupIndexedRepo(root, {
+    token,
+    post,
+    consumer: "claude-code-session-start",
+    timeoutMs: requestTimeoutMs(),
+  });
+  return { root, remotes, entry, status };
+}
+
+/** The primer's code block as {text, indexed, entry, bound, notices}, from the
+ *  promise of `lookupCheckout`: `indexed` is true when this hook's lookup found
+ *  the checkout in an index, `entry` that lookup's answer (what
+ *  `promptsGetPointers` reads), `bound` when the MCP connection carries that
+ *  repository (`project`: null unless `headerMay`), `notices` the code hook's
+ *  for the person. When the block cannot be built, it says why in one line. */
+async function buildCodeBlock(scope, token, lookup, endpoint, project) {
+  const { root, remotes, entry, status } = await lookup;
+  if (!entry) {
     // No index can hold a checkout without a remote: the entry every other
     // hook's lookup would write, so setup writes no block here either.
     if (root) writeCache(root, { ts: Date.now(), indexed: false });
@@ -677,13 +704,6 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
         "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
     return { text, indexed: false };
   }
-  const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
-  const { entry, status } = await lookupIndexedRepo(root, {
-    token,
-    post,
-    consumer: "claude-code-session-start",
-    timeoutMs: requestTimeoutMs(),
-  });
   // Whether the headers helper gave the session's connection this repository.
   const key = entry.indexed ? projectReceiptKey(project, endpoint?.url) : null;
   const bound = key ? await awaitHeaderCarries(key, entry) : false;
@@ -700,7 +720,7 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
     prewarmLocalChanges(root, entry),
   ]);
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  const notices = [codeRecordingNotice(entry), codeBaseNotice(root, local)];
+  const notices = [indexedRecordingNotice(entry), codeBaseNotice(root, local)];
   return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 

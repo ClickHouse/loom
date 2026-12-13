@@ -25,7 +25,7 @@ const NOW = 1_000_000_000_000;
 const NOUN = ["out-of-date memory", "out-of-date memories"];
 // What the server renders (server/memory/domain/event_refs.py `slot_line`, `instruction`).
 const LINE_A =
-  'Out of date: project/status/auth "Auth refactor waiting on PR #4127 to land before the release b…" — PR #4127 merged 2026-12-09.';
+  'Out of date: project/status/auth "Auth refactor in progress in PR #4127 until it lands before th…" — PR #4127 merged 2026-12-09.';
 const LINE_B =
   'Out of date: project/status/ci "CI split blocked until #4410 is fixed." — issue #4410 closed 2026-12-10.';
 const ASK = (them, each, actor = "") =>
