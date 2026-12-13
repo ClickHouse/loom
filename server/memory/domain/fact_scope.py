@@ -55,6 +55,9 @@ SCOPE_MARK: Final[dict[str, str]] = {
     "session": "[this session only] ",
     "branch": "[this branch only] ",
 }
+# The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
+# an LLM stage.
+DROP_STAGE: Final = "fact_scope"
 
 _BRANCH: Final = re.compile(r"^[a-z0-9._/+-]{1,200}$")
 _ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)

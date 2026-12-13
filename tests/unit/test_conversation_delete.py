@@ -9,9 +9,10 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.auth import authz
+from server.auth import authz, fail_closed
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
+from server.core import request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, OverloadedError
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import ledger_reads
@@ -188,6 +189,35 @@ async def test_missing_session_404(_world: dict[str, Any]) -> None:
         await _delete(_signed_in())
 
 
+@pytest.mark.parametrize(
+    ("writers", "admin", "refusal", "marked"),
+    [
+        ({BEN}, None, NotFoundError, True),
+        ({ANA, BEN}, None, AuthInsufficientError, True),
+        ({BEN}, False, NotFoundError, False),  # a verified refusal is the caller's
+        ({ANA}, None, None, False),  # the writer rule admits: the unread check decided nothing
+    ],
+)
+async def test_an_unread_admin_check_marks_only_the_delete_it_refuses(
+    _world: dict[str, Any],
+    writers: set[str],
+    admin: bool | None,
+    refusal: type[Exception] | None,
+    marked: bool,
+) -> None:
+    """Fails when a delete refused while the admin check could not be read counts as the
+    caller's error, or when one the writer rule allows counts as the server's."""
+    _world.update(writers=writers, admin=admin)
+    request_work.begin()
+    if refusal is None:
+        await _delete(_signed_in())
+    else:
+        with pytest.raises(refusal):
+            await _delete(_signed_in())
+    assert fail_closed.answered_unverified() is marked
+    assert len(_world["erased"]) == (refusal is None)
+
+
 @pytest.mark.parametrize(("state", "status"), [("queued", "in_progress"), ("failed", "failed")])
 async def test_repeat_delete_reuses_saga(_world: dict[str, Any], state: str, status: str) -> None:
     _world["open"] = [
@@ -278,6 +308,26 @@ async def test_deletable_reads_whole_session(monkeypatch: pytest.MonkeyPatch) ->
     assert len(reads) == 1  # one statement for the whole page
     assert await conversations.deletable_sessions(ORG, set(), (ANA,)) == set()
     assert len(reads) == 1
+
+
+async def test_an_unread_admin_check_leaves_deletable_to_the_writer_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a session reads deletable on an admin check that could not be read, or
+    when that check, which withholds no turn, counts the request as the server's."""
+
+    async def session_writers(org: str, pairs: list[tuple[str, str]], **_: Any) -> Any:
+        return {(NS, "mine"): {ANA}, (NS, "bens"): {BEN}}
+
+    async def row_reach(org: str, namespace: str, role: Any) -> None:
+        return None
+
+    monkeypatch.setattr(session_lexical, "session_writers", session_writers)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    request_work.begin()
+    got = await conversations.deletable_sessions(ORG, {(NS, "mine"), (NS, "bens")}, (ANA,))
+    assert got == {(NS, "mine")}
+    assert fail_closed.answered_unverified() is False
 
 
 async def test_search_hits_say_deletable(monkeypatch: pytest.MonkeyPatch) -> None:
