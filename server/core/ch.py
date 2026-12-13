@@ -51,12 +51,13 @@ from server.core.ch_errors import (
     strip_quantized_setting,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
+from server.core.ch_params import encodes
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.traffic_context import traffic_class_var
@@ -1129,12 +1130,23 @@ class _ParamText:
 
 
 def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
-    """`params` as the driver gets them: each QueryVector as its text."""
+    """`params` as the driver gets them: each QueryVector as its text, every other value
+    as the same object. Raises ValidationError (422) for a value holding a string UTF-8
+    cannot encode (`ch_params.encodes`), so no statement is sent with one."""
     if not params:
         return {}
-    return {
-        k: _ParamText(v.param_text) if isinstance(v, QueryVector) else v for k, v in params.items()
-    }
+    sent: dict[str, Any] = {}
+    for name, value in params.items():
+        if isinstance(value, QueryVector):
+            sent[name] = _ParamText(value.param_text)
+        elif encodes(value):
+            sent[name] = value
+        else:
+            raise ValidationError(
+                "A name, key or filter of this call holds a lone surrogate (half of a "
+                "UTF-16 pair), which UTF-8 cannot encode and no stored row holds"
+            )
+    return sent
 
 
 def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
@@ -1758,11 +1770,12 @@ class CHClient:
         setting off for this process and run the query once
         more without the fragment. The codec path is a speed-up; a read that
         fails for want of it is the wrong trade."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
 
         async def _q(text: str) -> Any:
             res = await self._statement_client().query(
                 text,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(text, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1820,11 +1833,12 @@ class CHClient:
         """A statement's whole output as bytes: a SELECT's (`FORMAT RawBLOB` for one String
         value), or a `SYSTEM … ON CLUSTER` statement's status rows; read under one pool slot
         like any query. `settings` are this statement's own ClickHouse settings."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
 
         async def _q() -> bytes:
             return await self._statement_client().raw_query(
                 sql,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1848,6 +1862,7 @@ class CHClient:
         if session := _coordination_session.get():
             session.closed = True
             raise CoordinationSessionLost()
+        bound = driver_params(params)  # refused before the schema guard and the stream slot
         held: list[int] = []  # the generation whose client opened the stream
 
         async def _open() -> Any:
@@ -1856,7 +1871,7 @@ class CHClient:
             gen, client = int(self._generation), self.client
             stream = await client.raw_stream(
                 sql,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1894,6 +1909,7 @@ class CHClient:
         this statement's own ClickHouse settings. Large typed batches can use
         `external_data` instead of oversized HTTP parameter fields. Each attempt of an
         INSERT starts only before the request's write deadline (`write_deadline`)."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
@@ -1913,7 +1929,7 @@ class CHClient:
             )
             res = await self._statement_client().command(
                 sql,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(sql, extra, cls=cls),
                 **payload,
             )

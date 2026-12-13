@@ -336,8 +336,10 @@ sends there, lets `run.complete` overwrite it, and drops the server's value on a
 sent again ([rolling upgrades](#rolling-upgrades)). The value may therefore choose which
 receipts a run is read by and never whose ([invariants](#invariants)).
 
-A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
-the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
+A request that names its `run_id`, `agent`, `user_id` or `session_id` with a lone
+surrogate is refused with 422 `VALIDATION_FAILED`
+([security invariants](security.md#invariants)). A reader string from a token's claim
+that UTF-8 cannot hold is stored with `?` in place of the surrogate.
 
 ### A read scope that does not resolve
 

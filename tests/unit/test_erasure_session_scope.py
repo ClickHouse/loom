@@ -27,6 +27,7 @@ from server.erasure.domain.scopes import (
     census_scope_type,
     may_cover,
     may_cover_intake,
+    parse_session_scope,
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
@@ -60,6 +61,25 @@ def _request(scope_value: str, **over: Any) -> ErasureRequestInput:
 def test_sentinel_session_id_refused(session_id: str) -> None:
     with pytest.raises(ValidationError, match=NO_SESSION):
         _request(_scope(session_id=session_id))
+
+
+@pytest.mark.parametrize(
+    "scope_value",
+    [
+        _scope(session_id="s\ud800"),
+        _scope(session_id="-\ud800"),
+        _scope(namespace=f"{NS}\udfff"),
+        '{"namespace": "team", "session_id": "s\ud800"}',
+    ],
+    ids=["session id", "a dash and a surrogate", "namespace", "unescaped in the scope"],
+)
+def test_a_session_scope_naming_a_lone_surrogate_is_refused(scope_value: str) -> None:
+    """Fails when a session id or namespace UTF-8 cannot encode validates, however the
+    scope's own JSON spells it: no statement can bind it, so its saga could never finish."""
+    with pytest.raises(ValidationError, match="lone surrogate"):
+        _request(scope_value)
+    with pytest.raises(ValueError, match="lone surrogate"):
+        parse_session_scope(scope_value)
 
 
 @pytest.mark.parametrize(

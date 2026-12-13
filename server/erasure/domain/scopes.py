@@ -13,6 +13,7 @@ import json
 from collections.abc import Collection
 from dataclasses import dataclass
 
+from server.core.hashing import valid_unicode
 from server.core.naming import is_reserved_name, named
 from server.knowledge.domain.session_refs import MAX_SESSION_ID, NO_SESSION
 
@@ -49,8 +50,9 @@ class SessionScope:
 def parse_session_scope(scope_value: str) -> SessionScope:
     """The session a `session` scope names: a JSON object of exactly `namespace` and
     `session_id`, both strings. Raises ValueError, its message ready for the caller, for
-    anything else, for an empty namespace, and for a session id that names no session
-    ('' or '-') or is longer than any stored one."""
+    anything else, for an empty namespace, for a session id that names no session
+    ('' or '-') or is longer than any stored one, and for a namespace or session id
+    holding a lone surrogate, which no stored row holds and no statement can bind."""
     try:
         parsed = json.loads(scope_value or "")
     except json.JSONDecodeError:
@@ -63,6 +65,11 @@ def parse_session_scope(scope_value: str) -> SessionScope:
     if not isinstance(namespace, str) or not isinstance(session_id, str) or not namespace:
         raise ValueError(
             "session scope_value: namespace and session_id must be strings, the namespace not empty"
+        )
+    if not (valid_unicode(namespace) and valid_unicode(session_id)):
+        raise ValueError(
+            "session scope_value: the namespace or the session_id holds a lone surrogate, "
+            "which UTF-8 cannot encode"
         )
     if named(session_id) is None:
         raise ValueError(f"session scope_value: {NO_SESSION}")
@@ -81,7 +88,9 @@ def census_scope_type(scope_type: str) -> str:
 
 def parse_namespace_list(scope_value: str) -> list[str]:
     """The namespaces of a `namespace_list` scope: a JSON array of strings or
-    an object with a `namespaces` array. Duplicates fold; order is kept."""
+    an object with a `namespaces` array. Duplicates fold; order is kept. Raises
+    ValueError for anything else, and for a name holding a lone surrogate, which no
+    stored row holds and no statement can bind."""
     try:
         parsed = json.loads(scope_value or "")
     except json.JSONDecodeError as e:
@@ -89,6 +98,8 @@ def parse_namespace_list(scope_value: str) -> list[str]:
     raw = parsed.get("namespaces") if isinstance(parsed, dict) else parsed
     if not isinstance(raw, list) or not all(isinstance(x, str) and x.strip() for x in raw):
         raise ValueError("expected a JSON array of non-empty strings")
+    if not all(valid_unicode(x) for x in raw):
+        raise ValueError("a name holds a lone surrogate, which UTF-8 cannot encode")
     seen: dict[str, None] = {}
     for x in raw:
         seen.setdefault(x.strip(), None)

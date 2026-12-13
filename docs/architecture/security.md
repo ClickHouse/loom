@@ -2490,6 +2490,12 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 - An erasure saga succeeds only when its residue census finds nothing.
 - A SQL user of the SQL surface reads only the views, and only the scope rows granted to
   its own login.
+- A name UTF-8 cannot encode (a lone surrogate, half of a UTF-16 pair) is refused with
+  422 `VALIDATION_FAILED`: in an identity field (`org`, `namespace`, `agent`, `user_id`,
+  `session_id`, `run_id`) by both transports, after the early rate charge and before
+  branch resolution, validation and authorization, with `detail.field` naming it; in an
+  erasure scope at validation; and in any parameter before its statement is sent. Text
+  that encodes is served, and content that reaches no parameter is not refused.
 
 ## Source entry points
 

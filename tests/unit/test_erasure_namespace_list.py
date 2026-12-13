@@ -9,8 +9,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
-from server.erasure.api.erasure import ErasureRequestInput
+from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.domain.scopes import parse_namespace_list, parse_purge_flag
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
@@ -128,6 +129,46 @@ def test_request_validator_rejects_empty_or_oversized_lists() -> None:
         )
     # a plain namespace scope is untouched by the validator
     ErasureRequestInput(org="o", scope_type="namespace", scope_value="ns", requester="r")
+
+
+_NAME = "acl-0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize(
+    "scope_value",
+    [
+        json.dumps([f"{_NAME}\ud800"]),
+        json.dumps({"namespaces": ["plain", f"{_NAME}\ud800"], "purge": True}),
+        f'["{_NAME}\udfff"]',
+    ],
+    ids=["a list", "an object", "unescaped in the scope"],
+)
+def test_a_namespace_list_naming_a_lone_surrogate_is_refused(scope_value: str) -> None:
+    """Fails when a name UTF-8 cannot encode validates: it is no stored namespace, and no
+    statement can bind it."""
+    with pytest.raises(ValueError, match="lone surrogate"):
+        parse_namespace_list(scope_value)
+    with pytest.raises(ValueError, match="lone surrogate"):
+        ErasureRequestInput(
+            org="o", scope_type="namespace_list", scope_value=scope_value, requester="r"
+        )
+
+
+@pytest.mark.parametrize("model", [ErasureRequestInput, ErasureExportInput])
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"),
+    [("user_id", "-\ud800"), ("namespace", "n\ud800")],
+    ids=["user", "namespace"],
+)
+def test_a_user_or_namespace_scope_holding_a_lone_surrogate_is_refused(
+    model: Any, scope_type: str, scope_value: str
+) -> None:
+    """Fails when an erasure or an export validates a scope no user id or namespace can
+    be, or when its refusal carries the value."""
+    with pytest.raises(ValidationError) as refused:
+        model(org="o", scope_type=scope_type, scope_value=scope_value, requester="r")
+    (error,) = refused.value.errors()
+    assert "lone surrogate" in error["msg"] and "ud800" not in ascii(error["msg"])
 
 
 async def test_saga_dispatch_passes_the_list_and_purge_to_the_namespace_saga(monkeypatch) -> None:

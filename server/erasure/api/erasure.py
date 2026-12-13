@@ -18,6 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope
 
@@ -63,6 +64,7 @@ class ErasureRequestInput(BaseModel):
 
     @model_validator(mode="after")
     def _list_scope_is_a_json_array(self) -> ErasureRequestInput:
+        _check_encodable_scope(self.scope_value)
         _check_user_scope(self.scope_type, self.scope_value)
         if self.scope_type == "namespace_list":
             try:
@@ -96,6 +98,16 @@ _NO_USER = frozenset({"", "-", "*"})
 def _check_user_scope(scope_type: str, scope_value: str) -> None:
     if scope_type == "user_id" and scope_value.strip() in _NO_USER:
         raise ValueError(f"user_id scope_value {scope_value!r} names no user")
+
+
+def _check_encodable_scope(scope_value: str) -> None:
+    # No stored row holds a lone surrogate and no statement can bind one, so a saga of
+    # such a scope could not finish. A name spelled as an escape inside a scope's own
+    # JSON is refused by its parser.
+    if not valid_unicode(scope_value):
+        raise ValueError(
+            "scope_value holds a lone surrogate, which no user id, namespace or session id can"
+        )
 
 
 class _ErasureStepResult(BaseModel):
@@ -234,6 +246,7 @@ class ErasureExportInput(BaseModel):
 
     @model_validator(mode="after")
     def _names_a_user(self) -> ErasureExportInput:
+        _check_encodable_scope(self.scope_value)
         _check_user_scope(self.scope_type, self.scope_value)
         return self
 
