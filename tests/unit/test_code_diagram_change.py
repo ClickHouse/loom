@@ -62,8 +62,8 @@ def _file_diff(path: str, header: str, *lines: str) -> str:
 
 # parent..merge: the merge adds a call to g on src/a.py:11
 FORWARD = _file_diff("src/a.py", "@@ -10,1 +10,2 @@", " def f():", "+    g()")
-# an open PR's base..head: the head adds a call to g on src/a.py:11
-OPEN_DIFF = _file_diff("src/a.py", "@@ -10,1 +10,2 @@", " def f():", "+    g()")
+# an open PR's base..head: the same call to g on src/a.py:11
+OPEN_DIFF = FORWARD
 
 
 def _row(sid: str, path: str, line: int, end: int = 0) -> dict[str, Any]:
@@ -381,6 +381,24 @@ def test_a_first_file_past_the_cap_keeps_the_hunks_that_fit_whole():
     assert cut == {"src/big.py", "src/c.py"}
     assert ch._cut(diff, ("lib/",))[1] == set(), "a file outside the index is no cut"
     assert ch._cut(_BIG_REST, ("src/",)) == (_BIG_REST, set())
+
+
+def test_a_first_file_whose_first_hunk_crosses_the_cap_is_left_out_whole(env):
+    """No hunk of the first file fits under the cap: its header alone would read as
+    changing every function in it, so nothing is read and the source files are counted."""
+    big = _file_diff(
+        "src/big.py", "@@ -1,2 +1,2 @@", "-x = 1", "+x = 2", " " + "#" * MAX_DIFF_CHARS
+    )
+    env["overlays"][7] = _overlay(diff=big + _BIG_REST)
+    env["rows"] |= {
+        "src/big.py": [_row("far", "src/big.py", 1, 3)],
+        "src/c.py": [_row("m", "src/c.py", 30)],
+    }
+    assert ch._cut(big + _BIG_REST, ("src/",)) == ("", {"src/big.py", "src/c.py"})
+    out = _call(pr_number=7)
+    assert [t["diff"] for t in env["touches"]] == [""]
+    assert not [n for n in out.node_index if n.touched]
+    assert "diff_cut" in out.causes and "; 2 files cut from the diff." in out.summary
 
 
 class _Index:
@@ -1323,6 +1341,13 @@ _TWO = "def a():\n    return 1\n\n\ndef b():\n    return 2\n"
 _METHODS = "class C:\n    def a(self):\n        return 1\n\n    def b(self):\n        return 2\n"
 _LOOP = "def f():\n    for x in y:\n        g(x)\n"
 _LOOP_METHOD = "class C:\n    def f(self):\n        for x in y:\n            g(x)\n"
+_QUERY = 'def q():\n    return """\nSELECT 1\n"""\n'
+_QUERY_METHOD = "class C:\n    def q(self):\n        return '''\nSELECT 1\n'''\n"
+_DEEP_METHOD = (
+    "class C:\n    def f(self):\n        for x in y:\n            if x:\n                g(x)\n"
+)
+_DECORATED = "import os\n\n\n@lru_cache\ndef f():\n    return 1\n"
+_DECORATED_METHOD = "class C:\n    @lru_cache\n    def f(self):\n        return 1\n"
 _LOOP_METHODS = (
     _LOOP_METHOD.replace("f(self)", "a(self)") + "\n    def b(self):\n        return 2\n"
 )
@@ -1488,6 +1513,120 @@ _LOOP_METHODS = (
                 "+    def n(self):",
             ),
             ["src/a.py:5"],
+        ),
+        # where the hunk shows the method's body and not its `def` line, a definition as
+        # deep as that body is the method's
+        (
+            _LOOP_METHOD,
+            (
+                "@@ -3,2 +3,4 @@",
+                "-        for x in y:",
+                "+        for x in z:",
+                "             g(x)",
+                "+        def inner():",
+                "+            pass",
+            ),
+            [],
+        ),
+        # a statement as deep as the method's body, below a block the hunk shows deeper, is
+        # the method's: added by the run that edits its last line, or after it
+        (
+            _DEEP_METHOD,
+            (
+                "@@ -4,2 +4,3 @@",
+                "             if x:",
+                "-                g(x)",
+                "+                g(x, 1)",
+                "+        return 1",
+            ),
+            [],
+        ),
+        (
+            _DEEP_METHOD,
+            (
+                "@@ -4,2 +4,3 @@",
+                "-            if x:",
+                "+            if x and y:",
+                "                 g(x)",
+                "+        return 1",
+            ),
+            [],
+        ),
+        # a definition as deep as the method's body, added by the run that edits its last
+        # line below a block the hunk shows deeper: the hunk shows the file's indentation
+        # step, so the method's `def` line is one step inside the class
+        (
+            _DEEP_METHOD,
+            (
+                "@@ -4,2 +4,4 @@",
+                "             if x:",
+                "-                g(x)",
+                "+                g(x, 1)",
+                "+        def inner():",
+                "+            pass",
+            ),
+            [],
+        ),
+        # a string open above the run, closed on the function's last line, which the run
+        # rewrites: its lines at column 0 are the string's, in a function and in a method
+        (_QUERY, ("@@ -3,2 +3,3 @@", " SELECT 1", '-"""', "+WHERE x", '+"""'), []),
+        (
+            _QUERY_METHOD,
+            ("@@ -4,2 +4,3 @@", " SELECT 1", "-'''", "+WHERE x", "+'''"),
+            [],
+        ),
+        # a decorator added above a touched function's decorators, also in a hunk with no
+        # context, and above a method's
+        (
+            _DECORATED,
+            (
+                "@@ -3,4 +3,5 @@",
+                " ",
+                "+@trace",
+                " @lru_cache",
+                " def f():",
+                "-    return 1",
+                "+    return 2",
+            ),
+            [],
+        ),
+        (
+            _DECORATED,
+            ("@@ -3,0 +4,1 @@", "+@trace", "@@ -6,1 +7,1 @@", "-    return 1", "+    return 2"),
+            [],
+        ),
+        (
+            _DECORATED_METHOD,
+            (
+                "@@ -1,4 +1,5 @@",
+                " class C:",
+                "+    @trace",
+                "     @lru_cache",
+                "     def f(self):",
+                "-        return 1",
+                "+        return 2",
+            ),
+            [],
+        ),
+        # what the run that edits a method's last line adds after it as deep as the `def`
+        # line is the class's: a method, where the hunk shows only the method's body, and a
+        # class attribute, where it shows the next method's `def` line
+        (
+            _METHODS,
+            ("@@ -3,1 +3,3 @@", "-        return 1", "+        return 3", "+", "+    def n(self):"),
+            ["src/a.py:5"],
+        ),
+        (
+            _METHODS,
+            (
+                "@@ -3,3 +3,4 @@",
+                "-        return 1",
+                "+        return 3",
+                "+    x = 1",
+                " ",
+                "     def b(self):",
+            ),
+            ["src/a.py:4"],
         ),
     ],
 )

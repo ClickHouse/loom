@@ -691,7 +691,7 @@ One Mermaid flowchart drawn from index rows.
 | `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no indexed commit, sorted by namespace and joined by ", ". |
 | `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, contract for service, or '' without edges. |
 | `epistemic` | `str` | exact or lower_bound: whether the diagram may miss nodes or edges. |
-| `causes` | `list[str]` | Why it may: calls_only, module_edges_skipped and module_edges_capped (module); contract_match and deployment_unknown (service); touched_symbols_capped, drifted_since_merge, diff_cut and code.impact's placement causes (change); truncated… |
+| `causes` | `list[str]` | Why it may: truncated and the coverage causes of code.callers; calls_only, module_edges_skipped, module_edges_capped (module); contract_match, deployment_unknown (service); touched_symbols_capped, drifted_since_merge, diff_cut (change). |
 | `mermaid` | `str` | The flowchart; paste it unchanged into a code block whose language is mermaid. |
 | `nodes` | `int` | The nodes drawn, the `more` node aside. |
 | `edges` | `int` | The edges drawn. |
@@ -699,7 +699,7 @@ One Mermaid flowchart drawn from index rows.
 | `omitted_nodes` | `int` | The nodes the `more` node stands for. |
 | `omitted_edges` | `int` | The edges read but not drawn: past the cap, or with an end not drawn. |
 | `node_index` | `list[DiagramNode]` | One row per node in id order, the `more` node included. |
-| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds (old-side line for a run that removes lines, new-side line for one that only adds), then a merged PR's files changed since the merge, at their first line at the merge… |
+| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, at the first old-side line no symbol holds, else a new-side line; then of a merged PR's files changed since the merge, at a line of the merge; at most 50 entries. |
 | `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 

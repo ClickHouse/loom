@@ -244,13 +244,15 @@ def _cut(diff: str, prefixes: tuple[str, ...]) -> tuple[str, set[str]]:
     """(`diff` within MAX_DIFF_CHARS, what code.impact reads of a diff, cut at a file
     boundary (`cut_diff`) or, in a first file longer than that, before the first hunk that
     does not fit, so no hunk is read in part: a hunk header without its lines reads as
-    changing its whole range; the source files inside the indexed `prefixes` it leaves out
-    in whole or in part)."""
+    changing its whole range, and a file header without a hunk as changing the whole file,
+    so with no hunk that fits nothing is read; the source files inside the indexed
+    `prefixes` it leaves out in whole or in part)."""
     kept, cut = cut_diff(diff, MAX_DIFF_CHARS)
     if not cut:
         return diff, set()
     if len(kept) == MAX_DIFF_CHARS:  # `cut_diff` found no file boundary under the cap
-        kept = kept[: max(kept.rfind("\n@@ "), 0)]
+        end = kept.rfind("\n@@ ")
+        kept = kept[:end] if kept.find("\n@@ ") < end else ""
     return kept, {
         p
         for p in cut_paths(diff, kept)

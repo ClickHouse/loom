@@ -723,21 +723,21 @@ exists. These call shapes are not captured output from a document/code qualifica
 
 ## Structure and change
 
-| Op                      | Use it when                                                                                                                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts                                         |
-| `code.callees`          | what this calls, `depth` hops                                                                                                                                                                                 |
-| `code.diagram` | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees), `service` (a repository group's repositories and the contracts between them) or `change` (a PR, a diff) |
-| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change                               |
-| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                                              |
-| `code.tests_for`        | which tests cover something                                                                                                                                                                                   |
-| `code.test_home`        | where a new test belongs                                                                                                                                                                                      |
-| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                                                     |
-| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                                                  |
-| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                                                      |
-| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                                                |
-| `code.examples`         | real call sites of a symbol                                                                                                                                                                                   |
-| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                 |
+| Op                      | Use it when                                                                                                                                                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts                                                                  |
+| `code.callees`          | what this calls, `depth` hops                                                                                                                                                                                                          |
+| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees), `service` (a repository group's repositories and the contracts between them) or `change` (a PR, a diff) |
+| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change                                                        |
+| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                                                                       |
+| `code.tests_for`        | which tests cover something                                                                                                                                                                                                            |
+| `code.test_home`        | where a new test belongs                                                                                                                                                                                                               |
+| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                                                                              |
+| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                                                                           |
+| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                                                                               |
+| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                                                                         |
+| `code.examples`         | real call sites of a symbol                                                                                                                                                                                                            |
+| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                                          |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
@@ -850,14 +850,19 @@ before it answers, and escapes every label.
   up to 50 changed source files. A `diff` has none to read, and neither does a pull
   request's file past those 50 or one its head did not parse, so a run added there is held
   by the touched functions that hold it on the indexed commit: every line it replaces, the
-  lines on both sides of it, or, for an indented run after a function's last line, that
-  function when the run is deeper than its `def` line; a method appended as deep as the
-  `def` line is a new member of the class and is listed. In Python, a held run that adds a
-  top-level statement after the functions it edits, such as a new function below an edited
-  one, is listed at that statement's line on the new side. At most 50 entries and 6,000
-  characters are listed, and the summary counts them all; a file of a merged pull request
-  that changed again since the merge in a way its lines cannot be placed is listed there
-  too (`drifted_since_merge`). A pull request's diff is read up to the 200,000 characters
+  lines on both sides of it, the decorators of the function below it, or, for an indented
+  run after a function's last line, that function when the run is deeper than its `def`
+  line; a method appended as deep as the `def` line is a new member of the class and is
+  listed. Where the hunk shows neither the `def` line nor another definition at its depth,
+  that line is taken to be one indentation step, as the hunk shows the file's, inside the
+  definition around it; failing that, the function's body lines that it shows set the
+  depth, and a definition shallower than them is taken to be outside the function. In
+  Python, a held run that adds a statement or definition outside the function it edits,
+  such as a new function below an edited one or a new method below an edited method, is
+  listed at that line on the new side. At most 50 entries and 6,000 characters are listed,
+  and the summary counts them all; a file of a merged pull request that changed again
+  since the merge in a way its lines cannot be placed is listed there too
+  (`drifted_since_merge`). A pull request's diff is read up to the 200,000 characters
   `code.impact` reads, whole files first and never part of a hunk; the summary counts the
   source files left out (`diff_cut`).
 

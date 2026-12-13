@@ -30,7 +30,7 @@ For a change that is no pull request yet, pass a unified `diff` against the inde
 instead, such as the output of `git diff HEAD` on a checkout of that commit:
 
 ```bash
-jq -n --arg diff "$(git diff HEAD)" '{namespace:"code-myrepo",kind:"change",diff:$diff}' |
+git diff HEAD | jq -Rs '{namespace:"code-myrepo",kind:"change",diff:.}' |
   curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
     -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' -d @-
 ```
@@ -65,15 +65,15 @@ says what was drawn and what was cut.
 - A dotted edge is a call resolved by name below confidence 0.8, not by the compiler.
 - `unplaced` lists each run of changed lines that no highlighted symbol holds, such as
   module-level code, once, as `path:line`. A run that removes or replaces lines is named
-  by the first of them on the indexed commit, as the node labels are. A run that only
-  adds lines is named by its first line on the diff's new side: the result of a `diff`,
-  the head of an open pull request, or the merge's parent for a merged one. A line a `diff`
+  by the first of them on the indexed commit, as the node labels are. A run that only adds
+  lines is named by its first line on the diff's new side: the result of a `diff`, the
+  head of an open pull request, or the merge's parent for a merged one. A line a `diff`
   adds inside a highlighted function is that function's and is not listed, and so is one a
-  pull request adds in a file whose head was not parsed. A new function added below a
-  highlighted one is listed at its line on the new side, in Python even when the same run
-  of lines edits the end of the highlighted one. For a merged pull request `unplaced` also
-  lists a file that changed again since the merge in a way its lines cannot be placed on
-  the indexed commit (`drifted_since_merge` in `causes`).
+  pull request adds in a file whose head was not parsed. A new function or method added
+  below a highlighted one is listed at its line on the new side, in Python even when the
+  same run of lines edits the end of the highlighted one. For a merged pull request
+  `unplaced` also lists a file that changed again since the merge in a way its lines
+  cannot be placed on the indexed commit (`drifted_since_merge` in `causes`).
 - `epistemic: "lower_bound"` means the diagram may miss nodes or edges; `causes` says
   why ([reading an answer](../features/code-index/overview.md#reading-an-answer)).
 

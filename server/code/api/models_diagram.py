@@ -96,10 +96,10 @@ class CodeDiagramOutput(BaseModel):
     tier: str
     # exact or lower_bound: whether the diagram may miss nodes or edges.
     epistemic: str
-    # Why it may: calls_only, module_edges_skipped and module_edges_capped (module);
-    # contract_match and deployment_unknown (service); touched_symbols_capped,
-    # drifted_since_merge, diff_cut and code.impact's placement causes (change); truncated
-    # and the coverage causes of code.callers.
+    # Why it may: truncated and the coverage causes of code.callers; calls_only,
+    # module_edges_skipped, module_edges_capped (module); contract_match,
+    # deployment_unknown (service); touched_symbols_capped, drifted_since_merge, diff_cut
+    # (change). A change also carries code.impact's causes for the lines it did not place.
     causes: list[str] = []
     # The flowchart; paste it unchanged into a code block whose language is mermaid.
     mermaid: str
@@ -115,10 +115,9 @@ class CodeDiagramOutput(BaseModel):
     omitted_edges: int = 0
     # One row per node in id order, the `more` node included.
     node_index: list[DiagramNode] = []
-    # change: "path:line" of each run of changed lines no touched symbol holds (old-side
-    # line for a run that removes lines, new-side line for one that only adds), then a
-    # merged PR's files changed since the merge, at their first line at the merge; at most
-    # 50 entries.
+    # change: "path:line" of each run of changed lines no touched symbol holds, at the
+    # first old-side line no symbol holds, else a new-side line; then of a merged PR's
+    # files changed since the merge, at a line of the merge; at most 50 entries.
     unplaced: list[str] = []
     # Served from the per-commit cache; for service, and for change from a diff, from this
     # replica's own cache.
