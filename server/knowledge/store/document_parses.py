@@ -2,13 +2,15 @@
 
 One row per document: its sections with their keys and hashes, its repository scope, its
 frontmatter properties and the warnings its anchors drew. A reader trusts a record only
-while it is current for the live document (`is_current`). Rows are written by the holder
-of the document's claim, after the publish (`knowledge.app.anchoring.write_plans`).
+while it is current for the live document: `is_current` on a record read, and
+`current_semi_join` as a term of a statement over the documents. Rows are written by the
+holder of the document's claim, after the publish (`knowledge.app.anchoring.write_plans`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
@@ -53,7 +55,15 @@ class ParseRow(TypedDict):
     version: int
 
 
-def is_current(rec: ParseRow | None, *, content_sha256: str, version: int) -> bool:
+class TextStamp(TypedDict):
+    """The columns of a record that say which text it was parsed from (`is_current`)."""
+
+    content_sha256: str
+    doc_version: int
+    tombstoned_at: datetime | None
+
+
+def is_current(rec: TextStamp | None, *, content_sha256: str, version: int) -> bool:
     """Whether `rec` was parsed from the live document's text: not tombstoned, and the
     same `content_sha256` (or, for a record stored without one, the same version). Text
     identity only: a caller that needs a parse-version gate adds it."""
@@ -62,6 +72,91 @@ def is_current(rec: ParseRow | None, *, content_sha256: str, version: int) -> bo
     if rec["content_sha256"]:
         return rec["content_sha256"] == content_sha256
     return rec["doc_version"] == version
+
+
+def current_semi_join(params: dict[str, Any], *, namespaces: Sequence[str], where: str) -> str:
+    """`is_current` as a term of a statement over the documents: those of `namespaces`
+    whose current record also holds `where` (a predicate over the record's columns, its
+    values already in `params`). The statement binds `{org:String}`; this binds the
+    namespaces. Matching the text's hash keeps a document after a metadata-only write,
+    which moves its version but leaves its hash; a document stored without a hash
+    matches by version."""
+    params["parsed_ns"] = list(namespaces)
+    records = (
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}}"
+        " AND namespace IN {parsed_ns:Array(String)} AND tombstoned_at IS NULL"
+        f" AND {where}"
+    )
+    return (
+        "((namespace, source_uri, content_sha256) IN ("
+        f"SELECT namespace, source_uri, content_sha256 {records} AND content_sha256 != '')"
+        " OR (content_sha256 = '' AND (namespace, source_uri, version) IN ("
+        f"SELECT namespace, source_uri, doc_version {records} AND content_sha256 = '')))"
+    )
+
+
+def property_terms(pairs: Mapping[str, str], params: dict[str, Any]) -> str:
+    """A record predicate: its properties hold every pair of `pairs` exactly, a key it
+    lacks never matching (not even an empty value); the pairs go into `params`."""
+    terms = []
+    for i, (key, value) in enumerate(sorted(pairs.items())):
+        params[f"pk{i}"], params[f"pv{i}"] = key, value
+        terms.append(
+            f"mapContains(properties, {{pk{i}:String}})"
+            f" AND properties[{{pk{i}:String}}] = {{pv{i}:String}}"
+        )
+    return " AND ".join(terms)
+
+
+@dataclass(frozen=True)
+class PageParses:
+    """What the parse records of a list page's live documents add to their rows, by
+    (namespace, source_uri)."""
+
+    # The anchor warning count of each document's live record, when counted.
+    anchor_warnings: Mapping[tuple[str, str], int] = field(default_factory=dict)
+    # The frontmatter properties of each document whose record is current for its text;
+    # a document whose text is not parsed yet is absent.
+    properties: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+
+
+async def page_parses(
+    org: str,
+    heads: Mapping[tuple[str, str], tuple[str, int]],
+    *,
+    warnings: bool,
+    ch: _CHClient | None = None,
+) -> PageParses:
+    """What the live records of the documents of `heads`, each mapped to its
+    `(content_sha256, version)`, add to their list rows, in one point read: the
+    properties of a record current for the document (`is_current`), and the anchor
+    warnings of any live one when `warnings` (else none, and their column is not read)."""
+    if not heads:
+        return PageParses()
+    ch = ch or _default_client()
+    counted = "length(JSONExtractArrayRaw(anchor_warnings))" if warnings else "0"
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at, properties,
+               {counted} AS warnings
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL
+        LIMIT {{n:UInt32}}
+        """,
+        {"org": org, "docs": sorted(heads), "n": len(heads)},
+    )
+    counts: dict[tuple[str, str], int] = {}
+    current: dict[tuple[str, str], dict[str, str]] = {}
+    for r in rows:
+        key = (str(r["namespace"]), str(r["source_uri"]))
+        if warnings:
+            counts[key] = int(r["warnings"])
+        sha, version = heads[key]
+        if is_current(cast(TextStamp, r), content_sha256=sha, version=version):
+            current[key] = dict(r["properties"])
+    return PageParses(counts, current)
 
 
 async def records(
@@ -90,28 +185,6 @@ def _record(row: dict[str, Any]) -> ParseRow:
     row["sections"] = [SectionCol(**s) for s in row["sections"]]
     row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in row["fm_links"]]
     return cast(ParseRow, row)
-
-
-async def warning_counts(
-    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], int]:
-    """(namespace, source_uri) -> the number of anchor warnings of its live record."""
-    wanted = sorted(set(keys))
-    if not wanted:
-        return {}
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"""
-        SELECT namespace, source_uri, length(JSONExtractArrayRaw(anchor_warnings)) AS warnings
-        FROM {TABLE} FINAL
-        WHERE org = {{org:String}}
-          AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
-          AND tombstoned_at IS NULL
-        LIMIT {{n:UInt32}}
-        """,
-        {"org": org, "keys": wanted, "n": len(wanted)},
-    )
-    return {(str(r["namespace"]), str(r["source_uri"])): int(r["warnings"]) for r in rows}
 
 
 def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:

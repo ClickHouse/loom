@@ -1,7 +1,7 @@
 """`loom.chunk_terms` on a real ClickHouse: the view writes a chunk's postings inside its
 insert, a retry completes a view write that failed, a refused view write fails the
 insert, a write that deletes its own versions deletes their postings, an erasure in
-either scope and mode leaves no posting, keeps the chunk rows of term rows its delete
+either scope leaves no posting, keeps the chunk rows of term rows its delete
 left and leaves no term row of a chunk written during it, and a version written again
 under another embedding model, or retired and restored, keeps its postings.
 
@@ -32,7 +32,6 @@ from server.core.ch import CHClient
 from server.core.ch_errors import error_code
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
 from server.erasure.store import census, mutations, steps_memory
-from server.erasure.store.mutations import purge_scope
 from server.knowledge.domain.chunk_terms import version_id_sql
 from server.knowledge.store import chunks as chunks_repo
 from tests.integration._resources import past_rate_limit_sync, unique_org
@@ -299,23 +298,21 @@ async def test_a_write_s_delete_of_its_versions_deletes_their_postings(ch: CHCli
     assert await _settled(ch, org, kept) == kept
 
 
-async def _erase(steps: Any, org: str, value: Any, purge: bool) -> int:
+async def _erase(steps: Any, org: str, value: Any) -> int:
     """The chunk step and the postings step of a saga, in its order; the rows the
     postings step answers."""
     by_name = dict(steps)
-    with purge_scope(purge):
-        await by_name["chunks.supersede"](org, value)
-        return int(await by_name["chunk_terms.erase"](org, value))
+    await by_name["chunks.supersede"](org, value)
+    return int(await by_name["chunk_terms.erase"](org, value))
 
 
 @pytest.mark.destructive
-@pytest.mark.parametrize("purge", [False, True])
-async def test_a_user_erasure_leaves_no_posting(ch: CHClient, purge: bool) -> None:
+async def test_a_user_erasure_leaves_no_posting(ch: CHClient) -> None:
     """The user's postings leave every namespace of the org, found by their chunk rows
-    after the chunk step stamped or, in a purge, deleted the chunks; another user's, the
-    shared ones and another org's stay, and the census counts none. Fails when the step
-    leaves a posting of the user, reaches a neighbour's, or needs a row of loom.chunks a
-    purge has deleted."""
+    after the chunk step deleted the chunks; another user's, the shared ones and another
+    org's stay, and the census counts none. Fails when the step leaves a posting of the
+    user, reaches a neighbour's, or needs a row of loom.chunks the chunk step has
+    deleted."""
     org, other_org = unique_org("terms-user"), unique_org("terms-user-other")
     mine = [
         ("team", "notes/alice", ["alpha private note", "second private note"]),
@@ -335,19 +332,17 @@ async def test_a_user_erasure_leaves_no_posting(ch: CHClient, purge: bool) -> No
     other = _expected("team", "notes/alice", 1, ["alpha private note"])
     assert kept < await _postings(ch, org)
 
-    with purge_scope(purge):
-        before = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    before = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
     assert before["loom.chunk_terms"] == 3
 
-    assert await _erase(USER_STEPS, org, "alice", purge) == 3
+    assert await _erase(USER_STEPS, org, "alice") == 3
 
     assert await _postings(ch, org) == kept
     assert await _postings(ch, other_org) == other
-    with purge_scope(purge):
-        after = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    after = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
     assert (after["loom.chunk_terms"], after["loom.chunks"]) == (0, 0)
     # run again, as a resumed saga does: nothing in scope, nothing deleted
-    assert await _erase(USER_STEPS, org, "alice", purge) == 0
+    assert await _erase(USER_STEPS, org, "alice") == 0
     assert await _postings(ch, org) == kept
 
 
@@ -369,9 +364,8 @@ class _TermDeleteLost:
 
 
 @pytest.mark.destructive
-@pytest.mark.parametrize("purge", [False, True])
 async def test_a_user_erasure_keeps_the_chunk_rows_of_term_rows_its_delete_left(
-    ch: CHClient, purge: bool, monkeypatch: pytest.MonkeyPatch
+    ch: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The step's delete of the user's term rows never shows up in system.mutations,
     which its wait takes for a mutation that finished. The step then deletes no chunk
@@ -393,12 +387,11 @@ async def test_a_user_erasure_keeps_the_chunk_rows_of_term_rows_its_delete_left(
     assert kept < stored
 
     async def residue() -> int:
-        with purge_scope(purge):
-            found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+        found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
         return int(found["loom.chunk_terms"])
 
     lost = _TermDeleteLost(ch)
-    with purge_scope(purge), monkeypatch.context() as patched:
+    with monkeypatch.context() as patched:
         await dict(USER_STEPS)["chunks.supersede"](org, "alice")
         # No mutation to see: the wait answers at its first poll, not after its grace.
         patched.setattr(mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
@@ -408,8 +401,7 @@ async def test_a_user_erasure_keeps_the_chunk_rows_of_term_rows_its_delete_left(
     assert census.steps_to_reopen({"loom.chunk_terms": 2}, "user_id") == {"chunk_terms.erase"}
 
     lost.lost = False
-    with purge_scope(purge):
-        assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=lost) == 2  # type: ignore[arg-type]
+    assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=lost) == 2  # type: ignore[arg-type]
     assert await _postings(ch, org) == kept
     assert await residue() == 0
 
@@ -437,9 +429,8 @@ class _WrittenAgain:
 
 
 @pytest.mark.destructive
-@pytest.mark.parametrize("purge", [False, True])
 async def test_a_chunk_written_during_a_user_erasure_keeps_no_term_row_alone(
-    ch: CHClient, purge: bool
+    ch: CHClient,
 ) -> None:
     """The user's chunk is written again after the step counted no term row left and
     before its second delete. The second delete is created after that write, so it
@@ -462,18 +453,16 @@ async def test_a_chunk_written_during_a_user_erasure_keeps_no_term_row_alone(
         await chunks_repo.insert_chunks(alice("alpha private note again"), ch=ch)
 
     late = _WrittenAgain(ch, again)
-    with purge_scope(purge):
-        await dict(USER_STEPS)["chunks.supersede"](org, "alice")
-        assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=late) == 1  # type: ignore[arg-type]
-        found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    await dict(USER_STEPS)["chunks.supersede"](org, "alice")
+    assert await steps_memory.delete_chunk_terms_by_user(org, "alice", ch=late) == 1  # type: ignore[arg-type]
+    found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
     assert late.written
     assert await _postings(ch, org) == kept
     assert found["loom.chunk_terms"] == 0
 
 
 @pytest.mark.destructive
-@pytest.mark.parametrize("purge", [False, True])
-async def test_a_namespace_erasure_leaves_no_posting(ch: CHClient, purge: bool) -> None:
+async def test_a_namespace_erasure_leaves_no_posting(ch: CHClient) -> None:
     """The postings of every listed namespace leave; a namespace not listed and the
     same namespace in another org keep theirs, and the census counts none. Fails when
     the step leaves a posting of the scope or reaches outside it."""
@@ -484,20 +473,18 @@ async def test_a_namespace_erasure_leaves_no_posting(ch: CHClient, purge: bool) 
         )
     await chunks_repo.insert_chunks(_rows(other_org, "first", "guide", ["alpha beta"]), ch=ch)
     scope = ["first", "second"]
-    with purge_scope(purge):
-        before = await census.table_residue(org, "namespace", scope, ch=ch)
-    # The chunk rows outside a purge, every row inside one. A chunk stores four rows: the
-    # title's word, the two words of its text and the chunk row.
-    assert before["loom.chunk_terms"] == (16 if purge else 4)
+    before = await census.table_residue(org, "namespace", scope, ch=ch)
+    # Every row: a chunk stores four, the title's word, the two words of its text and the
+    # chunk row.
+    assert before["loom.chunk_terms"] == 16
 
-    assert await _erase(NAMESPACE_STEPS, org, scope, purge) == 16
+    assert await _erase(NAMESPACE_STEPS, org, scope) == 16
 
     assert await _postings(ch, org) == _expected("kept", "guide", 1, ["alpha beta", "gamma delta"])
     assert await _postings(ch, other_org) == _expected("first", "guide", 1, ["alpha beta"])
-    with purge_scope(purge):
-        after = await census.table_residue(org, "namespace", scope, ch=ch)
+    after = await census.table_residue(org, "namespace", scope, ch=ch)
     assert (after["loom.chunk_terms"], after["loom.chunks"]) == (0, 0)
-    assert await _erase(NAMESPACE_STEPS, org, scope, purge) == 0
+    assert await _erase(NAMESPACE_STEPS, org, scope) == 0
 
 
 async def test_a_rebuild_changes_no_posting(ch: CHClient) -> None:

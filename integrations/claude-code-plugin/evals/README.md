@@ -212,7 +212,7 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/` and `captu
 
 ```
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
-  --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
+  --tag loom-memory --allow-tools Bash --runs 3 --threshold 1.0 --json evals-result.json
 
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
   --tag loom-mentor --runs 3 --threshold 1.0 --json mentor-evals-result.json
@@ -226,7 +226,8 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 
 The first command runs the `loom-memory` cases, the `capture-review` cases and `memory-skill-gives-the-switch`,
 the second the `loom-mentor` cases, the third the `loom-promote` cases and the fourth
-the `loom-switch` cases. `--scaffold` runs each case's scaffold script
+the `loom-switch` cases. The capture-review cases run the plugin's script through
+Bash, which a run grants only with `--allow-tools Bash`. `--scaffold` runs each case's scaffold script
 ([seed the workspace](https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation)):
 without it a session starts with no saved credential and the alert case's
 file is not in the workspace. With it a run refuses to start while a server

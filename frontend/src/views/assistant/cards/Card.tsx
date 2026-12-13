@@ -27,7 +27,8 @@ import { CardSection } from "./section";
 import { InventoryPopulations, InventoryScopeNote, InventorySections } from "../Inventory";
 import { INSPECTED_AS } from "../subjects";
 import { AuditBody } from "./AuditBody";
-import { ROLE_LOADING } from "../../../lib/callReason";
+import { roleReason, ROLE_LOADING } from "../../../lib/callReason";
+import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
 import { isFresh, readCard, startStarter, useCardGate } from "./cardStore";
 import { MentorBody } from "./MentorBody";
 import type { OverTimeRead } from "./overTime";
@@ -91,9 +92,19 @@ function footer(card: TurnCard): ReactNode {
   }
 }
 
-/** The selects a card re-reads with, with no model call: the audit's window, the mentor's
- *  agent and window. */
-function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) => void }) {
+/** The controls a card re-reads with: the audit's window and the mentor's agent and window,
+ *  selects with no model call; and the tune card's entity type toggle, the one that takes a
+ *  model call. `blocked` is the card's own gate, which its Read again shows. */
+function Controls({
+  card,
+  reread,
+  blocked,
+}: {
+  card: TurnCard;
+  reread: (args: CardArgs) => void;
+  blocked: string | null;
+}) {
+  if (card.op === "namespace.tune") return <TuneControls card={card} reread={reread} blocked={blocked} />;
   if (card.op === "namespace.audit")
     return (
       <div className="w-40">
@@ -136,6 +147,40 @@ function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) =
     );
   }
   return null;
+}
+
+/** The tune card's "Draft entity types", a toggle the card reads again with. Off by
+ *  default: the drafts take a model call over the entities the namespace's facts are most
+ *  about, and the server drafts them only for an admin of the namespace, so turning them on
+ *  is an admin's; turning them off is anyone's. Either way it reads, so the card's own gate
+ *  comes first. Never disabled while it reads: a read again replaces the one in flight. */
+function TuneControls({
+  card,
+  reread,
+  blocked,
+}: {
+  card: TurnCard;
+  reread: (args: CardArgs) => void;
+  blocked: string | null;
+}) {
+  const namespace = useChat((s) => s.namespace) ?? "";
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(namespace);
+  const on = card.args.draftEntityTypes === true;
+  const reason = blocked ?? (on ? null : roleReason("admin", roleRead, whoami, namespace));
+  return (
+    <Unavailable reason={reason} tip="One model call drafts the types of the entities the facts are most about.">
+      <Button
+        type="secondary"
+        htmlType="button"
+        className="tune-toggle"
+        aria-pressed={on}
+        onClick={() => reread({ draftEntityTypes: !on })}
+      >
+        Draft entity types
+      </Button>
+    </Unavailable>
+  );
 }
 
 /** The frame's "Read again". A read that finds the op not served removes it: leaving with
@@ -290,7 +335,7 @@ export function Card({ turn }: { turn: Turn }) {
       data-card={card.op}
     >
       <SectionHeading id={head} level={3} label={starter.title} focusable />
-      <Controls card={card} reread={reread} />
+      <Controls card={card} reread={reread} blocked={blockedNow} />
       {card.unanswered && (
         <p className="text-xs text-text-muted">{`Ask AI can't answer: ${card.unanswered}. This is Loom's own read.`}</p>
       )}

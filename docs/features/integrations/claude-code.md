@@ -399,6 +399,7 @@ plugin, not the server.
 | `capture_review`   | `false`                                                                                                                          | `true` holds the memories Loom learns from your sessions until you keep them, in a namespace that is yours alone ([capture review](#capture-review))                                                                                                                                           |
 | `user_corrections` | `true`                                                                                                                           | `false` stops counting [user corrections](../memory/user-corrections.md) on this machine: the session start asks for no offer and shows no counting notice, and the session capture declares none (same as `LOOM_USER_CORRECTIONS=off`)                                                        |
 | `test_report`      | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
+| `code_repo`        | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                     |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
 [mode](#modes). Without a recognized toolset the server chooses its configured default.
@@ -1435,6 +1436,11 @@ The notice is the first of these that is due:
   the session → Delete my session. Older sessions may need an admin of _namespace_ to
   delete them." Where recording was on before its change time was stored, it reads
   "records" for "now records".
+- **What the code hook records.** In a checkout of an indexed repository, once per
+  repository and namespace on this machine, unless `LOOM_SHUNT_REPORT=off`: "Loom records
+  this session's code lookups and the paths and line ranges of the local reads and
+  searches its code hook checks, never file contents. The maintainers of _repo_ can see
+  them.", then what `LOOM_SHUNT_REPORT=off` and `LOOM_CODE_SHUNT=off` each stop.
 - **A token that writes as itself.** A Standard dashboard token, or a token from
   `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
   the sessions it wrote there while recording is off. Once on this machine you see:
@@ -1450,6 +1456,12 @@ The notice is the first of these that is due:
   corrections in _namespace_: it notes each turn where you correct the agent and offers to
   pin one you repeat. …", with who sees the notes and how to stop it. Until you have seen
   it, the session capture declares no user correction.
+- **The code hook answers nothing in this checkout.** At most once a day per checkout,
+  sooner when the cause changes: "The Loom code hook answers nothing in this checkout: the
+  server does not hold its base commit _sha_. Push or pull, then the index can answer." The
+  same notice names the other two causes: the server is older than the plugin, or more
+  files differ between the checkout and the indexed commit than the hook compares
+  ([only files unchanged since the indexed commit](#only-files-unchanged-since-the-indexed-commit)).
 - **A correction you repeated.** For the first offer due, whether its line is printed or
   counted in `Also waiting`: "Loom: you corrected the agent on "_instruction_" in _n_
   sessions (_date_ _goal_; …). Your agent will ask whether to pin it." and a link to the
@@ -1470,7 +1482,8 @@ The notice is the first of these that is due:
   newly turned on or written while off. `loom-status` and `loom doctor --client` show the
   same state on a `native memory` row.
 
-A server that does not answer `own` shows none of the first three.
+A server that does not answer `own` shows none of the notices on a shared namespace, a
+token that writes as itself and `record_sessions`.
 
 **`record_sessions`.** With the option on (or `LOOM_RECORD_SESSIONS=true`, which
 `loom install --client claude-code --record-sessions` writes into `~/.claude/settings.json`,
@@ -3020,6 +3033,11 @@ without the op (404) gets nothing for an hour, a chunk that got no answer, a 408
 issue search records no event. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
 the Grep tool and the Bash tool respectively.
 
+The repository's **Agent use** tab on the dashboard's **Repositories** page shows these
+events: what the index answered, what ran locally and why, what the agent did after an
+answer, and each session's timeline. `loom agent-use --client claude-code` prints their
+counts per repository ([agent use and session timelines](../code-index/agent-use.md)).
+
 `claude --bare` skips hooks, so none of this runs there; the
 [grep shim](grep-shim.md) covers that case. The operations are described in
 [code index operations](../code-index/operations.md).
@@ -3077,7 +3095,7 @@ set.
 | tools answer, captures do not                                | the token is viewer-only on the write namespace    | mint a writer token                                                                                                                                                                                                |
 | Conversations page empty                                     | conversation logging is off for the namespace      | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging`                                                                                                           |
 | a hook added in a new release never fires                    | the installed plugin is older than the server      | `claude plugin update clickhouse-loom@loom`                                                                                                                                                                        |
-| every tool listed twice                                      | a user-scope `loom` MCP entry beside the plugin    | `claude mcp remove loom`                                                                                                                                                                                           |
+| every tool listed twice                                      | a user or local `loom` MCP entry beside the plugin | `claude mcp remove loom -s user`, or `-s local` in the project it was added for                                                                                                                                    |
 | reads denied in a repo you work on locally                   | the file is indexed and unchanged since its commit | repeat the call once, or `git config loom.codeShunt off` in that repository, or `--config local_first=true` / `LOOM_CODE_LOCAL_FIRST=on`                                                                           |
 | `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget      | update the plugin (its entry hands the event off); with `LOOM_SESSION_END_WAIT` set, raise `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`                                                                               |
 

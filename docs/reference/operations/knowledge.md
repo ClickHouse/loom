@@ -49,6 +49,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `namespace` | `str` | Echo the JWT-bound namespace so agents cite it instead of guessing. |
 | `source_uri` | `str` | Echo of the input `source_uri`. |
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
+| `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 
 ## `knowledge.bulk_add`
 
@@ -428,6 +429,7 @@ Fetch a single document by source_uri.
 | `found` | `bool` | False when no document matched; every other field except `source_uri` is then None (and, on a read with `known_as_of` or `revision`, `history_coverage`). |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
+| `description` | `str \| None` | The document's description; '' when it has none. |
 | `content` | `str \| None` | The document's full extracted text; with `lines`, only those lines, joined by "\n". |
 | `line_count` | `int \| None` | With `lines`: how many lines the document's text holds; null otherwise. |
 | `tags` | `list[str] \| None` | The document's tags. |
@@ -442,7 +444,8 @@ Fetch a single document by source_uri.
 | `content_sha256` | `str \| None` | The hash the document's row stores for its title and text, unchanged by an edit to spacing or line breaks alone; the whole text's, also with `lines`. |
 | `source_link` | `str \| None` | The https link to where the document came from, as its `metadata` holds it under `source_link`; None when it holds none, or one that is not such a link. |
 | `source_modified_at` | `str \| None` | When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds it under `source_modified_at`; None when it holds none, or no such time. |
-| `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is the passages an earlier ingestion wrote, with today's title, tags and metadata. '' otherwise. |
+| `properties` | `dict[str, str] \| None` | The scalar values of the document's YAML frontmatter, as text, by key: up to 32 keys of 64 characters, values of up to 256. |
+| `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
 | `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
 | `recorded_at` | `datetime \| None` | With `known_as_of` or `revision`: that stamp as a time. |
@@ -611,6 +614,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
+| `property_equals` | `dict[str, str]` | *(computed)* | Only documents whose frontmatter property equals the value exactly, for every pair (up to 4); reads no document text. |
 | `order` | `Literal['ingested', 'recent']` | `'ingested'` | Newest first by write time (`ingested`, the default) or by the date `since` compares (`recent`), so an import written in one hour lists by its sources' dates. |
 | `limit` | `int` | `50` | At most this many rows per page (1-500), with `delimiter` rows and prefixes together; `next_cursor` fetches the next page. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, sent with the same `order`, namespaces and, with `delimiter`, `uri_prefix`; one made under the other order, or one of a list by time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED). |
@@ -2096,6 +2100,7 @@ Same fields as knowledge.add.
 | `namespace` | `str` | Echo the JWT-bound namespace so agents cite it instead of guessing. |
 | `source_uri` | `str` | Echo of the input `source_uri`. |
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
+| `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 
 ## `knowledge.vector_search_set`
 

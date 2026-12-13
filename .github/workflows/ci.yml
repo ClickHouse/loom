@@ -1648,6 +1648,10 @@ jobs:
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_newest_key_ids.py
           tests/integration/test_pg_live_versions_by_ids.py
+          tests/integration/test_pg_refusal_twin.py
+          tests/integration/test_past_time_list.py::test_list_refused_value_withheld
+          tests/integration/test_past_time_list.py::test_list_refused_value_withheld_on_a_page_of_many_users
+          tests/integration/test_pg_memory_reads_from_heads.py
           tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py

@@ -2508,6 +2508,7 @@
           "include_ambiguous",
           "candidate_min_confidence",
           "pr_number",
+          "repo_group",
           "include_lessons"
         ],
         "context_pack": [
@@ -2582,6 +2583,7 @@
           "exclude_globs",
           "langs",
           "namespaces",
+          "repo_group",
           "lead",
           "at_commit"
         ],
@@ -2601,6 +2603,7 @@
           "diff",
           "exclude_authors",
           "pr_number",
+          "repo_group",
           "include_lessons"
         ],
         "index_status": [
@@ -2671,6 +2674,7 @@
           "exclude_globs",
           "langs",
           "namespaces",
+          "repo_group",
           "include_lessons"
         ],
         "symbol": [
@@ -2688,6 +2692,7 @@
           "near_paths",
           "pr_number",
           "namespaces",
+          "repo_group",
           "presence",
           "lead",
           "at_commit"
@@ -2816,11 +2821,15 @@
         ],
         "delete": [
           "thread_id",
+          "ref",
           "confirm_thread_id",
           "agent_id"
         ],
         "get": [
           "thread_id",
+          "ref",
+          "window",
+          "max_chars",
           "include_messages",
           "limit",
           "offset",
@@ -2836,6 +2845,14 @@
         ],
         "search": [
           "query",
+          "phrase",
+          "search_mode",
+          "order",
+          "since",
+          "until",
+          "repo",
+          "mine",
+          "namespace_scope",
           "thread_id",
           "role",
           "run_id",
@@ -3225,6 +3242,7 @@
           "content",
           "source_uri",
           "title",
+          "description",
           "tags",
           "metadata",
           "source_link",
@@ -3366,6 +3384,7 @@
           "content",
           "source_uri",
           "title",
+          "description",
           "tags",
           "metadata",
           "source_link",

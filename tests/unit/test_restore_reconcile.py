@@ -755,7 +755,6 @@ def _open(steps: list[str]) -> dict[str, Any]:
         "id": "00000000-0000-0000-0000-000000000001",
         "scope_type": "user_id",
         "scope_value": "u",
-        "purge": True,
         "requested_at": datetime(2026, 1, 1),
         "steps_completed": steps,
         "attempts": 2,
@@ -829,7 +828,7 @@ def test_a_postgres_restore_requeue_reruns_both_captures(
 
 
 def _steps(monkeypatch: pytest.MonkeyPatch, order: list[str], fail: bool = False) -> None:
-    """Fake saga steps that record their name, scope and purge flag, or fail."""
+    """Fake saga steps that record their name, or fail."""
     from server.core import namespace_write_marks
     from server.erasure.app import saga_steps
 
@@ -948,30 +947,25 @@ def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
 
 
 @pytest.mark.parametrize(
-    "scope_type, scope_value, purge, scope, purged",
+    "scope_type, scope_value, scope",
     [
-        ("user_id", "u", True, "u", True),
-        ("namespace", "n", True, "n", False),  # a namespace's erasure never purges
-        ("namespace_list", '{"namespaces":["a","b"],"purge":true}', False, ["a", "b"], True),
+        ("user_id", "u", "u"),
+        ("namespace", "n", "n"),
+        ("namespace_list", '{"namespaces":["a","b"]}', ["a", "b"]),
     ],
 )
 def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
-    monkeypatch: pytest.MonkeyPatch,
-    scope_type: str,
-    scope_value: str,
-    purge: bool,
-    scope: Any,
-    purged: bool,
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str, scope: Any
 ) -> None:
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations
 
-    seen: list[tuple[Any, bool, str]] = []
+    seen: list[tuple[Any, str]] = []
     recorded: set[datetime] = set()
 
     def step(name: str) -> Any:
         async def run(org: str, s: Any) -> int:
-            seen.append((s, mutations.purge_mode(), name))
+            seen.append((s, name))
             recorded.add(mutations.recorded())
             return 0
 
@@ -999,9 +993,9 @@ def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
     from server.core import namespace_write_marks
 
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
-    entry = _completed(scope_type=scope_type, scope_value=scope_value, purge=purge)
+    entry = _completed(scope_type=scope_type, scope_value=scope_value)
     asyncio.run(replay.replay(entry, "clickhouse", _now()))
-    assert seen and all(s == scope and p == purged for s, p, _ in seen)
+    assert seen and all(s == scope for s, _ in seen)
     # And at the time its saga did: the code-index purge refuses on work begun before it.
     assert recorded == {entry["requested_at"].replace(tzinfo=UTC)}
 
@@ -1087,7 +1081,13 @@ def test_re_verify_neither_counts_nor_resumes_a_pending_replay(
 
     monkeypatch.setattr(erasure_health, "integrity_counts", gauges)
     args = argparse.Namespace(
-        completed_since=None, org="", id=[], orphan_graph=False, resume=True, skip_external=False
+        purge=False,
+        completed_since=None,
+        org="",
+        id=[],
+        orphan_graph=False,
+        resume=True,
+        skip_external=False,
     )
     assert asyncio.run(hygiene._re_verify_run(object(), args)) == 1
     assert REPLAY_PENDING_REASON in capsys.readouterr().out
@@ -1798,7 +1798,7 @@ def test_a_replay_s_audit_row_names_no_mirror_of_its_list_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mirror = "acl-0123456789abcdef01234567"
-    scope = json.dumps({"namespaces": ["A", mirror], "purge": False})
+    scope = json.dumps({"namespaces": ["A", mirror]})
     _, _, audits = _clickhouse_replay(
         monkeypatch, fail=False, scope_type="namespace_list", scope_value=scope
     )
@@ -1896,17 +1896,17 @@ _SESSION = json.dumps({"namespace": "n", "session_id": "s1"}, sort_keys=True)
 
 def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.MonkeyPatch) -> None:
     """A ClickHouse restore replays a session delete: each of its steps over the session,
-    purging, and the completed row names them all."""
+    and the completed row names them all."""
     from server.erasure.app.saga_steps import SESSION_STEPS
-    from server.erasure.store import ledger, mutations
+    from server.erasure.store import ledger
 
     assert replay._replayed("session", "clickhouse") == list(SESSION_STEPS)
-    seen: list[tuple[str, tuple[str, ...], bool]] = []
+    seen: list[tuple[str, tuple[str, ...]]] = []
     checkpoints: list[dict[str, Any]] = []
 
     def step(name: str) -> Any:
         async def run(*args: str) -> int:
-            seen.append((name, args, mutations.purge_mode()))
+            seen.append((name, args))
             return 0
 
         return run
@@ -1924,7 +1924,7 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     entry = _completed(scope_type="session", scope_value=_SESSION, purge=True)
     assert asyncio.run(replay.replay(entry, "clickhouse", _now())) == "completed"
     names = [n for n, _ in SESSION_STEPS]
-    assert seen == [(n, ("o", "n", "s1"), True) for n in names]
+    assert seen == [(n, ("o", "n", "s1")) for n in names]
     assert checkpoints[-1]["steps_completed"] == sorted(names)
 
 

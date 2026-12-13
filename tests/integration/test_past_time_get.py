@@ -550,12 +550,12 @@ async def admin(control_plane_url: str, me: dict[str, str], mint_test_token: Any
         yield c
 
 
-@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("listed", [False, True])
 async def test_namespace_erasure_then_read_before_it(
-    client, admin, me, ch_client, purge: bool
+    client, admin, me, ch_client, listed: bool
 ) -> None:
     """After a namespace erasure, a read at a time before it answers as for a key that
-    never existed, whichever way the erasure removed the rows."""
+    never existed, as a single namespace or a list."""
     now = _now()
     k = now - timedelta(hours=2)
     _put(ch_client, me, "k", "erased with the namespace", now - timedelta(hours=3))
@@ -564,14 +564,12 @@ async def test_namespace_erasure_then_read_before_it(
         "erasure.request",
         {
             "org": me["org"],
-            "scope_type": "namespace_list" if purge else "namespace",
+            "scope_type": "namespace_list" if listed else "namespace",
             "scope_value": (
-                f'{{"namespaces": ["{me["namespace"]}"], "purge": true}}'
-                if purge
-                else me["namespace"]
+                f'{{"namespaces": ["{me["namespace"]}"]}}' if listed else me["namespace"]
             ),
             "requester": "ops@loom.test",
-            **({"external": False} if purge else {}),
+            **({"external": False} if listed else {}),
         },
     )
     assert r.status_code == 200, r.text

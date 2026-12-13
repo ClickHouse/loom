@@ -113,7 +113,10 @@ export const otherOwn = (key, file = reviewFile()) =>
  *  answer to this token within a day counts: own is per credential, so after
  *  a token change the next capture holds and SessionStart asks again. */
 export const cachedOwn = (entry, digest, now = Date.now()) =>
-  Boolean(digest) && typeof entry.own === "boolean" && entry.own_token === digest && now - (entry.own_at || 0) < OWN_TTL_MS
+  Boolean(digest) &&
+  typeof entry.own === "boolean" &&
+  entry.own_token === digest &&
+  now - (entry.own_at || 0) < OWN_TTL_MS
     ? entry.own
     : null;
 
