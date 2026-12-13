@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.domain.session_reach import NamespaceReach, Reach
+from server.knowledge.domain.session_reach import NamespaceReach, Reach, delete_verdict
 from server.knowledge.store import session_lexical as S
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone
 
 
@@ -233,7 +234,12 @@ async def test_evidence_turn_numbers_count_each_turn_by_its_first_copy() -> None
         "ORDER BY created_at, idx, evidence_id LIMIT 1 BY namespace, session_id, role, content_sha256"
         in sql
     )
-    assert "if(on_page, content, '') AS turn_text" in sql
+    # only the page's turns carry their text through the numbering
+    on_page = "(namespace, session_id, toString(role), toString(content_sha256)) IN {keys:"
+    assert (
+        f"if({on_page}Array(Tuple(String, String, String, String))}}, content, '') AS turn_text"
+        in sql
+    )
 
 
 async def test_the_evidence_page_collapses_copies_before_it_cuts() -> None:
@@ -284,3 +290,50 @@ async def test_the_evidence_reads_inside_the_reach_and_its_retention_window() ->
     assert params["reach_mine_ns"] == ["ns"] and params["reach_floor_ns"] == ["ns"]
     # the retention window is on the evidence's own time column
     assert "toUnixTimestamp(observed_at) >= transform(toString(namespace)" in sql
+
+
+async def test_session_writers_read_every_row_of_the_session() -> None:
+    ch = Recorder([{"namespace": "ns", "session_id": "t", "writer": "human:a"}])
+    assert await S.session_writers("o", [], ch=ch) == {} and ch.calls == []
+    got = await S.session_writers("o", [("ns", "t"), ("ns", "s"), ("ns", "t")], ch=ch)
+    assert got == {("ns", "t"): {"human:a"}}
+    sql, params, _ = ch.calls[0]
+    # deleted rows count too: a writer deletes only a session that was all theirs
+    assert "tombstoned_at" not in sql and params["pairs"] == [("ns", "s"), ("ns", "t")]
+    assert "FROM loom.conversations" in sql and "FROM loom.memory_evidence" in sql
+    assert "FROM loom.conversation_embeddings" in sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_session_writers_against_the_schema() -> None:
+    ch = LocalCH(
+        ddl("conversations"),
+        # the writers read never touches the vector; without its codec the table
+        # needs no setting that differs by ClickHouse version
+        ddl("conversation_embeddings").replace(" CODEC(Quantized('rabitq', 3072, 0))", ""),
+        ddl("memory_evidence"),
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " writer, tombstoned_at) VALUES"
+        " ('o', 'ns', 'a', 't', 'm1', 'user', 'human:a', NULL),"
+        " ('o', 'ns', 'b', 't', 'm2', 'user', 'human:b', now()),"
+        " ('o', 'ns', 'a', 'u', 'm1', 'user', 'human:a', NULL),"
+        " ('x', 'ns', 'a', 't', 'm3', 'user', 'human:x', NULL)",
+        # the other writer's turn of `u` expired by retention; its embedding is left
+        "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
+        " role, embedding_model, writer, embedding)"
+        " SELECT org, 'ns', 'c', 'u', 'm9', 'user', 'model', writer, arrayWithConstant(3072, 0.)"
+        " FROM values('org String, writer String', ('o', 'human:c'), ('x', 'human:x'))",
+        "INSERT INTO loom.memory_evidence (org, namespace, session_id, writer) VALUES"
+        " ('o', 'ns', 't', ''), ('o', 'ns', 'v', 'human:a')",
+    )
+    asked = [("ns", "t"), ("ns", "u"), ("ns", "v"), ("ns", "w")]
+    got = await S.session_writers("o", asked, ch=ch)
+    # a deleted turn, an embedding whose turn expired and an unrecorded kept turn are
+    # writers too; another org's are not
+    assert got == {
+        ("ns", "t"): {"human:a", "human:b", ""},
+        ("ns", "u"): {"human:a", "human:c"},
+        ("ns", "v"): {"human:a"},
+    }
+    # so human:a wrote only part of `u`
+    assert delete_verdict(got[("ns", "u")], ("human:a",), admin=False) == "part"

@@ -881,7 +881,7 @@ async def test_a_replay_files_for_the_agent_stored_with_it(monkeypatch: pytest.M
 
     seen: list[str | None] = []
 
-    async def fake_handler(input: Any, *, rule_agent: str | None = None) -> Any:
+    async def fake_handler(input: Any, *, rule_agent: str | None = None, **_: Any) -> Any:
         seen.append(rule_agent)
         return MemorySetFromMessagesOutput()
 
@@ -1539,7 +1539,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     monkeypatch.setattr(
-        fanout, "answer_first", lambda payload, _ns, explain, moved=frozenset(): Lead()
+        fanout, "answer_first", lambda payload, _ns, explain, moved, keep_conversations: Lead()
     )
     payload = await fanout.search_sections(
         org="o",

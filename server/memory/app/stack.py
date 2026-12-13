@@ -24,9 +24,10 @@ from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
+from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import (
     UseGuidance,
@@ -202,6 +203,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         "uid": input.user_id or "-",
         "sid": input.session_id or "-",
         "lim": int(input.pinned_limit),
+        **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
     pinned_rows = await ch.query_all(
@@ -220,6 +222,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           AND pinned = 1
           AND ({FILE_LISTING_VISIBLE})
           AND status IN ('active', 'conflicted')
+          AND {fact_scope.in_line_sql()}
           {scope}
         ORDER BY version DESC
         LIMIT {{lim:UInt32}}
@@ -238,21 +241,21 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
-        fill.add(
-            _StackEntry(
-                section="pinned",
-                memory_key=r["memory_key"],
-                memory_type=str(r.get("memory_type") or ""),
-                value=val,
-                tokens=cost,
-                pinned=True,
-                recall_count=int(r.get("recall_count") or 0),
-                last_recalled_at=r.get("last_recalled_at"),
-                actor=str(r.get("actor") or ""),
-                use_guidance=use_guidance,
-                event=flag,
-            )
+        entry = _StackEntry(
+            section="pinned",
+            memory_key=r["memory_key"],
+            memory_type=str(r.get("memory_type") or ""),
+            value=val,
+            tokens=cost,
+            pinned=True,
+            recall_count=int(r.get("recall_count") or 0),
+            last_recalled_at=r.get("last_recalled_at"),
+            actor=str(r.get("actor") or ""),
+            use_guidance=use_guidance,
+            event=flag,
         )
+        entry._scope_label = line_scope_label(r.get("tags") or ())
+        fill.add(entry)
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
@@ -275,6 +278,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "sid": input.session_id or "-",
         "lim": int(input.recent_limit),
         "medium_ok": 1 if medium_ok else 0,
+        **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
     # The WHERE and the ORDER BY read the counters as last folded, from this writer's
@@ -300,6 +304,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
           AND NOT {memory_stage.UNDECIDED_SQL}
+          AND {fact_scope.in_line_sql()}
           AND {usage_counters.RECALL_COUNT} > 0
           {scope}
         ORDER BY ({usage_counters.RECALL_COUNT} + {usage_counters.EVIDENCE_COUNT} * 0.5) DESC,
@@ -323,20 +328,20 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             break
         if not most_recent_excerpt:
             most_recent_excerpt = val[:200]
-        fill.add(
-            _StackEntry(
-                section="recent_recall",
-                memory_key=r["memory_key"],
-                memory_type=str(r.get("memory_type") or ""),
-                value=val,
-                tokens=cost,
-                recall_count=int(r.get("recall_count") or 0),
-                last_recalled_at=r.get("last_recalled_at"),
-                actor=str(r.get("actor") or ""),
-                use_guidance=use_guidance,
-                event=flag,
-            )
+        entry = _StackEntry(
+            section="recent_recall",
+            memory_key=r["memory_key"],
+            memory_type=str(r.get("memory_type") or ""),
+            value=val,
+            tokens=cost,
+            recall_count=int(r.get("recall_count") or 0),
+            last_recalled_at=r.get("last_recalled_at"),
+            actor=str(r.get("actor") or ""),
+            use_guidance=use_guidance,
+            event=flag,
         )
+        entry._scope_label = line_scope_label(r.get("tags") or ())
+        fill.add(entry)
     return most_recent_excerpt
 
 
@@ -348,17 +353,17 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         from server.memory.api.models_procedure import ProcedureMatchInput
         from server.memory.app.procedure import handle_procedure_match, own_procedures
 
-        pm_out = await handle_procedure_match(
-            ProcedureMatchInput(
-                org=input.org,
-                namespace=input.namespace,
-                agent=input.agent,
-                user_id=input.user_id or "-",
-                session_id=input.session_id or "-",
-                situation=input.seed_query,
-                top_k=int(input.procedure_limit),
-            )
+        match_input = ProcedureMatchInput(
+            org=input.org,
+            namespace=input.namespace,
+            agent=input.agent,
+            user_id=input.user_id or "-",
+            session_id=input.session_id or "-",
+            situation=input.seed_query,
+            top_k=int(input.procedure_limit),
         )
+        match_input._serve_line = await current_serve_line(input.org, input.namespace)
+        pm_out = await handle_procedure_match(match_input)
         for m in own_procedures(list(pm_out.matches)):
             steps_text = "\n".join(m.steps) if m.steps else ""
             val = (f"{m.situation}\n{steps_text}").strip()

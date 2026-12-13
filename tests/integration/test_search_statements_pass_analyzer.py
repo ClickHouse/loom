@@ -1031,7 +1031,7 @@ async def test_traffic_class_statements_pass_the_analyzer(ch_client) -> None:
 async def test_budget_violation_reader_and_graph_reader_statements_pass_the_analyzer(
     ch_client,
 ) -> None:
-    """(b) the `memory.budget_violations` read over loom.events
+    """(b) the `/v1/admin/budget.violations` read over loom.events
     is analyzer-checked with its real parameter types, and a row written the
     way the transport writes it is read back through the same SELECT. (c) the
     graph readers that honour `invalid_at IS NULL` pass the analyzer."""

@@ -182,6 +182,10 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
     """A TypeScript import specifier or a Rust `use` path names a repository file only
     through a probing ladder; the namespace's live paths are the oracle, read once per
     file. A specifier nothing indexed satisfies (a package, `std`) is not an edge."""
+    if (live := _LIVE_PATHS_CACHE.get((org, ns))) is not None:
+        # Every file joins a set already read, also one whose own lane reads none: a
+        # Kotlin import names a Java file
+        live[1].add(pf.path)
     if pf.lang in CODE_ISLAND_LANGS and pf.lang not in LANE_UNIT_LANGS:
         await _resolve_code_lane_imports(repo, org, ns, pf)
         return

@@ -37,7 +37,6 @@
   "tests/integration/test_consolidate_apply.py": 93.04,
   "tests/integration/test_consolidation_run_ids.py": 9.04,
   "tests/integration/test_corrections_apply.py": 5.45,
-  "tests/integration/test_cross_principal_leakage.py": 861.29,
   "tests/integration/test_directory_control_cleanup.py": 12.17,
   "tests/integration/test_documented_pending_edit_count.py": 1.4,
   "tests/integration/test_erasure.py": 177.65,

@@ -485,6 +485,26 @@ DRAFT_RATIONALE = "Drafted from a shared document; requires admin review."
 # question's text is served only while it is.
 DRAFT_QUESTION_CURRENT = "current"
 DRAFT_QUESTION_EXPIRED = "expired"
+# What the `decision_reason` of a draft its reviewer rewrote begins with; the id of the
+# fact the rewrite wrote follows. The row's status is `rejected`: the draft's text is not
+# served. Only the review writes it: a caller's reason that begins with it is refused.
+REWRITTEN_PREFIX = "rewritten:"
+
+
+def rewritten_reason(memory_id: str) -> str:
+    """The `decision_reason` of a draft rewritten as the fact `memory_id`."""
+    return REWRITTEN_PREFIX + memory_id
+
+
+def rewritten_fact(status: str, decision_reason: str) -> str:
+    """The id of the fact a rewritten draft left; '' for a draft that is not rewritten.
+    Only a `rejected` row whose reason is the prefix and an id reads as rewritten."""
+    if status != "rejected" or not decision_reason.startswith(REWRITTEN_PREFIX):
+        return ""
+    try:
+        return str(uuid.UUID(decision_reason.removeprefix(REWRITTEN_PREFIX)))
+    except ValueError:
+        return ""
 
 
 def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:

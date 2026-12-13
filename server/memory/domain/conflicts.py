@@ -39,6 +39,23 @@ class ConflictPeer:
     undecided: bool = False
 
 
+def conflict_peer(row: Any) -> ConflictPeer:
+    """A stored row as the peer a retirement names (`conflicts.apply_refines`): its id,
+    key, embedding identity and pin. A peer named by a decision, not by a similarity
+    search, so its similarity is 1."""
+    return ConflictPeer(
+        memory_id=str(row.memory_id),
+        memory_key=str(row.memory_key),
+        similarity=1.0,
+        pinned=bool(row.pinned),
+        canonical="",
+        agent=str(row.agent),
+        user_id=str(row.user_id),
+        session_id=str(row.session_id),
+        run_id=str(getattr(row, "run_id", "-") or "-"),
+    )
+
+
 @dataclass(frozen=True)
 class ConflictResult:
     """Outcome of check_on_commit. Caller branches on `verdict`:

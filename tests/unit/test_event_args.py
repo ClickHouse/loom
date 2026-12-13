@@ -101,6 +101,14 @@ def test_dates_render_iso_and_messages_digest_as_json():
     assert "secret" not in json.dumps(out)
 
 
+def test_a_capture_held_for_review_is_projected():
+    """Fails when the ledger cannot tell a capture held for its writer's review from one
+    served at once: the share of held captures is read from `args['proposed']`."""
+    held = project_args({"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]})
+    served = project_args({"session_id": "s1", "proposed": False})
+    assert (held["proposed"], served["proposed"]) == ("true", "false")
+
+
 def test_garbage_input_never_raises():
     assert project_args(None) == {}
     assert project_args("not a dict") == {}

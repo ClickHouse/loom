@@ -237,6 +237,7 @@
             "commit",
             "paths_file",
             "languages",
+            "contract_facets",
             "concurrency",
             "workers",
             "edges_second_pass",
@@ -431,8 +432,23 @@
            "nargs": null,
            "type": "server.cli.code_backfill:lane_languages",
            "required": false,
-           "help": "repair mode over the files of these languages at the branch tip (csharp, php, kotlin, swift): re-reads rows indexed as text before this build parsed them, then runs the edge second pass over them; leaves the git_head watermark and cursor untouched. Pass --embed: every re-read chunk is new and needs a vector. Not with --paths-file or --limit; exit 2 for any other value or a lane this build has no parser for",
+           "help": "repair mode over the files of these languages at the branch tip (csharp, php, kotlin, swift): re-reads rows indexed as text before this build parsed them, then runs the edge second pass over them; leaves the git_head watermark and cursor untouched. Pass --embed: every re-read chunk is new and needs a vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any other value or a lane this build has no parser for",
            "metavar": "LANG[,LANG]"
+          },
+          {
+           "option_strings": [
+            "--contract-facets"
+           ],
+           "dest": "contract_facets",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "repair mode over the files that carry contract facts (HTTP clients, IDL, package manifests and imports), then retires the contract facts of files the index no longer holds; leaves the git_head watermark and cursor untouched. Not with --paths-file, --limit or --languages",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -3374,7 +3390,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "exit 1 when any reference is stale (for CI)",
+           "help": "exit 1 when any reference is stale or a generated instruction block drifted (for CI)",
            "metavar": null
           }
          ]
@@ -3542,7 +3558,7 @@
         },
         {
          "dest": "lint-instructions",
-         "help": "Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/**.md, skills) whose path or symbol references no longer resolve at the clone's head.",
+         "help": "Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/**.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync` generated that drifted from their source.",
          "metavar": "lint-instructions"
         }
        ]
@@ -23604,6 +23620,54 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "instructions": {
+     "prog": "loom instructions",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "repo-group": {
+     "prog": "loom repo-group",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -23691,7 +23755,9 @@
     "corrections": "loom corrections",
     "worklist": "loom worklist",
     "memory": "loom memory",
-    "namespace": "loom namespace"
+    "namespace": "loom namespace",
+    "instructions": "loom instructions",
+    "repo-group": "loom repo-group"
    },
    "choices_help": [
     {
@@ -24111,13 +24177,23 @@
     },
     {
      "dest": "memory",
-     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`).",
+     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere (`loom memory --help`).",
      "metavar": "memory"
     },
     {
      "dest": "namespace",
      "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
      "metavar": "namespace"
+    },
+    {
+     "dest": "instructions",
+     "help": "Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`).",
+     "metavar": "instructions"
+    },
+    {
+     "dest": "repo-group",
+     "help": "List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`).",
+     "metavar": "repo-group"
     }
    ]
   }

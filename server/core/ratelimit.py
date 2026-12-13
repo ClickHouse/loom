@@ -101,14 +101,19 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # Knowledge reads other than search, query and a citation check: a document, a listing, a
 # job's status. A dashboard page or an agent polling an ingest issues several in a row,
 # which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
-# would then refuse the namespace's next write. knowledge.inspect and
-# knowledge.schema_checks.list stay in knowledge.add: each reads the whole namespace, so
-# the tight bucket bounds it. Every op named here is `read_only` except seven that change
-# nothing and read above the viewer floor: the three knowledge.suites reads (admin),
-# knowledge.corrections.get and knowledge.corrections.list (writer),
-# knowledge.source.worker_resources, which reads at the writer floor; a person pages and
-# searches an account several times in a row, and the worker channel's four slots bound
-# each call; and knowledge.source.worker_assign_preview (admin), so a dialog that
+# would then refuse the namespace's next write. knowledge.inspect,
+# knowledge.schema_checks.list and knowledge.dedup_list stay in knowledge.add: each reads
+# the whole namespace (knowledge.dedup_list groups every live document, and on request
+# every live chunk, by content hash), so the tight bucket bounds it. Every op named here
+# is `read_only` except twelve that change nothing. Nine are idempotent and read above
+# the viewer floor: the three knowledge.suites reads, knowledge.gaps.list,
+# knowledge.query_history.list and knowledge.source.worker_profiles (admin);
+# knowledge.corrections.get and knowledge.corrections.list (writer); and
+# knowledge.source.worker_resources (writer), where a person pages and searches an
+# account several times in a row, and the worker channel's four slots bound each call.
+# Three are not idempotent, so that an answer is never replayed: knowledge.reports.list
+# (viewer), knowledge.source.push_status (admin) and
+# knowledge.source.worker_assign_preview (admin). With the preview here, a dialog that
 # previews before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
@@ -116,20 +121,25 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.corrections.list",
         "knowledge.dataset_get",
         "knowledge.formats",
+        "knowledge.gaps.list",
         "knowledge.get",
         "knowledge.ingest_status",
         "knowledge.list",
         "knowledge.outline",
+        "knowledge.query_history.list",
         "knowledge.reads",
         "knowledge.reports.get",
+        "knowledge.reports.list",
         "knowledge.schema_checks.get",
         "knowledge.source.inspect",
         "knowledge.source.list",
         "knowledge.source.live",
         "knowledge.source.parse_links",
+        "knowledge.source.push_status",
         "knowledge.source.worker_accounts",
         "knowledge.source.worker_assign_preview",
         "knowledge.source.worker_capabilities",
+        "knowledge.source.worker_profiles",
         "knowledge.source.worker_resources",
         "knowledge.suites.get",
         "knowledge.suites.list",

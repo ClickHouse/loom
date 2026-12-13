@@ -121,9 +121,8 @@ export const PAGE_OP_MIN_ROLE = {
   "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.
   "webhook.list": "admin",
-  // A Conversations thread row's Rename and Delete.
+  // A Conversations thread row's Rename.
   "conversation.update": "writer",
-  "conversation.delete": "admin",
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
@@ -155,6 +154,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
+  // The memory drawer's Apply everywhere, and its Undo.
+  "memory.apply_everywhere": "writer",
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",

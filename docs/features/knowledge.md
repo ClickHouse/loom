@@ -705,6 +705,80 @@ one. A caller in a declared session sends the same fields to
 `knowledge.source.worker_resources`; who may call it and what it keeps are in
 [listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
 
+In the dashboard, **Pick from a list** sits under the resource ids wherever a worker
+source's selection is entered: when a source is registered
+([registering a worker source](#registering-a-worker-source)) and in **Edit selection**
+([changing a source worker's selection](#changing-a-source-workers-selection)). Nothing
+is read until it is pressed. It then lists the account's resources, one checkbox each,
+with the title and the id under it; a resource without a title is named by its id. A
+search is sent on Enter, and emptying the box lists again. A tick adds the id to the
+selection and an untick removes it: the ticks and the typed lines are one list, and an
+id that no row shows stays in it. **Show more** reads the next page. "This list may not
+be everything." under the rows means what it means on the command line: the server
+offers no further page and may have left resources out, so an id the list does not show
+can still be typed. At 240 ids, the most a source reads, an unticked row cannot be
+ticked. A server that does not list its resources reads "This server does not list its
+resources. Search for them, or type the ids.", and one that cannot be searched "This
+server cannot be searched. Clear the box to see its list, or type the ids." Any other
+answer than `ok` shows one sentence and no row, with **Try again** after `overloaded` or
+`timeout`; a busy worker on a later page keeps the rows already read. A server that does
+not serve the operation shows no **Pick from a list**. The ids and titles stay in the
+dialog: the dashboard writes them to neither browser store nor the address.
+
+### Registering a worker source
+
+A writer of the collection registers a worker source on their own connected account,
+from the dashboard or the command line. Both preview first: the preview checks through
+the account that it reads every selected resource, writes nothing, and says who will
+read the source and whether Loom keeps a copy. A registration sends that preview's
+proof, so nothing is registered that was not previewed.
+
+On the dashboard, the row of a connected account in the **Worker accounts** dialog
+offers **Add a source** wherever the Sources section offers it. The account is the
+row's, so the dialog asks for:
+
+- a name: 2 to 32 lower-case letters, digits, `-` or `_`, starting with a letter;
+- a mode, among those the collection approves on the profile, with **Live** first:
+  **Live** reads a resource when someone asks and keeps no copy, **Snapshot** keeps a
+  copy of each resource, read once, and **Scheduled refresh** keeps a copy of each
+  resource and reads it again on a schedule. A profile with one approved mode shows that
+  mode and no choice;
+- for a scheduled refresh, **Refresh every**, 5 to 1,440 minutes;
+- for a live source on a profile that approves team reads, **Other members can read it
+  through their own accounts**;
+- the resource ids, one a line or picked from the account's list
+  ([listing a worker account's resources](#listing-a-worker-accounts-resources)), 1 to
+  240 of them.
+
+**Preview** shows who reads through the source ("Only you, through your own account." or
+"Members of the collection, each through their own linked account."), whether Loom
+stores a copy of each resource, the server's sentence on what the mode reads and keeps,
+how many resources are selected and the time the preview holds until. **Add source**
+registers the previewed source, and the Sources list is read again. It stays off for a
+preview that does not say who reads the source or whether a copy is kept, or that says
+either in a word the dashboard has no sentence for. A change to any field discards the
+preview, and so does its expiry or a `stale` answer: "The preview no longer holds:
+preview again." `name_taken` reads "A source already has this name: choose another."
+`overloaded` is repeated by the person, never by the dialog: it reads "The source worker
+is busy: try again." at the preview and "Loom was busy and changed nothing: try again."
+at the registration, which keeps the preview. When the registration's answer is lost,
+the dialog says the source may have been added and the Sources list is read again, which
+shows whether it was. A deployment that keeps no worker copies answers `unavailable` for
+the two copying modes. A server that does not serve the preview closes the dialog and
+offers **Add a source** no more.
+
+From a terminal, the preview and the registration are two commands that take the same
+fields ([command line](../architecture/mcp-source-worker-boundary.md#command-line)):
+
+```bash
+loom knowledge source worker-preview --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource doc:4f2a --resource doc:91c0 --save preview.json
+loom knowledge source worker-register --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource doc:4f2a --resource doc:91c0 --preview-file preview.json
+```
+
 ### Seeing what a worker account's server supports
 
 Anyone who reads the collection can ask what the server behind their own account
@@ -805,7 +879,10 @@ and their checks are in
 On the dashboard, the owner opens **Edit selection** in the source's row menu
 ([document sources](#document-sources)). The dialog reads the source, says how it reads
 and whether Loom keeps a copy, and lists the selected resource ids one a line, in their
-stored order. Only the list is edited: the worker, profile, account, mode, interval and
+stored order. **Pick from a list** under them shows the account's resources with a
+checkbox each, and a tick or an untick changes the same list
+([listing a worker account's resources](#listing-a-worker-accounts-resources)). Only the
+list is edited: the worker, profile, account, mode, interval and
 team access go back as the server answered them. **Preview** cannot be used while the
 list is empty, repeats an id, holds more than 240 ids or equals the stored selection.
 The preview can take a few minutes for a large selection, and **Cancel** stops it. Its

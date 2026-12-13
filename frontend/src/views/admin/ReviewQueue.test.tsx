@@ -112,6 +112,13 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
   toastError,
 }));
+// The restate flags the queue reads (restates.test.ts reads them through audit.list):
+// none unless a test gives some.
+vi.mock("./restates", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./restates")>();
+  return { ...actual, useRestates: vi.fn(() => actual.NO_RESTATES) };
+});
+import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restates";
 import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
@@ -1882,6 +1889,177 @@ describe("ReviewQueue", () => {
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
   });
 
+  describe("a row that restates a replaced value", () => {
+    const SUCCESSOR = "s-0000000000000000";
+    const OTHER = "x-0000000000000000";
+    // Epoch-nanosecond versions, as the server writes them: a later write's lands at + 1.
+    const FLAG_VERSION = 1765000000000000000;
+    const restater = (conflictWith: string[]): ConflictRow => ({
+      ...conflict("deploy_schedule_note"),
+      version: FLAG_VERSION,
+      content_sha256: "a".repeat(64),
+      conflict_with: conflictWith,
+    });
+    const flagged = (wasConflicted: boolean, conflictWith: string[]) =>
+      restatesFrom([
+        {
+          ts: "2026-11-01T10:00:00Z",
+          event_type: RESTATES_EVENT,
+          actor: "process:loom",
+          request_id: "rq",
+          subject: JSON.stringify({
+            memory_id: SUCCESSOR,
+            memory_key: "staging_deploy_day",
+            count: 1,
+            flagged: [
+              {
+                memory_id: "id-deploy_schedule_note",
+                value_sha256: "a".repeat(64),
+                version: FLAG_VERSION,
+                conflict_with: conflictWith,
+                was_conflicted: wasConflicted,
+              },
+            ],
+            already: [],
+          }),
+        },
+      ]);
+
+    afterEach(() => {
+      vi.mocked(useRestates).mockReturnValue(NO_RESTATES);
+    });
+
+    it("a restating row names the replaced key and offers only allow and contract, sent with no peer_id", async () => {
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [restater([SUCCESSOR])], next_before_version: null });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [SUCCESSOR]));
+      vi.mocked(resolveConflict).mockReset().mockResolvedValue({ resolved: true, affected_memory_ids: [] });
+      vi.mocked(getMemoryById).mockResolvedValue({
+        found: true,
+        memory_id: SUCCESSOR,
+        namespace: "ns-a",
+        memory_key: "staging_deploy_day",
+        value: "Staging deploys now go out on Tuesday mornings",
+        version: 9,
+        pinned: false,
+        created_at: "2026-11-01T10:00:00Z",
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      const line = await screen.findByText(/This memory restates the replaced value of/, {}, WAIT);
+      expect(within(line).getByText("staging_deploy_day")).toBeInTheDocument();
+      expect(await screen.findByText("B · the value that replaced it", {}, WAIT)).toBeInTheDocument();
+      expect(await screen.findByText("Staging deploys now go out on Tuesday mornings", {}, WAIT)).toBeInTheDocument();
+      expect(vi.mocked(getMemoryById).mock.calls.at(-1)?.[1]).toBe(SUCCESSOR);
+      for (const name of [/Allow both/, /Drop A/, /Keep A/, /Suggest a decision/]) {
+        expect(screen.queryByRole("button", { name })).toBeNull();
+      }
+      await user.click(screen.getByRole("button", { name: "Remove this restatement" }));
+      await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(1), WAIT);
+      expect(vi.mocked(resolveConflict).mock.calls[0]).toEqual([
+        expect.anything(),
+        "id-deploy_schedule_note",
+        "contract",
+        {},
+      ]);
+      expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();
+    });
+
+    it("a restater flagged against another memory too keeps the three decisions and shows the note", async () => {
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [restater([OTHER, SUCCESSOR])],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(true, [OTHER, SUCCESSOR]));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const line = await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(line).toHaveTextContent("Deciding it here clears that flag too.");
+      expect(screen.getByText("B · conflicting peer")).toBeInTheDocument();
+      for (const name of [/Allow both/, /Drop A/, /Keep A/]) {
+        expect(screen.getByRole("button", { name })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Suggest a decision" })).toBeInTheDocument();
+    });
+
+    it("a restater flagged again by a later write shows that write as side B, not the replacing row", async () => {
+      // Flagged against OTHER at the restate flag's version + 1, which a JSON number does not
+      // tell from the flag's; it names the replacing row first.
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [{ ...restater([SUCCESSOR, OTHER]), version: FLAG_VERSION + 1 }],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [SUCCESSOR]));
+      vi.mocked(getMemoryById).mockImplementation(async (_org, id) => ({
+        found: true,
+        memory_id: id,
+        namespace: "ns-a",
+        memory_key: id === OTHER ? "later_write" : "staging_deploy_day",
+        value: `value of ${id}`,
+        version: 3,
+        pinned: false,
+        created_at: "2026-11-01T10:00:00Z",
+      }));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(await screen.findByText("later_write", {}, WAIT)).toBeInTheDocument();
+      expect(screen.getByText("B · conflicting peer")).toBeInTheDocument();
+      expect(getMemoryById).not.toHaveBeenCalledWith(ORG, SUCCESSOR, expect.anything());
+    });
+
+    it.each([
+      ["names only the replacing row", [SUCCESSOR]],
+      ["names a peer in scope too", [OTHER, SUCCESSOR]],
+    ])("a restater whose conflict_with the read scope cut %s: no side B and no decision", async (_, served) => {
+      // A peer outside the scope is cut from conflict_with; it may be a later flag, which
+      // a decision would write unseen.
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [{ ...restater(served), conflict_with_hidden: true }],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, served));
+      vi.mocked(resolveConflict).mockClear();
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      const line = await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(line).toHaveTextContent("It names a memory outside your read scope.");
+      const peer = screen.getByText("B · a memory outside your read scope").parentElement as HTMLElement;
+      expect(peer.textContent).not.toContain("Peer:");
+      const why =
+        "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
+      for (const name of [/Allow both/, /Drop A/, /Keep A/]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAccessibleDescription(why);
+        await user.click(button);
+      }
+      expect(resolveConflict).not.toHaveBeenCalled();
+      expect(getMemoryById).not.toHaveBeenCalled();
+    });
+
+    it("a note row shows as side B the peer flagged against it, not a settled one it names first", async () => {
+      // R named the row it superseded (RETIRED) and SUCCESSOR when flagged; a later write W
+      // flagged it two-sided since. The resolve writes W alone, so side B is W.
+      const RETIRED = "o-0000000000000000";
+      const later = { ...conflict("later_write"), conflict_with: ["id-deploy_schedule_note"] };
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [restater([RETIRED, SUCCESSOR, later.memory_id]), later],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [RETIRED, SUCCESSOR]));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      const peer = screen.getByText("B · conflicting peer").parentElement as HTMLElement;
+      expect(peer.textContent).toContain("later_write");
+      expect(peer.textContent).toContain("value of later_write");
+      expect(getMemoryById).not.toHaveBeenCalled();
+    });
+  });
+
   it("clears the decision reason and advances after resolving a middle conflict", async () => {
     vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
       opts?.before_version
@@ -2207,7 +2385,7 @@ describe("ReviewQueue", () => {
     seed("ns-a");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
-    await userEvent.click(await screen.findByRole("button", { name: "Rejected" }, WAIT));
+    await userEvent.click(await screen.findByRole("button", { name: "Rejected or rewritten" }, WAIT));
     expect(await screen.findByText("Rule removed by a user erasure; the decision stands.", {}, WAIT)).toBeTruthy();
   });
 
@@ -2218,7 +2396,7 @@ describe("ReviewQueue", () => {
     seed("ns-a");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
-    await userEvent.click(await screen.findByRole("button", { name: "Rejected" }, WAIT));
+    await userEvent.click(await screen.findByRole("button", { name: "Rejected or rewritten" }, WAIT));
     expect(await screen.findByText("No rejected learnings", {}, WAIT)).toBeTruthy();
     expect(screen.getByText(/Nothing is promoted without a review/)).toBeTruthy();
   });
@@ -4173,4 +4351,247 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     expect(updateReport).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).toBeNull();
   }, 30_000);
+
+  // A reviewer's own words for the draft, with markup in them: they are text.
+  const OWN = "An annual plan is refunded within <b>thirty</b> days of purchase, on request.";
+  const SAME = "Change the text, or accept the draft as it is.";
+  const save = () => screen.getByRole("button", { name: "Save rewrite" });
+  const ownText = () => screen.getByRole("textbox", { name: "Your text" });
+  const rewrittenAnswer = () =>
+    ({
+      candidate_id: "candidate-1",
+      new_status: "rejected",
+      decision: "rewritten",
+      memory_id: "mem-1",
+      promoted_to_shared: false,
+      decided_at: "2026-09-20T00:00:00Z",
+    }) as Awaited<ReturnType<typeof reviewLearning>>;
+  /** The open rewrite field of a review, holding `OWN`. */
+  async function rewriting(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: "Rewrite" }, WAIT));
+    await user.clear(ownText());
+    await user.type(ownText(), OWN);
+  }
+
+  // Fails when the field is not filled with the draft's text, when Save rewrite sends no
+  // text, another hash than the list's or the reason typed for a rejection, when Cancel
+  // sends anything, when the toast is not "Rewritten", or when the list is not read again.
+  it("rewrites a draft and closes it", async () => {
+    const { user, container } = await open(drafted());
+    await user.click(await opener());
+    await user.type(screen.getByRole("textbox", { name: "Reason for the decision" }), "wrong words");
+    await user.click(await screen.findByRole("button", { name: "Rewrite" }, WAIT));
+    expect(ownText()).toHaveValue(ANSWER);
+    expect(ownText()).toHaveAccessibleDescription(
+      "Saved as your own fact, citing the draft's document. The draft is closed and its wording is not served.",
+    );
+    expect(await axeViolations(container)).toEqual([]);
+    // The field takes the place of Accept, Reject and Rewrite; Cancel brings them back.
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("textbox", { name: "Your text" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    expect(reviewLearning).not.toHaveBeenCalled();
+
+    await rewriting(user);
+    expect(save()).not.toHaveAttribute("aria-disabled");
+    vi.mocked(reviewLearning).mockResolvedValue(rewrittenAnswer());
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
+    const reads = vi.mocked(listLearnings).mock.calls.length;
+    await user.click(save());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rewritten", "ok"), WAIT);
+    // The whole call: no reason, the hash the list served, and the text as typed.
+    expect(vi.mocked(reviewLearning).mock.calls).toEqual([[SCOPE, "candidate-1", "rewrite", "", SHA, OWN]]);
+    expect(updateReport).not.toHaveBeenCalled();
+    await waitFor(() => expect(vi.mocked(listLearnings).mock.calls.length).toBeGreaterThan(reads), WAIT);
+    // The list holds no pending draft now: the review closes with it.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Rewrite" })).toBeNull(), WAIT);
+    expect(screen.queryByRole("textbox", { name: "Your text" })).toBeNull();
+  }, 30_000);
+
+  // Fails when a rewritten draft reads "Rejected", when a plain rejection reads "Rewritten"
+  // or offers a fact, when the fact is opened under another id or scope than the row's, or
+  // when a fact that is gone opens the drawer or says nothing.
+  it("shows a rewritten draft as rewritten, with its fact", async () => {
+    const decided = { status: "rejected" as const, decided_at: "2026-09-21T00:00:00Z", decided_by: "human:dana" };
+    const rewritten = entry({
+      ...decided,
+      decision: "rewritten",
+      memory_id: "mem-1",
+      decision_reason: "rewritten:mem-1",
+    });
+    const rejected = entry({
+      ...decided,
+      candidate_id: "candidate-2",
+      memory_key: "curator/gap/aaaa00000000",
+      decision: "rejected",
+      decision_reason: "out of date",
+    });
+    const { user } = await open(null);
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [rewritten, rejected] });
+    await user.click(screen.getByRole("button", { name: "Rejected or rewritten" }));
+    // A decided row: its key sits in the row's heading line.
+    const row = (key: string) => must(screen.getByText(key).parentElement?.parentElement, `the row of ${key}`);
+    await screen.findByText("curator/gap/aaaa00000000", {}, WAIT);
+    const first = row("curator/gap/3f9a1c20b7d4");
+    const second = row("curator/gap/aaaa00000000");
+    expect(within(first).getByText(/^Rewritten/)).toHaveTextContent(/by human:dana/);
+    expect(within(first).queryByText(/^Rejected/)).toBeNull();
+    expect(within(second).getByText(/^Rejected/)).toHaveTextContent(/by human:dana/);
+    expect(within(second).queryByRole("button", { name: "Open the fact" })).toBeNull();
+
+    const fact = {
+      found: true,
+      memory_id: "mem-1",
+      namespace: "ns-a",
+      memory_key: "curator/gap/3f9a1c20b7d4",
+      agent: "loom-curator",
+      user_id: "-",
+      session_id: "-",
+      value: null,
+      version: 1,
+      pinned: false,
+      created_at: null,
+    };
+    vi.mocked(getMemoryById).mockReset();
+    vi.mocked(getMemoryById).mockResolvedValue(fact);
+    onTestFinished(() => {
+      act(() => useStore.getState().inspect(null));
+    });
+    const openFact = within(first).getByRole("button", { name: "Open the fact" });
+    await user.click(openFact);
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("curator/gap/3f9a1c20b7d4"), WAIT);
+    expect(useStore.getState().inspectedAgent).toBe("loom-curator");
+    expect(vi.mocked(getMemoryById).mock.calls[0].slice(0, 2)).toEqual([ORG, "mem-1"]);
+    expect(screen.queryByText("The fact is no longer stored.")).toBeNull();
+
+    // The fact was deleted, or is served from another namespace now.
+    for (const gone of [
+      { ...fact, found: false },
+      { ...fact, namespace: "ns-b" },
+    ]) {
+      act(() => useStore.getState().inspect(null));
+      vi.mocked(getMemoryById).mockResolvedValue(gone);
+      await user.click(openFact);
+      expect(await within(first).findByText("The fact is no longer stored.", {}, WAIT)).toBeInTheDocument();
+      expect(useStore.getState().inspectedMemoryKey).toBeNull();
+      vi.mocked(getMemoryById).mockResolvedValue(fact);
+      await user.click(openFact);
+      await waitFor(() => expect(within(first).queryByText("The fact is no longer stored.")).toBeNull(), WAIT);
+    }
+  }, 30_000);
+
+  // Fails when Save rewrite sends the draft's own text, a blank text or one the server
+  // refuses for its length, when a caller who cannot accept may save, or when a draft whose
+  // evidence was read for other text is rewritten.
+  it("makes save unavailable for the draft's own text and for a caller who cannot accept", async () => {
+    const { user } = await open(drafted());
+    await user.click(await opener());
+    await user.click(await screen.findByRole("button", { name: "Rewrite" }, WAIT));
+    expect(save()).toHaveAttribute("aria-disabled", "true");
+    expect(save()).toHaveAccessibleDescription(SAME);
+    await user.click(save());
+    // The draft's text with space around it is still the draft's.
+    await user.type(ownText(), "  ");
+    expect(save()).toHaveAccessibleDescription(SAME);
+    await user.clear(ownText());
+    expect(save()).toHaveAccessibleDescription("Write the fact's text.");
+    await user.click(save());
+    await user.click(ownText());
+    await user.paste("a".repeat(2001));
+    expect(save()).toHaveAccessibleDescription("The text is 2,001 characters; the most is 2,000.");
+    await user.click(save());
+    expect(reviewLearning).not.toHaveBeenCalled();
+    await user.clear(ownText());
+    await user.type(ownText(), OWN);
+    expect(save()).not.toHaveAttribute("aria-disabled");
+
+    // A service account administers the namespace and is no person.
+    act(() => useStore.setState({ whoami: { ...person, is_service_account: true } }));
+    expect(save()).toHaveAttribute("aria-disabled", "true");
+    expect(save()).toHaveAccessibleDescription("A human administrator must review the draft.");
+    await user.click(save());
+    expect(reviewLearning).not.toHaveBeenCalled();
+
+    // The report read other text than the list: no hash names what the reviewer read.
+    cleanup();
+    const other = await open(drafted({ content_sha256: "e".repeat(64) }));
+    await other.user.click(await opener());
+    await rewriting(other.user);
+    expect(save()).toHaveAccessibleDescription(
+      "The draft changed since its evidence was read. Close and open it again.",
+    );
+    await other.user.click(save());
+    expect(reviewLearning).not.toHaveBeenCalled();
+  }, 40_000);
+
+  // Fails when a refused rewrite loses the reviewer's text, closes the field, says nothing,
+  // or leaves Save rewrite unavailable.
+  it("keeps the text when the server refuses", async () => {
+    const { user } = await open(drafted());
+    await user.click(await opener());
+    await rewriting(user);
+    const words = "a row of this namespace already states this text, so no fact was written; reject the draft";
+    vi.mocked(reviewLearning).mockReset();
+    vi.mocked(reviewLearning).mockRejectedValue(refusal(409, "PRECONDITION_FAILED", words));
+    await user.click(save());
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1), WAIT);
+    // The server's words are what the toast is given.
+    expect(toastError.mock.calls[0][0]).toBe("Failed");
+    expect((toastError.mock.calls[0][1] as ApiError).message).toBe(words);
+    expect(toast).not.toHaveBeenCalled();
+    expect(ownText()).toHaveValue(OWN);
+    await waitFor(() => expect(save()).not.toHaveAttribute("aria-disabled"), WAIT);
+    // The draft is not decided: the next press sends the same text again.
+    vi.mocked(reviewLearning).mockResolvedValue(rewrittenAnswer());
+    await user.click(save());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rewritten", "ok"), WAIT);
+    expect(vi.mocked(reviewLearning).mock.calls.map((call) => call[5])).toEqual([OWN, OWN]);
+  }, 30_000);
+
+  // A rewrite of a draft that answers a report resolves the report with the reviewer's fact,
+  // by the tick and the call an acceptance uses. Fails when the resolve is not sent, names
+  // another fact, goes before the review, or when its notice says the draft was accepted.
+  it("resolves the report after it saves a rewrite", async () => {
+    vi.mocked(updateReport).mockResolvedValue(written(5));
+    const { user } = await reviewing();
+    await rewriting(user);
+    expect(screen.getByRole("checkbox", { name: TICK })).toBeChecked();
+    vi.mocked(reviewLearning).mockResolvedValue({ ...rewrittenAnswer(), report_id: REPORT_ID });
+    await user.click(save());
+    await waitFor(
+      () => expect(toast).toHaveBeenCalledWith("The draft is rewritten and the report is resolved.", "ok"),
+      WAIT,
+    );
+    expect(vi.mocked(reviewLearning).mock.calls).toEqual([[SCOPE, "candidate-1", "rewrite", "", SHA, OWN]]);
+    expect(vi.mocked(updateReport).mock.calls).toEqual([reference(4)]);
+    expect(vi.mocked(reviewLearning).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(updateReport).mock.invocationCallOrder[0],
+    );
+    expect(toast).not.toHaveBeenCalledWith("Rewritten", "ok");
+
+    // A resolve that is refused leaves the rewrite standing, and the notice says which it was.
+    cleanup();
+    toast.mockClear();
+    vi.mocked(updateReport).mockReset();
+    vi.mocked(updateReport).mockRejectedValue(conflict409());
+    const again = await reviewing();
+    await rewriting(again.user);
+    await again.user.click(save());
+    expect(await notice()).toHaveTextContent(
+      "The draft is rewritten. The report is still open: The report changed since it was read.",
+    );
+    expect(toast).not.toHaveBeenCalled();
+
+    // With the tick off the rewrite is sent alone.
+    cleanup();
+    vi.mocked(updateReport).mockReset();
+    vi.mocked(reviewLearning).mockClear();
+    const alone = await reviewing();
+    await rewriting(alone.user);
+    await alone.user.click(screen.getByRole("checkbox", { name: TICK }));
+    await alone.user.click(save());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rewritten", "ok"), WAIT);
+    expect(updateReport).not.toHaveBeenCalled();
+  }, 60_000);
 });

@@ -199,7 +199,8 @@ async def find_candidate(
 
     `seeded_from_*` is surfaced so lineage can point at the originating
     conversation turn; `supporter_count`, `confidence_avg`, `proposed_at`, `agent` and
-    `evidence` so a review's new version carries them forward.
+    `evidence` so a review's new version carries them forward; `decision_reason` so a
+    review reads the fact a rewritten draft names.
     """
     ch = ch or _default_client()
     from server.core.ch import sequential_reads
@@ -211,7 +212,7 @@ async def find_candidate(
                status, supporters, rationale, source_kind, source_resource_id, version,
                seeded_from_thread_id, seeded_from_msg_id,
                supporter_count, confidence_avg, proposed_at,
-               agent, evidence
+               agent, evidence, decision_reason
         FROM loom.learnings_queue FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND candidate_id = {cid:UUID}

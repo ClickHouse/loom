@@ -50,6 +50,7 @@ def _plain(model: str, reason: str, *fields: str) -> dict[str, str]:
 _PLAIN_FIELDS: dict[str, str] = {
     **_plain("MemoryUpdateInput", _ANY),
     **_plain("MemoryAmendInput", _ANY),
+    **_plain("MemoryApplyEverywhereInput", _ANY),
     **_plain("MemorySearchInput", _NOT_GIVEN),
     **_plain("MemorySearchTraceInput", _NOT_GIVEN),
     **_plain("MemoryChangesInput", _AS_SENT),

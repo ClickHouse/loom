@@ -837,95 +837,6 @@ def embedding_insert_settings(vector: list[float]) -> dict[str, Any]:
     return committed_insert_settings()
 
 
-async def tombstone_thread(
-    org: str,
-    namespace: str,
-    agent: str,
-    thread_id: str,
-    *,
-    when: datetime,
-    ch: _CHClient | None = None,
-) -> dict[str, int]:
-    """Soft-delete one thread: messages + thread row + the embeddings no other agent
-    holds (see `tombstone_embeddings`).
-
-    Sets `tombstoned_at = when`; read paths here filter
-    `tombstoned_at IS NULL`, so rows vanish from subsequent fetch / list
-    / search / count. Returns `{table_name: rows tombstoned}`; for
-    loom.conversation_embeddings, turns (one per turn however many embedding models
-    hold it).
-    """
-    ch = ch or _default_client()
-    params = {
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        "tid": thread_id,
-        "now": when,
-    }
-    counts: dict[str, int] = {}
-
-    # 1. Embeddings: every turn the agent logged in the thread, a compacted one too.
-    await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=None, when=when, ch=ch)
-
-    # 2. Messages.
-    await ch.execute(
-        """
-        ALTER TABLE loom.conversations
-        UPDATE tombstoned_at = {now:DateTime}
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String} AND tombstoned_at IS NULL
-        SETTINGS mutations_sync = 2
-        """,
-        params=params,
-    )
-    msg_n = await ch.query_one(
-        """
-        SELECT count() AS n FROM loom.conversations
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String} AND tombstoned_at IS NOT NULL
-        """,
-        params=params,
-    )
-    counts["loom.conversations"] = int(msg_n["n"]) if msg_n else 0
-
-    # 3. Embeddings again, for a turn appended during the delete
-    # (`tombstone_embedding_if_message_gone` says why this closes the race).
-    await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=None, when=when, ch=ch)
-    # One per turn (FINAL, however many embedding models hold it), earlier calls'
-    # tombstones included, as the messages count is. Sequential: the tombstones are
-    # inserts, which another replica may not have yet.
-    with sequential_reads():
-        emb_n = await ch.query_one(
-            f"""
-            SELECT uniqExact(msg_id) AS n FROM loom.conversation_embeddings FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND thread_id = {{tid:String}} AND tombstoned_at IS NOT NULL
-              AND {_THREAD_TURNS}
-            """,
-            params=params,
-        )
-    counts["loom.conversation_embeddings"] = int(emb_n["n"]) if emb_n else 0
-
-    # 4. Thread row.
-    await ch.execute(
-        """
-        ALTER TABLE loom.conversation_threads
-        UPDATE tombstoned_at = {now:DateTime}
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String} AND tombstoned_at IS NULL
-        SETTINGS mutations_sync = 2
-        """,
-        params=params,
-    )
-    counts["loom.conversation_threads"] = 1  # at most one thread row per identity tuple
-
-    return counts
-
-
 # One turn of a thread, however many agents logged it: its id and its content, since a
 # msg_id is unique per agent only and a client may number its own turns. The content hash
 # also orders two turns that share a millisecond and an id; the page cursor carries only
@@ -1208,24 +1119,68 @@ async def live_threads(
     namespace: str,
     thread_ids: list[str],
     *,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    """Those of `thread_ids` that hold a live message in the namespace within the caller's
+    `reach`, as `conversation.get` opens a thread from its turns in reach. A deleted or
     erased thread's tombstoned messages count for nothing. The caller binds a list that
     fits one parameter."""
     if not thread_ids:
         return set()
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)}
+    reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT thread_id FROM loom.conversations
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
-        LIMIT {n:UInt32}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+          AND {reach_clause}
+        LIMIT {{n:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
+        params=params,
     )
     return {str(r["thread_id"]) for r in rows}
+
+
+async def live_turns(
+    org: str,
+    namespace: str,
+    thread_ids: list[str],
+    msg_ids: list[str],
+    *,
+    reach: Reach,
+    ch: _CHClient | None = None,
+) -> dict[str, set[str]]:
+    """Of `thread_ids`, each that holds a live message in the namespace within the caller's
+    `reach`, with those of `msg_ids` that name a live message of it in reach. A thread whose
+    named messages were all deleted maps to an empty set. Each msg_id is matched in every
+    thread, so the caller keeps of a thread's ids those it asked of that thread, and binds
+    lists that fit one parameter."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "tids": thread_ids,
+        "mids": msg_ids,
+        "n": len(thread_ids),
+    }
+    reach_clause = reach_sql(reach, params)
+    rows = await ch.query_all(
+        f"""
+        SELECT thread_id,
+               groupUniqArrayIf(msg_id, msg_id IN {{mids:Array(String)}}) AS live_msgs
+        FROM loom.conversations
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+          AND {reach_clause}
+        GROUP BY thread_id
+        LIMIT {{n:UInt32}}
+        """,
+        params=params,
+    )
+    return {str(r["thread_id"]): {str(m) for m in r.get("live_msgs") or ()} for r in rows}
 
 
 async def live_messages(
@@ -1312,7 +1267,8 @@ async def tombstone_embedding_if_message_gone(
 ) -> None:
     """Retire a late embedding if its source was removed while embedding ran.
 
-    Unsave deletes unrecorded transcripts; delete and compaction leave tombstones.
+    Unsave deletes unrecorded transcripts and a session delete purges its turns;
+    compaction leaves tombstones.
     Reconciliation keeps a live peer's vector and identity in either case.
     """
     ch = ch or _default_client()
@@ -1335,16 +1291,6 @@ async def tombstone_embedding_if_message_gone(
             when=row["gone"] or datetime.now(UTC),
             ch=ch,
         )
-
-
-# Every embedding row of an agent's turns in a thread: rows it wrote (one whose message
-# row is gone included: the conversation retention TTL expires message rows only), and
-# rows of a turn it logged that another agent wrote last.
-_THREAD_TURNS = """(agent = {agent:String} OR msg_id IN (
-            SELECT msg_id FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND agent = {agent:String} AND thread_id = {tid:String}
-          ))"""
 
 
 # Rows written by build N-1 and by earlier builds hold the first 240 characters of the
@@ -1439,15 +1385,12 @@ async def tombstone_embeddings(
     agent: str,
     thread_id: str,
     *,
-    msg_ids: list[str] | None,
+    msg_ids: list[str],
     when: datetime,
     preserve_saved: bool = True,
     ch: _CHClient | None = None,
 ) -> None:
-    """Tombstone the embeddings of `agent`'s turns in one thread: `msg_ids`, or every
-    turn it logged there (`_THREAD_TURNS`) plus the rows whose own agent holds no live
-    message for the turn (a late hand-off, a compaction by an earlier build, or a
-    message the retention TTL expired).
+    """Tombstone the embeddings of `agent`'s turns `msg_ids` in one thread.
 
     The embeddings key has no agent, so a turn several agents logged is one row. It
     stays while another agent holds a live copy with the row's text, and passes to that
@@ -1464,37 +1407,14 @@ async def tombstone_embeddings(
         "short": _SHORT_EXCERPT_CHARS,
         "preserve_saved": preserve_saved,
     }
+    turns = "msg_id IN {ids:Array(String)}"
     # Sequential reads: on a multi-replica service a lagging replica could miss a turn
     # appended just before, leaving its embedding live once its message is tombstoned.
     with sequential_reads():
-        if msg_ids is None:
-            # The rows `_THREAD_TURNS` selects, by key, read once: a row selected only
-            # through `agent` (its message row gone) stops matching once handed to a
-            # peer, and the re-read must still see it if that hand-off lands late. Rows
-            # whose own agent holds no live message for the turn (deleted, compacted or
-            # expired) are added: a late hand-off can land one there after this call's
-            # snapshot, and the resend reaches it only this way, even once retention has
-            # removed that agent's message row. A writer stores the message before its
-            # embedding, so no row being written matches.
-            rows = await ch.query_all(
-                "SELECT DISTINCT embedding_model, msg_id FROM loom.conversation_embeddings FINAL"
-                " WHERE org = {org:String} AND namespace = {ns:String}"
-                " AND thread_id = {tid:String} AND tombstoned_at IS NULL AND ("
-                + _THREAD_TURNS
-                + " OR (agent, msg_id) NOT IN (SELECT agent, msg_id FROM loom.conversations"
-                " WHERE org = {org:String} AND namespace = {ns:String}"
-                " AND thread_id = {tid:String} AND tombstoned_at IS NULL))",
-                params=params,
-            )
-            turns = "(embedding_model, msg_id) IN {keys:Array(Tuple(String, String))}"
-            keys = [(str(r["embedding_model"]), str(r["msg_id"])) for r in rows]
-            parts = [{**params, "keys": p} for p in chunks(keys)]
-        else:
-            turns = "msg_id IN {ids:Array(String)}"
-            parts = [{**params, "ids": p} for p in chunks(msg_ids)]
-        for bound in parts:
-            # A reconcile can read a peer's copy as live and land after that peer's whole
-            # delete. So it repeats until a read taken after its last write finds no
+        for part in chunks(msg_ids):
+            bound = {**params, "ids": part}
+            # A reconcile can read a peer's copy as live and land after that peer removed
+            # its copy. So it repeats until a read taken after its last write finds no
             # unheld row; a round goes again only when a write landed on these turns
             # between its reconcile and that read.
             for _ in range(_RECONCILE_ROUNDS):

@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installTokenNotice } from "../lib/plugin-options.mjs";
 import { assertMode, hostEnv } from "./host-env.mjs";
+import { switchesShown } from "./shown-notices.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url));
 const CODEX_HOOK = fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-start.mjs", import.meta.url));
@@ -58,6 +59,7 @@ function home(config) {
 
 /** The hook as Claude Code runs its plugin's, or the `command` given. */
 function run(dir, env, command = null) {
+  switchesShown(dir);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, command || [HOOK, "SessionStart"], {
       cwd: dir,

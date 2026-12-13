@@ -177,13 +177,13 @@ by user removes saved messages with the rest of that user's conversation rows.
 
 ### Reading and searching
 
-| Operation              | Role   | Does                                                                                                                       |
-| ---------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `conversation.threads` | viewer | Recent threads of a namespace, newest first (`window_days`, `limit`, `offset` up to 100,000; `agent="*"` for every agent). |
-| `conversation.get`     | viewer | One thread's metadata; `include_messages=true` pages its turns (`order="desc"` for the tail).                              |
-| `conversation.list`    | viewer | A thread's turns, cursor-paginated, optionally by `run_id`.                                                                |
-| `conversation.search`  | viewer | Finds turns by words, an exact phrase or meaning, within a time window, thread, run or role.                               |
-| `conversation.update`  | writer | Change a thread's `title`, `metadata` or `run_id`.                                                                         |
+| Operation              | Role   | Does                                                                                                                                     |
+| ---------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `conversation.threads` | viewer | Recent threads of a namespace, newest first (`window_days`, `limit`, `offset` up to 100,000; `agent="*"` for every agent).               |
+| `conversation.get`     | viewer | One thread's metadata; `include_messages=true` pages its turns (`order="desc"` for the tail). With `ref`, the turns around a search hit. |
+| `conversation.list`    | viewer | A thread's turns, cursor-paginated, optionally by `run_id`.                                                                              |
+| `conversation.search`  | viewer | Finds turns by words, an exact phrase or meaning, within a time window, thread, run or role.                                             |
+| `conversation.update`  | writer | Change a thread's `title`, `metadata` or `run_id`.                                                                                       |
 
 ### Searching past sessions
 
@@ -231,10 +231,36 @@ session: among its recorded turns, or among its kept turns by the first copy kep
 when it is not the caller), `match`, and an excerpt of
 `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` characters (200 by default) centred on the first
 match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
-text that reads as high: each turn is checked whole. Read a recorded turn with
-`conversation.get` or `conversation.list`. A kept turn (`source: "evidence"`) belongs to no
-recorded thread: the dashboard's Conversations page shows its excerpt in place and opens no
-replay for it.
+text that reads as high: each turn is checked whole. Read the turns around any hit with
+`conversation.get {ref}` (below), and a whole recorded thread with `conversation.get` or
+`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: the
+dashboard's Conversations page shows its excerpt in place and opens no replay for it.
+
+#### Reading around a hit
+
+`conversation.get` with a hit's `ref` in place of `thread_id` returns the turn and `window`
+turns on each side of it (3 by default, at most 20), in order, each with its own `ref`,
+`said`, `ts`, `by` and `content`. The session is looked up in the addressed namespace, then
+in the caller's other namespaces in the order search fans out over them, so a hit from a
+team namespace opens from the caller's own; the answer's `namespace` names the one read and
+`source` says whether its turns are recorded (`conversation`) or kept for extraction
+(`evidence`). A session that has recorded rows is read from them, as search serves it. The
+turns are numbered as search numbers them, every agent's included, and `msg_count` is the
+session's highest number. Each turn is cut to `max_chars` characters (2,000 by default) and
+marked `truncated` when it was longer.
+
+The read applies the caller's reach in the namespace that holds the session: where only the
+caller's own sessions are read, the window holds only the turns they wrote. A ref to a
+session that does not exist, to a turn outside the caller's reach, to a deleted turn or to a
+turn whose text reads as high answers `found: false` with no turns, the same answer for each.
+A neighbour that is deleted, held or out of reach is left out, and the others keep their
+numbers. A turn's number counts the session's turns as they are now: once retention removes
+a session's oldest turns, an older ref points later in the session, so read a ref soon after
+the search that gave it.
+
+```json
+{ "op": "conversation.get", "arguments": { "ref": "session:9f3c1a2b#41", "window": 3 } }
+```
 
 The word statistics come from `loom.session_term_freq`, which views fill as turns are
 written: per namespace and month, the number of turns holding each term (keyed by the
@@ -256,7 +282,10 @@ is off).`); otherwise no turn matched.
 turns, by words alone and never from the request's own session. It shows only when one turn
 holds two of the query's rare words, or one with `history_cue: true`, whose cue words
 ("why did we", "last time") are dropped from the query first. Every surface lists past
-turns under one header, which names the call that reads around a turn.
+turns under one header, which names the call that reads around a turn. The Claude Code and
+Codex plugins' prompt hook asks for the section only on a prompt with a history cue, with
+`history_cue: true`, on at most three prompts a session
+([past-session turns at the prompt](./integrations/claude-code.md#claude-does-not-call-loom-tools)).
 
 The op is not listed on MCP; an agent calls it through `loom_op`
 (`{"op": "conversation.search", "arguments": {"query": "ECONNRESET", "search_mode": "lexical"}}`),
@@ -292,29 +321,36 @@ match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
   turns are live, so a retry pays for the same summarizer call and most likely gets the
   same summary. A window that holds only saved turns or turns that read as high
   answers `reason: "nothing-to-compact"`.
-- **`conversation.delete`** (admin) tombstones one thread's turns, thread row and
-  embeddings; `confirm_thread_id` must equal `thread_id`. A turn another agent also
-  logged in the thread keeps its embedding while that agent holds a live copy with the
-  same text that search indexes (a user or assistant turn, or a summary), since the
-  two copies share one embedding row; the row takes that copy's agent, role, run and
-  user, so the deleting agent's own search drops it (compaction does the same). A row
-  of exactly 240 characters (an earlier build's cut, or a turn of that length) is kept
-  only for a copy whose first 2,048 characters match its agent's turn, and is
-  tombstoned when no message row is left to check that against. A
-  delete also finishes rows of the thread whose own agent no longer holds a live message
-  for the turn: one it deleted or compacted (earlier builds left some), or one the
-  retention TTL expired. For a
-  person's, a namespace's or one session's data everywhere, use
+- **`conversation.delete`** deletes one session for good: every agent's recorded turns,
+  its thread row, their embeddings and the turns kept for memory extraction. Memories
+  learned from it stay. Name the session by `thread_id` or by a search hit's `ref`;
+  `confirm_thread_id` must equal the session id.
+  - **Who.** An admin of the namespace may delete any session. Any other writer may delete
+    a session every row of which they wrote, as themselves or through a token they made
+    that acts as them (the writer list of [session reach](../architecture/security.md)).
+    A caller who wrote none of it gets 404, as for a missing session. One who wrote part
+    of it gets 403: a session that holds another writer's turns, or turns from before
+    Loom recorded writers, needs an admin.
+  - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)
+    before it answers, and names it (`erasure_id`, `status`). One that has not finished
+    (`in_progress`, `failed`) is retried by the recovery worker, and `erasure.status`
+    follows it. A second delete of the same session while its erasure runs answers that
+    erasure. A person may have three session deletes unfinished; a fourth answers 503 with
+    `retry_after_s` 60.
+  - **Dashboard.** The Conversations page offers **Delete my session** on a search hit and
+    in the thread view when the server says the caller may delete that session (the hit's
+    or `conversation.get`'s `deletable`).
+
+  For a person's or a namespace's data everywhere, use
   [`erasure.request`](./memory/retention-and-erasure.md).
 
 Tombstoned turns are filtered from every read but `erasure.export`, which returns them
 unless asked with `include_tombstoned: false`. They are removed from disk only if the
 operator set a table TTL (`LOOM_RETENTION_CONVERSATIONS_DAYS`, 0 = keep forever). That
 TTL covers `loom.conversations` only: a turn's embedding row, which keeps up to 2,048
-characters of its text, has no TTL. Once its message has expired, a whole-thread
-delete in its thread passes it to a live copy of the turn or tombstones it; an erasure
-request tombstones it, and removes it on a `session` erasure or a `namespace_list`
-erasure with `purge`.
+characters of its text, has no TTL. Once its message has expired, an erasure request
+tombstones it, and a `session` erasure (what `conversation.delete` runs) or a
+`namespace_list` erasure with `purge` removes it.
 `erasure.export` does not return embedding rows, so the excerpt of a turn the TTL
 expired is erased with the subject but is not in their export.
 
@@ -330,14 +366,14 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 
 ## Capturing sessions from clients
 
-| Client             | How turns reach Loom                                                                                                                                                                                                                                                    |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code plugin | The Stop hook (`hooks/loom-conversation.mjs`) appends each new turn from the session transcript, `msg_id` = the transcript uuid; `LOOM_CAPTURE_CONVERSATIONS=false` turns it off. It caches the namespace's recording verdict and skips appends while recording is off. |
-| Codex plugin       | The same capture, see [Codex](./integrations/codex.md).                                                                                                                                                                                                                 |
-| Cursor             | `integrations/cursor/cursor-session-hook.sh`, run by Cursor's after-conversation hook, hands the transcript to `loom ingest-transcript`.                                                                                                                                |
-| Other agents       | `integrations/generic/ingest.sh` on the exported transcript.                                                                                                                                                                                                            |
-| Any MCP client     | The default `core` listing does not carry `conversation.append`, and nothing there prompts the model to log turns: capture with a transcript hook, or mount `?toolset=all`, which lists `loom_conversation_append`.                                                     |
-| Your own code      | `conversation.append`, or the Python SDK's `Session`, below.                                                                                                                                                                                                            |
+| Client             | How turns reach Loom                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code plugin | The Stop hook (`hooks/loom-conversation.mjs`) appends each new turn from the session transcript, `msg_id` = the transcript uuid; `LOOM_CAPTURE_CONVERSATIONS=false` turns it off. In a checkout with a remote each turn carries `metadata.repo`, the id of the session's `repo:<id>` tag, which `repo` searches by. It caches the namespace's recording verdict and skips appends while recording is off. |
+| Codex plugin       | The same capture, see [Codex](./integrations/codex.md).                                                                                                                                                                                                                                                                                                                                                   |
+| Cursor             | `integrations/cursor/cursor-session-hook.sh`, run by Cursor's after-conversation hook, hands the transcript to `loom ingest-transcript`.                                                                                                                                                                                                                                                                  |
+| Other agents       | `integrations/generic/ingest.sh` on the exported transcript.                                                                                                                                                                                                                                                                                                                                              |
+| Any MCP client     | The default `core` listing does not carry `conversation.append`, and nothing there prompts the model to log turns: capture with a transcript hook, or mount `?toolset=all`, which lists `loom_conversation_append`.                                                                                                                                                                                       |
+| Your own code      | `conversation.append`, or the Python SDK's `Session`, below.                                                                                                                                                                                                                                                                                                                                              |
 
 `loom ingest-transcript --namespace NS --file session.md` reads a Markdown file with
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,

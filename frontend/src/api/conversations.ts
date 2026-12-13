@@ -23,6 +23,9 @@ export interface ConversationHit {
   // "evidence": a turn kept for memories from a session that was not recorded, so it has
   // no thread to open. Absent from a previous build's answer during a rolling upgrade.
   source?: "conversation" | "evidence";
+  // Whether the caller may delete the hit's whole session. Absent from a previous build's
+  // answer, which hides the delete.
+  deletable?: boolean;
 }
 
 export type SearchScope = "this" | "all_mine";
@@ -90,6 +93,8 @@ export interface ConversationThreadDetail {
   messages: ConversationMessage[];
   /** The conversation.list cursor for the turns after these; absent at the end. */
   next_cursor?: string | null;
+  /** Whether the caller may delete this session; absent from a previous build's answer. */
+  deletable?: boolean;
 }
 
 /** Fetch one thread with its full message list, for the Conversations
@@ -162,7 +167,9 @@ export async function listConversationThreads(
 // ===== Learnings =====
 
 export type LearningStatus = "pending" | "promoted" | "rejected";
-export type ReviewDecision = "promote" | "reject";
+export type ReviewDecision = "promote" | "reject" | "rewrite";
+/** What a review decided. A rewritten curator draft is listed under the status `rejected`. */
+export type ReviewOutcome = "promoted" | "rejected" | "rewritten";
 
 export interface LearningEntry {
   candidate_id: string;
@@ -196,6 +203,11 @@ export interface LearningEntry {
   decided_at: string | null;
   decided_by: string;
   decision_reason: string;
+  // What was decided, "" while pending: `rewritten` for a curator draft whose reviewer
+  // wrote the fact in their own text. Absent from a server a release behind.
+  decision?: "" | ReviewOutcome;
+  // The fact a rewritten curator draft left; "" otherwise.
+  memory_id?: string;
 }
 
 export async function listLearnings(
@@ -221,13 +233,19 @@ export async function reviewLearning(
   candidate_id: string,
   decision: ReviewDecision,
   reason: string = "",
-  // To accept a curator draft: the `content_sha256` its list row served.
+  // To accept or rewrite a curator draft: the `content_sha256` its list row served.
   approvedSha256?: string,
+  // To rewrite a curator draft: the reviewer's own text of the fact.
+  value?: string,
 ): Promise<{
   candidate_id: string;
   new_status: LearningStatus;
   promoted_to_shared: boolean;
   decided_at: string;
+  /** What was decided, and after a rewrite the fact written. A server one release behind
+   *  sends neither. */
+  decision?: ReviewOutcome;
+  memory_id?: string;
   /** For an accepted curator draft that answers a problem report: the report's id. A server
    *  one release behind sends none. */
   report_id?: string;
@@ -239,6 +257,7 @@ export async function reviewLearning(
     decision,
     reason,
     ...(approvedSha256 ? { approved_sha256: approvedSha256 } : {}),
+    ...(value ? { value } : {}),
   });
 }
 
@@ -263,13 +282,25 @@ export async function renameThread(
   return post("/v1/conversation.update", { org: id.org, namespace: id.namespace, agent, thread_id: threadId, title });
 }
 
-/** POST /v1/conversation.delete (ADMIN): tombstones the thread and its messages; the
- *  server asks for the thread id again as its confirmation. */
+/** What conversation.delete answers. A previous build answers neither `status` nor
+ *  `deleted_at`. */
+export interface ThreadDeleted {
+  total: number;
+  /** "in_progress" or "failed": the delete has not finished, and Loom retries it. */
+  status?: "in_progress" | "completed" | "failed";
+  deleted_at?: string | null;
+  erasure_id?: string;
+}
+
+/** POST /v1/conversation.delete: deletes the session for good, every agent's turns, when the
+ *  caller is an admin of the namespace or wrote all of it (403 when they wrote part of it,
+ *  404 when none). It sends `thread_id`, which every build reads, and the server asks for
+ *  the id again as its confirmation. */
 export async function deleteThread(
   id: Pick<Identity, "org" | "namespace">,
   agent: string,
   threadId: string,
-): Promise<{ total: number }> {
+): Promise<ThreadDeleted> {
   return post("/v1/conversation.delete", {
     org: id.org,
     namespace: id.namespace,

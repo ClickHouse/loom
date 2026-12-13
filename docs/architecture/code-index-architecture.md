@@ -392,9 +392,10 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby and C#
-cut on their symbol spans (`lane_units.span_chunks`: one chunk per method for Ruby and C#,
-and one per C# type that holds no method). A chunk id is
+Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
+Kotlin and Swift cut on their symbol spans (`lane_units.span_chunks`: one chunk per
+method for Ruby, C#, Kotlin and Swift, and one per C#, Kotlin or Swift type that holds no
+method). A chunk id is
 `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
 an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
 Identical chunks in one file get an ordinal suffix.
@@ -466,20 +467,66 @@ from it: `code.tests_for` and the closest-test scoring read that table, as a bui
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
 
-No ingest stage extracts contract facts, so the table holds no live row; the key-diff
-and the delete step below are its write paths.
+Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
+regexes over the source with the import bindings read once per file:
+
+- `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
+  factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
+  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
+  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
+  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
+  (0.8) alone when the URL starts with a variable base. A receiver that is a client
+  only by its name and the file's imports takes 0.9 of each.
+- `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
+  (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
+  `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
+  imports and their messages and clients in TypeScript, Python and Go, gRPC method
+  paths written as strings, and GraphQL operations in `.graphql` files and `gql`
+  literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
+  reference whose package is not fully known match.
+- `package_keys.py`: a `package.json` with a `name` and no `"private": true`, a
+  `pyproject.toml` with a `[project] name`, or a `go.mod` gives one `pkg_export`
+  (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
+  module that is neither relative nor in the language's standard library (Node's
+  builtins included), a first-party module included, gives one `pkg_import` per imported
+  name (`<ecosystem>:<package>#<Name>`, 0.9): a named or default import at the import
+  line, used or not, and a name read through a TypeScript namespace, a Python module
+  alias (`import m as l`) or a Go package at its first use. An unaliased Go import is
+  used by the name Go tooling assumes from its path (`pgx` for
+  `github.com/jackc/pgx/v5`, `yaml` for `gopkg.in/yaml.v3`).
+
+A file yields at most 200 rows, of which at most 100 `pkg_import`, numbered 1..n per
+kind in source order; a name over 200 characters is dropped. Files over 512 KiB,
+generated stubs and files under `node_modules`, `vendor` or `dist` yield none. These
+limits are constants, not settings: changing one renames or drops stored rows.
+`contracts.route_query_keys` and `contracts.package_keys` give the keys a route
+handler or an exported symbol is matched under; a stored key never matches a key
+derived from another stored key, so a match is always one hop.
+
+The modules are outside the extractor stamp (`NON_EXTRACTOR_MODULES` in
+`tests/unit/test_code_extractor_stamp.py`): a stamp heal re-derives only the stages
+whose stamp moved and cannot give rows to files that never carried them, so a change to
+them reaches stored files through `loom code backfill --contract-facets`.
+`chunks_and_facets` in `code/app/index/ingest_chunks.py` returns them apart from the
+chunk stage's test facets, and a failure there costs the file only its contract facts.
+A round's model prefetch calls the chunk stage alone and computes none.
 
 The per-file key-diff of the test facets, `_reconcile_facets` in
 `code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
 facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,
 writes a new one and tombstones one the parse no longer yields; the folder-inherited
-dialect row it keeps among the test facets has no contract counterpart. A file that is
-not parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted
-at the head, the old path of a rename (git reports a rename as a delete and an add), and
-one the denylist now refuses. It tombstones every live contract row of the path before
-the file row. Unlike the caller-guard and declined-site steps, that step is not best
-effort: a row left live names a caller at a path that no longer exists, so a failed read
-or insert fails the delete, and the next pass deletes the file again.
+dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
+runs that step for every file `is_contract_path` admits, outside the rule that lets the
+test facets ride the symbol stage: a file whose last call is removed has the row
+tombstoned. A round reads the live contract rows of those files only, one statement per
+100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
+fact, reads none. A file that is not parsed again goes through `tombstone_file` in
+`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
+reports a rename as a delete and an add), and one the denylist now refuses. It
+tombstones every live contract row of the path before the file row. Unlike the
+caller-guard and declined-site steps, that step is not best effort: a row left live
+names a caller at a path that no longer exists, so a failed read or insert fails the
+delete, and the next pass deletes the file again.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -487,6 +534,17 @@ paths a statement) ride the `path` bloom filter under FINAL with exact mode off:
 is a sort-key column, so every version of a key carries it and a granule the filter
 skips holds no version of a key the read returns. `code_index.purge` deletes the rows
 with the namespace.
+
+`loom code backfill --contract-facets` re-ingests every contract file at the commit in
+repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
+`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
+no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
+`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
+are the rows of files that a build that does not maintain the table deleted or renamed
+([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
+row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
+lease, and a file being ingested writes its contract rows before its file row. A failed
+read or batch is counted in the run's `errors` and the index phase still closes.
 
 ### Embeddings and vector tables
 
@@ -772,8 +830,51 @@ after one on N. Other processes keep the rows they read for up to
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                |
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
+| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                  |
 
 Every column is in the generated [schema reference](../reference/schema.md).
+
+## Per-commit caches
+
+A code op whose answer one indexed commit fixes keeps it in `CommitCache`
+(`server/code/app/commit_cache.py`), so the same call at the same commit does no index
+work again, on any replica.
+
+- **Two levels.** The first is a process cache per kind, a `TtlCache` named
+  `code.commit.<kind>` that the op's module declares. The second is
+  `loom.code_commit_cache`: one row per `(org, namespace, key)`, written with the commit
+  it answers. The key is `commit:<kind>:v<version>:<digest of the arguments>`, so a new
+  payload version is a new key. An argument JSON cannot encode, such as a set, raises
+  `TypeError`: its text would follow each process's hash seed and key the entry
+  differently on each replica. A read also filters on the commit, so a row is never
+  served for another one. The entry is correct for as long as it exists, and the table's
+  7-day TTL only bounds space. A payload over `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES`
+  stays in the process cache. Each caller gets a fresh object parsed from the payload's
+  canonical JSON, whether the call built it or found it stored, so a datetime arrives as
+  its string and a tuple as a list on both paths.
+- **Failure.** A failed read or write of the table costs one rebuild, never the request.
+  Concurrent calls in a process that miss its cache for one entry share one table read
+  and, on a miss, one build (`get_or_build`), which a caller's cancellation does not
+  stop. The build's table write runs in the background, so no caller waits for it. A
+  build that noted a degradation, or called `degradations.unkeepable()` because the index
+  moved under it, is served with its notes to every caller that waited for it and is not
+  stored.
+- **Graph stamp.** Graph rows change while `git_head` stays put: a compiler tier lands, or
+  a repair rewrites the name table. `graph_stamp(state)`
+  (`server/code/domain/index/graph_stamp.py`) digests the index state rows the graph
+  answers to: `git_head`, each compiler tier's watermark and the `name_table` row, each
+  with its value, detail and time. A payload derived from graph rows puts the stamp in its
+  key, reads it again after the build and calls `degradations.unkeepable()` when it moved,
+  so the payload is served and not stored.
+  `state_generation` would be correct too, but it moves on every ingest pass, so a cache
+  keyed by it would rarely hit.
+- **Stable head.** `at_stable_head` (`server/code/app/stable_head.py`) builds at the
+  indexed head and builds again when the head moved during the build, up to
+  `LOOM_CODE_MAP_RENDER_ATTEMPTS` times, then answers a retryable 503 `OVERLOADED`. A
+  result is kept by a cache only when its build noted no degradation. `code.map` renders
+  through it.
+- **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
+  session content, and `code_index.purge` deletes them with the namespace.
 
 ## Query patterns
 
@@ -1361,6 +1462,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
+| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
 
 ## Related
 

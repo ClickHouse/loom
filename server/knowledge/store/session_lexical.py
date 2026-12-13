@@ -2,8 +2,9 @@
 conversations (`loom.conversations`) and the turns extraction keeps as evidence
 (`loom.memory_evidence`, written by `memory.set_from_messages`). Each function builds one
 statement from its arguments and returns rows; the ranking logic is
-`server.knowledge.app.session_search`, and `memory.recall` pages the evidence through
-`evidence_page` and `evidence_count`.
+`server.knowledge.app.session_search`, `memory.recall` pages the evidence through
+`evidence_page` and `evidence_count`, and `conversation.get {ref}` reads the turns around a
+hit through `session_source` and the two windows, numbered as search numbers them.
 
 Only user and assistant turns are searched. Each source's text index is on one expression,
 and every predicate spells that expression exactly (`TurnTable.text`): any other spelling reads
@@ -317,43 +318,115 @@ async def sessions_with_conversations(
     return {(str(r["namespace"]), str(r["thread_id"])) for r in rows}
 
 
+def _conversation_turns(sessions: str, carried: str) -> str:
+    """The numbered recorded turns of the sessions `sessions` selects: the one numbering a
+    search hit's ref (S5) and a window read (S9) share, so both name the same turn. One row
+    per user or assistant turn however many agents logged it, keyed (namespace, thread_id,
+    msg_id, h), `h` the hash of its text, numbered `n` from 1 in the order said. A deleted
+    turn keeps its number, so deleting one does not renumber the rest; `live` says whether
+    a copy of it is live. Only the rows `carried` holds carry their text (`turn_text`, a
+    name that does not shadow the `content` the hash reads) and their live writers
+    (`writers`) through the numbering."""
+    return f"""
+        SELECT namespace, thread_id, msg_id, h, said, first_ts, turn_text, writers, live,
+               row_number() OVER (PARTITION BY namespace, thread_id
+                                  ORDER BY first_ts, msg_id, h) AS n
+        FROM (
+            SELECT namespace, thread_id, msg_id, cityHash64(content) AS h,
+                   any(toString(role)) AS said, min(ts) AS first_ts,
+                   anyIf(content, {carried}) AS turn_text,
+                   groupUniqArrayIf(writer, {carried} AND tombstoned_at IS NULL) AS writers,
+                   countIf(tombstoned_at IS NULL) > 0 AS live
+            FROM loom.conversations
+            WHERE org = {{org:String}} AND {sessions}
+              AND role IN ('user', 'assistant')
+            GROUP BY namespace, thread_id, msg_id, h
+        )"""
+
+
+def _evidence_turns(sessions: str, carried: str) -> str:
+    """The numbered kept turns of the sessions `sessions` selects: the one numbering a search
+    hit's ref (S6) and a window read (S10) share. One row per user or assistant turn, its
+    first copy written however many extraction windows kept it, numbered `n` from 1 in the
+    order said: windows in the order written (`created_at`), then each message's place in
+    its window (`metadata.index`). A later window that repeats a turn never moves it. Only
+    the rows `carried` holds carry their text (`turn_text`)."""
+    return f"""
+        SELECT namespace, session_id, said, sha, ts, writer, turn_text,
+               row_number() OVER (PARTITION BY namespace, session_id
+                                  ORDER BY created_at, idx, evidence_id) AS n
+        FROM (
+            SELECT namespace, session_id, role, content_sha256, toString(role) AS said,
+                   toString(content_sha256) AS sha, toTimeZone(observed_at, 'UTC') AS ts,
+                   writer, created_at, evidence_id,
+                   JSONExtractUInt(metadata, 'index') AS idx,
+                   if({carried}, content, '') AS turn_text
+            FROM loom.memory_evidence
+            WHERE org = {{org:String}} AND {sessions}
+              AND role IN ('user', 'assistant') AND source_type = 'message'
+              AND tombstoned_at IS NULL
+            ORDER BY created_at, idx, evidence_id
+            LIMIT 1 BY namespace, session_id, role, content_sha256
+        )"""
+
+
+async def session_writers(
+    org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], set[str]]:
+    """S11: (namespace, session id) -> the writers of every row of that session, recorded,
+    embedded or kept for extraction, live or deleted: who may delete it (`delete_verdict`).
+    The embeddings count on their own: retention expires a turn's row but not its embedding,
+    which keeps part of the turn's text. A row with no writer adds ''. A session with no
+    rows is left out."""
+    if not pairs:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT namespace, thread_id AS session_id, writer
+        FROM loom.conversations
+        WHERE org = {org:String}
+          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        UNION ALL
+        SELECT DISTINCT namespace, thread_id AS session_id, writer
+        FROM loom.conversation_embeddings
+        WHERE org = {org:String}
+          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        UNION ALL
+        SELECT DISTINCT namespace, session_id, writer
+        FROM loom.memory_evidence
+        WHERE org = {org:String}
+          AND (namespace, session_id) IN {pairs:Array(Tuple(String, String))}
+        """,
+        params={"org": org, "pairs": sorted(set(pairs))},
+    )
+    writers: dict[tuple[str, str], set[str]] = {}
+    for r in rows:
+        writers.setdefault((str(r["namespace"]), str(r["session_id"])), set()).add(str(r["writer"]))
+    return writers
+
+
 async def conversation_turn_numbers(
     org: str, keys: list[tuple[str, str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """S5: each live turn of `keys` (namespace, thread_id, msg_id), with its place in its
-    session (`n`, from 1), the hash of its text (`h`), its text (`turn_text`, a name
-    that does not shadow the `content` the hash reads) and the writers of its live rows
-    (`writers`). Every user and assistant turn of those sessions is numbered, in the order
-    said; a deleted turn keeps its number, so deleting one does not renumber the rest. Only
-    the turns of `keys` carry their text through the numbering. A msg_id two agents gave
-    to different turns returns each."""
+    session (`n`), the hash of its text (`h`), its text (`turn_text`) and the writers of
+    its live rows (`writers`), numbered by `_conversation_turns`. Only the turns of `keys`
+    carry their text through the numbering. A msg_id two agents gave to different turns
+    returns each."""
     if not keys:
         return []
     ch = ch or _default_client()
     pairs = sorted({(ns, sid) for ns, sid, _ in keys})
+    on_page = "(namespace, thread_id, msg_id) IN {keys:Array(Tuple(String, String, String))}"
+    turns = _conversation_turns(
+        "(namespace, thread_id) IN {pairs:Array(Tuple(String, String))}", on_page
+    )
     return await ch.query_all(
-        """
+        f"""
         SELECT namespace, thread_id, msg_id, h, n, turn_text, writers
-        FROM (
-            SELECT namespace, thread_id, msg_id, h, turn_text, writers, live,
-                   row_number() OVER (PARTITION BY namespace, thread_id
-                                      ORDER BY first_ts, msg_id, h) AS n
-            FROM (
-                WITH (namespace, thread_id, msg_id)
-                         IN {keys:Array(Tuple(String, String, String))} AS on_page
-                SELECT namespace, thread_id, msg_id, cityHash64(content) AS h,
-                       min(ts) AS first_ts, anyIf(content, on_page) AS turn_text,
-                       groupUniqArrayIf(writer, on_page AND tombstoned_at IS NULL) AS writers,
-                       countIf(tombstoned_at IS NULL) > 0 AS live
-                FROM loom.conversations
-                WHERE org = {org:String}
-                  AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
-                  AND role IN ('user', 'assistant')
-                GROUP BY namespace, thread_id, msg_id, h
-            )
-        )
-        WHERE (namespace, thread_id, msg_id) IN {keys:Array(Tuple(String, String, String))}
-          AND live
+        FROM ({turns})
+        WHERE {on_page} AND live
         """,
         params={"org": org, "pairs": pairs, "keys": sorted(set(keys))},
     )
@@ -363,42 +436,124 @@ async def evidence_turn_numbers(
     org: str, keys: list[tuple[str, str, str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """S6: each evidence turn of `keys` (namespace, session_id, said, sha), with its place
-    in its session (`n`, from 1) and its text (`turn_text`). Every user and assistant turn
-    kept for those sessions is numbered once, by its first copy written, in the order said:
-    windows in the order written (`created_at`), then each message's place in its window
-    (`metadata.index`). A later window that repeats a turn never moves it. Only the turns
-    of `keys` carry their text."""
+    in its session (`n`) and its text (`turn_text`), numbered by `_evidence_turns`. Only
+    the turns of `keys` carry their text."""
     if not keys:
         return []
     ch = ch or _default_client()
     pairs = sorted({(ns, sid) for ns, sid, _, _ in keys})
+    turns = _evidence_turns(
+        "(namespace, session_id) IN {pairs:Array(Tuple(String, String))}",
+        "(namespace, session_id, toString(role), toString(content_sha256))"
+        " IN {keys:Array(Tuple(String, String, String, String))}",
+    )
     return await ch.query_all(
-        """
+        f"""
         SELECT namespace, session_id, said, sha, n, turn_text
-        FROM (
-            SELECT namespace, session_id, said, sha, turn_text,
-                   row_number() OVER (PARTITION BY namespace, session_id
-                                      ORDER BY created_at, idx, evidence_id) AS n
-            FROM (
-                WITH (namespace, session_id, toString(role), toString(content_sha256))
-                         IN {keys:Array(Tuple(String, String, String, String))} AS on_page
-                SELECT namespace, session_id, role, content_sha256, toString(role) AS said,
-                       toString(content_sha256) AS sha, created_at, evidence_id,
-                       JSONExtractUInt(metadata, 'index') AS idx,
-                       if(on_page, content, '') AS turn_text
-                FROM loom.memory_evidence
-                WHERE org = {org:String}
-                  AND (namespace, session_id) IN {pairs:Array(Tuple(String, String))}
-                  AND role IN ('user', 'assistant') AND source_type = 'message'
-                  AND tombstoned_at IS NULL
-                ORDER BY created_at, idx, evidence_id
-                LIMIT 1 BY namespace, session_id, role, content_sha256
-            )
-        )
+        FROM ({turns})
         WHERE (namespace, session_id, said, sha)
-              IN {keys:Array(Tuple(String, String, String, String))}
+              IN {{keys:Array(Tuple(String, String, String, String))}}
         """,
         params={"org": org, "pairs": pairs, "keys": sorted(set(keys))},
+    )
+
+
+async def session_source(
+    org: str, namespaces: list[str], session_id: str, *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """S8: (namespace, source) for each of `namespaces` that holds session `session_id`:
+    `conversation` when it has recorded rows, live or deleted (the rule search serves a
+    session by), and `evidence` when it has kept user or assistant turns."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT namespace, 'conversation' AS source
+        FROM loom.conversations
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+          AND thread_id = {sid:String}
+        UNION ALL
+        SELECT DISTINCT namespace, 'evidence' AS source
+        FROM loom.memory_evidence
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+          AND session_id = {sid:String}
+          AND source_type = 'message' AND role IN ('user', 'assistant')
+        """,
+        params={"org": org, "nss": list(namespaces), "sid": session_id},
+    )
+    return {(str(r["namespace"]), str(r["source"])) for r in rows}
+
+
+def _window_params(
+    org: str, namespace: str, session_id: str, first: int, last: int, writers: Sequence[str] | None
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "sid": session_id,
+        "first": int(first),
+        "last": int(last),
+    }
+    if writers is not None:
+        # A turn with no writer ('') is nobody's, whatever the list holds.
+        params["writer_list"] = [w for w in writers if w]
+    return params
+
+
+async def conversation_window(
+    org: str,
+    namespace: str,
+    session_id: str,
+    first: int,
+    last: int,
+    *,
+    writers: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """S9: the live recorded turns numbered `first` to `last` of one session, in order, as
+    `_conversation_turns` numbers them for search: each with who said it (`said`), when
+    (`ts`), its live writers (`writers`) and its text (`turn_text`). `total` is the
+    session's highest number. With `writers`, only the turns one of them logged; None reads
+    every turn. Every turn of the session is read once to number it, so each carries its
+    text: the window is cut by number after the numbering."""
+    ch = ch or _default_client()
+    turns = _conversation_turns("namespace = {ns:String} AND thread_id = {sid:String}", "true")
+    mine = "" if writers is None else "AND hasAny(writers, {writer_list:Array(String)})"
+    return await ch.query_all(
+        f"""
+        SELECT n, said, first_ts AS ts, writers, turn_text, total
+        FROM (SELECT *, max(n) OVER () AS total FROM ({turns}))
+        WHERE n BETWEEN {{first:UInt32}} AND {{last:UInt32}} AND live {mine}
+        ORDER BY n
+        """,
+        params=_window_params(org, namespace, session_id, first, last, writers),
+    )
+
+
+async def evidence_window(
+    org: str,
+    namespace: str,
+    session_id: str,
+    first: int,
+    last: int,
+    *,
+    writers: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """S10: the kept turns numbered `first` to `last` of one session, in order, as
+    `_evidence_turns` numbers them for search, in the row shape of `conversation_window`
+    (`writers` holds the first copy's writer). With `writers`, only the turns one of them
+    wrote; None reads every turn."""
+    ch = ch or _default_client()
+    turns = _evidence_turns("namespace = {ns:String} AND session_id = {sid:String}", "true")
+    mine = "" if writers is None else "AND writer IN {writer_list:Array(String)}"
+    return await ch.query_all(
+        f"""
+        SELECT n, said, ts, [writer] AS writers, turn_text, total
+        FROM (SELECT *, max(n) OVER () AS total FROM ({turns}))
+        WHERE n BETWEEN {{first:UInt32}} AND {{last:UInt32}} {mine}
+        ORDER BY n
+        """,
+        params=_window_params(org, namespace, session_id, first, last, writers),
     )
 
 

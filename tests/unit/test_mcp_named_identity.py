@@ -4,7 +4,8 @@ The transport publishes a request's identity for its spans, its model calls and 
 receipt. The validated input's fields come first; a field the input lacks
 (`knowledge.get`'s has none of the three) is the one the call's op ledger row names: what
 the arguments name, and for a token pinned to a user that user, whatever they name. HTTP
-publishes what the body names, so one read is filed under one reader on both transports.
+publishes the agent, user and session of the same ledger row, so one read is filed under
+one reader on both transports.
 """
 
 from __future__ import annotations

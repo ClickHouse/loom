@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 231 tables + 6 views + 24 materialized views.
+-- Counts: 233 tables + 6 views + 24 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (231)
+-- Tables (233)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -769,6 +769,23 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, embedding_model, path, chunk_id)
 SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 
+-- loom.code_commit_cache
+CREATE TABLE IF NOT EXISTS loom.code_commit_cache
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `key` String,
+    `commit` FixedString(40),
+    `kind` LowCardinality(String),
+    `payload` String CODEC(ZSTD(3)),
+    `created_at` DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(created_at)
+PARTITION BY toYYYYMMDD(created_at)
+ORDER BY (org, namespace, key)
+TTL created_at + toIntervalDay(7)
+SETTINGS index_granularity = 1024, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000;
+
 -- loom.code_context_packs
 CREATE TABLE IF NOT EXISTS loom.code_context_packs
 (
@@ -993,6 +1010,7 @@ CREATE TABLE IF NOT EXISTS loom.code_pr_history
     `lexemes` String DEFAULT '' CODEC(ZSTD(3)),
     `linked_issues` Array(UInt32) DEFAULT [],
     `target_branch` LowCardinality(String) DEFAULT '',
+    `head_ref` String DEFAULT '',
     INDEX idx_code_pr_files files TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_code_pr_merged merged_at TYPE minmax GRANULARITY 8,
     INDEX idx_code_pr_linked linked_issues TYPE bloom_filter(0.01) GRANULARITY 4
@@ -1022,6 +1040,22 @@ CREATE TABLE IF NOT EXISTS loom.code_pr_reviews
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, path, pr_number, comment_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.code_repo_groups
+CREATE TABLE IF NOT EXISTS loom.code_repo_groups
+(
+    `org` LowCardinality(String),
+    `repo_group` String,
+    `members` Array(String),
+    `description` String DEFAULT '',
+    `created_at` DateTime64(3) DEFAULT now64(3),
+    `updated_at` DateTime64(3) DEFAULT now64(3),
+    `is_deleted` UInt8 DEFAULT 0,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, repo_group)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.code_repos
 CREATE TABLE IF NOT EXISTS loom.code_repos

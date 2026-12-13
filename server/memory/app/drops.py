@@ -18,9 +18,9 @@ Contract:
     (a memory key, field name, ...), which is NEVER used as a metric label.
 
 Stages wired: extract.parse, extract.judge, extract.truncate, extract.verify, write,
-entity.extract, consolidate.merge, records.field, chunk.split, learnings.file, and the
-`op` of a written 'high' row whose fence failed or ran with its commit's outcome unknown
-(`high_fence`).
+entity.extract, consolidate.merge, records.field, chunk.split, learnings.file,
+restates.mark, and the `op` of a written 'high' row whose fence failed or ran with its
+commit's outcome unknown (`high_fence`).
 """
 
 from __future__ import annotations

@@ -208,6 +208,19 @@ deadline), or when a leg of it fails for most of the orgs it serves, as
 [source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
 describes.
 
+On a ClickHouse-only deployment, a server or Lite, the answer also carries `objectives` when
+`requests` is `read`, judged by the chart's burn-rate thresholds and windows for the org:
+`server_faults` once the org has calls in the last 6 hours, then `latency` for each SLO
+class with `ok` calls in them. Each row gives the `calls` the objective counted in the last
+hour (every call, or the class's `ok` calls), how many of them `missed` it (failed on the
+server, or ran past their op's budget), `burn` (their share over the 0.1% or 1% the
+[objective](#request-objectives) allows) and `state`, `fast_burn`, `slow_burn` or `within`.
+The same statement reads the failures and the objectives, so a poll reads the rollup once. A
+burn is no incident and never makes `status` `degraded`: a client that wants to act on it
+reads `state`. Under the Postgres authority `objectives` is null, and the chart's alerts
+hold the objectives: the rollup is sorted by SLO class and minute before org, so each org's
+poll would read every org's rows of 6 hours.
+
 ### Smoke test
 
 After a deploy, write and read one memory end to end:
@@ -426,13 +439,12 @@ Under the Postgres authority each commit keeps its org's usage counters, and the
 ### Server-fault SLO
 
 `loom.requests` counts the ledger rows `loom_telemetry.sli_minute` counts, by
-`loom.operation`, `loom.transport`, `loom.slo_class` and `loom.status_class` (`ok`,
-`client`, `server`); a failure's code is on `loom.request.errors`. Two kinds of refusal
-write no ledger row and are added from their own counters: a bearer refused because the
-revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
-process answers before any route runs (`loom.process.refusals`). The share of requests
-that failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
-gives:
+`loom.operation`, `loom.transport`, `loom.slo_class`, `loom.status_class` (`ok`, `client`,
+`server`) and `loom.over_budget`; a failure's code is on `loom.request.errors`. Two kinds of
+refusal write no ledger row and are added from their own counters: a bearer refused because
+the revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
+process answers before any route runs (`loom.process.refusals`). The share of requests that
+failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export gives:
 
 ```promql
 (
@@ -465,11 +477,12 @@ gives:
   Both biases read toward a fault, and only while the revocation list is unloaded or the
   process refuses everything. The other refusal reasons (`missing`, `malformed`,
   `expired`, `revoked`, `invalid`) are the caller's and stay out of both terms.
-- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a
-  process its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and
-  `GATEWAY_REQUIRED` are server faults; silence the alert for a planned model change.
-  `PROCESS_STOPPING` is the drain of every rolling restart and is left out by name, so a
-  code added later counts as a fault until this page says otherwise.
+- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a process
+  its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and `GATEWAY_REQUIRED`
+  are server faults; for a planned model change silence both server-fault burns,
+  `alertname=~"LoomServerFault(Fast|Slow)Burn"`. `PROCESS_STOPPING` is the drain of every
+  rolling restart and is left out by name, so a code added later counts as a fault until
+  this page says otherwise.
 - Refusals without a ledger row have no SLO class, so per-class panels leave them out.
 - Latency panels read `loom_request_duration_milliseconds` at `loom_status_class="ok"`:
   every refusal made before dispatch is recorded too, at 0 ms.
@@ -478,6 +491,42 @@ gives:
   `loom.process.refusals`. The selectors above match none of its series, so the ratio
   reads the upgraded replicas alone; total-traffic panels that sum without a status class
   add both builds.
+
+### Request objectives
+
+Two objectives over 30 days read `loom.requests`:
+
+- **Latency:** 99% of each SLO class's `ok` requests finish within their op's latency
+  budget. A budget is a p99, so a class whose budgets hold has 1% of its requests over
+  them. `loom.over_budget` is `true` on an `ok` request whose `latency_ms` passed its
+  `budget_ms`, the requests `sli_minute` counts `slow`, and `false` on every other request.
+- **Server faults:** 99.9% of requests do not fail on the server, by the
+  [server-fault ratio](#server-fault-slo).
+
+The chart's `objectives` group alerts when an objective's error budget, the 1% or 0.1% it
+leaves, burns too fast over a long window and a short one:
+
+| Alert                                                              | Windows                | Burn rate | Spends        | Severity |
+| ------------------------------------------------------------------ | ---------------------- | --------- | ------------- | -------- |
+| [`LoomLatencyBudgetFastBurn`](alerts.md#loomlatencybudgetfastburn) | 1 hour and 5 minutes   | 14.4      | 2% in 1 hour  | warning  |
+| [`LoomLatencyBudgetSlowBurn`](alerts.md#loomlatencybudgetslowburn) | 6 hours and 30 minutes | 6         | 5% in 6 hours | warning  |
+| [`LoomServerFaultFastBurn`](alerts.md#loomserverfaultfastburn)     | 1 hour and 5 minutes   | 14.4      | 2% in 1 hour  | critical |
+| [`LoomServerFaultSlowBurn`](alerts.md#loomserverfaultslowburn)     | 6 hours and 30 minutes | 6         | 5% in 6 hours | warning  |
+
+- The short window ends an alert within minutes of the burn stopping.
+- A latency burn needs at least 20 `ok` requests of its class in the long window, and a
+  fault burn at least 5 faults, so one slow request or one fault on a quiet deployment
+  fires nothing.
+- The latency fast burn is a warning, not a page: no production deployment has confirmed
+  the op budgets.
+- The latency ratio reads `loom_over_budget="true"` over every `ok` request, so a series
+  without the attribute can only lower it.
+
+A ClickHouse-only deployment without Prometheus, Lite included, reads both objectives'
+states for its org from [`ops.incidents`](#opsincidents)' `objectives`, by the same
+thresholds and windows over `sli_minute`. They are the org's alone and leave out
+`ops.incidents`' own polls, and the server-fault share leaves out the two refusals
+`sli_minute` holds no row for, which the ratio above adds.
 
 ### Pipeline SLOs
 
@@ -757,21 +806,21 @@ per org (three times the namespace size) and one per credential within the org
 ([rate limits](../architecture/failure-and-recovery.md#rate-limits)). Over the limit, the
 response is 429 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
 
-| Class                       | Operations                                                                                                                                                                                                                                                                                                                                                   | Per-namespace burst / sustained |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
-| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                | 100 / 17 per second             |
-| `memory.read`               | exact-key reads: `memory.get`, `memory.bulk_get`, `memory.history`, `working_memory.get`, …                                                                                                                                                                                                                                                                  | 300 / 50 per second             |
-| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                              | 10 / 2 per second               |
-| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                           | 20 / 3 per second               |
-| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                            | 20 / 3 per second               |
-| `knowledge.read`            | the other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and `knowledge.corrections.list` | 50 / 10 per second              |
-| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                  | 10 / 1 per second               |
-| `knowledge.add`             | every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                | 10 / 2 per second               |
-| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                  | 60 / 10 per second              |
-| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                             | 20 / 3 per second               |
-| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                               | 10 / 1 per second               |
-| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                               | 10 / 1 per minute               |
-| `default`                   | everything else                                                                                                                                                                                                                                                                                                                                              | 50 / 10 per second              |
+| Class                       | Operations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Per-namespace burst / sustained |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 100 / 17 per second             |
+| `memory.read`               | exact-key reads: `memory.get`, `memory.bulk_get`, `memory.history`, `working_memory.get`, …                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 300 / 50 per second             |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 10 / 2 per second               |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 20 / 3 per second               |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 20 / 3 per second               |
+| `knowledge.read`            | the other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), `knowledge.reports.list`, the writer reads `knowledge.corrections.get`, `knowledge.corrections.list` and `knowledge.source.worker_resources`, and the admin reads `knowledge.suites.get`, `knowledge.suites.list`, `knowledge.suites.results`, `knowledge.gaps.list`, `knowledge.query_history.list`, `knowledge.source.worker_profiles`, `knowledge.source.push_status` and `knowledge.source.worker_assign_preview` | 50 / 10 per second              |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 10 / 1 per second               |
+| `knowledge.add`             | every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 10 / 2 per second               |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 60 / 10 per second              |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 20 / 3 per second               |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 10 / 1 per second               |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 10 / 1 per minute               |
+| `default`                   | everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 50 / 10 per second              |
 
 Requests are classed as `production`, `interactive` or `bench` (token claim from
 `loom mint-token --traffic-class`, else the namespace's registration, else the request's
@@ -798,7 +847,9 @@ that passes the endpoint's checks records one span with
 | `loom.call.caller_type`                                | Declared `agent`, `plugin`, `sdk` or `cli`; `worker` on a worker pass                  |
 | `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports                |
 | `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                               |
+| `loom.call.client`                                     | Declared client, any identifier (the plugins send `claude-code` and `codex`)           |
 | `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                                         |
+| `gen_ai.conversation.id`                               | The supplied conversation, under its OpenTelemetry GenAI name                          |
 | `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
 | `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 
@@ -813,7 +864,7 @@ made with a token whose org is `*` or empty has `loom.org` `-` until it is
 admitted; the request span of an MCP batch keeps `-`.
 
 HTTP callers send the fields as headers: `X-Loom-Call-Origin`,
-`X-Loom-Caller-Type`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
+`X-Loom-Caller-Type`, `X-Loom-Client`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
 `X-Loom-Conversation-Id`, `X-Loom-Prompt-Id`, `X-Loom-Tool-Call-Id`,
 `X-Loom-Benchmark-Run-Id`, `X-Loom-Benchmark-Case-Id` and
 `X-Loom-Benchmark-Variant`. An identifier is at most 128 ASCII letters,
@@ -848,18 +899,19 @@ unknown tool, or a call refused before its tool resolves, such as an
 unsupported protocol version. A `loom_op` catalog read is `loom_op.help`.
 
 A call span covers the call's gates, its handler and the rows written after it;
-op budgets count from the outermost ASGI layer to the handler's return. The
-request span adds response serialization and the request's tail writes, which
-is what a client waits for. Over HTTP the call span opens before the token
-check. Over MCP it opens when the endpoint dispatches a `tools/call` entry: a
-request the endpoint refuses before dispatching its entries (`mcp_endpoint` in
-`server/transport/mcp.py`: the bearer, the protocol header, the body, the batch
-size) records only its request span, with its HTTP status. A batch entry whose
-answer the endpoint replaces with "send this request individually" keeps the
-outcome of the call that ran. A call that fails with `error` or `timeout` sets
-the span status to `Error`. A `refusal` (bad input, auth, or capacity such as
-`OVERLOADED`) does not, so the error-rate panel leaves out load shedding. Count
-refusals by `loom.call.outcome`.
+op budgets count from the outermost ASGI layer to the handler's return, less the
+request's waits on model providers. The request span adds response serialization
+and the request's tail writes, which is what a client waits for. Over HTTP the
+call span opens before the token check. Over MCP it opens when the endpoint
+dispatches a `tools/call` entry: a request the endpoint refuses before
+dispatching its entries (`mcp_endpoint` in `server/transport/mcp.py`: the
+bearer, the protocol header, the body, the batch size) records only its request
+span, with its HTTP status. A batch entry whose answer the endpoint replaces
+with "send this request individually" keeps the outcome of the call that ran. A
+call that fails with `error` or `timeout` sets the span status to `Error`. A
+`refusal` (bad input, auth, or capacity such as `OVERLOADED`) does not, so the
+error-rate panel leaves out load shedding. Count refusals by
+`loom.call.outcome`.
 
 Provider and retrieval stages are children of the call span and keep their
 own measured usage; missing usage or price stays unknown.

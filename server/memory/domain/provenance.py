@@ -228,6 +228,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:session_contrast",
         EXTRACTION_WORKER_ACTOR,
         "process:budget_warning",
+        "process:capture_review",
         "process:code_coverage_notify",
         "process:code_rename",
         "process:consolidation",

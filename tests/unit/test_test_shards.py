@@ -300,6 +300,25 @@ def test_a_directory_argument_skips_the_other_parts_files_before_collecting_them
     assert sorted(parts[0] + parts[1]) == sorted(whole)
 
 
+def test_a_file_pytest_ignores_takes_no_share_of_a_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file pytest's `--ignore` leaves out still counts toward a part, which
+    then finishes early since it does not run the file."""
+    tree = "tests/integration/same_key"
+    heavy, *rest = [
+        f.relative_to(_shards.ROOT).as_posix() for f in _shards.test_files([_shards.ROOT / tree])
+    ]
+    weights = tmp_path / "weights.json"
+    weights.write_text(json.dumps({heavy: 100.0, **dict.fromkeys(rest, 1.0)}))
+    monkeypatch.setenv("LOOM_TEST_SHARD_WEIGHTS", str(weights))
+    parts = [_collect(tree, f"--ignore={heavy}", shard=f"{k}/2") for k in (1, 2)]
+    files = [{node.split("::")[0] for node in part} for part in parts]
+    # Counted, the heavy file would fill part 1 and leave it nothing to run.
+    assert files[0] and files[1]
+    assert files[0] | files[1] == set(rest)
+
+
 def test_a_job_split_by_its_parts_runs_every_share() -> None:
     """Fails when a job's LOOM_TEST_SHARD count and its numbered matrix parts disagree: a
     part past the count is refused, and a share that no part runs is never tested."""

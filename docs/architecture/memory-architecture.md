@@ -103,6 +103,18 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    leaves the row out. A writer decides no other row, and in a namespace that is not
    its own it decides nothing; an own read that fails is not own
    ([who decides a proposal](security.md#who-decides-a-proposal)).
+   A session memory over a key that already holds a live fact, at the key or at a
+   sibling key of it, waits beside it under its own sibling key
+   (`<key>_r<six hex of its value hash>`). The siblings count because a kept one
+   leaves the key it was captured over holding nothing, and the extractor names that
+   key again when a later session changes the same rule. The listing names every row of
+   the writer at that key (sibling keys included) that a keep would replace
+   (`replaces`, `replaces_total`), and counts the other peers it would flag
+   (`flagged_total`). A keep in the own namespace supersedes those rows behind the kept
+   one; a peer of another writer or another key is flagged, and the kept row lands
+   `conflicted`. A pinned, locked or definition row is listed with `by_edit`: the keep
+   flags it, and only an edit of it replaces it. Keys that share their first 56
+   characters count as one key here, so a writer's two such keys replace each other.
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
@@ -129,7 +141,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    memory remains written. Under Postgres, the commit already includes the revision audit
    row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
-   batched call where the embedder supports it.
+   batched call where the embedder supports it. A write that replaces a live,
+   searchable value adds that value's text to the same call
+   (`restates.set_retired_text`), for the restate probe in step 13.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -230,6 +244,14 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     revision's entity projection, whose dropped facts they close. A long value is also split
     into `memory_chunks`, fail-open, while those steps run, since neither reads what the
     other writes; a failure of those steps is raised once the chunk write has ended.
+    The restate probe's reads run beside them, since they read rows of other keys only;
+    the flags it finds are written after the response.
+
+**Restatements of a replaced value** (`server/memory/app/restates.py`). A write that
+replaces a live value also probes the replaced text against the rows of other keys and
+flags, one-sided, the rows that still state it
+([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements);
+modules, reads and writes in [coding-session control](coding-session-control.md#restatements-of-a-replaced-value)).
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after
@@ -700,7 +722,12 @@ and the conflict resolver. Each but the last retires through a `RetirementTracke
 it leaves a locked or pinned one; the resolver asks before it retires, and the batch
 path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
-`memory.restore`) never asks.
+`memory.restore`) never asks, and neither does a keep in review of a session memory in
+the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
+`kept_in_review`): the listing showed the caller every row the keep retires that its
+read scope covers, so its decision names them. A token narrowed below the namespace
+also retires the rows of the capture's writer outside that scope, which it was not
+shown. A pin, a lock or a definition still refuses it.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
   `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
@@ -751,6 +778,34 @@ verdict flags the pair for a person instead of retiring.
   value, whether that value is dated or undated.
 - **An undated late row:** it counts from when it was asserted, so it is the later
   statement.
+
+### What decides a served fact
+
+Three statements hold for every read of the graph but a labeled `facts.path`, which reads
+every open triple. The sections that follow are their detail, and
+[what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves) is the
+same rule for a caller.
+
+- **The read decides support, from row links.** A pair or a relation is served only
+  while a row links it (`loom.entity_edge_rows`, `loom.entity_triple_rows`) at the value
+  the row holds now and that row holds facts. Each read joins the links of the facts it
+  reached to the rows they name in `loom.memory`. Nothing stored says that a fact is
+  supported, so no write has to keep such a mark true.
+- **A close records an end. It is not what hides a fact.** The follow of a
+  supersession, a revision and the interval repair close a triple or an edge, so a read
+  at a past time knows when the fact stopped. A fact no close reached is still not
+  served once no live row holds it, and a fact a close ended stays ended while its row
+  is live.
+- **A delete, a rejection, an expiry and an ended validity write nothing to the
+  graph.** They change the row, and the statements they already issue stop the row's
+  facts: a fact another live row states stays, and a restore brings the row's facts
+  back. Such a write schedules one thing beside its response, the settle of the
+  single-valued relations the row links ([one value current](#one-value-current)),
+  which states an older value again and ends nothing.
+
+A read with `as_of` tests a fact's interval at that time and the rows as they are now:
+a link says that a value of a row states a fact, not from when to when
+([storage layout](storage-layout.md#entity-graph)).
 
 ### Following a retirement in the graph
 
@@ -1821,14 +1876,19 @@ before any item is read.
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
 text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`, `issue#12`,
-and a full PR or issue URL. A ref is cued when the wording around it says the item was
-open when the text was written ("waiting on", "until ... lands", "blocked by", "in
-progress", "draft", "not merged"); "waiting", "blocked" and "until" count only within six
-words of the number with no clause break between, and a ref cited as done ("fixed in #12",
-"#12 was merged", a URL the same way) is not cued. Refs are stored in the repository the
-memory is linked in, or the one a URL names when the org indexes it; a memory of a
-repository not indexed here keeps its plain numbers under its `repo:` tag, which never
-mark and only tell coverage that its memories name a PR or issue. Each row carries the
+a full PR or issue URL, and a branch named as `branch feat/x`, `Branch: feat/x`,
+`` `feat/x` branch ``, `the feat/x branch` or `on feat/x`. A branch name holds a `/`, `-`
+or `_` and a letter, so a plain word, a number or a date is none, and the last two forms
+take only a name with a `/`, so prose such as "on read-only" or "on user_id" names none;
+a name that ends in `/` or a file extension is a path; a release line (`release*`) and
+the trunk's own branch are left out, and a remote's `origin/` is dropped. A ref is cued when the wording around it says the item was open when the text
+was written ("waiting on", "until ... lands", "blocked by", "in progress", "draft", "not
+merged"); "waiting", "blocked" and "until" count only within six words of the ref with no
+clause break between, and a number cited as done ("fixed in #12", "#12 was merged", a URL
+the same way) is not cued. Refs are stored in the repository the memory is linked in, or
+the one a URL names when the org indexes it; a memory of a repository not indexed here
+keeps its plain numbers (not its branches) under its `repo:` tag, which never mark and
+only tell coverage that its memories name a PR or issue. Each row carries the
 memory's identity and key, the cue class, the cue rules' version (`CUE_VERSION`), the hash
 of the inputs the links carry (`memory_inputs`), and `written_at`: when the text was first
 written, from the old refs of the same inputs, else the earliest `loom.memory_versions`
@@ -1849,14 +1909,17 @@ passes consumed while both served (rolling-upgrades rule 208). The ref sweep (cu
 `event_sweep`) pages through the table as the link sweep pages through the links,
 dropping the refs of memories that are gone and the tombstones older than seven days.
 
-No item state is stored. A read asks the mirror for each cued ref's item and marks the
-memory (`marks`) when the ref is cued with a class the build knows, of a repository
-indexed here, made from the memory's current inputs; the item merged or closed (not as a
-duplicate) after `written_at`, and was opened before it; the head is served; and no
-attestation of the current text is dated at or after the event. The mirror is the one
-place an item's state lives, so a ref stored before its item is mirrored needs no retry,
-a reopen unmarks at the next read, and a memory is never written by the mark: a person
-keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
+No item state is stored. A read asks the mirror for each cued ref's item: a number's PR
+or issue, and for a branch the newest PR merged from it (`code_pr_history.head_ref`,
+filled by the PR-history sync from the forge's `head.ref`). A branch read that fails
+leaves only the branch refs unmarked and notes `event_refs: branch_state_unknown`. It
+marks the memory (`marks`) when the ref is cued with a class the build knows, of a
+repository indexed here, made from the memory's current inputs; the item merged or closed
+(not as a duplicate) after `written_at`, and was opened before it (a branch has no opening
+time); the head is served; and no attestation of the current text is dated at or after
+the event. The mirror is the one place an item's state lives, so a ref stored before its
+item is mirrored needs no retry, a reopen unmarks at the next read, and a memory is never
+written by the mark: a person keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
 now, a repeat by the same actor too, so a keep after a reopen and a second close clears
 the mark again.
 
@@ -2622,14 +2685,99 @@ through `guidance_heads`, which reads Postgres heads there.
   a memory filed under another user, or outside the read scope, is never located and its
   line is left alone. The text match that marks a stated rule is one way and admits only a
   few filler words around the rule's words; an embedding match lists the pair as close and
-  never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. The
-  pure line logic (parse, restatement, edits, diff) is
-  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
+  never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. A
+  block `loom instructions sync` generated is read and never edited: its lines state rules
+  and its markers count, and the learned section ends at its header or is added above it,
+  so a plan leaves the copy current and below the lesson lines. The pure line logic
+  (parse, restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file
+  text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that
   carries it. An erasure N-1 runs misses the table
   ([rule 203](rolling-upgrades.md#the-rules)).
+
+## Scoped memories
+
+A memory can apply to one line of work instead of everywhere, by its tags
+(`server/memory/domain/fact_scope.py`): `scope:session` to one session lineage (the
+row's `session_id`, or the `lineage:<id>` tag of a session that continued under another
+id), `scope:branch` to one branch of one repository (with `branch:<b>` and
+`repo:<10 hex>`), and `scope:person` to one person (with `person:<16 hex>`, the first 16
+hex digits of the SHA-256 of the org, a zero byte and the owner's `kind:subject` case
+folded, so a tag names nobody). When several are present session wins, then branch, then
+person. Tags match as stored, case-sensitively.
+
+- **The line.** A request names its line with the `X-Loom-Lineage`, `X-Loom-Branch` and
+  `X-Loom-Repo` headers, which both transports bind to the request
+  (`server/memory/domain/request_repo.py`), and its person is the session owner
+  (`provenance.session_owner`). `serve_line.current_serve_line` reads them into a
+  `ServeLine`; a branch counts only with a repository. A missing or malformed header
+  names nothing, which narrows: a request that names no line is served no session or
+  branch memory.
+- **Automatic surfaces.** The startup primer, `context.pack`, `memory.for_file`, the
+  memory stack, the procedures a pack or the stack matches, and `loom_search` serve a
+  scoped memory only on its line (`fact_scope.in_line`). Where a surface reads rows
+  itself the predicate is in the statement, before the limit: `in_line_sql` in
+  `list_by_namespace(line=)` (a pack's startup listing and another namespace's pins), in
+  `memory.for_file`'s reads of the caller's, their other and the taken-up namespaces, and
+  in the stack's pinned and recent reads. Over search hits it runs in Python
+  (`serve_line.drop_out_of_line`): a pack asks the search for five hits more
+  (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to `top_k`, so the hits it drops
+  do not leave the section short, and keeps the computed, derived and observation rows
+  the search serves on top of them (`context_block.is_tier0`); the search judges a pack's
+  taken-up hits on the pack's line before it cuts them to three
+  (`MemorySearchInput._serve_line`), so a hit off it gives its place to the next one;
+  `loom_search` drops them unless the call sets `include_scoped`. `procedure.match`,
+  called by a pack or the stack with their line (`ProcedureMatchInput._serve_line`),
+  leaves out a procedure off it, judged on the row read for its body. The code plane's
+  lessons and the profile digest leave out every
+  scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
+  rows (`tests/unit/test_fact_scope.py`).
+- **Fail closed.** A search hit is judged, and its printed line labelled, on the head
+  read's tags, else the ones a search leg or the `include_tags` point read stamped
+  (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a
+  leg's copy can hold after the head dropped them. The point read stamps a hit only from its own writer's row, or, for a hit
+  that names no writer, when every live row of the key holds the same tags
+  (`search_tag_filter.tags_of_hit`): one key is often live under several writers. A hit
+  whose tags were not read is left out, never served for want of them, and the answer
+  notes `fact_scope_unverified` as partial.
+- **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
+  `include_scoped` serve every row with `fact_scope`, `fact_branch` and
+  `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
+  `serve_line.mark_hits` on search hits, judged on the stored tags `fact_scope` came
+  from, `person_label` on a person row, whose owner only the server can tell). Another
+  person's row is named by its recorded writer only when that writer's person tag is the
+  row's: a caller's revision records the reviser as `actor`, so a row a teammate revised
+  last reads `(applies to one person)`.
+  The wire leaves the three fields out on a row that applies everywhere. A printed line
+  carries one label: out of date wins; an undecided row's label names its scope inside
+  it, `(undecided, this session only)`, so the legend still says to ask before acting on
+  it; a decided row's is its scope label alone. `memory.list`
+  takes `applies` (`fact_scope.applies_sql`, positive `has` terms the `tags_skip` index
+  can use) in its list and count reads.
+- **Apply everywhere.** `memory.apply_everywhere` (`server/memory/app/apply_everywhere.py`)
+  is a Revise: it writes a new version without the scope tags through
+  `update.revise_fetched_row`, the revision path `memory.update_by_id` takes (the
+  `if_match_sha256` check, the lock, the expiry, the conflict check, the blacklist, the
+  review rule, the audit row), conditional on the version of the head it read (a
+  revision since answers 409 `PRECONDITION_FAILED`, one of the tags alone included, which
+  keeps the content hash), and keeps the row's `char_limit` and its provenance tags
+  (`fact_scope.kept_tags`).
+  `undo` reads the two newest versions with the head's reach, not through
+  `memory.history` (it serves no text), and writes the older one's tags back only while
+  both are live versions of one memory that differ in scope tags alone (the history of a
+  key also lists a deleted memory's versions). A row named by id is found through
+  `namespace_for_id` with the writer role and by key through `row_reach`; a row the
+  caller cannot write answers `not_found`, as a missing one does.
+- **Cost.** The line comes from request state and one SHA-256; the SQL surfaces add one
+  array predicate over rows their key prefix already reads (a negated `hasAny` cannot use
+  the skip index), and the Python surfaces scan at most `top_k` plus ten hits.
+- **Scope is relevance, not authorization.** Every read keeps the token's
+  `(org, namespace)` and its read scope, so a forged header only brings back rows the
+  caller could already list.
+- **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
+  ([rule 224](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 
@@ -2715,8 +2863,8 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   is kept, so an unattested `external` row stays out of `memory.ask` synthesis. Its
   audit row names `process:code_rename`.
 - No automatic path retires a row behind one of lower standing: the pair is flagged for
-  review ([standing](#standing-of-a-retiring-row)). A write that names its row is not
-  held to it.
+  review ([standing](#standing-of-a-retiring-row)). A write that names its row, and a
+  writer's keep in review of the rows it was shown it replaces, are not held to it.
 - A `high`-sensitivity row and a non-searchable type have no embedding row.
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM
@@ -2768,5 +2916,6 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   [conflicts and refusal](../features/memory/conflicts-and-refusal.md),
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
-- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md).
+- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
+  [coding-session control](coding-session-control.md).
 - [Operations reference](../reference/operations.md#memory).

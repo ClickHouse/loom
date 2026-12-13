@@ -46,24 +46,27 @@ def test_new_input_fields_default_off() -> None:
 
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
-# or issue.
+# or issue, and the scope fields while it applies everywhere.
+_UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label"}
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",
     "coverage",
     "instruction_refs",
     "events",
+    *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
-# memory has none.
+# memory has none; the scope fields while it applies everywhere.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
     "source_class",
     "valid_to",
     "instruction_refs",
+    *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,
 }
 

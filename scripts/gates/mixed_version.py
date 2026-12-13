@@ -32,6 +32,10 @@ Then it writes from each build and reads from the other, and checks:
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
   read the two fields names them in `ignored_args`;
+- a session capture sent with `proposed` to a base build that does not know the field
+  is served there: it names the field in `ignored_args`, and N lists the facts it wrote
+  (skipped where N-1 knows the field); so is one sent with `expire_offered_before` alone
+  (skipped where N-1 knows that field);
 - while N-1 serves, N refuses `knowledge.schema_checks.set`,
   `knowledge.schema_checks.run`, and `knowledge.query_history.add` with `query_log`
   false, with a 503 and a 30-second retry, and N-1 answers
@@ -516,6 +520,8 @@ class Scenario:
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
         self.memory_amend_across()
+        self.held_capture_across()
+        self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -1065,6 +1071,67 @@ class Scenario:
         self.check(
             self.get("N", "facts/amended").get("value") == held,
             "N serves the amended key's current text after N-1 was asked to amend it",
+        )
+
+    def capture_offer_across(self) -> None:
+        """A session capture sent with `expire_offered_before` alone, as after review is
+        turned off, to a base build that does not know the field: N-1 names it in
+        `ignored_args`, expires nothing and serves the capture's facts, which N lists for
+        the session. Skipped where N-1 knows the field."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_bulk.py"
+        if models.is_file() and "expire_offered_before:" in models.read_text():
+            print("  skip  an offer time on N-1: N-1 knows expire_offered_before")
+            return
+        session = f"offered-{uuid.uuid4().hex[:8]}"
+        body = {
+            **self.ident,
+            "session_id": session,
+            "expire_offered_before": datetime.now(UTC).isoformat(),
+            "defer": False,
+            "messages": [{"role": "user", "content": "The gate releases on Fridays."}],
+        }
+        old = self.call("N-1", "memory.set_from_messages", body)
+        written = {str(w.get("memory_key")) for w in old.get("written") or []}
+        self.check(
+            "expire_offered_before" in (old.get("ignored_args") or []),
+            "N-1 names expire_offered_before in ignored_args",
+        )
+        listed = self.call("N", "memory.list", {**self.ident, "session_id": session, "limit": 50})
+        served = {str(e.get("memory_key")) for e in listed.get("entries") or []}
+        self.check(
+            bool(written) and written <= served,
+            "N serves the facts of a capture N-1 was sent an offer time with",
+        )
+
+    def held_capture_across(self) -> None:
+        """A session capture sent with `proposed` to a base build that does not know the
+        field: N-1 names it in `ignored_args`, holds nothing and serves the capture's
+        facts, which N lists for the session. Skipped where N-1 knows the field: it then
+        holds the capture as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_bulk.py"
+        if models.is_file() and "proposed: bool" in models.read_text():
+            print("  skip  a held capture on N-1: N-1 knows proposed")
+            return
+        session = f"held-{uuid.uuid4().hex[:8]}"
+        said = "The gate deploys on Tuesdays and Thursdays."
+        body = {
+            **self.ident,
+            "session_id": session,
+            "proposed": True,
+            "defer": False,
+            "messages": [{"role": "user", "content": said}],
+        }
+        old = self.call("N-1", "memory.set_from_messages", body)
+        written = {str(w.get("memory_key")) for w in old.get("written") or []}
+        self.check(
+            "proposed" in (old.get("ignored_args") or []) and not old.get("proposed"),
+            "N-1 names proposed in ignored_args and holds nothing",
+        )
+        listed = self.call("N", "memory.list", {**self.ident, "session_id": session, "limit": 50})
+        served = {str(e.get("memory_key")) for e in listed.get("entries") or []}
+        self.check(
+            bool(written) and written <= served,
+            "N serves the facts of a capture N-1 did not hold",
         )
 
     def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:

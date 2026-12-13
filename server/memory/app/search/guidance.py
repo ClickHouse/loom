@@ -22,8 +22,9 @@ from server.memory.app.search.dispute_mark import (
     read_marks,
 )
 from server.memory.app.search.pg_validation import doc_key, doc_version
+from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -226,14 +227,20 @@ async def _no_marks() -> dict[int, Mark]:
 
 
 def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
-    """Set the hit's `said_by` and `stage` from the head read (`row`), or, when no head was
-    read, from the tags the hit's leg read. Without a head the pin and the attestation are
-    unknown, so an attested or pinned assistant-only row reads undecided for that read."""
+    """Set the hit's `said_by`, `stage` and scope (`fact_scope`, `fact_branch`, and the
+    tags they were read from, `_scope_tags`) from the head read (`row`), or, when no head
+    was read, from the tags the hit's leg read, and the head's writer (`_row_actor`).
+    Without a head the pin and the attestation are unknown, so an attested or pinned
+    assistant-only row reads undecided for that read."""
+    if "actor" in row:
+        hit._row_actor = str(row["actor"] or "")
     tags = row["tags"] if "tags" in row else hit._row_tags
     if tags is None:
         return
     hit.said_by = memory_stage.said_by_of(tags)
     hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
+    hit._scope_tags = tuple(tags)
+    hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
 
 
 async def attach_search_guidance(
@@ -357,4 +364,5 @@ async def attach_search_guidance(
                     hit.code_state = UNLINKED
         kept.append(hit)
     apply_marks(hits, marks)
+    mark_hits(input.org, kept, await current_serve_line(input.org, input.namespace))
     return kept

@@ -165,9 +165,9 @@ Ranking and the excerpt length are in
   that turn in its skipped number. A `--project` import drops those sessions first and
   prints how many were past retention.
 - **A repeated import skips turns it already stored.** It does not refresh a turn whose
-  text you edited in the file. Delete the thread first
+  text you edited in the file. Delete the session first
   ([`conversation.delete`](../reference/operations/conversation.md#conversationdelete),
-  admin) if you need to load a corrected copy.
+  as the writer who imported it or an admin) if you need to load a corrected copy.
 - **Imported turns are transcripts, not facts.** A fact extracted from them is a
   separate write. See [extraction](../features/memory/extraction.md).
 

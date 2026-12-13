@@ -1335,6 +1335,10 @@
               "body",
               "options"
             ],
+            "apply_everywhere": [
+              "body",
+              "options"
+            ],
             "ask": [
               "body",
               "options"
@@ -3306,7 +3310,8 @@
           "destination",
           "reason",
           "approver",
-          "approved_sha256"
+          "approved_sha256",
+          "value"
         ]
       }
     },

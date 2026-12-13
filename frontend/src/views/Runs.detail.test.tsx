@@ -225,6 +225,25 @@ describe("Runs page", () => {
     expect(within(dialog).getByText("Idle-closed")).toBeInTheDocument();
   });
 
+  it("detail title reads Goal withheld", async () => {
+    const off = row({
+      run_id: "r-off",
+      agent: "claude-code",
+      session_id: "s-1",
+      goal: "(off the record)",
+      metadata: { off_record: true, off_record_spans: 1 },
+    });
+    listRuns.mockResolvedValue([off]);
+    getRun.mockResolvedValue(detail({ run: off }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "Goal withheld: off the record" }));
+    const dialog = await screen.findByRole("dialog", { name: "Goal withheld: off the record" });
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByText("Off the record")).toBeInTheDocument();
+    // An off-the-record run relied on and wrote nothing by design: it is not said to be hollow.
+    expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
+  });
+
   it("a replay that could not load says why", async () => {
     listRuns.mockResolvedValue([row()]);
     getRun.mockRejectedValue(new Error("the run store did not answer"));
