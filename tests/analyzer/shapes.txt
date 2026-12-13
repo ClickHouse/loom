@@ -2478,6 +2478,7 @@ bfe63fe41a74	SELECT subject, relation, object, sum(co_occur) AS co_occur, max(la
 bfea84126fad	SELECT toString(visibility) AS visibility, active, requires_approval, ifNull(kind, ?) AS kind, toString(join_policy) AS join_policy, toString(classification) AS classification FROM loom.namespaces FIN
 c023b505aded	SELECT count() AS n FROM loom.entity_vectors WHERE org = {org:String} AND (namespace, agent, user_id, memory_key) IN {rows:Array(Tuple(String, String, String, String))}
 c0259eaf8133	DELETE FROM loom.chunk_terms WHERE (org = {org:String} AND namespace = {ns:String} AND term != ? AND (version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))}) AND ({erasure_mutation_tag:String}
+c0302f91eca2	SELECT ? AS found FROM loom.memory_event_refs WHERE org = {org:String} AND namespace = {ns:String} AND code_namespace IN {cns:Array(String)} AND cue IN {cues:Array(String)} AND tombstoned_at IS NULL L
 c06061acf9ae	SELECT count() AS n FROM loom.memory_belief_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
 c08820c92bcf	SELECT symbol_id, qualified_name, path, fan_in_calls, fan_in_nontest, fan_in_name, caller_files, defined_files, is_test FROM loom.code_symbol_stats FINAL WHERE org = {org:String} AND namespace = {ns:S
 c08871a97dca	SELECT pr_number, any(title) AS title, any(body_excerpt) AS body_excerpt, any(merge_commit_sha) AS merge_commit_sha, min(merged_at) AS merged_at, any(linked_issues) AS linked_issues FROM loom.code_pr_

@@ -2842,6 +2842,142 @@ pub struct ScopedEnded {
     pub keys: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventFlagKind {
+    #[serde(rename = "pr")]
+    Pr,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventFlagState {
+    #[serde(rename = "merged")]
+    Merged,
+    #[serde(rename = "closed")]
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EventFlag {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub kind: EventFlagKind,
+    pub state: EventFlagState,
+    #[serde(default = "default_event_flag_state_reason")]
+    pub state_reason: String,
+    pub at: String,
+    #[serde(default = "default_event_flag_title")]
+    pub title: String,
+    pub cue: String,
+    #[serde(default = "default_event_flag_pr")]
+    pub pr: Integer,
+    #[serde(default = "default_event_flag_writer")]
+    pub writer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OutOfDateItem {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub line: String,
+    pub event: EventFlag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OutOfDateGapState {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "partial")]
+    Partial,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OutOfDateGap {
+    pub state: OutOfDateGapState,
+    pub feature: String,
+    pub cause: String,
+    pub fix: String,
+    #[serde(default = "default_out_of_date_gap_once")]
+    pub once: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventCoverageState {
+    #[serde(rename = "on")]
+    On,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventCoverageCause {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "repo_not_indexed")]
+    RepoNotIndexed,
+    #[serde(rename = "forge_unsupported")]
+    ForgeUnsupported,
+    #[serde(rename = "pr_history_off")]
+    PrHistoryOff,
+    #[serde(rename = "link_worker_off")]
+    LinkWorkerOff,
+    #[serde(rename = "awaiting_first_index")]
+    AwaitingFirstIndex,
+    #[serde(rename = "forge_merged_only")]
+    ForgeMergedOnly,
+    #[serde(rename = "no_github_token")]
+    NoGithubToken,
+    #[serde(rename = "added_without_token")]
+    AddedWithoutToken,
+    #[serde(rename = "issue_sync_off")]
+    IssueSyncOff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EventCoverage {
+    pub repo: String,
+    pub repo_tag: String,
+    pub state: EventCoverageState,
+    #[serde(default = "default_event_coverage_cause")]
+    pub cause: EventCoverageCause,
+    #[serde(default = "default_event_coverage_reason")]
+    pub reason: String,
+    #[serde(default = "default_event_coverage_setting")]
+    pub setting: String,
+    #[serde(default = "default_event_coverage_action")]
+    pub action: String,
+    #[serde(default = "default_event_coverage_line")]
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OutOfDateSlot {
+    #[serde(default = "default_out_of_date_slot_items")]
+    pub items: Vec<OutOfDateItem>,
+    #[serde(default = "default_out_of_date_slot_total")]
+    pub total: Integer,
+    #[serde(default = "default_out_of_date_slot_instruction")]
+    pub instruction: String,
+    #[serde(default = "default_out_of_date_slot_gap")]
+    pub gap: Option<OutOfDateGap>,
+    pub coverage: EventCoverage,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ContextPackOutput {
@@ -2879,6 +3015,8 @@ pub struct ContextPackOutput {
     pub partial_reason: String,
     #[serde(default = "default_context_pack_output_scoped_ended")]
     pub scoped_ended: Option<ScopedEnded>,
+    #[serde(default = "default_context_pack_output_out_of_date")]
+    pub out_of_date: Option<OutOfDateSlot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3122,6 +3260,12 @@ pub struct ContextPackInput {
         deserialize_with = "present_nullable"
     )]
     pub scoped_ended_since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub attention_slot: Option<bool>,
 }
 impl Default for ContextPackInput {
     fn default() -> Self {
@@ -3160,6 +3304,7 @@ impl ContextPackInput {
             reviewed_only: None,
             deadline_ms: None,
             scoped_ended_since: None,
+            attention_slot: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3294,6 +3439,10 @@ impl ContextPackInput {
     }
     pub fn scoped_ended_since_null(mut self) -> Self {
         self.scoped_ended_since = Some(None);
+        self
+    }
+    pub fn attention_slot(mut self, attention_slot: bool) -> Self {
+        self.attention_slot = Some(attention_slot);
         self
     }
     pub async fn send(
@@ -5516,45 +5665,6 @@ pub enum MemorySearchHitSince {
 pub enum MemorySearchHitWithheld {
     #[serde(rename = "refused")]
     Refused,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventFlagKind {
-    #[serde(rename = "pr")]
-    Pr,
-    #[serde(rename = "issue")]
-    Issue,
-    #[serde(rename = "branch")]
-    Branch,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventFlagState {
-    #[serde(rename = "merged")]
-    Merged,
-    #[serde(rename = "closed")]
-    Closed,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct EventFlag {
-    #[serde(rename = "ref")]
-    pub r#ref: String,
-    pub kind: EventFlagKind,
-    pub state: EventFlagState,
-    #[serde(default = "default_event_flag_state_reason")]
-    pub state_reason: String,
-    pub at: String,
-    #[serde(default = "default_event_flag_title")]
-    pub title: String,
-    pub cue: String,
-    #[serde(default = "default_event_flag_pr")]
-    pub pr: Integer,
-    #[serde(default = "default_event_flag_writer")]
-    pub writer: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14708,60 +14818,6 @@ pub struct CodeWorkerStatus {
     pub total_runs: Integer,
     #[serde(default = "default_code_worker_status_last_error")]
     pub last_error: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventCoverageState {
-    #[serde(rename = "on")]
-    On,
-    #[serde(rename = "partial")]
-    Partial,
-    #[serde(rename = "off")]
-    Off,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventCoverageCause {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "repo_not_indexed")]
-    RepoNotIndexed,
-    #[serde(rename = "forge_unsupported")]
-    ForgeUnsupported,
-    #[serde(rename = "pr_history_off")]
-    PrHistoryOff,
-    #[serde(rename = "link_worker_off")]
-    LinkWorkerOff,
-    #[serde(rename = "awaiting_first_index")]
-    AwaitingFirstIndex,
-    #[serde(rename = "forge_merged_only")]
-    ForgeMergedOnly,
-    #[serde(rename = "no_github_token")]
-    NoGithubToken,
-    #[serde(rename = "added_without_token")]
-    AddedWithoutToken,
-    #[serde(rename = "issue_sync_off")]
-    IssueSyncOff,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct EventCoverage {
-    pub repo: String,
-    pub repo_tag: String,
-    pub state: EventCoverageState,
-    #[serde(default = "default_event_coverage_cause")]
-    pub cause: EventCoverageCause,
-    #[serde(default = "default_event_coverage_reason")]
-    pub reason: String,
-    #[serde(default = "default_event_coverage_setting")]
-    pub setting: String,
-    #[serde(default = "default_event_coverage_action")]
-    pub action: String,
-    #[serde(default = "default_event_coverage_line")]
-    pub line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83460,6 +83516,51 @@ fn default_scoped_ended_keys() -> Vec<String> {
 fn default_context_pack_output_scoped_ended() -> Option<ScopedEnded> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_event_flag_state_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_flag_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_flag_pr() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_event_flag_writer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_out_of_date_slot_items() -> Vec<OutOfDateItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_out_of_date_slot_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_out_of_date_slot_instruction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_out_of_date_gap_once() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_out_of_date_slot_gap() -> Option<OutOfDateGap> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_event_coverage_cause() -> EventCoverageCause {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_setting() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_action() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_context_pack_output_out_of_date() -> Option<OutOfDateSlot> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_add_output_outcome() -> Option<KnowledgeAddOutputOutcome> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -83939,18 +84040,6 @@ fn default_memory_search_hit_verified() -> bool {
 }
 fn default_memory_search_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_event_flag_state_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_flag_title() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_flag_pr() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_event_flag_writer() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_search_hit_event() -> Option<EventFlag> {
     serde_json::from_str("null").expect("schema default")
@@ -85893,21 +85982,6 @@ fn default_code_index_status_output_chunks_embedded() -> Integer {
 }
 fn default_code_index_status_output_embedding_coverage() -> f64 {
     serde_json::from_str("1.0").expect("schema default")
-}
-fn default_event_coverage_cause() -> EventCoverageCause {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_setting() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_action() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_line() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_index_status_output_event_coverage() -> Option<EventCoverage> {
     serde_json::from_str("null").expect("schema default")

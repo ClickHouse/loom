@@ -22,6 +22,7 @@ from server.memory.domain.event_refs import (
     branch_state,
     closed_after_write,
     extract,
+    instruction,
     item_state,
     marks,
     phrase,
@@ -501,3 +502,24 @@ def test_slot_line_cuts_long_keys() -> None:
     key, excerpt = line.removeprefix("Out of date: ").split(' "', 1)
     assert key.endswith("…")
     assert len(excerpt.split('"')[0]) == 24
+
+
+def test_instruction_names_process_actor_without_sign_in() -> None:
+    """Slot 1's line under its items says when to ask, keeps by memory_id and
+    content_sha256, and names `actor "process:you"` only on a server without sign-in,
+    where an MCP call carries no token. It fits the section's budget (64 tokens)."""
+    for single_user in (False, True):
+        for n in (1, 2):
+            text = instruction(single_user, n)
+            assert text.startswith("Before relying on ")
+            assert "memory_id and content_sha256" in text
+            assert text.endswith("change nothing without an answer.")
+            assert ('actor "process:you"' in text) is single_user
+            assert len(text) <= (256 if single_user else 232)
+    assert "relying on it," in instruction(False, 1) and "or keep it (" in instruction(False, 1)
+    assert "relying on these," in instruction(True, 2) and "or keep each (" in instruction(True, 2)
+    assert instruction(False, 1) == (
+        "Before relying on it, or at the end of the task, ask the user once whether to update, "
+        "delete or keep it (keep: loom_op memory.verify with the memory_id and content_sha256 "
+        "from loom_memory_get); change nothing without an answer."
+    )

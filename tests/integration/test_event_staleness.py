@@ -6,7 +6,8 @@ item merges or closes, or a PR from a branch the text names merges, memory.get,
 namespace.validate and memory.health read the memory as out of date until its writer
 keeps it with memory.verify, again after a reopen and a second close, and every read that
 serves it labels it: search, the loom_search text, context.pack, memory.stack and
-memory.for_file.
+memory.for_file. Without sign-in the session start lists the one user's memory in slot 1
+until a keep over MCP that names actor "process:you" clears it.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -14,6 +15,7 @@ Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -470,3 +472,72 @@ async def test_keep_by_memory_id_reaches_another_agents_row(env) -> None:
     kept = await call("loom_memory_verify", by_id)
     assert kept["found"] and kept["changed"]
     assert (await _out_of_date(env["mem"], key))["validate"] == []
+
+
+# --- the session start's slot without sign-in -------------------------------------------
+
+
+@pytest.mark.parametrize("posture", ["local", "compose"])
+async def test_single_user_keep_over_mcp_clears(env, monkeypatch, posture: str) -> None:
+    """Without sign-in a memory written with no token records no writer and is the one
+    user's, so the next session start lists it in slot 1. Over MCP, which binds no HTTP
+    peer, a keep that names no actor answers 422; one with actor "process:you" and the sha
+    attests, and the next session start lists it no more. On a compose stack (uvicorn on
+    0.0.0.0) no single user exists, and the body's actor attests as with auth off."""
+    from server.auth.context import set_current_auth
+    from server.code.domain.index.remote import repo_tag
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.domain import request_repo
+    from server.transport.mcp_call import _call_tool
+    from tests.unit.single_user import serve
+
+    serve(monkeypatch)
+    if posture == "compose":
+        monkeypatch.setenv("LOOM_LISTEN_HOST", "0.0.0.0")
+    set_current_auth(None)
+    key = f"release-status-{posture}"
+    await _remember(env["mem"], key, "Release freeze in progress until PR #4400 lands.")
+    await _pass(env["start"])
+    await asyncio.sleep(1.1)
+    await _item(env["trunk"], 4400, closed=True, is_pr=True)
+
+    async def slot_keys() -> list[str]:
+        token = request_repo.set_request_repo(repo_tag(REMOTE))
+        try:
+            out = await handle_context_pack(
+                ContextPackInput(
+                    org=ORG,
+                    namespace=env["mem"],
+                    agent="claude-code",
+                    mode="startup",
+                    attention_slot=True,
+                )
+            )
+        finally:
+            request_repo._REQUEST_REPO.reset(token)
+        assert out.out_of_date is not None
+        return [i.memory_key for i in out.out_of_date.items]
+
+    async def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        try:
+            response = await _call_tool(1, {"name": name, "arguments": arguments}, auth=None)
+        finally:
+            set_current_auth(None)
+        assert "error" not in response, response
+        out: dict[str, Any] = response["result"]
+        return out
+
+    assert await slot_keys() == [key]
+    got = (await call("loom_memory_get", {"org": ORG, "namespace": env["mem"], "memory_key": key}))[
+        "structuredContent"
+    ]
+    assert got["found"]
+    keep = {"org": ORG, "memory_id": got["memory_id"], "if_match_sha256": got["content_sha256"]}
+    refused = await call("loom_memory_verify", keep)
+    assert refused.get("isError") and "process:you" in json.dumps(refused)
+    assert await slot_keys() == [key]
+
+    kept = (await call("loom_memory_verify", keep | {"actor": "process:you"}))["structuredContent"]
+    assert kept["found"] and kept["changed"] and kept["verification"] == "process"
+    assert await slot_keys() == []

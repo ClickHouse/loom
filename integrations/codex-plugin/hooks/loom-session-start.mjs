@@ -117,7 +117,15 @@ import {
   recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
-import { compose, conflictsAttention, endedScopeAttention, resetShown, serverGaps } from "../lib/attention.mjs";
+import {
+  compose,
+  conflictsAttention,
+  dueNotice,
+  endedScopeAttention,
+  resetShown,
+  serverGaps,
+} from "../lib/attention.mjs";
+import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey } from "../lib/capture-review.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
@@ -282,6 +290,12 @@ async function main() {
   // One namespace.get serves the recording line, the notices and capture
   // review's ownership (`captureReviewItems`), which waits for it.
   const nsRead = memory ? namespaceState(scope, token, serverUrl) : null;
+  // Whether the pack may take slot 1's memories out of its sections
+  // (`attentionSlotFits`): under Codex the pack waits for the namespace read.
+  const attentionSlot =
+    client === "codex" && nsRead
+      ? nsRead.then((state) => attentionSlotFits(scope, scopeKey, state, view.startWriteLost))
+      : Promise.resolve(true);
   const [
     { versionLine, body: healthBody },
     result,
@@ -294,7 +308,11 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince }) : null,
+    memory
+      ? attentionSlot.then((slot) =>
+          startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot: slot }),
+        )
+      : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
     code && envSwitch("LOOM_CODE_MAP", true)
@@ -358,7 +376,11 @@ async function main() {
     switches,
     native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
     ended: endedScopeAttention({ scopedEnded: result?.scoped_ended, since: endedSince }),
+    outOfDate: outOfDateItems(result, { scopeKey }),
   });
+  // A printed slot-1 memory takes the session's one question; a printed
+  // once-gap is not shown again in this namespace.
+  outOfDateShown(attention.printed, { sessionId: payload.session_id, scopeKey });
   // After compose, which marks a count whose line printed: none ended is asked again in
   // a week, a count left in "Also waiting" at the next start.
   scopedEndedAnswered(scopeKey, result?.scoped_ended);
@@ -399,9 +421,11 @@ async function main() {
  *  native memory beside Loom (lib/native-memory.mjs), the namespace's
  *  notices, what the providers found, the session and branch memories that
  *  ended (`ended`), a start that could not keep an off or copied session's
- *  record (`startWriteLost`), and once the switches where the client's wiring
- *  applies them (`switches`). Only Claude Code's plugin shows the person a
- *  systemMessage; under Codex or a hand-wired client the notice is the
+ *  record (`startWriteLost`), once the switches where the client's wiring
+ *  applies them (`switches`), and the user's out-of-date memories with the
+ *  out-of-date checks' gap (`outOfDate`, lib/out-of-date.mjs), after the other
+ *  slot-6 items so their gaps print first. Only Claude Code's plugin shows the
+ *  person a systemMessage; under Codex or a hand-wired client the notice is the
  *  section's first line. The rules offer gives way to the session's one
  *  question when it is taken (`offerYields`). */
 function attentionFor(
@@ -420,6 +444,7 @@ function attentionFor(
     switches,
     native,
     ended,
+    outOfDate,
   },
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
@@ -431,12 +456,12 @@ function attentionFor(
     ...native.items,
     ...providedItems,
     ...ended,
+    ...outOfDate,
   ];
   return compose({
     items: offerYields(items, sessionId),
     notices: [
-      ...(startWriteLost ? [START_LOST_NOTICE] : []),
-      ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
+      ...startNotices(scope, nsState, startWriteLost),
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
       ...native.notices,
@@ -445,6 +470,25 @@ function attentionFor(
     systemMessage: ownsMcpEntry(),
     scopeKey,
   });
+}
+
+/** The notices of the start itself and of its namespace: a start that lost
+ *  its record, the recording notice and the scope notices. */
+function startNotices(scope, nsState, startWriteLost) {
+  return [
+    ...(startWriteLost ? [START_LOST_NOTICE] : []),
+    ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
+  ];
+}
+
+/** Whether the startup pack may take slot 1's memories out of its sections
+ *  (`attention_slot`). Under Codex a due start notice of priority 1 or 2 is the
+ *  section's first line and never gives way, which leaves no room for a slot-1
+ *  item and its instruction: the memories then stay in the primer with their
+ *  label. `nsState` is this start's `namespaceState`. */
+function attentionSlotFits(scope, scopeKey, nsState, startWriteLost) {
+  const due = dueNotice(startNotices(scope, nsState, startWriteLost), { scopeKey });
+  return !(due && due.priority <= 2);
 }
 
 const SYNC_WAIT_MS = 1000;
@@ -467,7 +511,7 @@ function settledWithin(promise, ms) {
  *  prompt recall follows (`recallFollows`) the pack runs no search and lists
  *  the pinned and newest memories; a continued one keeps the search, since
  *  under `first` its recall may be spent. */
-async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince }) {
+async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
   const recallAhead = opensConversation(payload) && recallFollows();
@@ -477,7 +521,7 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const ask = (bookmark) =>
     postBounded(
       "context.pack",
-      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince }),
+      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince, attentionSlot }),
       {
         token,
         serverUrl,

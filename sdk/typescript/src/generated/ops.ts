@@ -3029,6 +3029,7 @@ export interface ContextPackInput {
   reviewed_only?: boolean;
   deadline_ms?: number;
   scoped_ended_since?: string | null;
+  attention_slot?: boolean;
 }
 
 export interface ContextBlock {
@@ -3055,6 +3056,41 @@ export interface ScopedEnded {
   keys?: string[];
 }
 
+export interface OutOfDateSlot {
+  items?: OutOfDateItem[];
+  total?: number;
+  instruction?: string;
+  gap?: OutOfDateGap | null;
+  coverage: EventCoverage;
+}
+
+export interface OutOfDateItem {
+  memory_key: string;
+  memory_id: string;
+  line: string;
+  event: EventFlag;
+}
+
+export interface EventFlag {
+  ref: string;
+  kind: "pr" | "issue" | "branch";
+  state: "merged" | "closed";
+  state_reason?: string;
+  at: string; // date-time
+  title?: string;
+  cue: string;
+  pr?: number;
+  writer?: string;
+}
+
+export interface OutOfDateGap {
+  state: "off" | "partial";
+  feature: string;
+  cause: string;
+  fix: string;
+  once?: boolean;
+}
+
 export interface ContextPackOutput {
   rendered: string;
   sections: Record<string, string>;
@@ -3076,6 +3112,7 @@ export interface ContextPackOutput {
   partial?: boolean;
   partial_reason?: string;
   scoped_ended?: ScopedEnded | null;
+  out_of_date?: OutOfDateSlot | null;
 }
 
 export interface ConversationAppendInput {
@@ -8772,18 +8809,6 @@ export interface CodeLink {
   suggestion?: string;
   was_path?: string;
   was_symbol?: string;
-}
-
-export interface EventFlag {
-  ref: string;
-  kind: "pr" | "issue" | "branch";
-  state: "merged" | "closed";
-  state_reason?: string;
-  at: string; // date-time
-  title?: string;
-  cue: string;
-  pr?: number;
-  writer?: string;
 }
 
 export interface MemoryAskOutput {
