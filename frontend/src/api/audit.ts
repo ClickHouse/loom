@@ -40,12 +40,14 @@ export async function listAuditLog(
 
 // ===== automatic retirements =====
 
-/** Why Loom retired a memory on its own (`server/memory/app/auto_resolution.py`). */
+/** Why Loom retired a memory (`server/memory/app/auto_resolution.py`): on its own, or because
+ *  a person kept a session memory in review that replaces it (`kept_in_review`). */
 export type AutoResolveReason =
   | "conflict_resolver"
   | "same_key_newest_wins"
   | "newest_wins_contradiction"
-  | "value_update";
+  | "value_update"
+  | "kept_in_review";
 
 /** One retired row of a `memory.auto_supersede` audit row: ids, keys and identity, no value. */
 export interface AutoResolvedRow {

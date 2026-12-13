@@ -619,12 +619,12 @@ async def _left_out(
     (`search._where`), are judged as hits are (`_kept`), so a document absent then,
     deleted since, without a row or fenced does not count, nor, under the Postgres
     authority, an ingestion a newer one stands for; under the ClickHouse authority an
-    ingestion live then beside a newer one counts, as two live ingestions are both
-    served. An ingestion with chunks under the legs' model too is one they read: it does
-    not count, but it takes a place among those judged. The ingestions are judged a step
-    at a time and a kept one ends the judging. More of them than one read takes, none
-    kept, is a read cut at its bound. No address and no number of them reaches the
-    answer."""
+    ingestion live then beside a newer one counts: a search at a past time serves every
+    ingestion live then. An ingestion with chunks under the legs' model too is one they
+    read: it does not count, but it takes a place among those judged. The ingestions are
+    judged a step at a time and a kept one ends the judging. More of them than one read
+    takes, none kept, is a read cut at its bound. No address and no number of them
+    reaches the answer."""
     ch = _default_client()
     where, params = await search._where(query, ch, other_models=True)
     unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)

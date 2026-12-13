@@ -38,10 +38,16 @@ class Repo:
         self._git("commit", "-q", "-m", "change")
         return self._git("rev-parse", "HEAD")
 
+    def file_at(self, sha: str, path: str) -> bytes | None:
+        """`path` as commit `sha` holds it; None when it holds no such file."""
+        done = subprocess.run(["git", "show", f"{sha}:{path}"], cwd=self.root, capture_output=True)
+        return done.stdout if done.returncode == 0 else None
+
 
 async def index_commit(org: str, ns: str, repo: Repo, sha: str, paths: list[str]) -> None:
-    """What the ingest worker does for one commit: re-ingest the changed paths (a path no
-    longer in the tree is tombstoned) and advance the namespace's head."""
+    """What the ingest worker does for one commit: re-ingest the changed paths as the
+    commit holds them (a path it no longer holds is tombstoned) and advance the namespace's
+    head. A commit behind the working tree is indexed as it was."""
     from server.code.app.index.ingest import ingest_file, tombstone_file
     from server.code.store.index import CodeRepo
     from server.embedding.fake import FakeNGramEmbedder
@@ -49,14 +55,14 @@ async def index_commit(org: str, ns: str, repo: Repo, sha: str, paths: list[str]
 
     code = CodeRepo()
     for path in paths:
-        p = repo.root / path
-        if p.exists():
+        source = repo.file_at(sha, path)
+        if source is not None:
             await ingest_file(
                 code,
                 org,
                 ns,
                 path=path,
-                source=p.read_bytes(),
+                source=source,
                 commit_sha=sha,
                 embedding_model="fake-ngram-1024",
                 embedder=FakeNGramEmbedder(dim=settings.embedding_dim),

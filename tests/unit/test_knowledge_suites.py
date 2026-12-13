@@ -95,15 +95,15 @@ class _Suites:
     ) -> dict[str, Any] | None:
         return self._at(suite, revision)
 
-    async def insert_row(self, row: dict[str, Any]) -> None:
-        self.rows.append({**row, "written_at": AT})
+    async def insert_rows(self, rows: list[dict[str, Any]]) -> None:
+        self.rows.extend({**row, "written_at": AT} for row in rows)
 
 
 @pytest.fixture
 def stored(monkeypatch: pytest.MonkeyPatch) -> _Suites:
     store = _Suites()
-    for name in ("heads", "head", "insert_row"):
-        monkeypatch.setattr(suites_app.repo, name, getattr(store, name))
+    for name in ("heads", "head", "insert_rows"):
+        monkeypatch.setattr(suites_app.suite_stores.suites_repo, name, getattr(store, name))
     _seams(monkeypatch)
     return store
 
@@ -130,8 +130,8 @@ def _seams(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _no_counts(*a: Any, **k: Any) -> dict[str, int]:
         return {}
 
-    monkeypatch.setattr(suites_app.drafts_repo, "pending", _no_drafts)
-    monkeypatch.setattr(suites_app.drafts_repo, "pending_counts", _no_counts)
+    monkeypatch.setattr(suites_app.suite_stores.suite_drafts, "pending", _no_drafts)
+    monkeypatch.setattr(suites_app.suite_stores.suite_drafts, "pending_counts", _no_counts)
     monkeypatch.setattr(suites_app.leases, "holding", _held)
     monkeypatch.setattr(suites_app.machines, "fleet_at", _fleet)
     monkeypatch.setattr(suites_app, "get_client", lambda: object())
@@ -957,7 +957,10 @@ def test_suite_modules_import_no_model_client() -> None:
         banned = ("server.llm", "server.embedding", "server.clients", "server.memory.app.write")
         assert not [name for name in imported if name and name.startswith(banned)], layer
     allowed = {"__future__", "typing", "server.core.repo_base", "server.knowledge.domain.suites"}
-    stores = {"suites": set[str](), "suite_drafts": {"collections.abc"}}
+    stores = {
+        "suites": {"datetime"},
+        "suite_drafts": {"collections.abc", "datetime", "server.knowledge.store.suites"},
+    }
     for store, more in stores.items():
         tree = ast.parse((ROOT / f"server/knowledge/store/{store}.py").read_text())
         names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}

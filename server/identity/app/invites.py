@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 import idna
 
+from server.auth import org_connections
 from server.auth.attempts import Attempts
 from server.auth.authz import subject_grant_role
 from server.auth.delegation import creator_account_active
@@ -180,7 +181,9 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     if not valid_signup_email(person.lower()):
         # One plain address, so it names one recipient and keys its own mail limit.
         raise ValidationError(f"{person!r} is not an email address")
-    if settings.oauth_login_provider == "oidc":
+    # Where people sign in through an identity provider (the deployment's or the org's
+    # own), the grant waits for their first sign-in: no password invite is sent.
+    if await org_connections.sso_only(input.org):
         return await _granted(input, person)
     kind = await namespaces_repo.active_kind(input.org, input.namespace)
     if kind is None:

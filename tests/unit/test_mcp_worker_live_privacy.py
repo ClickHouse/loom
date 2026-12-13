@@ -17,7 +17,8 @@ def test_the_ops_that_retain_no_payload() -> None:
     # A worker subject's claim answers a bearer secret of one turn, and its upload
     # carries a document's text; a worker account's listing answers ids and titles of a
     # private source; an instance transfer's parts carry whole orgs' rows; an org's
-    # create, and an update that reissues it, answer its owner claim, a secret.
+    # create, and an update that reissues it, answer its owner claim, a secret; an org's
+    # sign-in connection is set with its client secret.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
         "knowledge.source.worker_resources",
@@ -27,6 +28,7 @@ def test_the_ops_that_retain_no_payload() -> None:
         "instance.bundle.get_part",
         "org.create",
         "org.update",
+        "org.sso.set",
     }
     assert retains_no_payload(KNOWLEDGE_SOURCE_LIVE)
     assert not retains_no_payload("knowledge.search")

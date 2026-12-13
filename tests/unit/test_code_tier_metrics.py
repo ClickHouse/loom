@@ -352,6 +352,9 @@ def test_the_gauges_register_with_annotation_units_and_read_the_snapshot(
         "loom.code.tiers_failing_orgs": "{org}",
         "loom.memory.code_link_repos_behind": "{repository}",
         "loom.memory.code_link_repos": "{repository}",
+        "loom.knowledge.anchor_repos_behind": "{repository}",
+        "loom.knowledge.anchor_repos_failing": "{repository}",
+        "loom.knowledge.anchor_mark_lag_p95_seconds": "s",
     }
     (entries,) = meter.callbacks["loom.code.tier_entries"](None)
     assert entries.value == 60 and dict(entries.attributes) == {"tier": "clang"}

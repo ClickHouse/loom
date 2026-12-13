@@ -63,7 +63,7 @@ Out of scope, with the reason:
   memory_belief_sources, memory_chunk_sources: links by id and hash, no text.
   loom.memory_event_refs: a branch ref holds one token of the text it was made from
     (a name with a `/`, `-` or `_`). A ref of text the key no longer holds is a
-    tombstone, which the ref sweep purges after `code_links.TOMBSTONE_DAYS` (seven
+    tombstone, which the ref sweep purges after `tombstone_purge.TOMBSTONE_DAYS` (seven
     days); erasure covers the table.
   The entity graph tables: another plane, with its own erasure steps.
   The answer cache and the ask precedents quoting the key are deleted by the

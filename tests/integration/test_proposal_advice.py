@@ -3,7 +3,8 @@ pass threshold is advised `accept` until a conflict is recorded on it, `only="re
 keeps filtering on `ready`, and a count or a row beyond the page is not advised.
 
 A conflict is recorded the way the conflict mark writes it: the proposal's next version,
-still `proposed`, with the contradicting fact's id in `conflict_with`.
+still `proposed`, with the contradicting fact's id in `conflict_with`. The fact is live,
+so an accept would flag it (`flagged_total`).
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -145,13 +146,17 @@ async def test_a_ready_proposal_is_advised_accept_until_a_conflict_is_recorded(
 
 async def test_only_ready_filters_on_ready(trial: _Trial, ch_client: Any) -> None:
     """Fails when a blocked row leaves the `only="ready"` listing."""
+    # A live fact: an accept flags it, so the conflict blocks.
+    fact = await trial.call(
+        "memory.set", {"agent": "w", "memory_key": "fact_parts", "value": "Patch parts are final"}
+    )
     for key in ("lesson_parts", "lesson_merges", "lesson_mutations"):
         await trial.propose(key)
     await trial.published(3)
     for key in ("lesson_parts", "lesson_merges"):
         await trial.pass_twice(key)
     every = await trial.listed()
-    trial.record_conflict(ch_client, every["lesson_parts"]["memory_id"], str(uuid.uuid4()))
+    trial.record_conflict(ch_client, every["lesson_parts"]["memory_id"], fact["memory_id"])
 
     ready = await trial.listed(only="ready")
     # The untested proposal is filtered out; the blocked one stays, with its blocker.

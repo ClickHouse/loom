@@ -119,7 +119,6 @@ def rank(
             keyed=pools.get("keys", []),
             top_k=sum(map(len, pools.values())),
             w_lex=lexical_weight,
-            by_version=True,
         )
     out, seen = [], set()
     for hit in ranked:

@@ -19,10 +19,10 @@ from typing import Any
 from server.core import pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, naive_utc_now, to_naive_utc
+from server.core.key_range import key_range_where
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
-from server.memory.domain.key_range import key_range_where
 from server.memory.store import pg_memory
 from server.settings import settings
 

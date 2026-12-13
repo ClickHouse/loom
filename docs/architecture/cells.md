@@ -474,7 +474,10 @@ org host the same way (`server/auth/org_host.py`):
   client, whose callback is registered at `LOOM_OAUTH_ISSUER`, those endpoints answer 404
   naming the own host's issuer, `GET /oauth/sso` answers 303 to the own host, and the
   protected-resource metadata names the org host's resource with the own host's issuer, so
-  an MCP client given the org host's URL signs in at the own host. `/oauth/token` and
+  an MCP client given the org host's URL signs in at the own host. An org with its own
+  serving sign-in connection is the exception: its provider calls back on the org host,
+  which is then its issuer whatever the deployment's sign-in
+  ([security](security.md#an-orgs-own-sign-in-connection)). `/oauth/token` and
   `/oauth/revoke` answer on every org host either way: grants carry no host and tokens keep
   `iss` = `LOOM_JWT_ISSUER`, so a session refreshes where it signed in, and a bot's key
   signs for the token endpoint of the issuer the 404 names. Flows whose callback and
@@ -2264,7 +2267,10 @@ leases, health and readiness (a pod's readiness is its cell's), erasure and its 
 audit checkpoints, backups and restores. A cell's restore is a single deployment's
 ([backup and recovery](../operations/backup-and-recovery.md)), with the same limits:
 what the backup holds (its keys, revocations, sessions, bots and SCIM rows) comes back
-as it was. A cell adds one step after the store restore and before anything else that
+as it was. The ClickHouse backup must carry the marks of document sections
+(`document_open_marks`, `document_marks`, `document_mark_events`) with the documents: they
+are user state under either authority, and a re-parse does not raise them again. A cell
+adds one step after the store restore and before anything else that
 page runs: `loom cell restore`, with the cell stopped, run where the operator runs
 `loom cell place` and attach, with the router's operator credential, which no cell's
 configuration holds (a CLI command declared org-free: it writes the cell's own rows),

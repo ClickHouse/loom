@@ -447,7 +447,7 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
 # (`fail`) is a WARN, as every other ClickHouse read of the doctor is: session search
 # still answers, and a FAIL makes the doctor's exit code fail a deployment.
 _GRADE_BY_STATUS = {"ok": PASS, "warn": WARN, "fail": WARN}
-_SESSION_SEARCH_READ_S = 10.0  # a bound on a diagnostic read, not on serving
+_SESSION_SEARCH_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
@@ -685,6 +685,28 @@ def _problem_checks(problems: list[Any]) -> list[tuple[str, str, str]]:
     return [(f"problem:{p.code}", grade(p), f"{p.message} Fix: {p.fix}") for p in problems]
 
 
+def _doctor_suites_backfill_check() -> tuple[str, str, str]:
+    """Whether the suites backfill has run (`loom.suites_backfill`), and since when a
+    build that writes Postgres alone has booted."""
+    import asyncio
+
+    from server.core import pg
+    from server.knowledge.store import pg_suites
+
+    async def read() -> tuple[Any, Any]:
+        async with pg.dedicated(statement_timeout_ms=5000) as conn:
+            return await pg_suites.marker(conn)
+
+    try:
+        through, pg_only_since = asyncio.run(read())
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("suites_backfill", WARN, f"not read: {type(e).__name__}: {e}")
+    detail = "no pass yet" if through is None else f"copied through {through.isoformat()}"
+    if pg_only_since is not None:
+        detail += f"; Postgres-only build since {pg_only_since.isoformat()}"
+    return ("suites_backfill", PASS, detail)
+
+
 def _run_doctor_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:
     """The live checks (Python, settings, JWT, ClickHouse, LLM) followed
     by the shared problem list, as (name, grade, detail). `allowed_roles` is
@@ -791,6 +813,12 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
         from server.cli import doctor_cell
 
         checks += doctor_cell.cell_checks(allowed_roles)
+
+    # 4d. The suites backfill's marker (the Postgres authority only).
+    from server.core import pg
+
+    if settings_ok and pg.enabled():
+        checks.append(_doctor_suites_backfill_check())
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its

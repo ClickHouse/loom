@@ -21,6 +21,7 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth import claim_codes, passwords
 from server.auth.jwt import verify_token
+from tests.unit import org_connection_fake
 
 
 class _FakeCH:
@@ -212,6 +213,27 @@ async def test_signup_is_gated_like_the_human_route(
     with pytest.raises(HTTPException) as e:
         await _signup(_open)
     assert e.value.detail["code"] == "SELF_SIGNUP_SSO"
+
+
+@pytest.mark.asyncio
+async def test_no_sign_up_lands_in_an_org_with_its_own_connection(
+    monkeypatch: pytest.MonkeyPatch, _open: _FakeCH
+) -> None:
+    from server.auth.login import ORG_SSO_ONLY
+
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("dev"))
+    refused = {"code": "SELF_SIGNUP_SSO", "message": ORG_SSO_ONLY}
+    with pytest.raises(HTTPException) as e:
+        await _signup(_open)
+    assert (e.value.status_code, e.value.detail) == (404, refused)
+    person = ss.SelfSignupInput(namespace="lee", email="lee@example.com", password="hunter2-pw")
+    with pytest.raises(HTTPException) as e:
+        await ss.self_signup(person, _Req())  # type: ignore[arg-type]
+    assert (e.value.status_code, e.value.detail) == (404, refused)
+    assert _open.inserts == []
+    # Another org's connection leaves dev's sign-ups open.
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("beta"))
+    assert (await _signup(_open)).org == "dev"
 
 
 @pytest.mark.asyncio
