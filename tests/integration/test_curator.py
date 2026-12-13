@@ -8,7 +8,9 @@ of an accepted proposal that cites a document and a definition taken from one, w
 document holds another title or text or is gone, until the fact's text is saved or the
 document's title and text are restored. A person who rewrites a draft leaves one fact
 in their own text with the draft's citation, and the draft closes as rewritten without
-its text ever being served.
+its text ever being served. A shared fact a person reported, which a shared document
+contradicts, gets one correction plan that awaits review: the pass changes nothing, and
+only a person's accept publishes the plan's text.
 
 The tick runs in-process on the store the server under test writes to, as in
 `test_curator_pass`, and asks a scripted model in place of the deployment's, so no test
@@ -39,8 +41,10 @@ from server.knowledge.workers import knowledge_gaps
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import (
     curator_citing,
+    curator_corrections,
     curator_draft_review,
     curator_drafts,
+    curator_opinions,
     curator_questions,
     curator_status,
 )
@@ -1912,3 +1916,403 @@ async def test_the_walk_with_ten_thousand_misses_reads_the_range_once(
         # One statement a question, each reading the namespace's range once.
         assert len(read) == len(questions), read
         assert all(len(rows) <= rows_read < 2 * len(rows) for rows_read in read), read
+
+
+# ── A prepared correction for a reported fact ──────────────────────────────────
+
+LIMIT_DOC = "kb://limits.md"
+LIMIT_KEY = "limits/upload"
+LIMIT_FACT = "The upload limit is 10 files a request."
+LIMIT_QUOTE = "The upload limit is 20 files a request."
+LIMIT_TEXT = (
+    f"{LIMIT_QUOTE} The handbook says the upload limit is 20 files, and larger batches "
+    "are split by the client."
+)
+LIMIT_VALUE = "The upload limit is 20 files a request, and larger batches are split."
+LIMIT_PROBLEM = "The handbook says the upload limit is 20 files a request, not 10."
+CORRECTION = json.dumps(
+    {"answer": "revise", "value": LIMIT_VALUE, "quotes": [{"passage": 1, "text": LIMIT_QUOTE}]}
+)
+_REPORTS = (
+    "SELECT report_id, version, state FROM loom.knowledge_reports "
+    "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY report_id, version"
+)
+
+
+async def _reported(
+    o: _Org,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    mode: str = "assist",
+    document: bool = True,
+    answer: str = CORRECTION,
+) -> tuple[str, dict[str, Any], str, _Model]:
+    """A namespace in `mode` with a shared fact that a person reported as incorrect
+    and, with `document`, a shared document that says otherwise; the tick asks a model
+    that answers `answer`. Returns the namespace, the fact as served, the report's id
+    and the model."""
+    model = _Model(answer)
+    _asks(monkeypatch, model)
+    team = await o.namespace(mode)
+    if document:
+        await _document(o, team, LIMIT_DOC, LIMIT_TEXT)
+    await o.call("memory.set", namespace=team, agent="desk", memory_key=LIMIT_KEY, value=LIMIT_FACT)
+    fact = await o.call("memory.get", namespace=team, agent="desk", memory_key=LIMIT_KEY)
+    filed = await o.call(
+        "knowledge.reports.submit",
+        namespace=team,
+        agent="desk",
+        kind="incorrect",
+        target_kind="memory",
+        target_key=LIMIT_KEY,
+        problem=LIMIT_PROBLEM,
+    )
+    return team, fact, str(filed["report_id"]), model
+
+
+async def _corrections(o: _Org, namespace: str) -> list[dict[str, Any]]:
+    """Every correction of the namespace as an admin reads it, the first attempt
+    first."""
+    listed = await o.call("knowledge.corrections.list", namespace=namespace)
+    read = [
+        (
+            await o.call(
+                "knowledge.corrections.get", namespace=namespace, correction_id=i["correction_id"]
+            )
+        )["correction"]
+        for i in listed["items"]
+    ]
+    return sorted(read, key=lambda c: c["attempt"])
+
+
+def _state(correction: dict[str, Any]) -> tuple[str, ...]:
+    """A correction's state, result, reason and plan state."""
+    return tuple(str(correction[f]) for f in ("state", "result", "reason", "plan_state"))
+
+
+async def _next_pass(o: _Org, namespace: str) -> None:
+    """One more `assist` pass of the namespace alone, a second after its newest: a
+    pass row is named by the second it began."""
+    rows = await o.passes(namespace)
+    started = int(rows[-1]["run_id"][4:]) + 1 if rows else int(time.time())
+    await worker._recorded_pass(o.org, namespace, "assist", started, True)
+
+
+def _correction_calls(model: _Model) -> list[str]:
+    """The prompts of the model's correction calls: those that show the reported fact.
+    A tick serves every namespace of the store that set a mode, so the same model is
+    asked about other tests' namespaces too."""
+    return [p for p in model.prompts if LIMIT_FACT in p]
+
+
+async def test_a_reported_fact_gets_a_prepared_correction_that_names_the_document(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when no correction awaits review, or its plan's item does not target the
+    fact, propose the document's value, cite the document's revision with a quote that
+    reads `found`, and name the report in `resolves`."""
+    team, fact, report, model = await _reported(org, monkeypatch)
+    assert (await worker.run_pass())["failed"] == 0
+
+    (made,) = await _corrections(org, team)
+    assert (made["opened_by"], made["agent"], made["attempt"]) == ("process:curator", PASS_AGENT, 1)
+    assert _state(made) == (
+        "closed",
+        "awaiting_review",
+        "A shared document contradicts the reported fact.",
+        "awaiting_review",
+    )
+    assert [i["ref"] for i in made["inputs"]] == [f"report:{report}", f"memory:{fact['memory_id']}"]
+    # The spend limit is what the curator's share of the daily cost cap leaves, at most 1.
+    assert made["limits"]["max_idle_s"] == 900 and 0 < made["limits"]["max_usd"] <= 1.0
+    (item,) = made["plan"]
+    assert (item["item"], item["action"], item["proposed"]) == ("revise-1", "revise", LIMIT_VALUE)
+    target = item["target"]
+    assert (target["memory_id"], target["version"], target["content_sha256"]) == (
+        fact["memory_id"],
+        fact["version"],
+        fact["content_sha256"],
+    )
+    (cited,) = item["citations"]
+    assert (cited["key"], cited["verdict"]) == (LIMIT_DOC, "found")
+    assert LIMIT_QUOTE in cited["passage"]
+    assert (item["resolves"], [s["ref"] for s in item["supports"]]) == (
+        [report],
+        [f"report:{report}"],
+    )
+    evidence, draft = made["stages"]
+    assert (evidence["stage"], draft["stage"]) == ("evidence", "draft")
+    assert [i["ref"] for i in evidence["inspected"]] == [f"document:{LIMIT_DOC}@{cited['version']}"]
+    assert (draft["outcome"], draft["cost"]["source"]) == ("completed", "metered")
+    # One call, which was shown the fact, the report's words and the passage.
+    (prompt,) = _correction_calls(model)
+    assert LIMIT_PROBLEM in prompt and LIMIT_QUOTE in prompt
+
+
+async def test_nothing_but_a_person_accepts_the_curators_plan(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the fact, the report or any served row changed after the pass, when
+    a service account's accept is not refused, or when a person's accept does not
+    publish the plan's text."""
+    team, fact, report, _ = await _reported(org, monkeypatch)
+    await org.call(
+        "memory.set", namespace=team, agent="desk", memory_key="plain", value="Ship on Tuesdays."
+    )
+    scope = {"org": org.org, "ns": team}
+    before = ch_client.query(_MEMORY, parameters=scope).result_rows
+    reports = ch_client.query(_REPORTS, parameters=scope).result_rows
+    assert (len(before), len(reports)) == (2, 1)
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    (made,) = await _corrections(org, team)
+    assert made["plan_state"] == "awaiting_review"
+    assert ch_client.query(_MEMORY, parameters=scope).result_rows == before
+    assert ch_client.query(_REPORTS, parameters=scope).result_rows == reports
+    assert _candidates(ch_client, org, team) == []
+    assert await org.call("memory.get", namespace=team, agent="desk", memory_key=LIMIT_KEY) == fact
+
+    people = _people(org, team)
+    accept = {
+        "namespace": team,
+        "correction_id": made["correction_id"],
+        "approved_sha256": made["plan_sha256"],
+    }
+    by_robot = await _post(org, people["robot"], "knowledge.corrections.apply", **accept)
+    assert by_robot.status_code == 403, by_robot.text
+    assert by_robot.json()["detail"]["reason"] == "service_account"
+    assert ch_client.query(_MEMORY, parameters=scope).result_rows == before
+
+    await _ok(org, people["alice"], "knowledge.corrections.apply", **accept)
+    now = await org.call("memory.get", namespace=team, agent="desk", memory_key=LIMIT_KEY)
+    assert (now["value"], now["memory_id"]) == (LIMIT_VALUE, fact["memory_id"])
+    after = (await _corrections(org, team))[0]
+    assert (after["plan_state"], after["applied_items"]) == ("applied", 1)
+    closed = await org.call("knowledge.reports.get", namespace=team, report_id=report)
+    assert closed["report"]["state"] == "resolved"
+
+
+async def test_no_shared_document_means_evidence_unavailable_and_no_call(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a model is called for a fact no shared document covers, or the
+    correction is not closed `evidence_unavailable` with no plan and no stage."""
+    team, _, _, model = await _reported(org, monkeypatch, document=False)
+    assert (await worker.run_pass())["failed"] == 0
+
+    (made,) = await _corrections(org, team)
+    assert _state(made) == (
+        "closed",
+        "evidence_unavailable",
+        "No shared document of the namespace covers the reported fact.",
+        "",
+    )
+    assert (made["plan"], made["stages"]) == ([], [])
+    assert _correction_calls(model) == []
+    (row,) = await org.passes(team)
+    assert row["metadata"]["corrections"] == {"counts": {"evidence_unavailable": 1}}
+
+
+async def test_adding_the_document_makes_the_next_pass_prepare_a_plan(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass opens a second correction while no document covers the fact,
+    or when the pass after the document was added prepares no plan."""
+    team, _, _, model = await _reported(org, monkeypatch, document=False)
+    await _next_pass(org, team)
+    await _next_pass(org, team)
+    (waiting,) = await _corrections(org, team)
+    assert waiting["result"] == "evidence_unavailable"
+
+    await _document(org, team, LIMIT_DOC, LIMIT_TEXT)
+    await _next_pass(org, team)
+    first, second = await _corrections(org, team)
+    assert (first["result"], second["attempt"]) == ("evidence_unavailable", 2)
+    assert _state(second)[1::2] == ("awaiting_review", "awaiting_review")
+    assert len(_correction_calls(model)) == 1
+    counted = [row["metadata"].get("corrections") for row in await org.passes(team)]
+    assert counted == [
+        {"counts": {"evidence_unavailable": 1}},
+        {"counts": {"evidence_unavailable": 1}},
+        {"counts": {"prepared": 1}},
+    ]
+
+
+async def test_findings_mode_prepares_nothing(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass of a namespace in `findings` opens a correction, calls a model
+    or counts the step in its row."""
+    team, _, _, model = await _reported(org, monkeypatch, mode="findings")
+    assert (await worker.run_pass())["failed"] == 0
+    assert await _corrections(org, team) == []
+    assert _correction_calls(model) == []
+    (row,) = await org.passes(team)
+    assert "corrections" not in row["metadata"]
+    assert (await org.status(team))["last_pass"]["corrections"] == []
+
+
+class _Slow(_Model):
+    """A model whose correction call never answers inside the call's time."""
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.prompts.append(user)
+        raise TimeoutError
+
+
+async def test_a_scripted_model_that_times_out_leaves_a_coded_correction_and_no_plan(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that ran out of time leaves an open correction or a plan, or
+    when the next pass does not try the fact again."""
+    team, _, _, _ = await _reported(org, monkeypatch)
+    slow = _Slow("")
+    _asks(monkeypatch, slow)
+    await _next_pass(org, team)
+
+    (made,) = await _corrections(org, team)
+    assert _state(made) == ("cancelled", "", "timeout", "")
+    assert made["plan"] == []
+    assert [(s["stage"], s["outcome"], s["reason"]) for s in made["stages"]] == [
+        ("evidence", "completed", ""),
+        ("draft", "failed", "timeout"),
+    ]
+    assert len(_correction_calls(slow)) == 1
+
+    _asks(monkeypatch, _Model(CORRECTION))
+    await _next_pass(org, team)
+    _, again = await _corrections(org, team)
+    assert (again["attempt"], again["plan_state"]) == (2, "awaiting_review")
+
+
+async def test_the_pass_row_and_status_count_the_step_in_codes_only(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass row's metadata holds a key, an id or a word of the fact or
+    the report, or `last_pass.corrections` lacks `prepared`."""
+    team, fact, report, _ = await _reported(org, monkeypatch)
+    assert (await worker.run_pass())["failed"] == 0
+
+    (row,) = await org.passes(team)
+    assert row["metadata"]["corrections"] == {"counts": {"prepared": 1}}
+    (made,) = await _corrections(org, team)
+    assert made["run_id"] == row["run_id"]
+    text = json.dumps(row["metadata"])
+    for held in (LIMIT_KEY, fact["memory_id"], report, made["correction_id"], "upload", "handbook"):
+        assert held not in text, held
+    served = (await org.status(team))["last_pass"]
+    assert served["corrections"] == [
+        {"code": "prepared", "title": "A correction was prepared", "count": 1}
+    ]
+    assert (served["model"], served["llm_calls"]) == ("ok", 1)
+
+    # The next pass leaves the plan to its reviewer, and says so.
+    await _next_pass(org, team)
+    assert (await org.status(team))["last_pass"]["corrections"] == [
+        {"code": "awaiting_review", "title": "A prepared correction awaits review", "count": 1}
+    ]
+    assert len(await _corrections(org, team)) == 1
+
+
+async def test_the_curator_prepares_a_plan_where_review_is_required(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the plan's dry run meets the refusal a namespace whose review rule
+    is on gives a process's own write over a fact, so the curator can prepare no plan
+    there, or when the pass changes the fact."""
+    team, fact, _, _ = await _reported(org, monkeypatch)
+    # The rule, as a person's turn-on stores it on a server that requires sign-in.
+    ch_client.command(
+        "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
+        "updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org.org, "ns": team},
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
+    assert (await org.call("namespace.get", namespace=team))["review_policy"] == "independent"
+
+    assert (await worker.run_pass())["failed"] == 0
+    (made,) = await _corrections(org, team)
+    assert _state(made)[1::2] == ("awaiting_review", "awaiting_review")
+    assert await org.call("memory.get", namespace=team, agent="desk", memory_key=LIMIT_KEY) == fact
+
+
+async def test_two_runs_at_once_prepare_exactly_one_plan_for_one_report(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when two correction steps started together on one namespace, outside the
+    pass lease, leave two plans awaiting review or make two model calls for the
+    report: the open is the guard, and the run that lost it reads `in_progress`."""
+    team, _, _, model = await _reported(org, monkeypatch)
+    began, started = time.monotonic(), int(time.time())
+
+    done = await asyncio.gather(
+        *(
+            curator_corrections.run_step(
+                org.org, team, began, started + n, curator_opinions.ModelWork()
+            )
+            for n in range(2)
+        )
+    )
+
+    assert sorted(next(iter(d.counts)) for d in done) == ["in_progress", "prepared"]
+    (made,) = await _corrections(org, team)
+    assert made["plan_state"] == "awaiting_review"
+    assert len(_correction_calls(model)) == 1
+
+
+async def test_a_worker_stopped_after_the_open_is_retried_by_a_later_pass(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a correction whose worker stopped after the open stays open past its
+    idle limit, or no later pass cancels it as `interrupted` and prepares the plan."""
+    team, _, _, model = await _reported(org, monkeypatch)
+
+    class Stopped(BaseException):
+        """The worker's process ending: no handler of the step catches it."""
+
+    async def stop(*_: Any, **__: Any) -> None:
+        raise Stopped
+
+    with monkeypatch.context() as killed:
+        killed.setattr(curator_corrections, "_prepared", stop)
+        with pytest.raises(Stopped):
+            await curator_corrections.run_step(
+                org.org, team, time.monotonic(), int(time.time()) - 2, curator_opinions.ModelWork()
+            )
+    (left,) = await _corrections(org, team)
+    assert (_state(left)[0], left["stages"], left["interrupted"]) == ("open", [], False)
+
+    # Inside its idle limit the correction is its worker's: a pass leaves it alone.
+    await _next_pass(org, team)
+    assert [_state(c)[0] for c in await _corrections(org, team)] == ["open"]
+    assert _correction_calls(model) == []
+
+    # Past the limit: the row as it reads once the limit's seconds have gone by.
+    ch_client.command(
+        "INSERT INTO loom.corrections SELECT * REPLACE (version + 1 AS version, "
+        "updated_at - INTERVAL 1 HOUR AS updated_at) FROM loom.corrections FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org.org, "ns": team},
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
+    assert (await _corrections(org, team))[0]["interrupted"] is True
+    await _next_pass(org, team)
+    first, second = await _corrections(org, team)
+    assert _state(first) == ("cancelled", "", "interrupted", "")
+    assert (second["attempt"], second["plan_state"]) == (2, "awaiting_review")
+    assert len(_correction_calls(model)) == 1

@@ -533,6 +533,28 @@ async def test_a_caller_with_no_account_answers_none_and_changes_nothing(scene: 
 
 
 @pytest.mark.asyncio
+async def test_a_link_in_flight_is_no_account_to_disconnect(scene: _Scene) -> None:
+    """The row a finish wrote before it sent the worker the code is not an account yet:
+    its owner's disconnect finds none, changes nothing and sends the worker nothing."""
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    world = scene.world
+    account = accounts.AccountKey(
+        scene.org, scene.namespace, "alice", world.worker_id, world.digest, uuid4()
+    )
+    origin = accounts.WriteOrigin("-", "session-alice", "human:alice", "asserted")
+    async with accounts.owner_transaction(account) as conn:
+        assert await accounts.open_link(conn, account, origin, seconds=120)
+    row = "SELECT updated_at, link_until FROM loom.mcp_worker_accounts WHERE org = $1"
+    before = await scene.conn.fetchrow(row, scene.org)
+    assert before["link_until"] is not None
+    assert _answer(await scene.disconnect("alice")) == ("ok", 0, "none", "none")
+    assert await scene.rows() == {account.connection_id: ("alice", 1, False)}
+    assert await scene.conn.fetchrow(row, scene.org) == before
+    assert scene.worker.revokes == 0
+
+
+@pytest.mark.asyncio
 async def test_another_persons_account_on_the_same_profile_is_untouched(scene: _Scene) -> None:
     mine, theirs = await scene.connect("alice"), await scene.connect("bob")
     worker = scene.worker

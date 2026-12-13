@@ -19,6 +19,7 @@ from server.memory.app import conflicts as cf
 from server.memory.app import pg_admission
 from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import ConflictResult
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import conflict_candidates
 from server.memory.store.conflict_resolver import OWED_MARK
 from server.settings import settings
@@ -45,6 +46,7 @@ def _row(mid: str, value: str, dist: float, *, undecided: bool = False, **kw: An
         "valid_at": None,
         "undecided": int(undecided),
         "dist": dist,
+        "scope_tags": [],
         **kw,
     }
 
@@ -91,6 +93,7 @@ def peers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 async def _check(value: str, memory_type: str = "semantic", **kw: Any) -> ConflictResult:
     return await cf.check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         org="o",
         namespace="n",
         agent="ag",

@@ -83,6 +83,7 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "kotlin",
     "lua",
     "md",
+    "php",
     "prisma",
     "proto",
     "python",

@@ -674,6 +674,15 @@ _WORKERS: tuple[_Worker, ...] = (
         # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on under the Postgres authority: a pass with no link past its deadline is
+    # one read.
+    _Worker(
+        "worker_account_link_sweep",
+        "server.knowledge.workers.worker_account_links",
+        None,
+        60,
+        runs_under="postgres",
+    ),
     # Deletes the retired chunk versions of imported documents past
     # knowledge_retired_version_purge_seconds; no statement while that is 0. A pass that
     # stopped at a bound of its own is followed by the next one after the behind interval.
@@ -692,6 +701,19 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Completes each namespace's postings, checks them hourly and removes the postings
+    # of chunks that are gone; one read when no namespace holds a document chunk. A pass
+    # that stopped at its budget with postings left to write is followed by the next one
+    # after the behind interval.
+    _Worker(
+        "knowledge_chunk_terms",
+        "server.knowledge.workers.chunk_terms",
+        None,
+        60,
+        behind_interval="knowledge_chunk_terms_behind_interval_seconds",
+        # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Selects the namespaces whose memory vectors get an HNSW index, then builds,
@@ -962,6 +984,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
+    "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": "deletes replaced versions of imported-class documents, by age",
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
@@ -1084,6 +1107,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks(
         ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
     ),

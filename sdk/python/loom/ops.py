@@ -12030,10 +12030,19 @@ class CuratorLastPass(TypedDict, total=False):
     llm_calls: NotRequired[int]
     spend_usd: NotRequired[float]
     questions: NotRequired[list["CuratorQuestionCount"]]
+    corrections: NotRequired[list["CuratorCorrectionCount"]]
 
 
 class CuratorQuestionCount(TypedDict, total=False):
     "How many of its questions a pass decided one way: the questions people keep"
+
+    code: Required[str]
+    title: Required[str]
+    count: Required[int]
+
+
+class CuratorCorrectionCount(TypedDict, total=False):
+    "How many of the namespace's reported facts the correction step of a pass ended"
 
     code: Required[str]
     title: Required[str]
@@ -20443,6 +20452,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     staleness: NotRequired["MemoryHealthStaleness"]
     footprint: NotRequired["MemoryHealthFootprint"]
     conflicted: NotRequired[Optional[int]]
+    store_writes: NotRequired[Optional["MemoryHealthStoreWrites"]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -20498,6 +20508,16 @@ class MemoryHealthFootprint(TypedDict, total=False):
     value_chars: NotRequired[int]
     value_tokens_est: NotRequired[int]
     tokens_per_row_est: NotRequired[float]
+
+
+class MemoryHealthStoreWrites(TypedDict, total=False):
+    "Agent and harness writes by store over the sessions closed in the report's"
+
+    sessions: NotRequired[int]
+    loom: NotRequired[Optional[int]]
+    native: NotRequired[Optional[int]]
+    harness: NotRequired[Optional[int]]
+    native_share: NotRequired[Optional[float]]
 
 
 class MemoryHistoryInput(TypedDict, total=False):

@@ -1694,6 +1694,19 @@ full stop covers it.
     whose question is no longer kept, with the same evidence and the same acceptance by
     hash, and an erasure it runs leaves a draft whose report it deleted: N's residue
     census counts that draft, and the next run of the erasure on N removes it.
+    A pass of N also prepares corrections
+    ([prepared corrections](curator.md#prepared-corrections)), with no migration: it
+    sends the embedder and the model each reported fact of the shared scope that is
+    not marked `high`, with the words of the report about it, from the first pass a
+    replica of N runs for a namespace in `assist`, and an operator who wants none
+    sent sets the namespace to `findings` before the first replica is upgraded. N-1
+    prepares no correction, and its `curator.status` answers no `corrections` on
+    `last_pass`, which a client reads as empty. N-1 serves a correction N's pass
+    opened to the namespace's admins as it serves any other, and accepts its plan
+    under the same rule. Until the last replica of N-1 is replaced, it also serves
+    such a correction to a token whose principal is `process:curator` as its opener,
+    which N refuses. The step opens nothing until every live replica stores
+    corrections (migration 150).
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
@@ -3243,8 +3256,9 @@ full stop covers it.
      `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
      gate does not check this rule.
 
-170. **A person-authorized worker account** (the source worker and the worker routes
-     file, no migration): N serves `POST /v1/worker-connect/start` and
+170. **A person-authorized worker account** (the source worker, the worker routes file
+     and one Postgres migration that adds a nullable column): N serves
+     `POST /v1/worker-connect/start` and
      `/v1/worker-connect/finish`, which call the worker's two authorization routes for a
      profile the routes file marks `person_authorization`. A server one release behind
      serves neither route (404), never calls the worker's authorization routes, and
@@ -3271,8 +3285,21 @@ full stop covers it.
      route; before a server rollback the key is removed and the operator deletes the
      token records under the worker's mount path, and people connect again after it. An
      erasure ledger row an older build resumes lacks the `worker_credentials.revoke`
-     step name and runs the rest as before.
+     step name and runs the rest as before. N's finish commits the account's row,
+     inactive with the deadline of its link in the nullable column `link_until`
+     (Postgres migration `032_mcp_worker_account_link.sql`), before it sends the worker
+     the code, and N's `worker_account_link_sweep` worker undoes a row past its
+     deadline. A build that serves the two routes without the column writes no such row
+     in its finishes and runs no such worker. It reads one as a disconnected account:
+     it lists it, and its disconnect or erasure asks the worker to delete the
+     connection's token. It never activates one: its enrollment needs a newer
+     generation, and the column's `CHECK` refuses an active row whose deadline is set.
+     After a rollback to such a build the rows already written stay disconnected
+     accounts: a disconnect has the worker delete the token, and an erasure deletes the
+     row too.
      `tests/unit/test_mcp_worker_route_config.py`,
+     `tests/unit/test_pg_mcp_worker_enrollment.py`,
+     `tests/integration/test_mcp_worker_pg_fence.py`,
      `tests/integration/test_worker_authorize_routes.py`,
      `tests/integration/test_worker_disconnect.py` and
      `tests/integration/test_mcp_worker_pg_erasure.py` check the server's half,
@@ -4280,16 +4307,29 @@ full stop covers it.
      `loom erasure-re-verify` does not reach the table. No search of either build reads
      a posting, so one whose chunk is gone ranks nothing. N's check of a new namespace
      name reads the chunk rows, so a name whose erasure N-1 ran is in use for as long as
-     its postings stay. They stay until an erasure N runs over their namespace or their
-     writer. N deletes a chunk row only once a count finds no term row of its chunk, in
+     its postings stay. They stay until N removes them. N's worker
+     `knowledge_chunk_terms` checks a namespace it called complete every hour, and at
+     once when a process below migration 204 has sent a heartbeat since the namespace's
+     last check (`instances.read_below`, which counts stopped processes too): the
+     check reads the versions whose postings are stored and whose chunks are gone or
+     stamped, and deletes their postings once a second read 120 s later agrees. An
+     erasure N runs over their namespace or their writer removes them as well. N
+     deletes a chunk row only once a count finds no term row of its chunk, in
      a delete that names every row of that chunk, and N-1 deletes neither kind, so that
      erasure finds a writer's postings by their chunk rows. A saga N-1 left
      `in_progress` runs `chunk_terms.erase` when N resumes it, since the step is not in
-     its `steps_completed`. After a rollback the view keeps filling the table and N-1
-     deletes nothing from it.
+     its `steps_completed`. N-1 writes and reads no `terms` or `terms_reset` row of
+     `loom.chunk_vector_state`; its namespace erasure deletes the namespace's rows of
+     every slot. The worker's fill writes the rows the view writes, so a chunk N-1
+     inserts while N fills its namespace has its postings once after a merge. N-1's
+     erasure does not wait for a fill statement of N's worker: the postings that
+     statement writes of a chunk N-1 erased meanwhile are of a chunk that is gone or
+     stamped, and the same check removes them. After a rollback the view keeps
+     filling the table, N-1 deletes nothing from it, and the `terms` rows stay unread.
      `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
-     `tests/unit/test_chunk_terms_writes.py` the order of N's deletes, and the
-     mixed-version gate does not check this rule.
+     `tests/unit/test_chunk_terms_writes.py` the order of N's deletes,
+     `tests/integration/test_chunk_terms_worker_ch.py` the check after a delete that
+     removed no posting, and the mixed-version gate does not check this rule.
 
 219. **Session erasure** (migration `205_session_erasure.sql`: a bloom index on
      `loom.memory_evidence.session_id` and a 7-day TTL on the ledger's session rows): rule 3.
@@ -4498,7 +4538,44 @@ full stop covers it.
      setting is above 0, and the mixed-version gate does not check this rule
      ([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
 
-232. **A rewritten draft and the count of them** (no migration; a `rejected` row of
+232. **Scope tags wait for the whole fleet** (migration `211_scope_ending.sql`): N
+     compares only rows of one scope key wherever one row can absorb, fold,
+     deduplicate or replace another: the conflict check, value-update links, same-key
+     supersession, identity and hash dedup, the restatement probe, consolidation
+     and a keep of a capture held for review.
+     An N-1 replica has none of these rules, so an everywhere write it serves could
+     merge into, deduplicate against or be retired behind a scoped row and be lost
+     outside that row's session. N therefore stamps no scope tag on a capture and
+     drops each fact the extractor kept for a session or a branch (`extract.scope`,
+     `fleet_not_ready`) until every replica runs the migration (`fleet_at`, read at
+     most every 30 seconds). An N-1 extraction replica uses the prompt that asks no
+     scope, and N-1 ignores the plugin's `X-Loom-Branch` and `X-Loom-Lineage`
+     headers. The migration adds a bloom index on `agent_runs.session_id`, which N-1
+     never reads. A rollback to N-1 once scoped rows exist reopens the same fold: N-1
+     serves those rows everywhere, and its conflict check, value-update links and
+     same-key supersession can fold an everywhere write into a scoped row; a merge
+     stores nothing, so that fact cannot be recovered. Roll forward instead; after a
+     rollback, list what N-1 retired with `memory.auto_retirements` (`since` the
+     rollback time) and undo each retirement behind a scoped row with `memory.restore`
+     (`if_superseded_by` the scoped row's id). `tests/unit/test_line_isolation.py`
+     checks N's side, and the mixed-version gate does not check this rule
+     ([scoped memories](memory-architecture.md#scoped-memories)).
+
+233. **Store-write counts ride the run metadata** (no migration): a coding plugin's close
+     sends `metadata.store_writes`. N keeps it in its shape with the caller as `owner`,
+     drops one a `run.begin` sends, and shows it on `run.get` and `run.list` to its owner
+     and the namespace's admins only. An N-1 replica stores the client's object as sent,
+     with no owner or one the client wrote, and returns it to every reader of the run, so
+     while both builds serve, a member who is no admin sees another person's counts on an
+     N-1 answer. N reads an object with no owner as no one's, which only admins see; an
+     owner a client forged through N-1 stays on that row until the session closes again
+     through N. N-1's `memory.health` has no `store_writes` and the dashboard shows "no
+     data"; an N-1 dashboard draws no breakdown and no native count. A rollback changes
+     no data. `tests/unit/test_run_privacy.py` and
+     `tests/integration/test_run_ledger.py::test_store_writes_visible_to_owner_and_admin_only`
+     check N's side, and the mixed-version gate does not check this rule.
+
+234. **A rewritten draft and the count of them** (no migration; a `rejected` row of
      `loom.learnings_queue` whose `decision_reason` is `rewritten:` and the id of the
      reviewer's fact): nothing is gated. A build without the rewrite refuses the
      decision `rewrite` at validation, with 422 `VALIDATION_FAILED`, and writes nothing.

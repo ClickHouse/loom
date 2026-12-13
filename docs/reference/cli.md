@@ -28,8 +28,9 @@ Commands fall into two kinds:
   repairs). They run with the deployment's credentials, so run them where those
   credentials live.
 - **Client commands** talk to a running server over HTTP with a URL and a token (`install`,
-  `init`, `demo`, `memory-search`, `ingest-transcript`, `export-okf`, `import-okf`). They take
-  `--server-url` (`--base-url` on `demo`) and, except `init`, `--token`, resolved in the plugin
+  `init`, `demo`, `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`,
+  `import-okf`). They take `--server-url` (`--base-url` on `demo`) and, except `init`,
+  `--token`, resolved in the plugin
   hooks' order: the URL from `LOOM_BASE_URL`, then `~/.loom/config.json` `url`, else
   `http://localhost:7777`; the token from `LOOM_API_KEY`, then the file `LOOM_API_KEY_FILE`
   names, then `~/.loom/config.json` `token`, then, with that variable unset, `~/.loom/token`.
@@ -351,6 +352,7 @@ python scripts/codegen/docs_reference.py
 | `loom import-clickgap` | Import a ClickGap (Detector→Validator→Reviewer) SQLite export into Loom (lessons + typed entities + categories). | `--sqlite`, `--org`, `--namespace`, `--agent`, `--dry-run`, `--batch-size`, `--seed-recall-events` |
 | `loom import-recall` | Import an external vector-recall agent-memory SQLite export into Loom. | `--sqlite`, `--org`, `--namespace`, `--agent`, `--base-url`, `--token`, `--dry-run` |
 | `loom import-brain` | Import a markdown agent 'brain' directory into Loom: MEMORY.md (always-injected HOT layer) → profile.set sections; memory/contexts/*.md (read-on-demand WARM layer) → knowledge.add docs. | `--dir`, `--org`, `--namespace`, `--agent`, `--base-url`, `--token`, `--dry-run` |
+| `loom import-native-memory` | Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import. | `--client`, `--project`, `--include-personal`, `--include-off-record`, `--include-deleted`, `--undo`, `--org`, `--namespace`, `--agent`, `--server-url`, `--token`, `--apply`, `--dry-run` |
 | `loom claim-release` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it. | `--org`, `--namespace`, `-y` |
 | `loom mint-token` | Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores). | `--subject`, `--org`, `--namespaces`, `--roles`, `--platform-admin`, `--namespace-role`, `--saves-to`, `--ttl-days`, `--save`, `--read-scope`, `--read-user-id`, `--traffic-class`, `--consumer`, `--service-account`, `--user-token`, `--json` |
 | `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |

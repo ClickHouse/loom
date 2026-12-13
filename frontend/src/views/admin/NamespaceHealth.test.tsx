@@ -163,6 +163,30 @@ describe("NamespaceHealthPanel", () => {
     expect(await screen.findByText("15% of live · older than 365 days and not recalled in them")).toBeInTheDocument();
   });
 
+  it("native share", async () => {
+    vi.mocked(post).mockResolvedValueOnce({
+      ...report(30),
+      store_writes: { sessions: 4, loom: 22, native: 3, harness: 1, native_share: 0.12 },
+    });
+    render(<NamespaceHealthPanel />);
+    const label = "Share of agent saves to Claude Code auto memory or Codex memories";
+    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(screen.getByText("12%")).toBeInTheDocument();
+    expect(screen.getByText("4 coding sessions")).toBeInTheDocument();
+    cleanup();
+    // No counted session, no share to divide, or a server that does not count them.
+    for (const store_writes of [
+      null,
+      { sessions: 1, loom: null, native: null, harness: null, native_share: null },
+      undefined,
+    ]) {
+      vi.mocked(post).mockResolvedValueOnce({ ...report(30), store_writes });
+      render(<NamespaceHealthPanel />);
+      expect(await screen.findByText("no data")).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
   it("shows zero for an empty namespace", async () => {
     vi.mocked(post).mockResolvedValueOnce({
       live: 0,

@@ -233,8 +233,8 @@ when it is not the caller), `match`, and an excerpt of
 match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
 text that reads as high: each turn is checked whole. Read the turns around any hit with
 `conversation.get {ref}` (below), and a whole recorded thread with `conversation.get` or
-`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: the
-dashboard's Conversations page shows its excerpt in place and opens no replay for it.
+`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: read
+around it by its `ref`.
 
 #### Reading around a hit
 
@@ -296,6 +296,24 @@ coding agent, and what a token narrowed below the namespace receives, are in
 `memory.recall` pages the kept turns alone, by words or by time, with a count of every
 match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
 
+#### On the dashboard
+
+The Conversations page searches the box by **Words** (`search_mode: "lexical"`), as an
+**Exact phrase** (`phrase`, by words, cut after the last whole word within 200 characters)
+or by **Meaning** (`search_mode: "semantic"`), and **Mine** keeps your own sessions in the
+search (`mine`); the recent threads list every writer's. Meaning reads recorded sessions
+only, in every namespace the search reaches; Words also finds the turns kept for memories.
+Where the namespace's recording is off, a note beside the choice says so.
+
+Each hit names who spoke: **You** for your own words, a teammate's name for theirs, and
+**Assistant** for an assistant's turn, with the teammate's name in brackets in a teammate's
+session (**Assistant (ben@example.com)**), so a teammate's words never read as yours. A hit
+opens the ten turns on each side of it (`conversation.get` with its `ref`), its own turn
+ringed, and the page's address carries the hit (`?ref=`), so a reload or a copied link opens
+the same turns. A recorded session's hit also offers **Open the whole thread**, and **Delete
+my session** shows where you may delete the session. A search that finds nothing prints the
+answer's `empty_note`, and one whose older matches were left out says so.
+
 ### Compacting and deleting
 
 - **`conversation.compact`** (writer, needs an LLM provider) summarises the oldest turns
@@ -337,9 +355,9 @@ match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
     follows it. A second delete of the same session while its erasure runs answers that
     erasure. A person may have three session deletes unfinished; a fourth answers 503 with
     `retry_after_s` 60.
-  - **Dashboard.** The Conversations page offers **Delete my session** on a search hit and
-    in the thread view when the server says the caller may delete that session (the hit's
-    or `conversation.get`'s `deletable`).
+  - **Dashboard.** The Conversations page offers **Delete my session** on a search hit, in
+    the turns around a hit and in the thread view when the server says the caller may delete
+    that session (the hit's or `conversation.get`'s `deletable`).
 
   For a person's or a namespace's data everywhere, use
   [`erasure.request`](./memory/retention-and-erasure.md).

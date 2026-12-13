@@ -584,11 +584,15 @@ request curq-1799999940: done, 2 of 2 answered, $0.0026
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
 reports and calls no model, or `assist`, under which it also asks a model whether each
 pending proposal fits the namespace's guide and drafts an answer to a question people
-keep asking, or to an open missing-knowledge report, from a shared document. In `assist`
+keep asking, or to an open missing-knowledge report, from a shared document, and
+prepares a correction plan for a reported fact that a shared document contradicts,
+which changes nothing until a person accepts it. In `assist`
 mode the curator sends content of this namespace to the deployment's model provider:
 the guide, the text of each pending proposal of its shared scope that is not marked
 `high`, the questions people keep asking, the text of open missing-knowledge reports,
-cut to 600 characters, and the passages of its shared documents that answer them
+cut to 600 characters, the passages of its shared documents that answer them, and each
+reported fact of its shared scope that is not marked `high`, with the words of the
+report about it and the passages of its shared documents on the subject
 ([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
 The command reads the namespace, prints the row it would send and sends nothing until
 you add `--apply`:

@@ -28,6 +28,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_where,
 )
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store.rows import Identity
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import gates
@@ -841,6 +842,7 @@ def _candidate(mid: str, uid: str, value: str, *, pinned: bool = False) -> dict[
         "memory_id": mid,
         "memory_key": f"k/{mid}",
         "dist": 0.01,
+        "scope_tags": [],
         "pinned": pinned,
         "value": value,
         "agent": "a",
@@ -853,6 +855,7 @@ async def _verdict(rows: list[dict[str, Any]], value: str, user_id: str = "u1") 
     from server.memory.app.conflicts import check_on_commit
 
     return await check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         new_user_id=user_id,
         org="o",
         namespace="n",

@@ -576,6 +576,26 @@ class CuratorQuestionCount(BaseModel):
     count: int
 
 
+class CuratorCorrectionCount(BaseModel):
+    """How many of the namespace's reported facts the correction step of a pass ended
+    one way."""
+
+    # `prepared` for a fact with a new correction plan that awaits review, else why
+    # none was prepared: `awaiting_review`, `in_progress` or `unchanged` for a fact with
+    # an earlier correction; `no_correction_needed` or `evidence_unavailable` for what
+    # the shared documents say of it; `sensitive`, `private_scope`,
+    # `type_not_supported` or `too_long` for a fact the step does not take up;
+    # `report_closed`, `attempts_exhausted`, `waiting` or `unreadable`; or the reason a
+    # correction was cancelled with or a plan was refused with, such as `timeout`,
+    # `invalid_output`, `quote_not_found` or `target_changed`.
+    code: str
+    # The code in words, the same on every surface; the code itself for one with no
+    # title of its own.
+    title: str
+    # The reported facts the step ended so.
+    count: int
+
+
 class CuratorLastPass(BaseModel):
     """The namespace's newest scheduled pass, from its row of the run ledger."""
 
@@ -612,6 +632,10 @@ class CuratorLastPass(BaseModel):
     # one made while the org's model calls were off or the curator's share of the daily
     # cost cap was spent.
     questions: list[CuratorQuestionCount] = Field(default_factory=list)
+    # What the correction step of a pass in `assist` mode did with the namespace's
+    # reported facts: a count for each code that holds a fact. No fact, report or
+    # correction is named. Empty for a pass that took up no reported fact.
+    corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
 
 
 class CuratorStatusOutput(BaseModel):

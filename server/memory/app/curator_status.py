@@ -58,6 +58,7 @@ from server.knowledge.app.report_counts import open_report_counts, reported_targ
 from server.memory.api.models_curator import (
     CuratorBudget,
     CuratorCode,
+    CuratorCorrectionCount,
     CuratorFinding,
     CuratorFindings,
     CuratorFlagged,
@@ -444,8 +445,9 @@ async def _budget(org: str, ns: str) -> CuratorBudget:
 
 def _last_pass(row: Any) -> CuratorLastPass:
     """A pass row as the answer shows it: the row's own columns, and of its metadata the
-    mode, the outcome, the counts, what its model work did and the repeated questions
-    it counted by code. A metadata that is no JSON object reads as empty."""
+    mode, the outcome, the counts, what its model work did, the repeated questions it
+    counted by code and the reported facts its correction step counted by code. A
+    metadata that is no JSON object reads as empty."""
     metadata = run.pass_metadata(row)
     mode, outcome, counts = codes.pass_facts(metadata)
     model, llm_calls, spend_usd = codes.model_facts(metadata)
@@ -463,6 +465,13 @@ def _last_pass(row: Any) -> CuratorLastPass:
         questions=[
             CuratorQuestionCount(code=code, title=codes.QUESTION_TITLES[code], count=count)
             for code, count in codes.question_facts(metadata).items()
+        ],
+        # A code with no title of its own, a cancel's or a plan refusal's, is its title.
+        corrections=[
+            CuratorCorrectionCount(
+                code=code, title=codes.CORRECTION_TITLES.get(code, code), count=count
+            )
+            for code, count in codes.correction_facts(metadata).items()
         ],
     )
 

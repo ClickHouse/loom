@@ -16,12 +16,13 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import object_store
 from server.core.background import gather_or_cancel
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
+from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -54,7 +55,7 @@ from server.erasure.store.scope_reads import (
     user_key_pairs,
     user_summary_rows,
 )
-from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
+from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_ROWS, TERMS
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
@@ -543,6 +544,34 @@ async def supersede_chunks_by_user(
     )
 
 
+# What is left of the fence since the newest fill start the `terms` rows of an org
+# hold, or of some of its namespaces: the postings worker records the start of each
+# fill statement there before it sends it.
+_TERMS_FILL_WAIT = fill_wait_sql("loom.chunk_vector_state", slot=TERMS, limit_s=FENCE_SECONDS)
+TERMS_FILL_WAIT = _TERMS_FILL_WAIT.replace("<of>", " AND namespace IN {ns:Array(String)}")
+TERMS_FILL_WAIT_ORG = _TERMS_FILL_WAIT.replace("<of>", "")
+
+
+async def chunk_terms_fill_wait_seconds(
+    org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
+) -> float:
+    """How long until no fill statement of the postings worker in these namespaces can
+    still write a posting, or in any namespace of the org for None: what is left of
+    `FENCE_SECONDS` since the newest fill start their `terms` rows hold, by
+    ClickHouse's clock. 0.0 with no such row or none that filled inside the fence."""
+    client = ch or _default_client()
+    if namespaces is not None and not namespaces:
+        return 0.0
+    with own_write_reads():
+        if namespaces is None:
+            row = await client.query_one(TERMS_FILL_WAIT_ORG, params={"org": org})
+        else:
+            row = await client.query_one(
+                TERMS_FILL_WAIT, params={"org": org, "ns": list(namespaces)}
+            )
+    return int((row or {}).get("wait_ms") or 0) / 1000
+
+
 async def _term_rows_left(where: str, params: dict[str, Any], *, ch: _CHClient) -> int:
     """The term rows `where` names that are still stored, counted after their delete. A
     wait that never saw its mutation, or saw it removed, returns as it does for one that
@@ -578,6 +607,19 @@ async def delete_chunk_terms_by_namespace(
     """Delete the namespace's postings: the term rows, then every row left once no term
     row of the namespace is stored (`_term_rows_left`). It reads no row of loom.chunks,
     so it runs after a purge and any number of times. Returns the rows deleted."""
+    rows, _every = await delete_namespace_chunk_terms(org, namespace, ch=ch)
+    return rows
+
+
+async def delete_namespace_chunk_terms(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[int, bool]:
+    """`delete_chunk_terms_by_namespace`, answering the rows deleted and whether the
+    second delete ran: False when term rows were stored after the first, so the chunk
+    rows stay."""
     ch = ch or _default_client()
     term_rows = await delete_scoped(
         "loom.chunk_terms",
@@ -593,8 +635,8 @@ async def delete_chunk_terms_by_namespace(
         ch=ch,
     )
     if left:
-        return max(0, term_rows - left)
-    return term_rows + await delete_scoped(
+        return max(0, term_rows - left), False
+    every = await delete_scoped(
         "loom.chunk_terms",
         org=org,
         scope_where=NS_EQ,
@@ -602,6 +644,7 @@ async def delete_chunk_terms_by_namespace(
         lightweight=True,
         ch=ch,
     )
+    return term_rows + every, True
 
 
 # A user's chunk rows after the key bound as `after_*`, in key order: a chunk row alone

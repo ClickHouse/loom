@@ -1932,14 +1932,16 @@ function threadRowsFixture(n: number): Record<string, unknown>[] {
 }
 
 /** `conversation.search` over `threadRowsFixture(n)`: three turns of each thread, cut to
- *  `topK`. */
+ *  `topK`, each with its speaker and ref, in the caller's own sessions. */
 function conversationHitsFixture(n: number, topK: number): Record<string, unknown>[] {
   return threadRowsFixture(n)
     .flatMap((t, i) =>
       [0, 1, 2].map((k) => ({
         thread_id: t.thread_id,
         msg_id: `msg-${i}-${k}`,
-        role: k % 2 ? "assistant" : "user",
+        said: k % 2 ? "assistant" : "user",
+        ref: `session:${t.thread_id}#${k + 1}`,
+        by: "",
         content_excerpt: `The lane ${i % 5} exporter backlog grew again; replay ${k} drained it.`,
         ts: t.last_seen,
       })),

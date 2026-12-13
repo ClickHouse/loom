@@ -114,9 +114,15 @@ RUNNING = (
 # A guide as the namespace's registry serves it.
 GUIDE = NamespaceGuideGetOutput(found=True, revision=1, content="What the team keeps.")
 # What `last_pass` says of the model work and the repeated questions of a pass that
-# made no call and decided no question: every pass outside `assist` mode, and a row
-# whose metadata does not say.
-NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
+# made no call, decided no question and took up no reported fact: every pass outside
+# `assist` mode, and a row whose metadata does not say.
+NO_MODEL_WORK = {
+    "model": "not_called",
+    "llm_calls": 0,
+    "spend_usd": 0.0,
+    "questions": [],
+    "corrections": [],
+}
 
 
 def _id(n: int) -> str:

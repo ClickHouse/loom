@@ -240,6 +240,7 @@ def _live(mid: str, key: str = "user_city") -> dict:
         "memory_key": key,
         "value": "v",
         "pinned": 0,
+        "tags": [],
     }
 
 

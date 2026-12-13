@@ -154,12 +154,13 @@ still gets file-level impact.
 | C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
 | Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                    | —                 |
 | Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges        | —                 |
+| PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits)   | —                 |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
-| Other source languages (PHP, Scala, Dart, Elixir, Zig, Clojure, …)                     | no                    | text search only: chunked for search and grep                                 | —                 |
+| Other source languages (Scala, Dart, Elixir, Zig, Clojure, …)                          | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -200,13 +201,31 @@ is named after the function. An extension function is a member of its receiver t
 (`String::slug`), a companion object's members are members of its class, and code outside
 every definition, such as a Gradle script's top level, calls from no unit.
 
+A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload map:
+`App\Models\Order` is `App/Models/Order.php`, `app/Models/Order.php`, `Models/Order.php`,
+`models/Order.php`, then `Order.php`, each under the importing file's directory, its
+ancestors and the root, nearest first. A class from a package the repository does not hold
+resolves to nothing, unless a file at the end of its path (`Eloquent/Model.php` or
+`Model.php` for `Illuminate\Database\Eloquent\Model`) is under the importing file's
+directory, an ancestor or the root; then the edge names that file. A `require` or
+`include` of a literal path resolves beside the file when it starts with `./` or `../` or
+is joined to `__DIR__` or `dirname(__FILE__)`, and under the same directories otherwise;
+`require 'helpers'` names a file called `helpers`, not `helpers.php`. A bare call (`b()`)
+binds a free function and a call on an object or a class (`$a->b()`, `A::b()`) a method of
+any class: the class `A::b()` names is not read, as a receiver's type is not, so a facade
+call such as `Auth::user()` binds the repository's only `user()` method. A name a
+`use … as` declares binds the class or function it imports: after
+`use Illuminate\Routing\Controller as BaseController`, `extends BaseController` names
+`Controller`, not the repository's own `BaseController`. PHP names bind as written, though
+PHP itself reads function and class names whatever their case.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
 namespace (an operator command,
 [code index operations](../../operations/code-index-operations.md)), for C#
-`--languages csharp`, for Kotlin `--languages kotlin` and for Swift `--languages swift`;
-`code.coverage` names each language not re-read yet.
+`--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift` and for
+PHP `--languages php`; `code.coverage` names each language not re-read yet.
 
 ## How an agent uses it
 

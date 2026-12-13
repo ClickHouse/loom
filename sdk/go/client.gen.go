@@ -1049,6 +1049,9 @@ type CuratorBudget = wire.CuratorBudget
 // CuratorCode is a model used by Loom operations.
 type CuratorCode = wire.CuratorCode
 
+// CuratorCorrectionCount is a model used by Loom operations.
+type CuratorCorrectionCount = wire.CuratorCorrectionCount
+
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft = wire.CuratorDraft
 
@@ -2614,6 +2617,9 @@ type MemoryHealthOutput = wire.MemoryHealthOutput
 
 // MemoryHealthStaleness is a model used by Loom operations.
 type MemoryHealthStaleness = wire.MemoryHealthStaleness
+
+// MemoryHealthStoreWrites is a model used by Loom operations.
+type MemoryHealthStoreWrites = wire.MemoryHealthStoreWrites
 
 // MemoryHealthTopRow is a model used by Loom operations.
 type MemoryHealthTopRow = wire.MemoryHealthTopRow

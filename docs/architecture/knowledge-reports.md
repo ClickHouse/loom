@@ -579,6 +579,16 @@ document of the namespace, as a candidate its administrators review
 ([a report as a question](curator.md#a-report-as-a-question)). The draft names the
 report by id and holds none of its words, and no pass reads a report in another mode.
 
+The pass's correction step is its other read of a report's words, in the same mode.
+`latest_many` reads, in one statement by id, the newest open `incorrect` or `outdated`
+report on each memory row among the namespace's first 20 reported targets, and the step
+keeps the reports that are still open. For a fact it takes up, the step sends the first
+600 characters of the report's words to the embedder with its search of the namespace's
+shared documents, and shows a model the words whole. Words that read as `high` are sent
+to neither ([prepared corrections](curator.md#prepared-corrections)). The plan the step
+prepares names the report by id, as its support and as the report it resolves, and holds
+none of its words.
+
 The namespace worklist is one such reader
 ([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)):
 its `report` kind, listed to an admin, takes its total from `open_report_counts` and its
