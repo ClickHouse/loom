@@ -25,10 +25,11 @@ The brief is built in two stages so the expensive one sees little:
    and the new window, and returns the *current* state sections (goal,
    status, open questions, next steps, files, constraints, pointers) plus the
    *new* history items (decisions, dead ends) of this window only.
-   `merge_sections` replaces the state and appends the history. A brief
-   revised many times therefore never collapses its earlier reasoning into a
-   shorter summary of a summary: the history sections are only ever appended
-   to (and capped from the oldest end), never rewritten.
+   `merge_sections` takes the window's state sections, unions files,
+   constraints and pointers with the previous ones, and appends the history.
+   A brief revised many times therefore never collapses its earlier reasoning
+   into a shorter summary of a summary: the history sections are only ever
+   appended to (and capped from the oldest end), never rewritten.
 
 Two guards keep the brief honest. `ground_sections` drops a file or pointer
 the model names that appears nowhere in the evidence it was given (a brief
@@ -160,8 +161,9 @@ class BriefCheckout(BaseModel):
 
 
 class BriefSections(BaseModel):
-    """The structured brief. State sections describe now and are replaced on
-    each revision; history sections (decisions, dead_ends, done) accumulate."""
+    """The structured brief. State sections describe now: a revision replaces
+    them, except constraints and pointers (and, from events, files), which
+    merge; history sections (decisions, dead_ends, done) accumulate."""
 
     goal: str = Field(default="", max_length=GOAL_CAP)
     status: str = Field(default="", max_length=STATUS_CAP)
@@ -804,9 +806,10 @@ def merge_sections(prev: BriefSections | None, rev: WindowRevision) -> BriefSect
 
 
 def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefSections:
-    """A brief the agent wrote itself (`sections` on the save): every section
-    it filled replaces the previous one; history sections it filled append;
-    the ones it left empty keep the previous value."""
+    """A brief the agent wrote itself (`sections` on the save): every state
+    section it filled replaces the previous one, except constraints and pointers,
+    which merge into the previous ones; history sections append; the ones it left
+    empty keep the previous value."""
     p = prev or BriefSections()
     return BriefSections(
         goal=given.goal or p.goal,

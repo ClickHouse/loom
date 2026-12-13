@@ -1807,6 +1807,15 @@ flushed, older than the ledger's 180 days or written without ids, and a chain of
 than three merges. A failed read raises and answers no id. The reader authorizes
 nothing: its caller asks only about namespaces it may read.
 
+`memory_code_links` follows each repository's links with the code plane's follow engine
+(`server/code/app/anchor_follow.py`), which decides how the linked code moved, changed or
+went between two commits. Memories' links are one subject of that engine
+(`code_link_recheck.MEMORY_LINKS`): the subject reads and writes `loom.memory_code_links`
+and keeps the engine's cursors under `memory_code_links` and the checked head under
+`memory_links_checked` in `loom.code_index_state`. The pass itself settles pending
+names, re-hashes links after a rules change and runs the policies
+([following code](living-documents.md#following-code)).
+
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
 renamed or moved, with its code unchanged or edited, the pass swaps the old name or path

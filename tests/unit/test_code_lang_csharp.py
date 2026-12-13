@@ -1,5 +1,6 @@
 """C# fast-tier parsing: types and bodied members as symbols under file-scoped names, call,
-`new` and base-list sites bound by `lane_units`, and chunks cut on the member spans."""
+`new` and base-list sites bound by `lane_units`, chunks cut on the member spans, and route
+facets that ride the symbol stage."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ pytest.importorskip("tree_sitter_c_sharp")
 
 from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_edges import _lane_site_edges
-from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.app.index.ingest_parse import _facets_ride_symbols, parse_for_ingest
 from server.code.domain.extract import lang_csharp
 from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 from server.code.domain.extract.lang_csharp import parse_csharp, reference_sites
@@ -408,3 +409,27 @@ def test_truncated_file_does_not_raise() -> None:
         pf = parse_csharp("src/Billing/Invoice.cs", INVOICE[:end])
         lane_edges(lang_csharp, pf, other)
         _chunks_for(pf, pf.path, pf.source, 6000)
+
+
+def test_facets_ride_symbols_for_a_route_file() -> None:
+    src = b'[Route("api/[controller]")]\nclass InvoicesController { [HttpGet] void List() { } }\n'
+    pf, err = parse_for_ingest("Api/InvoicesController.cs", src)
+    assert pf is not None and not err
+    _chunks, _prefixes, got = _chunks_for(pf, pf.path, pf.source, 6000)
+    assert [(f.kind, f.name, f.line) for f in got] == [("http_route", "GET /api/invoices", 2)]
+    assert _facets_ride_symbols(pf, pf.path, False, got)
+    # a C# file that serves no route carries no facet rows
+    plain, _ = parse_for_ingest("Billing/Invoice.cs", b"class Invoice { void Total() { } }\n")
+    assert plain is not None
+    _chunks, _prefixes, none = _chunks_for(plain, plain.path, plain.source, 6000)
+    assert none == [] and not _facets_ride_symbols(plain, plain.path, False, none)
+
+
+def test_a_facet_walk_that_raises_loses_only_the_facets(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(pf: ParsedFile) -> list[Any]:
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(lang_csharp, "facets", broken)
+    pf = parse_csharp("Api/A.cs", b'class A { [HttpGet("x")] void M() { } }\n')
+    chunks, _prefixes, got = _chunks_for(pf, pf.path, pf.source, 6000)
+    assert chunks and got == []

@@ -14720,6 +14720,22 @@ fn code_diagram() {
     );
 }
 #[test]
+fn code_hook_events() {
+    let value: clickhouse_loom::CodeHookEventsInput =
+        serde_json::from_str("{\"session_id\":\"sample\",\"events\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeHookEventsOutput =
+        serde_json::from_str("{\"recorded\":1,\"dropped\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["dropped_reasons"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.hook_events:dropped_reasons"
+    );
+}
+#[test]
 fn policy_set() {
     let value: clickhouse_loom::PolicySetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"policy_id\":\"sample\",\"effect\":\"forbid\",\"actions\":[],\"condition\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

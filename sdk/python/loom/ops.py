@@ -76,6 +76,7 @@ OpName = Literal[
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -564,6 +565,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -1414,6 +1416,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "code.hook_events": OpSpec(
+        "code.hook_events",
+        "CodeHookEventsInput",
+        "CodeHookEventsBody",
+        "CodeHookEventsOutput",
+        True,
+        "viewer",
+        "stable",
+        300,
+        False,
+        False,
     ),
     "code.impact": OpSpec(
         "code.impact",
@@ -8713,6 +8727,40 @@ class CodeHistoryOutput(TypedDict, total=False):
     paths: Required[list[str]]
     items: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
+
+
+class CodeHookEventsInput(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: Required[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsBody(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: NotRequired[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsOutput(TypedDict, total=False):
+    recorded: Required[int]
+    dropped: Required[int]
+    dropped_reasons: NotRequired[dict[str, int]]
 
 
 class CodeImpactInput(TypedDict, total=False):
@@ -27084,7 +27132,7 @@ class SessionBriefGetOutput(TypedDict, total=False):
 
 
 class BriefSections(TypedDict, total=False):
-    "The structured brief. State sections describe now and are replaced on"
+    "The structured brief. State sections describe now: a revision replaces"
 
     goal: NotRequired[str]
     status: NotRequired[str]

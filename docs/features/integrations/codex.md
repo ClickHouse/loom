@@ -152,6 +152,7 @@ outranks the file.
 | no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
 | a hook's `systemMessage` is not shown                            | the session-start notice is the first line of the primer's needs-attention section, `Tell the user once: …`, for the agent to pass on ([needs attention at session start](claude-code.md#needs-attention-at-session-start))                                                                                                                                                |
 | Codex's own memories                                             | with `features.memories` on and rollout summaries in its memories folder, session start counts them and tells the user once how to switch them off; `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json` drops the line and keeps the notice for a new turn-on ([needs attention](claude-code.md#needs-attention-at-session-start))             |
+| no `capture_review` option                                       | [capture review](claude-code.md#capture-review) is turned on by `LOOM_CAPTURE_REVIEW=on`, by `capture_review` in `~/.loom/config.json`, or by saying "hold Loom memories" in a session; its notice is the section's `Tell the user once: …` line, then the agent's waiting line and, at most once a session, the line a reply ends with                                    |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
@@ -230,6 +231,11 @@ repository, and with `&schema_profile=compact` on its URL lists the code tools a
 ([MCP reference](../../reference/mcp.md#endpoint)); a prompt that recalls or saves memory
 through such an entry leaves `schema_profile` off the URL.
 The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI runs.
+
+`codex exec` gives a hook nothing that tells it from an interactive session. With
+[capture review](claude-code.md#capture-review) on, a run's reply can end with Loom's
+line about memories waiting for review, which costs the run one more model request: set
+`CI=true` in the run's environment, or run it in agent mode, and no such line is added.
 
 ## Checking it works
 

@@ -963,3 +963,63 @@ test("after a cd below the start directory the native memory row reads the setti
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("with the memory plane, status names capture review's switch and what waits", async () => {
+  const { reviewFile } = await import("../lib/capture-review.mjs");
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body || "{}") });
+    const op = url.split("/v1/")[1];
+    const body =
+      op === "namespace.list_mine"
+        ? { rows: [{ namespace: "work", role: "writer", status: "active" }] }
+        : op === "namespace.get"
+          ? { found: true, own: true, own_with_personal_token: true }
+          : op === "memory.proposals"
+            ? { total: 3, expiring_3d: 1, corrected_7d: 0, capture_ttl_days: 14 }
+            : { build_commit: "abc123" };
+    return { status: 200, json: async () => body };
+  };
+  const key = `${serverUrl}|test-org|work`;
+  const check = async (env, config = {}) =>
+    (
+      await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, captureReview: { key, env, config } })
+    ).checks.find((c) => c.name === "capture review");
+  assert.deepEqual(await check({}), {
+    name: "capture review",
+    grade: "PASS",
+    detail:
+      "capture review: off (LOOM_CAPTURE_REVIEW, capture_review in ~/.loom/config.json, or the plugin option turns it on)",
+  });
+  assert.deepEqual(await check({ LOOM_CAPTURE_REVIEW: "on" }), {
+    name: "capture review",
+    grade: "PASS",
+    detail: "capture review: on (LOOM_CAPTURE_REVIEW) in work: 3 waiting (1 dropped in 3 days)",
+  });
+  const count = calls.find((c) => c.url.endsWith("/v1/memory.proposals")).body;
+  assert.deepEqual(count, {
+    org: "test-org",
+    namespace: "work",
+    count_only: true,
+    mine: true,
+    consumer: "loom-client-status",
+  });
+  // The hooks' server keys the entry, so its answers are the ones asked and cached.
+  fs.rmSync(reviewFile(), { force: true });
+  calls.length = 0;
+  const hooks = "https://hooks.test";
+  await clientStatus({
+    serverUrl,
+    exchangeUrl: hooks,
+    token: token(),
+    scope,
+    now,
+    fetchImpl,
+    captureReview: { key: `${hooks}|test-org|work`, env: { LOOM_CAPTURE_REVIEW: "on" }, config: {} },
+  });
+  assert.deepEqual(
+    calls.map((c) => c.url).filter((url) => /namespace\.get|memory\.proposals/.test(url)),
+    [`${hooks}/v1/namespace.get`, `${hooks}/v1/memory.proposals`],
+  );
+  fs.rmSync(reviewFile(), { force: true });
+});

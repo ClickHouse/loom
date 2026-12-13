@@ -8,7 +8,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -981,6 +981,36 @@ def record_code_outcome(*, action: str, reason: str) -> None:
                 "reason": (reason or "")[:32],  # closed set: OUTCOME_REASONS | ''
             },
         )
+    except Exception:  # noqa: BLE001 — metrics never fail an op
+        pass
+
+
+_HOOK_EVENTS_COUNTER: Any = None
+
+
+def record_hook_events(
+    client: str, *, decisions: Mapping[str, int], dropped: Mapping[str, int]
+) -> None:
+    """Add to `loom.code.hook_events` the events one `code.hook_events` call stored, by
+    decision, and those it dropped, as decision `dropped` with the dropped reason. Every
+    attribute comes from a closed set: `client` a hook client id or `unknown`, `decision`
+    one of DECISIONS or `dropped`, `reason` one of DROPPED_REASONS or ''. The table row
+    stays the durable counter. Never raises."""
+    global _HOOK_EVENTS_COUNTER
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _HOOK_EVENTS_COUNTER is None:
+            _HOOK_EVENTS_COUNTER = _metrics.get_meter("loom.code").create_counter(
+                name="loom.code.hook_events",
+                description="Code hook events posted, by client, decision and dropped reason",
+                unit="1",
+            )
+        counts = [((d, ""), n) for d, n in decisions.items()]
+        counts += [(("dropped", r), n) for r, n in dropped.items()]
+        for (decision, reason), n in counts:
+            attrs = {"client": client, "decision": decision, "reason": reason}
+            _HOOK_EVENTS_COUNTER.add(n, attributes=attrs)
     except Exception:  # noqa: BLE001 — metrics never fail an op
         pass
 

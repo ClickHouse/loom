@@ -52,6 +52,9 @@ server/code/api/models_common.py::PR_DIFF_MAX_CHARS
 server/code/api/models_common.py::PR_FILES_MAX
 server/code/api/models_outcome.py::_SPAN_MAX_LEN
 server/code/api/models_search.py::QUERY_MAX_CHARS
+server/code/app/anchor_follow.py::_LOST_SEARCHED_DAYS
+server/code/app/anchor_follow.py::_MAX_EDITS
+server/code/app/anchor_follow.py::_MAX_ELSEWHERE
 server/code/app/answers_cache.py::_MAX_RETRIEVAL_PATHS
 server/code/app/answers_entry.py::_CACHE_HIT_THRESHOLD
 server/code/app/answers_entry.py::_MAX_CONTEXT_UNITS
@@ -344,9 +347,6 @@ server/memory/app/bulk_verdicts.py::_FIRST_DATE_MAX_GAP_DAYS
 server/memory/app/chunk_projection.py::_ENUM_MAX_CHARS
 server/memory/app/chunk_projection.py::_MAX_CHUNKS_PER_CALL
 server/memory/app/chunk_projection.py::_MIN_CHUNK_SIZE
-server/memory/app/code_link_recheck.py::_LOST_SEARCHED_DAYS
-server/memory/app/code_link_recheck.py::_MAX_EDITS
-server/memory/app/code_link_recheck.py::_MAX_ELSEWHERE
 server/memory/app/code_link_rehash.py::_REFINGERPRINT_PAGE
 server/memory/app/code_links.py::_MAX_LINKS
 server/memory/app/code_links.py::_MAX_MENTIONS

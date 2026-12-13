@@ -32,6 +32,7 @@ from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
     CODE_CALLER_UP_TO,
     CORRECTION_PERSON,
+    HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
@@ -474,9 +475,10 @@ _CENSUS: tuple[Substrate, ...] = (
         sequential=True,  # a transfer indexed after the step's read must fail the census
         session_step="instance_transfers.drop",
     ),
-    # A code call's trace and outcome rows: in the user scope those filed under the user id
-    # or made with the user's token, up to the second the erasure was recorded in. The
-    # user's later calls keep adding rows.
+    # A code call's trace and outcome rows, and a code hook's event rows: in the user scope
+    # those filed under the user id or made with the user's token, up to the second the
+    # erasure was recorded in (a call's `ts`, an event's `ingested_at`). The user's later
+    # calls keep adding rows.
     Substrate(
         "loom.code_search_trace",
         "1",
@@ -488,6 +490,13 @@ _CENSUS: tuple[Substrate, ...] = (
         "loom.code_search_outcome",
         "1",
         CODE_CALLER_UP_TO,
+        "code_search_trace.delete",
+        "code_search_trace.delete",
+    ),
+    Substrate(
+        "loom.code_hook_events",
+        "1",
+        HOOK_CALLER_UP_TO,
         "code_search_trace.delete",
         "code_search_trace.delete",
     ),
@@ -1299,7 +1308,7 @@ async def table_residue(
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
         # Where the count of the user's read receipts and code calls stops
-        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`).
+        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the

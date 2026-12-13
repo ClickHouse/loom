@@ -45,6 +45,7 @@ _DATA_TABLES = frozenset(
         "loom.code_edges",
         "loom.code_files",
         "loom.code_gh_items",
+        "loom.code_hook_events",
         "loom.code_index_state",
         "loom.code_pr_history",
         "loom.code_pr_reviews",
