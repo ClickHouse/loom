@@ -18,6 +18,7 @@ from server.memory.app import decisions as svc
 from server.memory.domain import decision_statement as stmt
 from server.memory.domain.decision_schema import SCHEMA_FIELDS
 from server.memory.domain.edge_relations import canonical_link_relation
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.files import detect_value_files
 from server.memory.domain.sensitivity import detect_sensitivity
 from tests.unit.clickhouse_local import ddl
@@ -633,6 +634,7 @@ def _commit_verdict(first: str, second: str, *, policy: str = "", pinned: bool =
         "memory_id": "m1",
         "memory_key": "decision:first",
         "dist": 0.0,
+        "scope_tags": [],
         "pinned": pinned,
         "value": first,
         "agent": "claude",
@@ -642,6 +644,7 @@ def _commit_verdict(first: str, second: str, *, policy: str = "", pinned: bool =
     }
     out = asyncio.run(
         check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="-",
             org="o",
             namespace="n",
@@ -736,6 +739,7 @@ def test_a_foreign_pinned_decision_leaves_a_clear_write_marked_for_review(monkey
         "memory_id": "m1",
         "memory_key": "decision:first",
         "dist": 0.0,
+        "scope_tags": [],
         "pinned": True,
         "value": _statement("deploy", "a bad image"),
         "user_id": "someone-else",
@@ -745,12 +749,14 @@ def test_a_foreign_pinned_decision_leaves_a_clear_write_marked_for_review(monkey
         "memory_id": "m2",
         "memory_key": "decision:third",
         "dist": 0.5,
+        "scope_tags": [],
         "pinned": False,
         "value": _statement("ci", "a flaky runner"),
         "user_id": "u1",
     }
     out = asyncio.run(
         check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="u1",  # with no token bound, the write's user narrows the read
             org="o",
             namespace="n",

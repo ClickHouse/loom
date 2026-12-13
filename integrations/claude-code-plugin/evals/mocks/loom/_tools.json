@@ -83,7 +83,7 @@
     },
     {
       "name": "loom_memory_set",
-      "description": "Save a fact to Loom — shared across every AI tool the user runs.",
+      "description": "Save a durable fact to Loom, which teammates and the user's other tools share.",
       "inputSchema": {
         "properties": {
           "namespace": {

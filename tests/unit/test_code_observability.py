@@ -820,6 +820,7 @@ def test_context_pack_traces_precomputed_and_orientation(
 
 def test_every_read_output_carries_trace_run_id() -> None:
     from server.code.api.models_context import CodeContextPackOutput, CodeMapOutput
+    from server.code.api.models_diagram import CodeDiagramOutput
     from server.code.api.models_grep import CodeGrepOutput
     from server.code.api.models_history import CodeHistoryOutput
     from server.code.api.models_navigation import CodeExamplesOutput, CodeTraceOutput
@@ -840,6 +841,7 @@ def test_every_read_output_carries_trace_run_id() -> None:
         CodeMapOutput,
         CodeExamplesOutput,
         CodeHistoryOutput,
+        CodeDiagramOutput,
     ):
         f = model.model_fields["trace_run_id"]
         assert f.annotation is str and f.default == "", model.__name__

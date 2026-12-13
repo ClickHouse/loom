@@ -29,6 +29,7 @@ from server.identity.domain.read_scope import (
 )
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
+from server.memory.domain import fact_scope
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
@@ -668,6 +669,16 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
+    # conversation.undo_import: the batch's size, its next page, that page tombstoned, and
+    # the threads a stopped call left titled.
+    from server.knowledge.store import conversation_batches as B
+
+    writers = ["human:a@x.io", "process:tok"]
+    await B.batch_size(ORG, NS, writers, "imp_0123456789abcdef", ch=ch)
+    await B.batch_page(ORG, NS, writers, "imp_0123456789abcdef", turns=1000, ch=ch)
+    page = {(AGENT, "t1"): ["m1", "m2"], (AGENT, "t2"): ["m3"]}
+    await B.tombstone_batch_page(ORG, NS, writers, "imp_0123456789abcdef", page, when=_DT, ch=ch)
+    await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
 # A tombstoned message, so the writer's re-check tombstones its embedding.
@@ -1118,6 +1129,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
 
+    ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
     await PF.list_projection_failures(
         org=ORG,
@@ -1196,6 +1208,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "emb": SMALL_VEC,
         "max_dist": 0.5,
         "dim": len(SMALL_VEC),
+        **fact_scope.peer_params(ew),
     }
     await ch.query_all(conflict_candidates._peer_candidates_sql(32), params={**_peer, "k": 32})
     await ch.query_all(
@@ -1204,15 +1217,15 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF._peer_rows_joined(ch, dict(_peer))
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    await CF.nearest_peer_rows(ch, dict(_peer), one_user)
+    await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     scoped = dict(_peer)
     await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
-    await CF._foreign_pinned_rows(ch, dict(_peer), one_user)
+    await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
-    await CF.nearest_peer_rows(ch, dict(renamed))
+    await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
     await CF._peer_rows_joined(ch, renamed, conflict_candidates.not_renamed_key(renamed, "m"))
-    await CF._foreign_pinned_rows(ch, dict(renamed), one_user)
+    await CF._foreign_pinned_rows(ch, dict(renamed), one_user, write_scope=ew)
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC
     )

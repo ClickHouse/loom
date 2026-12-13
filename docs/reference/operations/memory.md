@@ -1314,6 +1314,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
 | `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
+| `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 
 ## `memory.history`
 
@@ -2525,7 +2526,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 ## `memory.set`
 
-Save a fact to Loom — shared across every AI tool the user runs; native memory is the Claude-only scratchpad.
+Save a durable fact to Loom, which teammates and the user's other tools share.
 
 `POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent
 

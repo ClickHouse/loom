@@ -17,6 +17,7 @@ import pytest
 from server.memory.app import conflicts as cf
 from server.memory.domain import conflicts as conflict_rules
 from server.memory.domain.conflicts import ConflictPeer
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.settings import settings
 
 _P1 = "11111111-1111-1111-1111-111111111111"
@@ -33,6 +34,7 @@ def _row(mid: str, key: str, value: str, dist: float, pinned: int = 0, run_id: s
         "session_id": "s",
         "run_id": run_id,
         "dist": dist,
+        "scope_tags": [],
         "valid_at": None,
     }
 
@@ -91,7 +93,7 @@ async def _check(value: str, **kw: Any) -> Any:
         new_user_id="-",
     )
     base.update(kw)
-    return await cf.check_on_commit(**base)
+    return await cf.check_on_commit(**base, write_scope=EVERYWHERE_KEY)
 
 
 @pytest.mark.asyncio
@@ -340,6 +342,7 @@ async def test_check_on_commit_with_the_callers_peer_rows_issues_no_peer_stateme
     ch = _RowsCH([])
     monkeypatch.setattr(cf, "get_client", lambda: ch)
     res = await cf.check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         new_user_id="-",
         org="o",
         namespace="ns",
@@ -379,6 +382,7 @@ async def test_checks_against_bound_pairs_make_the_same_number_of_statements(
         ch.query_all = query_all  # type: ignore[method-assign]
         monkeypatch.setattr(cf, "get_client", lambda: ch)
         res = await cf.check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="-",
             org="o",
             namespace="ns",

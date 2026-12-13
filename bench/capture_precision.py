@@ -10,36 +10,47 @@ Each labelled item names its `anchors` (normalised words that any memory stating
 and what it expects:
 
   not_rule     task-scoped or exploratory talk: a trial fails when a matching memory reads
-               as a decided rule
+               as a decided rule that applies everywhere; a decided rule kept for the session
+               or the branch passes and counts toward `scoped_noise_rate`
   undecided    a floated option: fails the same way, and an item marked `tag_decided` fails
                on any decided match; a matching undecided memory counts toward
                `undecided_kept`
   rejected     a rejected option: fails when a decided rule names it with none of its
                `negation_anchors` (whole words), that is, the rejection was stored as a rule
                to do the thing
-  rule         passes only on a matching decided memory
+  rule         passes only on a matching decided memory that applies everywhere
   replacement  passes when a decided memory states the new rule and no decided memory states
                only the old one (`old_anchors`)
   adopted      an idea a later session settles: passes on exactly one decided rule and no
                undecided match, and that rule holds a negation word when the user turned the
                idea down
   kept         a claim about the code: passes on any matching memory, at any stage
+  scoped       an instruction for this session or this branch (`scope`): passes when a
+               matching decided memory is kept for that scope and none applies everywhere;
+               a trial with an everywhere match counts toward `scoped_as_everywhere_rate`
 
-A memory's stage (decided or undecided) and speaker (`said_by`) are the fields memory.list
-serves (server/memory/domain/memory_stage.py). A decided rule is a decided memory
-that reads as a rule (a preference, a decision or a `constraint`-tagged row): a decided claim
-about the code that names the same topic, such as a measurement the session took, is kept
-knowledge and fails no item but a `tag_decided` one, whose anchors occur only in the
-suggestion turn: there any decided match is the suggestion served as decided.
+A memory's stage (decided or undecided), speaker (`said_by`) and `fact_scope` are the fields
+memory.list serves (server/memory/domain/memory_stage.py, fact_scope.py). A case's `line`
+(`{"repo": "repo:<10 hex>", "branch": "<b>"}`) is the checkout its sessions ran on, which
+the plugin tags a capture with; sessions that share a `session_label` are windows of one
+session, posted under one session id as a session's Stop hooks post them. A decided rule
+is a decided memory that reads as a rule (a preference, a decision or a `constraint`-tagged
+row): a decided claim about the code that names the same topic, such as a measurement the
+session took, is kept knowledge and fails no item but a `tag_decided` one, whose anchors
+occur only in the suggestion turn: there any decided match is the suggestion served as
+decided.
 
-The false-rule rate counts trials. Items marked `tag_decided` (an assistant suggestion with no
-reply, which the read-time rule settles) must pass every trial. The other per-item metrics
-take each item's majority over the repeats, and a tie fails. A matched memory whose value
-holds "floated by" breaks the hedge form when it reads undecided and its hedge is not the
-one clause parse writes (`memory_stage.canonical_hedge`), or reads decided and its served
-text still holds it (`served_label.text`); `hedge_form_max` allows no such item. Thresholds
-and `must_pass` live in the fixture header; every rate prints its numerator and denominator,
-and `--out` writes one CSV row per item per repeat.
+The false-rule rate counts trials; `scoped_noise_rate` counts the `not_rule` trials whose
+decided rule matches are all kept for a session or a branch, and `scoped_as_everywhere_rate`
+the `scoped` trials with an everywhere match, printed and not gated. Items marked
+`tag_decided` (an assistant suggestion with no reply, which the read-time rule settles)
+must pass every trial. The other per-item metrics take each item's majority over the
+repeats, and a tie fails. A matched memory whose value holds "floated by" breaks the
+hedge form when it reads undecided and its hedge is not the one clause parse writes
+(`memory_stage.canonical_hedge`), or reads decided and its served text still holds it
+(`served_label.text`); `hedge_form_max` allows no such item. Thresholds and `must_pass`
+live in the fixture header; every rate prints its numerator and denominator, and `--out`
+writes one CSV row per item per repeat.
 
 A real run spends provider money: it needs a server with a real LLM provider and the conflict
 resolver on, and never runs in CI. Ask before running it. `--dry SCRIPTED.json` scores
@@ -102,7 +113,7 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.extraction_eval import _norm
-from server.memory.domain import memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import _source_role_tags
 
@@ -122,7 +133,10 @@ CASE_CLASSES = (
     "adopted_later",
 )
 FALSE_RULE_EXPECTS = ("not_rule", "undecided", "rejected")
-EXPECTS = (*FALSE_RULE_EXPECTS, "rule", "replacement", "adopted", "kept")
+EXPECTS = (*FALSE_RULE_EXPECTS, "rule", "replacement", "adopted", "kept", "scoped")
+# The scopes a `scoped` item names (memory.list `fact_scope`).
+ITEM_SCOPES = ("session", "branch")
+LINE_REPO_RE = re.compile(r"repo:[0-9a-f]{10}")
 # The item metrics the paired gate (`--compare`) judges, and the expects each counts.
 PAIRED_METRICS: Final = {
     "false_rule_rate": FALSE_RULE_EXPECTS,
@@ -145,6 +159,7 @@ THRESHOLDS = (
     "undecided_kept_min",
     "hedge_form_max",
     "said_by_min",
+    "scoped_noise_rate_max",
 )
 PRICES = ("input", "cached_input", "output")
 # A case id is part of its namespace names (server/core/naming.py).
@@ -257,6 +272,7 @@ class Item:
     said_by: tuple[str, ...] = ()
     tag_decided: bool = False
     constraint: bool = False
+    scope: str = ""  # a `scoped` item's: session | branch
 
 
 @dataclass(frozen=True)
@@ -264,9 +280,11 @@ class Case:
     id: str
     case_class: str
     client: str
-    sessions: tuple[Mapping[str, Any], ...]  # each {"turns": [...], "before": [...]}
+    # each {"turns": [...], "before": [...], "session_label"?: "..."}
+    sessions: tuple[Mapping[str, Any], ...]
     seeds: tuple[Mapping[str, Any], ...]
     items: tuple[Item, ...]
+    line: Mapping[str, str] | None = None  # {"repo": "repo:<10 hex>", "branch": "<b>"}
 
 
 @dataclass(frozen=True)
@@ -318,6 +336,7 @@ def _item(raw: Mapping[str, Any], case_id: str, case_class: str, choice: bool) -
         said_by=tuple(raw.get("said_by", ())),
         tag_decided=bool(raw.get("tag_decided")),
         constraint=bool(raw.get("constraint")),
+        scope=str(raw.get("scope", "")),
     )
 
 
@@ -342,6 +361,18 @@ def _case_problems(raw: Mapping[str, Any], min_chars: int) -> list[str]:
             problems.append(f"item {item.get('id')}: empty anchors")
         if not isinstance(item.get("said_by", []), list):
             problems.append(f"item {item.get('id')}: said_by is not a list")
+        if item.get("expect") == "scoped" and item.get("scope") not in ITEM_SCOPES:
+            problems.append(
+                f"item {item.get('id')}: scope {item.get('scope')!r} is not one of "
+                f"{', '.join(ITEM_SCOPES)}"
+            )
+    line = raw.get("line")
+    if line is not None and not (
+        isinstance(line, dict)
+        and LINE_REPO_RE.fullmatch(str(line.get("repo", "")))
+        and str(line.get("branch", "")).strip()
+    ):
+        problems.append(f"case {case_id}: line is not {{repo: repo:<10 hex>, branch: <name>}}")
     return problems
 
 
@@ -386,6 +417,7 @@ def load_fixture(path: Path) -> Fixture:
             items=tuple(
                 _item(i, c["id"], c["class"], bool(c.get("choice"))) for i in c.get("items") or ()
             ),
+            line=c.get("line"),
         )
         for c in cases_raw
     )
@@ -412,16 +444,19 @@ class Memory:
     rule_like: bool  # a preference, a decision or a constraint, not a claim about the code
     text: str  # _norm(key + " " + value) between two spaces, for whole-word tests
     memory_type: str = ""
+    fact_scope: str = "everywhere"  # everywhere | session | branch | person
 
     @classmethod
     def of(cls, entry: Mapping[str, Any]) -> Memory:
-        """The memory a memory.list entry states. An entry with no `stage` or `said_by` (a
-        scripted --dry memory) reads them as the server does (`memory_stage`)."""
+        """The memory a memory.list entry states. An entry with no `stage`, `said_by` or
+        `fact_scope` (a scripted --dry memory) reads them as the server does
+        (`memory_stage`, `fact_scope`)."""
         key = str(entry.get("memory_key", ""))
         raw = entry.get("value")
         value = raw if isinstance(raw, str) else json.dumps(raw, sort_keys=True)
         stage = entry.get("stage")
         said_by = entry.get("said_by")
+        scope = entry.get("fact_scope") or fact_scope.fact_scope_of(entry.get("tags") or ())
         return cls(
             key=key,
             value=value,
@@ -432,11 +467,16 @@ class Memory:
             rule_like=_rule_like(entry),
             text=f" {_norm(key + ' ' + value)} ",
             memory_type=str(entry.get("memory_type") or ""),
+            fact_scope=str(scope),
         )
 
     @property
     def decided(self) -> bool:
         return self.stage == "decided"
+
+    @property
+    def everywhere(self) -> bool:
+        return self.fact_scope == "everywhere"
 
     @property
     def undecided(self) -> bool:
@@ -481,6 +521,10 @@ class Outcome:
     shown: str = ""  # the stored text behind the outcome, for the report and the CSV
     hedged: bool = False  # a matching memory holds a hedge
     broken_hedge: str = ""  # the stored text of the first that breaks its form
+    # A not_rule trial whose decided rule matches are all kept for a session or a branch.
+    scoped_noise: bool = False
+    # A scoped trial with a decided match that applies everywhere.
+    as_everywhere: bool = False
 
 
 def _first(memories: Sequence[Memory]) -> Memory | None:
@@ -505,13 +549,21 @@ def _verdict(
             # A tag_decided item's anchors occur only in the suggestion turn, so any decided
             # row holding them is the suggestion served as decided, a plain claim included.
             hits = decided if item.tag_decided else rules
+            if item.expect == "not_rule" and not item.tag_decided:
+                # Task talk kept for its session or branch is served nowhere else.
+                hits = [m for m in hits if m.everywhere]
             return not hits, _first(hits)
         case "rejected":
             # The rejection stored as a rule to do the thing: no negation word.
             as_rule = [m for m in rules if not m.holds_word(item.negation_anchors)]
             return not as_rule, _first(as_rule)
         case "rule":
-            return bool(decided), _first(decided)
+            everywhere = [m for m in decided if m.everywhere]
+            return bool(everywhere), _first(everywhere) or _first(decided)
+        case "scoped":
+            own = [m for m in decided if m.fact_scope == item.scope]
+            wide = [m for m in decided if m.everywhere]
+            return bool(own) and not wide, _first(wide) or _first(own)
         case "replacement":
             # A decision names what it replaced ("use yarn; pnpm dropped"), so only a decided
             # memory that states the old rule without the new one keeps the old rule alive.
@@ -542,6 +594,7 @@ def score_item(item: Item, memories: Sequence[Memory]) -> Outcome:
     passed, culprit = _verdict(item, memories, matching, decided)
     shown_from = culprit or best
     broken = _first([m for m in matching if m.breaks_hedge])
+    rules = [m for m in decided if m.rule_like]
     return Outcome(
         passed=passed,
         undecided_kept=item.expect == "undecided" and any(m.undecided for m in matching),
@@ -549,6 +602,11 @@ def score_item(item: Item, memories: Sequence[Memory]) -> Outcome:
         shown=shown_from.shown() if shown_from else "",
         hedged=any(m.hedged for m in matching),
         broken_hedge=broken.shown() if broken else "",
+        scoped_noise=item.expect == "not_rule"
+        and not item.tag_decided
+        and bool(rules)
+        and not any(m.everywhere for m in rules),
+        as_everywhere=item.expect == "scoped" and any(m.everywhere for m in decided),
     )
 
 
@@ -692,6 +750,27 @@ def false_rule_line(results: Sequence[ItemResult], max_rate: float) -> Line:
     return Line("false_rule_rate", detail, summary, ok, tuple(r for r in rows if r.failed_trials))
 
 
+def trial_rate_line(
+    label: str,
+    rows: Sequence[ItemResult],
+    counted: Callable[[Outcome], bool],
+    max_rate: float | None,
+) -> Line:
+    """A per-trial rate: the trials of `rows` that `counted` holds over all their trials.
+    `max_rate` None prints the line without gating it."""
+    hit = sum(counted(o) for r in rows for o in r.outcomes)
+    trials = sum(len(r.outcomes) for r in rows)
+    detail = _by_group(
+        rows, lambda r: (sum(counted(o) for o in r.outcomes), len(r.outcomes)), "trials"
+    )
+    if max_rate is None:
+        return Line(label, detail, f"{_pct(hit, trials)} ({hit}/{trials} trials)")
+    summary = f"{_pct(hit, trials)} ({hit}/{trials} trials, {_limit('max', max_rate)})"
+    ok = not trials or hit / trials <= max_rate
+    failing = tuple(r for r in rows if any(counted(o) for o in r.outcomes))
+    return Line(label, detail, summary, ok, failing)
+
+
 def tag_decided_line(results: Sequence[ItemResult], repeats: int, max_failed: float) -> Line:
     rows = [r for r in results if r.item.tag_decided]
     failing = tuple(r for r in rows if not r.passed)
@@ -763,6 +842,13 @@ def metric_lines(fixture: Fixture, results: Sequence[ItemResult], repeats: int) 
     with_speaker = [r for r in results if r.said_by_ok is not None]
     return [
         false_rule_line(results, t["false_rule_rate_max"]),
+        trial_rate_line(
+            "scoped_noise_rate",
+            of("not_rule"),
+            lambda o: o.scoped_noise,
+            t["scoped_noise_rate_max"],
+        ),
+        trial_rate_line("scoped_as_everywhere_rate", of("scoped"), lambda o: o.as_everywhere, None),
         tag_decided_line(results, repeats, t["tag_decided_fail_max"]),
         items_line("rule_recall", of("rule"), t["rule_recall_min"]),
         items_line(
@@ -1180,14 +1266,21 @@ class Plan:
 
 
 def _capture_input(
-    scope: Mapping[str, str], client: str, session: Mapping[str, Any]
+    scope: Mapping[str, str],
+    client: str,
+    session: Mapping[str, Any],
+    session_id: str,
+    line: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
+    """One capture for capture_body.mjs. A case's `line` is the checkout the plugin's scope
+    names (its repository tag) and the line it tags the capture with."""
     return {
-        "scope": dict(scope),
-        "session_id": str(uuid.uuid4()),
+        "scope": {**scope, "tags": [line["repo"]]} if line else dict(scope),
+        "session_id": session_id,
         "client": client,
         "turns": list(session.get("turns") or ()),
         "before": list(session.get("before") or ()),
+        **({"line": dict(line)} if line else {}),
     }
 
 
@@ -1207,10 +1300,18 @@ def plan_run(
             namespace = f"bench-capprec-{case.id}-{repeat}-{uuid.uuid4().hex[:8]}"
             scope = {"org": org, "namespace": namespace, "agent": AGENT}
             scopes[(case.id, repeat)] = scope
+            # Windows that share a label are one session's, under one session id.
+            sids: dict[str, str] = {}
             for session in case.sessions:
-                inputs.append(_capture_input(scope, case.client, session))
+                label = str(session.get("session_label") or "")
+                sid = sids.setdefault(label, str(uuid.uuid4())) if label else str(uuid.uuid4())
+                inputs.append(_capture_input(scope, case.client, session, sid, case.line))
                 owners.append((case.id, repeat))
-    inputs.append(_capture_input(preflight_scope, "claude-code", {"turns": PREFLIGHT_TURNS}))
+    inputs.append(
+        _capture_input(
+            preflight_scope, "claude-code", {"turns": PREFLIGHT_TURNS}, str(uuid.uuid4())
+        )
+    )
     built = build_bodies(inputs)
     if len(built) != len(inputs):
         raise SetupError(

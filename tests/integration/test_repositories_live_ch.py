@@ -342,6 +342,7 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
         retention_conversations_days: int = 0
         retention_chunks_days: int = 0
         retention_documents_days: int = 0
+        retention_memory_usage_events_days: int = 0
         tiering_audit_log_warm_days: int = 0
         tiering_agent_events_warm_days: int = 0
         tiering_memory_warm_days: int = 0

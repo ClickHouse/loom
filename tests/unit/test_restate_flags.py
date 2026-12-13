@@ -29,6 +29,7 @@ from server.memory import store as memory_repo
 from server.memory.app import conflicts as cf
 from server.memory.app import conflicts_ops, restates, update
 from server.memory.app.bulk_rows import _BulkWriteState
+from server.memory.domain import fact_scope
 from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.store import conflicts as conflicts_repo
@@ -91,6 +92,7 @@ def _peer(row: memory_repo.MemoryRow, dist: float = 0.05, **over: Any) -> dict[s
         "session_id": row.session_id,
         "undecided": False,
         "dist": dist,
+        "scope_tags": fact_scope.scope_tag_subset(row.tags),
         **over,
     }
 
@@ -164,7 +166,8 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         t.peer_reads.append(kw)
         await asyncio.sleep(0)
         t.events.append("peers<")
-        return [dict(p) for p in t.peers]
+        # As the peer statements answer: rows of the write's scope key only.
+        return fact_scope.peers_for([dict(p) for p in t.peers], kw["write_scope"])
 
     async def allowlisted(*_: Any, **__: Any) -> dict[str, tuple[str, str]]:
         t.reads.append("allowlist")
@@ -208,6 +211,7 @@ def _probe(table: _Table, cfg: WriteConfig = FULL, **over: Any) -> restates.Rest
         "retired_sha": "sha-old",
         "retired_embedding": VECTOR,
         "user_id": "-",
+        "write_scope": fact_scope.EVERYWHERE_KEY,
         "op": "memory.update_by_id",
         "cfg": cfg,
     }
@@ -304,6 +308,7 @@ def test_revision_probe_is_none_for_an_undecided_high_or_definition_successor(
     plain = memory_repo.build_memory_version_row(old, value=_stored(NEW))
     probe = restates.revision_probe(old, plain, VECTOR, **kw)
     assert probe is not None and (probe.successor_id, probe.retired_sha) == (S, "sha-1")
+    assert probe.write_scope == fact_scope.EVERYWHERE_KEY
 
 
 def test_a_probing_revision_names_no_peer() -> None:
@@ -637,6 +642,32 @@ async def test_a_row_holding_the_new_object_in_another_key_order_is_not_flagged(
     table.peers = [_peer(table.rows[R], dist=0.0)]
     assert await _flag(_probe(table)) == []
     assert table.written == [] and table.audit == []
+
+
+SESSION = ["scope:session", "lineage:abc"]
+
+
+@pytest.mark.parametrize(
+    ("successor_tags", "restater_tags", "flagged"),
+    [(SESSION, [], False), ([], SESSION, False), ([], [], True)],
+    ids=["session-successor", "session-restater", "both-everywhere"],
+)
+async def test_a_restater_in_another_scope_is_not_flagged(
+    table: _Table, successor_tags: list[str], restater_tags: list[str], flagged: bool
+) -> None:
+    """A session override does not put the standing rule out of date, nor the other way
+    round: only a restater of the successor's scope key is flagged."""
+    table.change(S, tags=successor_tags)
+    table.change(R, tags=restater_tags)
+    table.peers = [_peer(table.rows[R])]
+    successor = memory_repo.build_memory_version_row(table.rows[S], value=table.rows[S].value_text)
+    probe = restates.revision_probe(
+        _row(S, "staging_deploy_day", OLD), successor, VECTOR, op="memory.set", cfg=FULL
+    )
+    assert probe is not None and probe.write_scope == fact_scope.scope_key(successor_tags, "-")
+    assert await _flag(_probe(table, write_scope=probe.write_scope)) == ([R] if flagged else [])
+    assert table.rows[R].status == ("conflicted" if flagged else "active")
+    assert bool(table.audit) is flagged and bool(table.written) is flagged
 
 
 async def test_nothing_flagged_writes_no_audit_row(table: _Table) -> None:

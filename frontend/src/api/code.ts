@@ -413,6 +413,41 @@ export async function codeCallees(id: CodeId, name: string): Promise<CodeEdgesRe
   });
 }
 
+export interface CodeDiagramNode {
+  id: string;
+  label: string;
+  path: string;
+  line: number;
+  symbol_id: string;
+  touched: boolean;
+}
+
+export interface CodeDiagram {
+  summary: string;
+  as_of: string;
+  tier: string;
+  epistemic: string;
+  causes: string[];
+  mermaid: string;
+  nodes: number;
+  edges: number;
+  truncated: boolean;
+  omitted_nodes: number;
+  omitted_edges: number;
+  node_index: CodeDiagramNode[];
+  cached: boolean;
+  trace_run_id: string;
+}
+
+// A definition's unit_id, or a name when the unit has no id (the code.symbol forms).
+export type CodeDiagramAsk = { kind: "calls"; symbol_id: string } | { kind: "calls"; name: string };
+
+// The dashboard sends no max_nodes, max_edges, depth or direction: the server's defaults are
+// the reviewer's view.
+export async function codeDiagram(id: CodeId, ask: CodeDiagramAsk, opts: RequestOpts = {}): Promise<CodeDiagram> {
+  return post<CodeDiagram>("/v1/code.diagram", { ...id, ...ask }, opts.signal);
+}
+
 export async function codeMap(
   id: CodeId,
   opts: { token_budget?: number; module_prefix?: string } = {},

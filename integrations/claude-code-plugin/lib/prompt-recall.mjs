@@ -571,9 +571,11 @@ function cutRecord(text, max, key) {
   return `${line.slice(0, labels)}${kept}${mark}`;
 }
 
-// The label the server prints before a record's text, `(undecided, said=assistant) `
-// or `(out of date: …) `: no part of the stored text.
-const LABEL_LEAD = /^\((?:undecided|out of date:)[^()]*\) /;
+// The label the server prints before a record's text, `(undecided, said=assistant) `,
+// `(out of date: …) ` or where a scoped row applies (`(this session only) `,
+// `(applies to: …) `, `(branch feat/x only) `, `(session ended) `): no part of the
+// stored text. A label never holds a parenthesis (`served_label.label_text`).
+const LABEL_LEAD = /^\((?:undecided|out of date:|this session only|applies to|branch |session ended)[^()]*\) /;
 
 /** Whether a record's line holds its stored text to the end: what follows its
  *  labels and the label that opens its text, without the key a line ends with

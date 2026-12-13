@@ -340,6 +340,34 @@ class ConversationDeleteOutput(BaseModel):
     total: int = 0
 
 
+class ConversationUndoImportInput(BaseModel):
+    """Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
+
+    Only turns the caller wrote (its writer list) are touched; a turn someone saved stays.
+    A thread left with no live turn loses its title too. The dedup key keeps tombstones,
+    so importing the same turns again stores nothing."""
+
+    org: str
+    namespace: str
+    # The batch id the import printed: `imp_` and 16 lowercase hex characters.
+    batch_id: str = Field(..., pattern=r"^imp_[0-9a-f]{16}$")
+    # True counts the batch's live turns and removes nothing; default false.
+    dry_run: bool = False
+
+
+class ConversationUndoImportOutput(BaseModel):
+    # Echo of the input `batch_id`.
+    batch_id: str
+    # Distinct turns this call tombstoned; with `dry_run`, the distinct live turns the batch
+    # still holds.
+    turns_removed: int = 0
+    # Threads this call changed: those its turns belong to, and those whose title it
+    # blanked for an earlier call that stopped; with `dry_run`, the whole batch's.
+    threads: int = 0
+    # True when more of the batch remains: call again with the same input.
+    more: bool = False
+
+
 class ConversationGetInput(BaseModel):
     """Fetch one thread by id, or the turns around a search hit's `ref`.
 

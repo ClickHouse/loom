@@ -896,9 +896,18 @@ request without the cookie cannot spend another person's attempt, and it is spen
 the worker is asked. Standing is read from the finish's own token, never from the
 cookie: the caller and the approval are checked as in the start, the approval's
 generation must be the entry's, and one transaction of the account store reads the
-erasure ledger and locks the approval row, all before the worker is called. The account
-is then linked through the same enrollment `knowledge.source.worker_enroll` runs, with
-the caller's agent, session, actor and source class.
+erasure ledger, locks the approval row and writes the account's row, all before the
+worker is called. That row is the account at generation 1, inactive, with the caller's
+agent, session, actor and source class and the deadline of its link (`link_until`), 120
+seconds ahead on the Postgres clock. The transaction commits before the grant that
+carries the code is issued: a finish whose row is not committed sends no code and
+answers `unavailable`. The account is then linked through the same enrollment
+`knowledge.source.worker_enroll` runs, whose consume activates that row, sets its
+verified resource realm and clears the deadline, only while the deadline is ahead. While
+the deadline is set the row is not an account to its owner: the member page and a
+disconnect leave it out, and a live read, a source registration and a reader link refuse
+it as they refuse any inactive account. An enrollment at any other generation does not
+activate it.
 
 A worker call or a link that answers `overloaded` is made again with a fresh grant after
 a random wait of 100 to 300 ms, until 10 seconds after a start arrived and 30 seconds
@@ -906,9 +915,10 @@ after a finish arrived; past that the answer is `unavailable`. The repeat is saf
 worker refuses `overloaded` before it writes, and its finish answers `ok` for a binding
 whose token it already stored. A finish reads the caller, the approval and the erasure
 ledger again before each grant that carries the code, so a role removed during a wait,
-or an erasure that may reach the collection started during it, hands over no code. An
-erasure of the collection that starts while the worker's call is in flight is not seen:
-the worker stores the token, and the link refuses the account.
+or an erasure that may reach the collection started during it, hands over no code. A
+repeat finds the row its first attempt wrote and keeps its deadline. An erasure of the
+collection that starts while the worker's call is in flight finds that row: it asks the
+worker to delete the connection's token and deletes the row, and the link is refused.
 A deployment with no routes file, without the Postgres knowledge authority, with
 authentication off or with mirrored sources off answers `unavailable` to a start and has
 no entry for a finish to find.
@@ -1329,9 +1339,11 @@ follows that ownership:
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 
-An account row is the only record of where a person's upstream token is, so both
-erasures ask the worker to delete the token before they delete the row
-(`mcp_worker_credentials.revoke_accounts`). The accounts are read 200 at a time in
+An account row is the only record of where a person's upstream token is, and it is
+committed before the worker is sent the code, so both erasures ask the worker to delete
+the token before they delete the row (`mcp_worker_credentials.revoke_accounts`). The row
+of a link in flight, with its deadline set, is paged, asked about and deleted like any
+other. The accounts are read 200 at a time in
 connection order, a namespace erasure's by organization and namespace and an owner's by
 organization and subject under the owner's cutoff, so an account written at or after the
 cutoff is neither asked about nor deleted. An account its owner disconnects while an
@@ -1393,6 +1405,36 @@ record the worker kept, or routes that do not name the worker or the profile or 
 profile no person's authorization) the token may stay in the worker's mount and Loom
 writes one audit row, `worker_account.orphaned`, with the worker's and the connection's
 ids; the operator deletes that token record.
+
+The row of the link is removed last: once the worker answered `deleted`, or once the
+audit row is written, and never before either, because until then it is the record of
+where the token is. Where the worker left no token (it answered `denied` or
+`overloaded`, or was sent nothing) only the row is removed. The removal waits for
+Postgres one second of its own, counted after the asking. A row the link activated is
+not removed: it is the account the cleanup revoked, and stays disconnected.
+
+A link that did not complete within its deadline is undone by the
+`worker_account_link_sweep` worker, which is always on under the Postgres authority.
+Every 60 seconds it reads up to 32 rows, of any organization, whose deadline has passed,
+oldest first, and runs the finish's cleanup for each: `authorize_revoke` at generation
+1, up to three asks within 3 seconds, and the row deleted on `deleted`. On any other
+outcome it writes `worker_account.orphaned` with the row's organization, namespace and
+actor and the worker's and the connection's ids, then deletes the row; a row whose audit
+row was not written stays for the next pass. So a row a finish could not remove (its
+removal failed, or its audit row was not written) is removed by a pass. The pass links
+no account: a link needs the caller's standing, read from the caller's own token.
+
+The deadline is 120 seconds. A link lands at most about 70 seconds after its row is
+written (30 seconds of hand-over retries, one worker call and one link attempt of 29
+seconds) and its cleanup ends about 5 seconds later, so a pass meets no finish that
+still runs, and the consume refuses a link that comes later than the deadline. A pass
+with no row past its deadline reads once and succeeds. With such a row, a process whose
+routes file is configured and not loaded asks nobody, writes nothing and fails the pass
+with the retryable error an erasure raises; a deployment with no routes file has no
+worker to ask, so the audit row is written and the row deleted. The cleanup is at least
+once: two supervisors that overlap, or a pass after a finish that wrote its audit row
+and did not remove its row, ask the worker again, which changes nothing there, and can
+write a second `worker_account.orphaned` row for one connection.
 
 ## Stored copies and refresh
 

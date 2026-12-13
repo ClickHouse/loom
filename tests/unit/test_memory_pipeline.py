@@ -1208,7 +1208,11 @@ async def test_existing_memories_resolve_across_sessions(monkeypatch: pytest.Mon
         seen["exclude_high"] = kw.get("exclude_high_sensitivity")
         return [
             SimpleNamespace(
-                memory_key="user_journal", value="User keeps a journal.", sensitivity=""
+                memory_key="user_journal",
+                value="User keeps a journal.",
+                sensitivity="",
+                tags=[],
+                session_id="ns:s1",
             )
         ]
 
@@ -1252,14 +1256,26 @@ async def test_the_extraction_prompt_never_shows_a_high_row(
 
     rows = {
         "user_journal": SimpleNamespace(
-            memory_key="user_journal", value="User keeps a journal.", sensitivity=""
+            memory_key="user_journal",
+            value="User keeps a journal.",
+            sensitivity="",
+            tags=[],
+            session_id="s",
         ),
         "vault": SimpleNamespace(
-            memory_key="vault", value="the door code is 4412", sensitivity="high"
+            memory_key="vault",
+            value="the door code is 4412",
+            sensitivity="high",
+            tags=[],
+            session_id="s",
         ),
         # copied in unlabelled (copy_to, an import) before the sweep ran
         "copied": SimpleNamespace(
-            memory_key="copied", value="deploy token:\nghp_" + "a" * 36, sensitivity=""
+            memory_key="copied",
+            value="deploy token:\nghp_" + "a" * 36,
+            sensitivity="",
+            tags=[],
+            session_id="s",
         ),
     }
 

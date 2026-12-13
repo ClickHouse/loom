@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.memory.app import conflicts as cf
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import conflict_candidates as conflict_candidates
 
 _BASE = {
@@ -56,6 +57,7 @@ class _TwoStageCH:
                     "session_id": s,
                     "run_id": "-",
                     "valid_at": None,
+                    "scope_tags": [],
                 }
                 for (a, u, s, k) in params["ids"]
                 if k in self.live
@@ -64,7 +66,7 @@ class _TwoStageCH:
 
 
 def _run(ch: _TwoStageCH) -> list[dict[str, Any]]:
-    return asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE)))
+    return asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY))
 
 
 def test_the_nearest_live_rows_come_back_nearest_first_ties_by_key() -> None:
@@ -168,7 +170,7 @@ def test_a_renamed_key_is_excluded_by_every_peer_statement_and_only_when_named(
         (dict(_BASE), "", ""),
     ):
         ch = _TwoStageCH([(f"d{i:04d}", 0.01) for i in range(3000)], set())
-        asyncio.run(cf.nearest_peer_rows(ch, params))
+        asyncio.run(cf.nearest_peer_rows(ch, params, write_scope=EVERYWHERE_KEY))
         stage_a = [sql for sql, p in ch.calls if "k" in p]
         assert stage_a and all(("{renamed_key:String}" in sql) == bool(clause) for sql in stage_a)
         assert clause in stage_a[0] and "memory_key != {self_key:String}" in stage_a[0]
@@ -195,7 +197,7 @@ def test_the_pinned_arm_of_a_check_inside_a_move_excludes_the_renamed_key() -> N
     assert cf._own_keys("new") == {"self_key": "new"}
     with cf.renaming("old"):
         params = {**_BASE, **cf._own_keys("new")}
-        asyncio.run(cf._foreign_pinned_rows(_CH(), params, None))
+        asyncio.run(cf._foreign_pinned_rows(_CH(), params, None, write_scope=EVERYWHERE_KEY))
     assert cf._own_keys("new") == {"self_key": "new"}
     (sql, sent), *_ = seen
     assert (sent["self_key"], sent["renamed_key"]) == ("new", "old")

@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 # a Swift extension declares the conformances it adds to its type
-_HIERARCHY_KINDS = frozenset({"class", "struct", "interface", "enum", "type_extension"})
+_HIERARCHY_KINDS = frozenset({"class", "struct", "interface", "enum", "trait", "type_extension"})
 
 
 _HIERARCHY_LIMIT = 60
