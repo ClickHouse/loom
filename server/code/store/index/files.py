@@ -466,10 +466,16 @@ class FilesMixin(CodeRepoBase):
         head does not name yet. Every writer moves `git_head` after a commit's rows, so a
         published head has none, whichever build wrote them. A live row rewritten at `head`
         itself (a heal) is not counted. A tombstone keeps the `indexed_commit` of the row it
-        retires, which can be `head`, so every tombstone after the head counts; that
-        includes the ones a reconcile writes at the head, which read as unstable until the
-        next commit (a lower bound). A chunk an embedding pass rewrites after the head keeps
-        the commit it was written at, which can be an older one, so it reads the same way.
+        retires, which can be `head`, so every tombstone after the head counts, until a
+        repair at that head records that it finished after it. A heal or a `--paths-file`
+        repair records `name_table` with the head as its value, and a reconcile pass records
+        `reconcile` with the head's first twelve characters in its detail. Each is written
+        after the rows its repair wrote, so a tombstone older than the newest such row is the
+        repair's own and an idle branch settles without a new commit. A repair still running,
+        or none, leaves its tombstones counted, as does a tombstone written after the record
+        and a record of another head. A chunk an embedding pass rewrites after the head keeps
+        the commit it was written at, which can be an older one, so it reads as unstable until
+        the next commit, and no repair record settles it.
         Row versions are the writers' clocks and the head's is past its key's newest row
         (`set_state`), so this build's commits are fenced by their slice cursor, not by
         this check. A previous-build row on a clock that trails the head's by more than
@@ -477,21 +483,30 @@ class FilesMixin(CodeRepoBase):
         among them, so this is a cheap first exclusion and not the fence: `code.branch.diff`
         fences the same window by reading again the rows it founded the answer on
         (`definition_capture`) and by asking the head's tree about the live files and the
-        deleted ones (`_holds_tree`), which no clock can fake. Two reads: the head's
-        version, then one count over the three tables. `code_files` and `code_chunks` are
-        ranges of their keys. `code_symbols` is ordered (org, namespace, tier, qualified_name,
-        symbol_id), so the prefix does not narrow it: the count scans the namespace's
-        tree-sitter rows (three columns), once per call and side, and not measured at
-        scale."""
+        deleted ones (`_holds_tree`), which no clock can fake. Two reads: the head's version
+        and the newest repair's, then one count over the three tables. `code_files` and
+        `code_chunks` are ranges of their keys. `code_symbols` is ordered (org, namespace,
+        tier, qualified_name, symbol_id), so the prefix does not narrow it: the count scans
+        the namespace's tree-sitter rows (three columns), once per call and side, and not
+        measured at scale."""
         table = _chunk_table(embedding_model)
-        published = await self._ch.query_one(
+        marks = await self._ch.query_one(
             """
-            SELECT max(version) AS v
-            FROM loom.code_index_state
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND state_key = 'git_head' AND state_value = {head:String}
+            SELECT
+              (SELECT max(version) FROM loom.code_index_state
+               WHERE org = {org:String} AND namespace = {ns:String}
+                 AND state_key = 'git_head' AND state_value = {head:String}) AS v,
+              (SELECT max(version) FROM loom.code_index_state FINAL
+               WHERE org = {org:String} AND namespace = {ns:String}
+                 AND ((state_key = 'name_table' AND state_value = {head:String})
+                   OR (state_key = 'reconcile'
+                       AND JSONExtractString(detail, 'head') = {short:String}))) AS r
             """,
-            {"org": org, "ns": ns, "head": head},
+            {"org": org, "ns": ns, "head": head, "short": head[:12]},
+        )
+        counted = (
+            "version > {v:UInt64} AND ((tombstoned_at IS NULL AND indexed_commit != {head:String})"
+            " OR (tombstoned_at IS NOT NULL AND version > {r:UInt64}))"
         )
         row = await self._ch.query_one(
             f"""
@@ -499,19 +514,16 @@ class FilesMixin(CodeRepoBase):
               (SELECT count() FROM loom.code_files
                WHERE org = {{org:String}} AND namespace = {{ns:String}}
                  AND startsWith(path, {{prefix:String}})
-                 AND version > {{v:UInt64}}
-                 AND (indexed_commit != {{head:String}} OR tombstoned_at IS NOT NULL))
+                 AND {counted})
               + (SELECT count() FROM loom.code_symbols
                  WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'treesitter'
                    AND startsWith(path, {{prefix:String}})
-                   AND version > {{v:UInt64}}
-                   AND (indexed_commit != {{head:String}} OR tombstoned_at IS NOT NULL))
+                   AND {counted})
               + (SELECT count() FROM {table}
                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
                    AND embedding_model = {{model:String}}
                    AND startsWith(path, {{prefix:String}})
-                   AND version > {{v:UInt64}}
-                   AND (indexed_commit != {{head:String}} OR tombstoned_at IS NOT NULL)) AS n
+                   AND {counted}) AS n
             """,
             {
                 "org": org,
@@ -519,7 +531,8 @@ class FilesMixin(CodeRepoBase):
                 "prefix": prefix,
                 "model": embedding_model,
                 "head": head,
-                "v": int((published or {}).get("v") or 0),
+                "v": int((marks or {}).get("v") or 0),
+                "r": int((marks or {}).get("r") or 0),
             },
         )
         return bool(row and int(row["n"] or 0))

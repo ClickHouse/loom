@@ -70,6 +70,8 @@ class FakeRepo:
         # (path, indexed commit, version), per namespace
         self.clock = 0
         self.head_set_at: dict[str, int] = {}
+        # when a repair at the head last recorded that it finished, per namespace
+        self.repaired_at: dict[str, int] = {}
         self.row_writes: dict[str, list[tuple[str, str, int, bool]]] = {}
         # the newest row of a deleted path is a tombstone, holding the blob it retired
         self.deleted: dict[str, dict[str, tuple[str, str]]] = {}
@@ -106,6 +108,11 @@ class FakeRepo:
         else:
             self.state.setdefault(ns, {})[key] = value
 
+    def finish_repair(self, ns: str) -> None:
+        """A heal, a `--paths-file` repair or a reconcile pass at the head records that it
+        finished: the `name_table` or `reconcile` row, written after the rows it wrote."""
+        self.repaired_at[ns] = self.tick()
+
     def retire_definitions(self, ns: str, path: str, name: str = "", start: int = 1) -> None:
         """A publish between its tombstones and its file row: the path's symbol rows are
         tombstones and its definitions are gone from the live set `definition_capture`
@@ -132,8 +139,11 @@ class FakeRepo:
         self.reads.append(f"rows:{ns}")
         return any(
             path.startswith(prefix)
-            and (commit != head or tombstone)
             and at > self.head_set_at.get(ns, 0)
+            and (
+                (commit != head and not tombstone)
+                or (tombstone and at > self.repaired_at.get(ns, 0))
+            )
             for path, commit, at, tombstone in self.row_writes.get(ns, [])
         )
 
@@ -1281,20 +1291,48 @@ async def test_rows_written_at_the_head_itself_leave_the_pair_stable(world) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_tombstone_written_after_the_head_reads_unstable_until_the_next_commit(
-    world,
-) -> None:
-    """A reconcile that retires a file after `git_head` moved writes a tombstone no
-    different from a previous-build deletion, so it counts: unstable is a lower bound.
-    The next commit's `git_head` clears it."""
+async def test_a_tombstone_written_after_the_head_settles_once_a_repair_finished(world) -> None:
+    """A reconcile or a heal that retires a file after `git_head` moved writes a tombstone no
+    different from a previous-build deletion, so it counts while the repair runs or when none
+    has run. Once the repair records that it finished, with no new commit, the pair settles."""
     fake, _ = world
     fake.set_state(TRUNK, "git_head", "e" * 40)
     fake.write_files(TRUNK, {"old.py": None}, "e" * 40)
     out = await branch_diff.handle_code_branch_diff(call())
     assert not out.heads_stable
+    fake.finish_repair(TRUNK)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == "e" * 40 and out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_tombstone_written_after_the_repair_finished_is_not_settled_by_it(world) -> None:
+    """The record settles what the repair wrote before it, not the next repair's tombstones
+    (a second one still running) and not a previous-build deletion that came after."""
+    fake, _ = world
+    fake.set_state(TRUNK, "git_head", "e" * 40)
+    fake.write_files(TRUNK, {"old.py": None}, "e" * 40)
+    fake.finish_repair(TRUNK)
+    assert (await branch_diff.handle_code_branch_diff(call())).heads_stable
+    fake.write_files(TRUNK, {"other.py": None}, "e" * 40)
+    assert not (await branch_diff.handle_code_branch_diff(call())).heads_stable
+    fake.finish_repair(TRUNK)
+    assert (await branch_diff.handle_code_branch_diff(call())).heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_commit_written_after_the_repair_is_unstable_until_it_is_indexed(world) -> None:
+    """A repair's record does not settle a commit the head does not name yet: its rows read
+    unstable until `git_head` moves to it, as before."""
+    fake, _ = world
+    fake.set_state(TRUNK, "git_head", "e" * 40)
+    fake.write_files(TRUNK, {"old.py": None}, "e" * 40)
+    fake.finish_repair(TRUNK)
+    fake.write_files(TRUNK, {"new.py": blob("new")}, "f" * 40)
+    assert not (await branch_diff.handle_code_branch_diff(call())).heads_stable
     fake.set_state(TRUNK, "git_head", "f" * 40)
     out = await branch_diff.handle_code_branch_diff(call())
-    assert out.heads_stable
+    assert out.base.git_head == "f" * 40 and out.heads_stable
 
 
 @pytest.mark.asyncio

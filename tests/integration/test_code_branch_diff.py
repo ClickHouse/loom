@@ -1037,3 +1037,139 @@ async def test_a_file_the_branch_refuses_at_its_published_head_stays_stable(
     out = await handle_code_branch_diff(ask)
     assert out.base.git_head == refusing and "src/lib.py" in out.files_added
     assert out.heads_stable
+
+
+async def _repair_world(tmp_path: Path, monkeypatch: Any, name: str) -> tuple[Any, Any, Any, Any]:
+    """`main` indexed with `src/old.py`, then a commit that deletes it, which the stream
+    published as `git_head` without retiring the file: what the reconcile finds at that
+    head and tombstones. Returns the store, the namespaces, the head and the ask."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root = tmp_path / name
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    commits = {"main": _commit(root, {"src/lib.py": _LIB, "src/old.py": _OLD})}
+    _git(root, "checkout", "-q", "-b", "feature")
+    commits["feature"] = _commit(root, {"src/lib.py": _LIB + "\n\ndef later():\n    return 8\n"})
+    ns = await _index_branches(monkeypatch, root, name, commits)
+    _all_readable(monkeypatch)
+    _git(root, "checkout", "-q", "main")
+    head = _commit(root, {"src/old.py": None})
+    repo = CodeRepo()
+    await repo.set_state(ORG, ns["main"], "git_head", head)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    return repo, ns, head, ask
+
+
+async def _repair(monkeypatch: Any, how: str, repo: Any, ns: str, head: str) -> None:
+    """A repair of `ns` at `head` finishing, as the writers record it: the reconcile pass
+    (its `reconcile` row, after its heal, backfill and tombstones), or a heal or a
+    `--paths-file` repair (its `name_table` row, after the rows it wrote)."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.reconcile import record_name_table
+    from server.code.domain.index import repos as repos_mod
+
+    if how != "reconcile":
+        await record_name_table(repo, ORG, ns, head, by=how, files=1, errors=0)
+        return
+    cfg = next(c for c in repos_mod.configured_repos() if c.namespace == ns)
+    monkeypatch.setattr(ingest_pass.settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(ingest_pass.settings, "code_reconcile_interval_seconds", 0)
+    result = CodeIngestResult()
+    await ingest_pass._maybe_reconcile(repo, cfg, head, result)
+    assert not result.errors
+
+
+@pytest.mark.parametrize("how", ["reconcile", "heal", "repair"])
+async def test_a_tombstone_after_the_head_settles_once_a_repair_at_that_head_finished(
+    ch_client, tmp_path, monkeypatch, how: str
+) -> None:
+    """A repair at a published head writes tombstones without moving `git_head` (the
+    reconcile retires a file the head's tree lacks; a heal retires a symbol the file no
+    longer has). Until the repair records that it finished, those tombstones are
+    indistinguishable from a deletion in progress and the pair is not stable; once it
+    records, a branch that gets no new commit reads settled. A tombstone written after
+    that record, or a row of a commit the head does not name, is not settled by it."""
+    import uuid
+
+    from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.store.index.rows import build_row, version_now
+    from server.embedding.embedder import get_embedder
+
+    repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, f"settle-{how}")
+    main, model = ns["main"], _chunk_model()
+    await tombstone_file(
+        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
+    )
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    assert not (await handle_code_branch_diff(ask)).heads_stable
+    await _repair(monkeypatch, how, repo, main, head)
+    assert not await repo.rows_after_head(ORG, main, head, "", model)
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == head and out.heads_stable
+    await tombstone_file(
+        repo, ORG, main, path="src/lib.py", embedding_model=get_embedder().model_name
+    )
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    assert not (await handle_code_branch_diff(ask)).heads_stable
+    await _repair(monkeypatch, how, repo, main, head)
+    assert not await repo.rows_after_head(ORG, main, head, "", model)
+    await repo.insert_rows(
+        "code_chunks",
+        [
+            build_row(
+                "code_chunks",
+                org=ORG,
+                namespace=main,
+                embedding_model=model,
+                path="src/lib.py",
+                chunk_id=str(uuid.uuid4()),
+                indexed_commit="e" * 40,
+                version=version_now(),
+            )
+        ],
+    )
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    assert not (await handle_code_branch_diff(ask)).heads_stable
+
+
+async def test_the_reconcile_pass_alone_settles_the_tombstones_it_wrote(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """The pass itself, not a hand-written record: the head's tree lacks `src/old.py`, the
+    index still holds it, and one reconcile retires it. Before the pass the pair is not
+    stable on the stale file; after it, with no new commit, it is."""
+    from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
+
+    repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, "pass")
+    main, model = ns["main"], _chunk_model()
+    assert not (await handle_code_branch_diff(ask)).heads_stable
+    await _repair(monkeypatch, "reconcile", repo, main, head)
+    assert not await repo.live_files_for_path(ORG, main, "src/old.py")
+    assert not await repo.rows_after_head(ORG, main, head, "", model)
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == head and "src/old.py" in out.files_added and out.heads_stable
+
+
+async def test_a_repair_of_another_head_does_not_settle_a_tombstone(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
+    from server.code.app.index.ingest import tombstone_file
+    from server.embedding.embedder import get_embedder
+
+    repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, "other")
+    main, model = ns["main"], _chunk_model()
+    await tombstone_file(
+        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
+    )
+    await _repair(monkeypatch, "heal", repo, main, "d" * 40)
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    assert not (await handle_code_branch_diff(ask)).heads_stable
