@@ -131,17 +131,23 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
     host may write from a mirror ahead of this one, keeps the stamp where it is, and so
     does a watermark that moved since the pass read it."""
     from server.code.app.index import compiler_tier
+    from server.core.ch import sequential_reads_active
 
     target = "t" * 40
     repo = _repo(target)
     written = {"value": target, "detail": "", "updated_at": _STAMP - timedelta(minutes=10)}
-    repo.get_state_entry.side_effect = None
-    repo.get_state_entry.return_value = None if entry is None else {**written, **entry}
+
+    async def state_entry(*a: Any) -> dict[str, Any] | None:
+        assert sequential_reads_active()  # a move on another host is seen
+        return None if entry is None else {**written, **entry}
 
     async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
         assert a == ("org", "code-go", "scip_commit_go", (".go",)) and limit == 1
         assert other_than in ("", target)
+        assert sequential_reads_active()  # a row another host's fast tier inserted is seen
         return ["a/x.go"] if newer and (other or not other_than) else []
+
+    repo.get_state_entry.side_effect = state_entry
 
     repo.paths_written_after.side_effect = written_after
     cfg = repo_config(org="org", namespace="code-go")

@@ -1809,9 +1809,10 @@ the next pass applies them again (`batches_held` in the pass's outcome). A nativ
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
 (`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
 TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
-delta, which the next pass applies again. A C++ full run's move waits for the fence five
-times, each up to 30 seconds, and then fails the run, which runs again after
-`code_scip_full_retry_s`. An insert that failed while the server had not answered it
+delta, which the next pass applies again. A C++ full run's move takes the fence again
+every five seconds for as long as a fence an unanswered insert left can live, and one wait
+more (about three minutes with the default `ch_timeout_write_s`), and then fails the run,
+which runs again after `code_scip_full_retry_s`. An insert that failed while the server had not answered it
 leaves the fence to expire (`lease_writes: fences left to expire` in the log), and for
 that lifetime the namespace's moves wait; one that landed on the client's retry releases
 it.

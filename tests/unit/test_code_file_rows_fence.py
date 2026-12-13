@@ -1,9 +1,8 @@
-"""The fast tier stamps the row of a file a compiler tier owns, and inserts it, inside its
-namespace's file-rows fence, which each watermark move takes and gives up after it chose
-its stamp and before it reads the rows to mark, and a Go upload's batch holds from its
-watermark's second until it writes the watermark: the row lands before the move reads
-which files to mark, or reads newer than that watermark, however long ago it was
-built."""
+"""The fast tier stamps a live file row, and inserts it, inside its namespace's file-rows
+fence, which each watermark move takes and gives up after it chose its stamp and before it
+reads the rows to mark, and a Go upload's batch holds from its watermark's second until it
+writes the watermark: the row lands before the move reads which files to mark, or reads
+newer than that watermark, however long ago it was built."""
 
 from __future__ import annotations
 

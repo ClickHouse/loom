@@ -646,16 +646,20 @@ async def restamp_current(
     fast tier on another host whose mirror is ahead of this one, keeps them all stale.
     A watermark that moved since the pass read it, or whose stamp is not before `stamp`,
     stays as it is. The caller took and gave up the file-rows fence after it chose `stamp`
-    (`settle_file_rows`), so the rows stamped before it are there to read."""
-    entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
-    stamped = entry.get("updated_at") if entry else None
-    if not entry or entry.get("value") != target or stamped is None or stamped >= stamp:
-        return
+    (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
+    them on any replica (`own_write_reads`)."""
+    from server.core.ch import own_write_reads
+
     key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
-    if not await repo.paths_written_after(*key, limit=1):
-        return
-    if await repo.paths_written_after(*key, limit=1, other_than=target):
-        return
+    with own_write_reads():
+        entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
+        stamped = entry.get("updated_at") if entry else None
+        if not entry or entry.get("value") != target or stamped is None or stamped >= stamp:
+            return
+        if not await repo.paths_written_after(*key, limit=1):
+            return
+        if await repo.paths_written_after(*key, limit=1, other_than=target):
+            return
     await repo.set_state(cfg.org, cfg.namespace, watermark, target, updated_at=stamp)
 
 

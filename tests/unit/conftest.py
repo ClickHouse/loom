@@ -239,8 +239,8 @@ def _no_revision_marks(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_file_rows_fence(request: pytest.FixtureRequest) -> Iterator[None]:
-    """The fast tier's insert of a file row a compiler tier owns and each watermark move
-    take the namespace's file-rows fence (`store_base.file_rows_fence`), a `lease_writes`
+    """The fast tier's insert of a live file row and each watermark move take the
+    namespace's file-rows fence (`store_base.file_rows_fence`), a `lease_writes`
     fence. The unit fakes hold no lease store, so the fence admits at once and fences
     nothing unless a test is marked `file_rows_fence` or replaces it. No `monkeypatch`:
     requesting it would set it up ahead of the settings guard."""

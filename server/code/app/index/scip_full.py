@@ -40,10 +40,10 @@ WATERMARK = "scip_commit"
 FULL_AT = "scip_full_at"
 FULL_DONE_AT = "scip_full_done_at"
 PRODUCER = "clang"
-# How many times a full run's watermark move waits for a held file-rows fence, each up to
-# `FILE_ROWS_FENCE_WAIT_S`: five outlast a fence an unanswered insert left to expire.
-# not a setting: a run that gives up has to build the whole index again
-FULL_MOVE_ATTEMPTS = 5
+# How long a full run's watermark move waits between takes of a held file-rows fence: a
+# fence an unanswered insert left to expire, or a lease store that did not answer.
+# not a setting: the pause between retries of one statement
+FULL_MOVE_PAUSE_S = 5.0
 
 
 # A run's directory left this long is a crashed run's: past the longest a full run
@@ -77,7 +77,7 @@ class FullIndexFailed(ToolOutputError):
 
 class FullMoveHeld(RuntimeError):
     """The full index is applied, and its watermark's move found the file-rows fence held
-    `FULL_MOVE_ATTEMPTS` times (`mark_done`): a failure, not a hold, as the next run
+    for longer than a fence lives (`mark_done`): a failure, not a hold, as the next run
     builds the index again."""
 
 
@@ -239,20 +239,33 @@ def _keep(delta_path: Path, keep_delta: str) -> None:
             raise
 
 
+def _move_deadline() -> float:
+    """Seconds a full run's move takes the file-rows fence again: the lifetime of a fence a
+    send left to expire (`lease_writes.lease_ttl_s`), and one wait for it."""
+    from server.code.store.index.base import FILE_ROWS_FENCE_WAIT_S
+    from server.core import lease_writes, rmt_carry
+
+    return lease_writes.lease_ttl_s(rmt_carry.send_bound_s()) + FILE_ROWS_FENCE_WAIT_S
+
+
 async def mark_done(repo: CodeRepo, org: str, ns: str, commit: str) -> None:
     """A full index applied at `commit`: the watermark (`move_watermark`) and the weekly
-    clock. The move waits out a held file-rows fence `FULL_MOVE_ATTEMPTS` times, as the
-    run has applied the whole index and the next one would build it again; one still
-    held then fails the run, retried after `code_scip_full_retry_s`."""
+    clock. The run has applied the whole index and the next one would build it again,
+    so the move waits out a held file-rows fence for as long as a fence an unanswered
+    insert left can live, and a wait of its own (`_move_deadline`), `FULL_MOVE_PAUSE_S`
+    between takes; one still held then fails the run, retried after
+    `code_scip_full_retry_s`."""
     from server.code.app.index.scip_delta import move_watermark
     from server.code.store.index.base import FileRowsHeld
 
-    for attempt in range(1, FULL_MOVE_ATTEMPTS + 1):
+    deadline = time.monotonic() + _move_deadline()
+    while True:
         try:
             await move_watermark(repo, org, ns, "clang", commit)
             break
         except FileRowsHeld as e:
-            if attempt == FULL_MOVE_ATTEMPTS:
+            if time.monotonic() >= deadline:
                 raise FullMoveHeld(f"the full index at {commit[:12]} is applied: {e}") from e
             logger.warning("scip-full %s: the watermark waits for its fence: %s", ns, e)
+            await asyncio.sleep(FULL_MOVE_PAUSE_S)
     await repo.set_state(org, ns, FULL_DONE_AT, str(int(time.time())))

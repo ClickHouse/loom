@@ -912,15 +912,19 @@ async def _built_before_a_move(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tier", sorted(_TIER_FILES))
-@pytest.mark.parametrize("move", ["upload", "native"])
+@pytest.mark.parametrize(
+    ("tier", "move"),
+    [(t, "upload") for t in sorted(_TIER_FILES)] + [("clang", "native"), ("python", "native")],
+)
 async def test_a_file_row_built_before_a_move_and_inserted_after_its_read_reads_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tier: str, move: str
 ) -> None:
     """The fast tier stamps the row as it inserts it, inside the file-rows fence, so the
     row reads newer than the watermark the move wrote, however long before it was built:
     the compiler edges the move vouches for are those of `2`, and the row may hold a
-    later commit's bytes."""
+    later commit's bytes. A native move is a C++ or Python pass's, which chooses its stamp
+    as it moves (a TypeScript pass's chooses it before its target: see
+    `test_a_file_the_fast_tier_writes_while_a_native_build_runs_reads_stale_against_it`)."""
     from server.code.app.index.scip_delta import move_watermark
 
     producer, path, key = _TIER_FILES[tier]
@@ -944,11 +948,13 @@ async def test_a_move_reads_a_file_row_whose_insert_held_the_fence_when_it_began
 ) -> None:
     """The fast tier's insert holds the fence when the move chose its stamp, with the row
     stamped before it: the move waits for the insert before it reads the rows to tie, and
-    so reads the row (`mark_uncovered`)."""
+    so reads the row (`mark_uncovered`). The native move is a Python pass's."""
     from server.code.app.index.scip_delta import move_watermark
 
-    org, ns = unique_org("scip-ts-fenced-insert"), "code-ts-fenced-insert"
-    repo, row = await _built_before_a_move(ch_client, monkeypatch, org, ns, "typescript")
+    tier = "typescript" if move == "upload" else "python"
+    producer, path, key = _TIER_FILES[tier]
+    org, ns = unique_org(f"scip-{tier}-fenced-insert"), f"code-{tier}-fenced-insert"
+    repo, row = await _built_before_a_move(ch_client, monkeypatch, org, ns, tier)
     client = get_client()
     send, sending, go_on = client.insert, asyncio.Event(), asyncio.Event()
 
@@ -973,14 +979,14 @@ async def test_a_move_reads_a_file_row_whose_insert_held_the_fence_when_it_began
         await asyncio.wait_for(sending.wait(), 30)
         await asyncio.sleep(3)  # the row's stamp is two seconds before the move's or more
         if move == "upload":
-            await _upload(repo, org, ns, C2, TS, producer="scip-typescript")
+            await _upload(repo, org, ns, C2, path, producer=producer)
             moving = asyncio.create_task(_apply_uploads(org, monkeypatch, None))
         else:
-            moving = asyncio.create_task(move_watermark(repo, org, ns, "typescript", C2))
+            moving = asyncio.create_task(move_watermark(repo, org, ns, tier, C2))
         await asyncio.sleep(1.5)
         assert not moving.done() and reads == []  # it waits for the insert's fence
         go_on.set()
         await inserting
         await moving
-    assert reads == [[TS]]
-    assert await repo.get_state(org, ns, "scip_commit_ts") == C2
+    assert reads == [[path]]
+    assert await repo.get_state(org, ns, key) == C2
