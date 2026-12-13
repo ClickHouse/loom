@@ -11151,6 +11151,21 @@ fn calibration_get() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "calibration.get:distractor_pairs_n"
     );
+    assert_eq!(
+        encoded["instruction_close_threshold"],
+        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
+        "calibration.get:instruction_close_threshold"
+    );
+    assert_eq!(
+        encoded["rule_paraphrase_p10"],
+        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
+        "calibration.get:rule_paraphrase_p10"
+    );
+    assert_eq!(
+        encoded["rule_distractor_p90"],
+        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
+        "calibration.get:rule_distractor_p90"
+    );
 }
 #[test]
 fn code_search() {

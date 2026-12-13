@@ -7209,7 +7209,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # ranges of the stored opinions and the cut texts. Filing adds the namespace's
     # lease, two sequential reads, one insert and the audit row.
     "curator.opinions_request": 1000,
-    # Up to twenty-four reads, and one more for each further slice of a list of ids or
+    # Up to twenty-five reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links
     # and a tag read over the namespace's rows, beside the namespace-wide facts that cite
@@ -7220,7 +7220,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # of the ids are not pinned and the served days of the facts listed for their
     # readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
-    # the revisions and hashed values of the facts the lists show. In every mode, three
+    # the revisions and hashed values of the facts the lists show, beside the newest
+    # correction on each listed report when a reported fact is listed. In every mode, three
     # more: the namespace's last 100 pass rows and its last 100 request rows, which hold
     # the stored opinions, and one count over the namespace's decided drafts; a
     # namespace with stored opinions adds one read of the audit log for each slice of

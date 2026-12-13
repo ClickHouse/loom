@@ -2075,6 +2075,13 @@ async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.waiting_corrections(ORG, NS, opened_by="human:alice", limit=20, ch=ch)
 
 
+async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`curator.status`'s read of the newest correction on each report it lists."""
+    from server.knowledge.store import corrections as store
+
+    await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
+
+
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
     cap reads and the list; the schedule worker's read of the rules that are due; then an
@@ -2773,6 +2780,14 @@ def cases() -> list[Case]:
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "report_corrections",
+            "server.knowledge.store.corrections",
+            _report_corrections,
             {},
         )
     )
