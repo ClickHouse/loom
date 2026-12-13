@@ -70,6 +70,8 @@ _NO_ORDINARY_ROW = "mirrored copies keep no history"
 # Why passages answer at `identified`. A get answers the head row's description beside its
 # title and tags; a search hit carries none, so a search gives the kind's own reason.
 _IDENTIFIED_PASSAGES = "the passages recorded then, with today's title, description and tags"
+# A document deleted since answers its passages with none of today's fields.
+_IDENTIFIED_DELETED = "the passages recorded then, of a document deleted since"
 _IDENTIFIED_SEARCH = KIND_LEVELS["documents"][1]
 
 _TODAYS_EXACT = ["access"]
@@ -262,7 +264,9 @@ def _now() -> _Asked:
 async def _missing(
     input: KnowledgeGetInput, asked: _Asked, found: _Found | None = None
 ) -> KnowledgeGetOutput:
-    block = await _coverage(input.org, input.namespace, asked, found or _Found())
+    # An answer that holds no document names only `access` as today's.
+    found = dataclasses.replace(found or _Found(), todays=list(_TODAYS_EXACT))
+    block = await _coverage(input.org, input.namespace, asked, found)
     return KnowledgeGetOutput(found=False, source_uri=input.source_uri, history_coverage=block)
 
 
@@ -387,7 +391,7 @@ async def _identified(
     note_document(ns, uri, revision=newest.revision, doc_version=newest.doc_version)
     found.todays_count = 0 if deleted else 1
     if deleted:
-        found.todays = list(_TODAYS_EXACT)
+        found.reason, found.todays = _IDENTIFIED_DELETED, list(_TODAYS_EXACT)
     return KnowledgeGetOutput(
         found=True,
         source_uri=uri,

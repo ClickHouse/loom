@@ -156,7 +156,7 @@ async def test_a_read_by_revision_answers_todays_description(
     """Fails when a read by revision answers today's title without today's description,
     whether it answers the head revision whole or an earlier one as passages; when the
     block of passages does not name the description among today's or in the level's
-    reason; or when a document deleted since answers either."""
+    reason; or when a document deleted since answers either, or its block names either."""
     described = "How the team rolls back a release."
     head = _revisions(now, monkeypatch, 60.0, title="Rollback", description=described)
     whole, passages = await _by_revision(2), await _by_revision(1)
@@ -169,6 +169,22 @@ async def test_a_read_by_revision_answers_todays_description(
     monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=deleted))
     got = await _by_revision(1)
     assert (got.found, got.since, got.title, got.description) == (True, "deleted", None, None)
+    block = got.history_coverage
+    assert block is not None and block.todays == ["access"]
+    assert "title" not in str(block.kinds[0].reason) and "title" not in block.summary.lower()
+
+
+async def test_a_read_that_finds_no_passages_names_only_access_as_todays(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an answer that holds no document, a revision with no passages, names
+    the title, description or tags as today's in its block or its summary."""
+    _revisions(now, monkeypatch, 60.0, title="Rollback", description="How to roll back.")
+    monkeypatch.setattr(past_store, "passages_of_revision", AsyncMock(return_value=[]))
+    got = await _by_revision(1)
+    block = got.history_coverage
+    assert got.found is False and block is not None and block.todays == ["access"]
+    assert "title" not in block.summary.lower()
 
 
 @pytest.mark.parametrize(

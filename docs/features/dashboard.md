@@ -1245,8 +1245,8 @@ Each Library write of one document stores only over the document the person open
 
 An edit of details keeps the revision, so the guard does not see it. The list check sees
 an edit of the title or tags made before the dialog opened, but not an edit of the
-description alone, which the read of the document does not return; a save stores over an
-edit of details made after its dialog opened.
+description alone, which it does not compare; a save stores over an edit of details
+made after its dialog opened.
 
 When another write landed first, nothing is stored. The dialog keeps what was typed and
 says what is live now: its revision and when it was written, who wrote it when the
