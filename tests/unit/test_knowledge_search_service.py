@@ -396,6 +396,28 @@ async def test_a_shortlisted_tie_group_is_named_in_the_answer(
 
 
 @pytest.mark.asyncio
+async def test_a_tie_group_below_the_merged_page_names_no_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of two over a namespace ranked from postings and one ranked from text,
+    whose own page ends in a tie group ordered through the short list. Two chunks of
+    the first outscore the group: the merged page holds no row of it. Fails when the
+    answer names a leg whose short list chose no row of the page served, or names none
+    when one chunk outscores the group and a row of it takes the last place."""
+    tied = [("plain", f"kb://{i}.md", 2.0, 0.9 - i / 10) for i in range(5)]
+    above = [("posted", "kb://a.md", 5.0, 0.3), ("posted", "kb://b.md", 4.0, 0.3)]
+    _serve_search(monkeypatch, _LexicalStores(above + tied, posted=("posted",)))
+    out = await _answer(["posted", "plain"], top_k=2)
+    assert [hit.source_uri for hit in out.results] == ["kb://a.md", "kb://b.md"]
+    assert out.lexical_methods == ["postings", "text"] and out.tie_shortlisted_legs == []
+
+    _serve_search(monkeypatch, _LexicalStores(above[:1] + tied, posted=("posted",)))
+    split = await _answer(["posted", "plain"], top_k=2)
+    assert [hit.source_uri for hit in split.results] == ["kb://a.md", "kb://4.md"]
+    assert split.tie_shortlisted_legs == ["lexical"]
+
+
+@pytest.mark.asyncio
 async def test_a_short_page_adds_a_note_and_stays_out_of_provider_health(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1794,8 +1794,9 @@ by its own ranking and merges the two pages by score, then distance, then key.
 `loom.knowledge.lexical_rank` counts the namespaces ranked under `method`: `postings` or
 `text`. The answer names the same methods in `lexical_methods`, and in
 `tie_shortlisted_legs` the leg whose tie group at the page's cut was ordered through
-the short list (case 3); the leg records its page for the request, as the vector leg
-records its method.
+the short list (case 3), when a chunk of that group is on the page served: of two
+merged pages, the group of one can fall below the cut. The leg records its page for the
+request, as the vector leg records its method.
 
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written

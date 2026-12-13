@@ -156,16 +156,27 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
             _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
             _text_page(dataclasses.replace(q, namespaces=from_text), ch),
         )
-        hits = sorted([hit for part in parts for hit in part.hits], key=_order)
+        hits = sorted([hit for part in parts for hit in part.hits], key=_order)[: q.top_k]
         page = LexicalPage(
-            hits[: q.top_k],
-            shortlisted=any(part.shortlisted for part in parts),
+            hits,
+            shortlisted=any(_group_served(part, hits) for part in parts),
             methods=tuple(method for part in parts for method in part.methods),
         )
     report = _report.get()
     if report is not None:
         report.pages[tuple(q.namespaces)] = page
     return page
+
+
+def _group_served(part: LexicalPage, served: list[search.ChunkHit]) -> bool:
+    """Whether the short list chose a row of `served`, the merged page: `part`'s tie
+    group was ordered through it, and a chunk of the group, which holds the lowest
+    score of the part's page, is among `served`."""
+    if not part.shortlisted or not part.hits:
+        return False
+    tied = part.hits[-1].lexical_score
+    group = {id(hit) for hit in part.hits if hit.lexical_score == tied}
+    return any(id(hit) in group for hit in served)
 
 
 async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
