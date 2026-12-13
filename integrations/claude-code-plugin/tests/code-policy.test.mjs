@@ -1,9 +1,10 @@
 // The code hook's policy in process: one call in, one verdict out, every
-// judged read or search an event of the contract's closed sets, and the
-// decision log written before the verdict returns. A throwaway git checkout,
-// its repository entry seeded in the shared cache (no code.repos call) with
-// the checkout's HEAD as the indexed commit, and a local server that answers
-// what a refusal needs.
+// judged read or search an event of the contract's closed sets, kept in the
+// session's spool before the verdict returns. A throwaway git checkout, its
+// repository entry seeded in the shared cache (no code.repos call) with the
+// checkout's HEAD as the indexed commit, and a local server that answers what
+// a refusal needs; the server reads as one without code.hook_events, so the
+// spool keeps every event for the test to read.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,14 +13,27 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { DECISIONS, RAN_LOCALLY_REASONS, TOOL_RE, judge } from "../lib/code-policy.mjs";
+import {
+  DECISIONS,
+  FOLLOWS,
+  NO_FULL_ANSWER_REASONS,
+  OBSERVED_REASONS,
+  RAN_LOCALLY_REASONS,
+  TOOL_RE,
+  judge,
+} from "../lib/code-policy.mjs";
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
 import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
 import { cachePathFor, resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import { tmpStatePath } from "../lib/tmp-state.mjs";
+import { codeStashPath } from "../lib/after-tool.mjs";
+import { READ_CAPS } from "../lib/adapters/claude-code.mjs";
+import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
+
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
 
 const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
 // The index's outline of src/a.cpp, read at the entry's indexed commit: it
@@ -79,8 +93,7 @@ function sessionVars(tmp, url, env = {}) {
     ...settings,
     TMPDIR: tmp,
     LOOM_BASE_URL: url,
-    LOOM_API_KEY: "t",
-    LOOM_SHUNT_REPORT: "off",
+    LOOM_API_KEY: TOKEN,
     ...env,
   });
 }
@@ -88,7 +101,8 @@ function sessionVars(tmp, url, env = {}) {
 /** `fn(ctx)` against a stub server, in a fresh checkout and TMPDIR whose
  *  repository entry (with `entry` on top) is seeded, with the hook's settings
  *  reset and `env` on top. An answer that is a function is called with the
- *  entry's indexed commit and the request body, and may return a promise. */
+ *  entry's indexed commit and the request body, and may return a promise;
+ *  one of the shape {status, body} is sent with that status. */
 async function inSession(answers, env, fn, entry = {}) {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
@@ -104,9 +118,11 @@ async function inSession(answers, env, fn, entry = {}) {
       seen.push({ url: req.url, body });
       res.setHeader("content-type", "application/json");
       const answer = answers[req.url];
-      Promise.resolve(typeof answer === "function" ? answer(asOf, body) : answer).then((a) =>
-        res.end(JSON.stringify(a || {})),
-      );
+      // {status, body} answers with that status.
+      Promise.resolve(typeof answer === "function" ? answer(asOf, body) : answer).then((a) => {
+        if (Number.isInteger(a?.status) && "body" in a) res.statusCode = a.status;
+        res.end(JSON.stringify((Number.isInteger(a?.status) && "body" in a ? a.body : a) || {}));
+      });
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -123,15 +139,18 @@ async function inSession(answers, env, fn, entry = {}) {
     ...entry,
     asOf,
   });
-  placeCache(tmp, url, "t");
+  placeCache(tmp, url, TOKEN);
   const vars = sessionVars(tmp, url, env);
-  const log = () => {
-    try {
-      return fs.readFileSync(tmpStatePath("shunt-log", process.getuid?.() ?? "", { ext: ".log", tmp }), "utf8");
-    } catch {
-      return "";
-    }
-  };
+  // A server that answered code.hook_events with 404: nothing is flushed for an hour.
+  writeJsonFile(tmpStatePath("code-events-n1", url, { tmp }), { ts: Date.now() });
+  /** The events the spools hold, oldest first. */
+  const log = () =>
+    fs
+      .readdirSync(tmp)
+      .filter((n) => /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/.test(n))
+      .flatMap((n) => fs.readFileSync(path.join(tmp, n), "utf8").split("\n").filter(Boolean))
+      .map((line) => JSON.parse(line).ev)
+      .sort((a, b) => a.ts_ms - b.ts_ms);
   try {
     return await withEnv(vars, () => fn({ dir, seen, log }));
   } finally {
@@ -158,19 +177,54 @@ const shellCall = (dir, command) => ({ ...base(dir), tool: "Bash", kind: "shell"
 const ample = () => ({ deadline: Date.now() + 10000, segments: [], mcpTool });
 const judgeShell = (call) => judge(call, { ...ample(), segments: parseBashBulkSegments(call.shell.command) });
 
-/** Every event of `verdict` is one of the contract's. */
+const REASONS = {
+  ran_locally: RAN_LOCALLY_REASONS,
+  no_full_answer: NO_FULL_ANSWER_REASONS,
+  observed: OBSERVED_REASONS,
+};
+const EVENT_FIELDS = [
+  "event_id",
+  "ts_ms",
+  "tool",
+  "path",
+  "start_line",
+  "end_line",
+  "pattern",
+  "decision",
+  "reason",
+  "tokens",
+  "answer_tokens",
+  "answer_op",
+  "answer_tool",
+  "as_of_commit",
+  "base_commit",
+  "follows_event",
+  "follows_trace",
+  "follow",
+  "trace_run_id",
+];
+
+/** Every event of `verdict` is one of the contract's, in the server's shape. */
 function assertContract(verdict) {
   for (const e of verdict.events) {
+    assert.deepEqual(Object.keys(e).sort(), [...EVENT_FIELDS].sort());
+    assert.match(e.event_id, /^[0-9a-f]{20}$/);
     assert.ok(DECISIONS.includes(e.decision), e.decision);
-    if (e.decision === "ran_locally") assert.ok(RAN_LOCALLY_REASONS.includes(e.reason), e.reason);
-    else assert.equal(e.reason, "");
+    if (e.decision === "answered") assert.equal(e.reason, "");
+    else assert.ok(REASONS[e.decision].includes(e.reason), `${e.decision}/${e.reason}`);
     assert.match(e.tool, TOOL_RE);
-    for (const n of [e.tokens, e.start_line, e.end_line]) assert.ok(Number.isInteger(n) && n >= 0);
+    assert.ok(FOLLOWS.includes(e.follow), e.follow);
+    assert.equal(
+      Boolean(e.follows_event) + Boolean(e.follows_trace),
+      Number(e.follow !== "none"),
+      "one link per follow-up",
+    );
+    for (const n of [e.tokens, e.start_line, e.end_line, e.answer_tokens]) assert.ok(Number.isInteger(n) && n >= 0);
   }
 }
 
-test("a whole-file read is refused with its declarations: one answered event, logged before the verdict returns", async () => {
-  await inSession(OUTLINE, { LOOM_SHUNT_REPORT: "on" }, async ({ dir, seen, log }) => {
+test("a whole-file read is refused with its declarations: one answered event, spooled before the verdict returns", async () => {
+  await inSession(OUTLINE, {}, async ({ dir, seen, log }) => {
     const v = await judge(readCall(dir, "src/a.cpp"), ample());
     assert.equal(v.action, "deny");
     const sha = headOf(dir).slice(0, 7);
@@ -191,12 +245,20 @@ test("a whole-file read is refused with its declarations: one answered event, lo
       [e.decision, e.reason, e.tool, e.path, e.start_line, e.end_line],
       ["answered", "", "Read", "src/a.cpp", 1, 900],
     );
-    assert.equal(e.tokens, Math.floor(BIG.length / 4) - Math.floor(v.text.length / 4));
+    // What the read would have let in, and the refusal's own size.
+    assert.equal(e.tokens, Math.floor(BIG.length / 4));
+    assert.equal(e.answer_tokens, Math.ceil(v.text.length / 4));
+    assert.deepEqual(
+      [e.answer_op, e.answer_tool, e.as_of_commit, e.base_commit, e.follow],
+      ["code.outline", "code.symbol", headOf(dir), "", "none"],
+    );
     assertContract(v);
-    assert.match(log(), /\thit\tRead\t/);
-    // The flush is awaited: the row is posted by the time the verdict is back.
-    const outcome = seen.find((s) => s.url === "/v1/code.outcome");
-    assert.equal(outcome?.body.action, "shunt_hit");
+    assert.deepEqual(log(), [e]);
+    // The spool is posted later, by a detached flusher: the verdict waits on no post.
+    assert.deepEqual(
+      seen.map((x) => x.url),
+      ["/v1/code.outline"],
+    );
   });
 });
 
@@ -275,7 +337,7 @@ test("a command of several parts gives one event per read or search and is never
       ],
     );
     assertContract(v);
-    assert.equal(log().trim().split("\n").length, 3);
+    assert.equal(log().length, 3);
     assert.deepEqual(seen, [], "no lookup for a command that cannot be refused");
     // The same read alone is refused.
     assert.equal((await judgeShell(shellCall(dir, "cat src/a.cpp"))).action, "deny");
@@ -302,7 +364,11 @@ test("a lookup the deadline leaves no time for is not made: the read or symbol g
     const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
     for (const call of [read, symbol]) {
       const v = await judge(call, late());
-      assert.deepEqual([v.action, v.events.map((e) => e.reason)], ["allow", ["index_unanswered"]], call.tool);
+      assert.deepEqual(
+        [v.action, v.events.map((e) => `${e.decision}/${e.reason}`)],
+        ["allow", ["no_full_answer/index_timeout"]],
+        call.tool,
+      );
     }
     assert.deepEqual(seen, []);
     // Neither the file's miss nor the symbol's one refusal is spent.
@@ -328,7 +394,7 @@ test("a confirming outline the deadline leaves no time for is not made, and the 
   await inSession({ ...OUTLINE, "/v1/code.symbol": symbol }, {}, async ({ dir, seen }) => {
     const grep = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
     const late = await judge(grep, { deadline, segments: [], mcpTool });
-    assert.deepEqual([late.action, late.events.map((e) => e.reason)], ["allow", ["index_unanswered"]]);
+    assert.deepEqual([late.action, late.events.map((e) => e.reason)], ["allow", ["index_timeout"]]);
     assert.deepEqual(
       seen.map((x) => x.url),
       ["/v1/code.symbol"],
@@ -339,14 +405,14 @@ test("a confirming outline the deadline leaves no time for is not made, and the 
   });
 });
 
-test("a git call the deadline leaves under 50 ms for is skipped: the call runs as index_unanswered and asks nothing", async () => {
+test("a git call the deadline leaves under 50 ms for is skipped: the call runs as index_timeout and asks nothing", async () => {
   await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
     const starved = () => ({ deadline: Date.now() + 100, segments: [], mcpTool });
     const read = readCall(dir, "src/a.cpp");
     const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
     for (const call of [read, symbol]) {
       const v = await judge(call, starved());
-      assert.deepEqual([v.action, v.events.map((e) => e.reason)], ["allow", ["index_unanswered"]], call.tool);
+      assert.deepEqual([v.action, v.events.map((e) => e.reason)], ["allow", ["index_timeout"]], call.tool);
     }
     assert.deepEqual(seen, []);
     assert.deepEqual(
@@ -378,7 +444,7 @@ test("a repository lookup the cache cannot answer waits at most 2 s, whatever th
       assert.deepEqual(v, { action: "allow", events: [] });
       assert.ok(ms >= 1900 && ms < 3000, `${ms} ms`);
       assert.deepEqual(seen, ["/v1/code.repos"]);
-      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), "utf8"));
       assert.deepEqual([entry.indexed, entry.unresolved], [false, true]);
       const again = Date.now();
       assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
@@ -413,7 +479,7 @@ test("a lookup the 2 s bound cut short does not stand for a hook that would wait
   try {
     await withEnv(sessionVars(tmp, url), async () => {
       assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
-      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), "utf8"));
       assert.deepEqual([cut.unresolved, cut.boundMs], [true, 2000]);
       const entry = await resolveIndexedRepo(dir);
       assert.deepEqual([entry.indexed, entry.namespace], [true, "code-x"]);
@@ -520,7 +586,7 @@ test("a symbol answer in the compiler tier's spelling is confirmed by the parser
       const v = await judge(grepCall(dir, { pattern, path: "src/a.h" }), ample());
       assert.deepEqual(
         [v.action, v.events.map((e) => e.reason)],
-        [action, [action === "deny" ? "" : "index_unanswered"]],
+        [action, [action === "deny" ? "" : "index_partial"]],
         `${name} as ${listedAs} at ${start_line}-${end_line}`,
       );
       if (action === "deny") assert.match(v.text, /is defined at src\/a\.cpp:7327-7344 /);
@@ -583,7 +649,15 @@ test("local-first, LOOM_CODE_SHUNT=off and git config loom.codeShunt record each
       );
       assert.equal(await judgeTracker(shellCall(dir, 'gh issue list --search "x"'), { query: "x" }, ample()), null);
       assert.deepEqual(seen, [], JSON.stringify(env));
-      assert.match(log(), /\tpass\tRead\t\d+\t\tshunt_off\tsrc\/a\.cpp\t/);
+      assert.deepEqual(
+        log().map((e) => [e.decision, e.reason, e.path]),
+        [
+          ["ran_locally", "shunt_off", "src/a.cpp"],
+          ["ran_locally", "shunt_off", "src/a.cpp"],
+          ["ran_locally", "shunt_off", "src/a.cpp"],
+          ["ran_locally", "shunt_off", "src/a.h"],
+        ],
+      );
     });
   }
   // With the hook off and no cached entry, nothing is looked up or recorded.
@@ -595,7 +669,7 @@ test("local-first, LOOM_CODE_SHUNT=off and git config loom.codeShunt record each
       ),
     );
     assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
-    assert.deepEqual([seen, log()], [[], ""]);
+    assert.deepEqual([seen, log()], [[], []]);
   });
 });
 
@@ -603,7 +677,7 @@ test("memory mode judges nothing, records nothing and asks nothing", async () =>
   await inSession(OUTLINE, { LOOM_MODE: "memory" }, async ({ dir, seen, log }) => {
     assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
     assert.equal(await judgeTracker(shellCall(dir, 'gh issue list --search "x"'), { query: "x" }, ample()), null);
-    assert.deepEqual([seen, log()], [[], ""]);
+    assert.deepEqual([seen, log()], [[], []]);
   });
 });
 
@@ -618,7 +692,7 @@ test("LOOM_SHUNT_GREP=off passes a symbol grep and LOOM_SHUNT_BASH=off a whole-f
   for (const [env, run] of cases) {
     await inSession({ ...SYMBOL, ...OUTLINE }, env, async ({ dir, seen, log }) => {
       assert.deepEqual(await run(dir), { action: "allow", events: [] }, JSON.stringify(env));
-      assert.deepEqual([seen, log()], [[], ""], JSON.stringify(env));
+      assert.deepEqual([seen, log()], [[], []], JSON.stringify(env));
     });
   }
 });
@@ -634,7 +708,7 @@ test("the tracker answers an issue search once per query with no event, and stan
     const again = await judgeTracker(shellCall(dir, command), search, ample());
     assert.deepEqual([again.action, again.events], ["allow", []]);
     assert.equal(seen.filter((s) => s.url === "/v1/tracker.duplicate_check").length, 1);
-    assert.equal(log(), "", "an issue search is no code read: nothing is logged");
+    assert.deepEqual(log(), [], "an issue search is no code read: nothing is recorded");
   });
   // A record that gives no verdict lets the search run.
   await inSession({}, {}, async ({ dir }) => {
@@ -647,4 +721,263 @@ test("the tracker answers an issue search once per query with no event, and stan
       assert.deepEqual(seen, []);
     });
   }
+});
+
+// ---- no full answer ----
+
+test("a lookup that gives no full answer names why, and a whole file's miss is asked about once", async () => {
+  const outlines = [
+    [() => new Promise(() => {}), "index_timeout"],
+    [{ detail: "boom" }, "index_error", 500],
+    [(asOf) => ({ entries: [], elided: 0, as_of: { commit: asOf } }), "index_empty"],
+    [
+      (asOf) => ({
+        entries: OUTLINE["/v1/code.outline"](asOf).entries.slice(0, 1),
+        elided: 2,
+        as_of: { commit: asOf },
+      }),
+      "index_partial",
+    ],
+  ];
+  for (const [answer, reason, status] of outlines) {
+    const answers = { "/v1/code.outline": status ? { status, body: answer } : answer };
+    await inSession(answers, {}, async ({ dir, seen }) => {
+      const read = readCall(dir, "src/a.cpp");
+      const deadline = () => ({ ...ample(), deadline: Date.now() + (reason === "index_timeout" ? 1300 : 10000) });
+      const v = await judge(read, deadline());
+      assert.deepEqual(
+        [v.action, v.events.map((e) => `${e.decision}/${e.reason}`)],
+        ["allow", [`no_full_answer/${reason}`]],
+        reason,
+      );
+      assertContract(v);
+      // Another whole read of the file, by another call, asks nothing and names the same reason.
+      const cat = await judgeShell(shellCall(dir, "cat src/a.cpp"));
+      assert.deepEqual(
+        cat.events.map((e) => e.reason),
+        [reason],
+        reason,
+      );
+      assert.equal(seen.filter((x) => x.url === "/v1/code.outline").length, 1, reason);
+    });
+  }
+});
+
+test("a symbol the index holds no single definition of runs, naming why", async () => {
+  const def = SYMBOL["/v1/code.symbol"].definitions[0];
+  const symbols = [
+    [{ definitions: [] }, "index_empty"],
+    [{ definitions: [def, { ...def, path: "src/b.cpp" }] }, "index_ambiguous"],
+    [{ status: 503, body: {} }, "index_error"],
+  ];
+  for (const [answer, reason] of symbols) {
+    await inSession({ ...OUTLINE, "/v1/code.symbol": answer }, {}, async ({ dir }) => {
+      const v = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" }), ample());
+      assert.deepEqual(
+        [v.action, v.events.map((e) => `${e.decision}/${e.reason}`)],
+        ["allow", [`no_full_answer/${reason}`]],
+      );
+      assertContract(v);
+    });
+  }
+});
+
+// ---- follow-ups ----
+
+/** The newest event of `verdict` as [decision/reason, follow, link]. */
+const followOf = (verdict) => {
+  const e = verdict.events.at(-1);
+  return [`${e.decision}/${e.reason}`, e.follow, e.follows_event || e.follows_trace];
+};
+
+test("a call that follows up a hook answer names it: re_ran, worked_around, followed", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir }) => {
+    const read = readCall(dir, "src/a.cpp");
+    const answer = await judge(read, ample());
+    const id = answer.events[0].event_id;
+    assert.deepEqual(followOf(await judge(read, ample())), ["ran_locally/repeat_allowed", "re_ran", id]);
+    assert.deepEqual(followOf(await judgeShell(shellCall(dir, "cat src/a.cpp"))), [
+      "ran_locally/repeat_allowed",
+      "worked_around",
+      id,
+    ]);
+    // A ranged read of the whole file, or of more than 800 lines, works around it.
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/a.cpp", { offset: 1, limit: 850 }), ample())), [
+      "ran_locally/targeted_span",
+      "worked_around",
+      id,
+    ]);
+    // A ranged read of the lines the answer named (f899 at 900), give or take 20, follows it.
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/a.cpp", { offset: 885, limit: 16 }), ample())), [
+      "ran_locally/targeted_span",
+      "followed",
+      id,
+    ]);
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/a.cpp", { offset: 400, limit: 20 }), ample())), [
+      "ran_locally/targeted_span",
+      "none",
+      "",
+    ]);
+    // A symbol answer: another grep for the symbol works around it.
+    const grep = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" }), ample());
+    assert.equal(grep.action, "deny");
+    assert.deepEqual([grep.events[0].answer_op, grep.events[0].answer_tool], ["code.symbol", "code.symbol"]);
+    const other = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.cpp" }), ample());
+    assert.deepEqual(followOf(other), ["ran_locally/repeat_allowed", "worked_around", grep.events[0].event_id]);
+    // A file changed since the answer follows nothing up.
+    fs.appendFileSync(path.join(dir, "src/a.cpp"), "int y;\n");
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/a.cpp", { offset: 885, limit: 16 }), ample())), [
+      "ran_locally/targeted_span",
+      "none",
+      "",
+    ]);
+  });
+});
+
+test("a whole read of the file a symbol answer named works around it and runs, asking the index nothing", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
+    const grep = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" }), ample());
+    assert.equal(grep.action, "deny");
+    const asked = seen.length;
+    const read = await judge(readCall(dir, "src/a.cpp"), ample());
+    assert.equal(read.action, "allow");
+    assert.deepEqual(followOf(read), ["ran_locally/repeat_allowed", "worked_around", grep.events[0].event_id]);
+    assert.equal(seen.length, asked);
+  });
+});
+
+test("an answer another call of the session kept during a lookup stays, and so does its repeat", async () => {
+  let release;
+  const held = new Promise((r) => (release = r));
+  let outlines = 0;
+  // The read's outline waits until the symbol grep beside it has its answer; the grep's own does not.
+  const answers = {
+    ...SYMBOL,
+    "/v1/code.outline": (asOf) => {
+      const outline = OUTLINE["/v1/code.outline"](asOf);
+      return outlines++ === 0 ? held.then(() => outline) : outline;
+    },
+  };
+  await inSession(answers, {}, async ({ dir }) => {
+    const reading = judge(readCall(dir, "src/a.cpp"), ample());
+    while (!outlines) await new Promise((r) => setTimeout(r, 5));
+    const grepped = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    const grep = await judge(grepped, ample());
+    assert.equal(grep.action, "deny");
+    release();
+    const read = await reading;
+    assert.equal(read.action, "deny");
+    // Both answers are kept: the identical repeat of each runs.
+    assert.deepEqual(followOf(await judge(grepped, ample())), [
+      "ran_locally/repeat_allowed",
+      "re_ran",
+      grep.events[0].event_id,
+    ]);
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/a.cpp"), ample())), [
+      "ran_locally/repeat_allowed",
+      "re_ran",
+      read.events[0].event_id,
+    ]);
+  });
+});
+
+test("a path longer than the server takes is recorded as none, the decision kept", async () => {
+  await inSession(OUTLINE, {}, async ({ dir }) => {
+    // Five 200-character folders and a file: 1,024 characters, then 1,025.
+    const folders = Array.from({ length: 5 }, (_, i) => String(i).repeat(200)).join("/");
+    const longest = 1024 - folders.length - 1;
+    for (const name of ["x".repeat(longest), "x".repeat(longest + 1)]) {
+      const rel = `${folders}/${name}`;
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), "int x;\n");
+    }
+    const kept = await judge(readCall(dir, `${folders}/${"x".repeat(longest)}`), ample());
+    assert.equal(kept.events[0].path.length, 1024);
+    const cut = await judge(readCall(dir, `${folders}/${"x".repeat(longest + 1)}`), ample());
+    assert.deepEqual(
+      [cut.action, cut.events[0].decision, cut.events[0].reason, cut.events[0].path],
+      ["allow", "ran_locally", "under_max_lines", ""],
+    );
+    assertContract(cut);
+  });
+});
+
+test("a read of a path an MCP answer returned follows it; a grep after an empty answer falls back", async () => {
+  await inSession(OUTLINE, {}, async ({ dir }) => {
+    const stash = (rows) =>
+      writeJsonFile(
+        codeStashPath("s1"),
+        rows.map((r) => ({ ts: Date.now(), ...r })),
+      );
+    stash([{ traceId: "tr-1", paths: ["src/small.cpp"], abstained: false, org: "o", namespace: "code-x" }]);
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/small.cpp"), ample())), [
+      "ran_locally/under_max_lines",
+      "followed",
+      "tr-1",
+    ]);
+    // An answer for another repository is not this checkout's.
+    stash([{ traceId: "tr-2", paths: ["src/small.cpp"], abstained: false, org: "o", namespace: "code-other" }]);
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/small.cpp"), ample()))[1], "none");
+    stash([{ traceId: "tr-3", paths: [], abstained: false, org: "o", namespace: "code-x" }]);
+    const grep = await judge(grepCall(dir, { pattern: "f1", path: "src", output_mode: "content" }), ample());
+    assert.deepEqual(followOf(grep), ["ran_locally/tree_content_grep", "fell_back", "tr-3"]);
+    assertContract(grep);
+  });
+});
+
+test("a call of a Loom tool an answer named is recorded once, in the answer's repository, and never refused", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, log }) => {
+    const tool = (op) => ({
+      ...base(dir),
+      client: "codex",
+      tool: `loom_${op.replace(".", "_")}`,
+      kind: "tool_call",
+      tool_call: { op },
+    });
+    // No answer to follow: nothing recorded.
+    assert.deepEqual(await judge(tool("code.symbol"), ample()), { action: "allow", events: [] });
+    const answer = await judge(readCall(dir, "src/a.cpp"), ample());
+    // A read's answer names code.symbol, not code.callers.
+    assert.deepEqual(await judge(tool("code.callers"), ample()), { action: "allow", events: [] });
+    const v = await judge(tool("code.symbol"), ample());
+    assert.equal(v.action, "allow");
+    assert.deepEqual(v.scope, { org: "o", namespace: "code-x" });
+    assert.deepEqual(
+      v.events.map((e) => [e.tool, e.decision, e.reason, e.path, e.tokens, e.follow, e.follows_event]),
+      [["loom_code_symbol", "observed", "tool_follow", "", 0, "followed", answer.events[0].event_id]],
+    );
+    assertContract(v);
+    // The same answer is followed by a tool call once.
+    assert.deepEqual((await judge(tool("code.symbol"), ample())).events, []);
+    assert.equal(log().filter((e) => e.reason === "tool_follow").length, 1);
+    // A symbol answer names code.symbol for the callers' lead and code.callers for all of them.
+    const symbol = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" }), ample());
+    assert.deepEqual([symbol.action, symbol.events[0].answer_tool], ["deny", "code.symbol"]);
+    const callers = await judge(tool("code.callers"), ample());
+    assert.deepEqual(
+      callers.events.map((e) => [e.tool, e.decision, e.reason, e.follow, e.follows_event]),
+      [["loom_code_callers", "observed", "tool_follow", "followed", symbol.events[0].event_id]],
+    );
+    assertContract(callers);
+    assert.equal(log().filter((e) => e.reason === "tool_follow").length, 2);
+  });
+});
+
+test("a read's tokens are cut to what the client shows of one call", async () => {
+  await inSession(OUTLINE, {}, async ({ dir }) => {
+    const command = "cat src/small.cpp && cat src/a.cpp";
+    const segments = parseBashBulkSegments(command);
+    const uncapped = await judge(shellCall(dir, command), { ...ample(), segments });
+    assert.deepEqual(
+      uncapped.events.map((e) => e.tokens),
+      [1, Math.floor(BIG.length / 4)],
+    );
+    // Claude Code shows 30,000 characters of a Bash result; here a client that shows 4,000.
+    const readCaps = { ...READ_CAPS, Bash: { inlineChars: 4000 } };
+    const capped = await judge(shellCall(dir, command), { ...ample(), segments, readCaps });
+    assert.deepEqual(
+      capped.events.map((e) => e.tokens),
+      [1, 1000],
+    );
+  });
 });

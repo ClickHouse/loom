@@ -55,6 +55,10 @@ def _versions(url: str, token: str, ns: str, key: str) -> int:
 
 
 def _audit_rows(ch_client: Any, ns: str) -> int:
+    # An op's audit row lands after its call answers. A server holds it in the table's
+    # async insert queue, flushed here. Loom Lite inserts it in a task the call starts and
+    # makes the flush a no-op: the reads between a sync and its count give that task time.
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
     res = ch_client.query(
         "SELECT count() FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String}",
         parameters={"org": DST_ORG, "ns": ns},

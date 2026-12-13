@@ -140,7 +140,7 @@ the caller reads, is never touched.
 
 ## Out-of-date memories
 
-A memory that calls a PR or issue unfinished ("waiting on #812") is
+A memory that calls a PR or issue unfinished ("until #812 lands") is
 [out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) once the item
 merges or closes after the text was written. The plan never adds such a memory: a named one
 is refused `out_of_date` with the label as its `detail`, `out of date: PR #812 merged

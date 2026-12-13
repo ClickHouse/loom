@@ -157,7 +157,7 @@ Run every replica in `auto`: any of them may become the leader. A `make server` 
 
 - `/v1/admin/workers.status` merges this process's registry with the latest `loom.worker_status` row per worker, so the web tier shows workers running in the workers container.
 - `/v1/health?include=workers` reports per-worker status and `workers_leader`: whether the answering process holds the lock, and why.
-- Alert on `loom.worker.consecutive_failures{worker}` and `loom.worker.partial_failures{worker}` ([monitoring](../operations/monitoring.md)).
+- The chart's `LoomWorkerFailing` and `LoomWorkerFailingOften` rules cover the new worker through `loom.worker.consecutive_failures{worker}` and `loom.worker.passes{worker}` ([alerts](../operations/alerts.md#loomworkerfailing)); `loom.worker.partial_failures{worker}` counts the failures its last pass survived.
 
 ## Related
 

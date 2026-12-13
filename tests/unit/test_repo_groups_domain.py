@@ -149,6 +149,15 @@ def test_the_next_version_never_goes_back() -> None:
             "code.search: repository group 'g' has 1 repository you cannot see; ask a "
             "maintainer of those repositories for access, or call again without repo_group",
         ),
+        # A service diagram draws the group itself, so a call without it draws nothing.
+        (
+            "code.diagram",
+            ["a"],
+            1,
+            ["c"],
+            "code.diagram: repository group 'g' has members you cannot read: a; and 1 "
+            "repository you cannot see; ask a maintainer of those repositories for access",
+        ),
     ],
 )
 def test_a_read_refusal(

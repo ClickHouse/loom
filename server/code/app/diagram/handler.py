@@ -3,13 +3,17 @@ stamp, so a second identical call at the same index state does no graph work.
 
 A miss builds the kind's graph at a stable head (`at_stable_head`), fits the reply to
 the size every MCP client takes inline (`fit_to_reply`), checks the text against the
-builder's own grammar, and stores the reply only when nothing degraded the build and the
-graph stamp did not move during it.
+builder's own grammar, and stores the reply only when nothing degraded the build, or the
+resolution of a change's source before it, and the graph stamp did not move during it. A
+service diagram spans a repository group's members, so it is kept in this process alone,
+keyed by every member's graph stamp. A change drawn from a raw diff is the caller's
+session content: it is kept in this process alone, under the caller (`DIFF_CACHE`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import time
@@ -18,6 +22,7 @@ from typing import Any
 from pydantic import ValidationError as PydanticValidationError
 
 from server.code.api.models_diagram import CodeDiagramInput, CodeDiagramOutput, DiagramNode
+from server.code.app import groups
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -25,8 +30,10 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.diagram.cache import DIAGRAM_CACHE
+from server.code.app.diagram import service
+from server.code.app.diagram.cache import DIAGRAM_CACHE, DIFF_CACHE, SERVICE_CACHE
 from server.code.app.diagram.calls import build_calls
+from server.code.app.diagram.change import build_change, change_source
 from server.code.app.diagram.module import build_module
 from server.code.app.spans import (
     code_span,
@@ -57,6 +64,9 @@ from server.code.domain.mermaid import (
 from server.code.domain.units import MCP_REPLY_MAX_CHARS, estimate_tokens, reply_chars, utf16_len
 from server.code.store.index import CodeRepo
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
+from server.memory.app.provenance import label_actor
+from server.observability import degradations
+from server.observability.budget_shape import note_budget_shape
 
 logger = logging.getLogger(__name__)
 
@@ -73,19 +83,35 @@ async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
     start_stage_wall()
     org, ns = resolve_code_identity(input.org, input.namespace)
     args = normalized_args(input, org, ns)
+    note_budget_shape("change" if input.kind == "change" else "")
+    if input.kind == "service":
+        return await _service(input, org, ns, args, started=started)
     repo = CodeRepo()
     state = await repo.all_state(org, ns)
     head = str((state.get("git_head") or {}).get("value") or "")
     if not head:
         raise NotFoundError(f"namespace {ns!r} has no indexed commit; code.index_status says why")
-    parts = {**args, "max_nodes": input.max_nodes, "max_edges": input.max_edges}
+    source, source_kept = None, True
+    if input.kind == "change":
+        # a source named while a read degraded (a mirror lookup that failed may name a
+        # merged PR as an open one) is drawn and not kept
+        with degradations.unit():
+            source = await change_source(repo, org, ns, input)
+            source_kept = degradations.keepable()
+    parts = {**args, **(source.cache_parts if source else {})}
+    parts |= {"max_nodes": input.max_nodes, "max_edges": input.max_edges}
     parts["stamp"] = graph_stamp(state)
-    hit = await DIAGRAM_CACHE.get(org, ns, parts, commit=head)
-    if hit is not None and (out := _validated(hit)) is not None:
+    # the caller's own diff is kept under the caller, in this process only
+    private = None
+    if source is not None and not source.pr_number:
+        private = (org, ns, label_actor(), DIAGRAM_CACHE.key(parts), head)
+    if (out := await _cached(org, ns, parts, head, private)) is not None:
         return _served(input, org, ns, args, out, cached=True, started=started)
 
     async def build(at: str) -> tuple[DiagramGraph, str]:
-        if input.kind == "module":
+        if source is not None:
+            graph = await build_change(repo, org, ns, input, source, head=at)
+        elif input.kind == "module":
             graph = await build_module(
                 repo, org, ns, args, max_nodes=input.max_nodes, max_edges=input.max_edges
             )
@@ -96,34 +122,110 @@ async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
     (graph, stamp), at, keepable = await at_stable_head(
         repo, org, ns, build, what="drawing", head=head
     )
-    with code_span("diagram.render"):
-        out = await asyncio.to_thread(
-            fit_to_reply, graph, as_of=at, comment=f"code.diagram {input.kind} at {at[:7]}"
-        )
-    if problems := check_flowchart(out.mermaid):  # a builder bug: never send text outside it
-        logger.error("code.diagram %s failed its grammar check: %s", input.kind, problems[:5])
-        raise LoomServerError("diagram failed its grammar check; reported")
-    if keepable and stamp == parts["stamp"]:
-        payload = out.model_dump(exclude={"cached", "trace_run_id"})
-        await DIAGRAM_CACHE.put(org, ns, parts, commit=at, payload=payload)
+    out = await _drawn(
+        graph, input.kind, as_of=at, comment=f"code.diagram {input.kind} at {at[:7]}"
+    )
+    if keepable and source_kept and stamp == parts["stamp"]:
+        if private is None:
+            payload = out.model_dump(exclude={"cached", "trace_run_id"})
+            await DIAGRAM_CACHE.put(org, ns, parts, commit=at, payload=payload)
+        else:
+            DIFF_CACHE.put(private, out)
     return _served(input, org, ns, args, out, cached=False, started=started)
+
+
+async def _cached(
+    org: str,
+    ns: str,
+    parts: dict[str, Any],
+    head: str,
+    private: tuple[str, str, str, str, str] | None,
+) -> CodeDiagramOutput | None:
+    """The reply kept for `parts` at `head`: in the shared per-commit cache, or under the
+    caller in this process (`private`); None on a miss or a reply this build cannot read."""
+    if private is None:
+        hit = await DIAGRAM_CACHE.get(org, ns, parts, commit=head)
+        return None if hit is None else _validated(hit)
+    return DIFF_CACHE.get(private)
+
+
+async def _service(
+    input: CodeDiagramInput, org: str, ns: str, args: dict[str, Any], *, started: float
+) -> CodeDiagramOutput:
+    """The service diagram of `args["repo_group"]`: the group authorized on every call,
+    before its cache is read, the member `groups.lead_of` picks highlighted, and the
+    reply kept only when nothing degraded the build and no member's graph stamp moved
+    during it."""
+    group = str(args["repo_group"])
+    members = await groups.authorize(org, group, op="code.diagram")
+    lead = groups.lead_of(org, group, members, input.named_namespace, op="code.diagram")
+    repo = CodeRepo()
+    stamps = await service.member_stamps(repo, org, members)
+    key = (org, group, lead, tuple(sorted(stamps.items())), input.max_nodes, input.max_edges)
+    if (hit := SERVICE_CACHE.get(key)) is not None:
+        return _served(input, org, ns, args, hit, cached=True, started=started)
+    with degradations.unit():
+        graph = await service.build_service(
+            org,
+            members,
+            group=group,
+            lead=lead,
+            max_nodes=input.max_nodes,
+            max_edges=input.max_edges,
+        )
+        keepable = degradations.keepable()
+    as_of = service.members_as_of(stamps)
+    out = await _drawn(graph, "service", as_of=as_of, comment=f"code.diagram service of {group}")
+    if keepable and await service.member_stamps(repo, org, members) == stamps:
+        SERVICE_CACHE.put(key, out)
+    return _served(input, org, ns, args, out, cached=False, started=started)
+
+
+async def _drawn(graph: DiagramGraph, kind: str, *, as_of: str, comment: str) -> CodeDiagramOutput:
+    """The reply for `graph`, fitted to its size bounds and checked against the builder's
+    own grammar."""
+    with code_span("diagram.render"):
+        out = await asyncio.to_thread(fit_to_reply, graph, as_of=as_of, comment=comment)
+    if problems := check_flowchart(out.mermaid):  # a builder bug: never send text outside it
+        logger.error("code.diagram %s failed its grammar check: %s", kind, problems[:5])
+        raise LoomServerError("diagram failed its grammar check; reported")
+    return out
 
 
 def normalized_args(input: CodeDiagramInput, org: str, ns: str) -> dict[str, Any]:
     """The arguments the kind reads, with their defaults, so two requests that differ
     only in what the kind ignores share a cache entry; a request missing what its kind
     needs is refused here, after the namespace gate."""
+    group = input.repo_group.strip()
+    if input.kind == "service":
+        if not group:
+            raise ValidationError("service needs repo_group")
+        return {"kind": "service", "repo_group": group}
+    if group:
+        raise ValidationError("repo_group applies to kind service")
     if input.kind == "module":
         prefix = normalize_prefix(input.prefix)
         if prefix is None:
             raise ValidationError(f"prefix {input.prefix!r} is not a repository-relative path")
-        cfg = repo_for_namespace(org, ns)
         return {
             "kind": "module",
             "prefix": prefix,
             "depth": input.depth or MODULE_DEPTH,
-            "indexed": list(cfg.path_prefixes) if cfg is not None else [],
+            "indexed": _indexed(org, ns),
         }
+    if input.kind == "change":
+        if bool(input.pr_number) == bool(input.diff.strip()):
+            raise ValidationError(
+                "change takes pr_number or diff, not both"
+                if input.pr_number
+                else "change needs pr_number or diff"
+            )
+        named = (
+            {"pr_number": input.pr_number}
+            if input.pr_number
+            else {"diff_sha256": hashlib.sha256(input.diff.encode()).hexdigest()}
+        )
+        return {"kind": "change", **named, "indexed": _indexed(org, ns)}
     if not (input.symbol_id or input.name):
         raise ValidationError("calls needs name or symbol_id")
     if (input.depth or CALLS_DEPTH) > CALLS_DEPTH_TOP:
@@ -135,6 +237,13 @@ def normalized_args(input: CodeDiagramInput, org: str, ns: str) -> dict[str, Any
         "depth": input.depth or CALLS_DEPTH,
         "direction": input.direction,
     }
+
+
+def _indexed(org: str, ns: str) -> list[str]:
+    """The repository entry's indexed path prefixes, which the module and change kinds read
+    the files within: a change of them is another cache key."""
+    cfg = repo_for_namespace(org, ns)
+    return list(cfg.path_prefixes) if cfg is not None else []
 
 
 def fit_to_reply(graph: DiagramGraph, *, as_of: str, comment: str) -> CodeDiagramOutput:
@@ -192,6 +301,7 @@ def _output(graph: DiagramGraph, *, as_of: str, comment: str) -> CodeDiagramOutp
         omitted_nodes=graph.omitted_nodes,
         omitted_edges=graph.omitted_edges,
         node_index=index,
+        unplaced=graph.unplaced,
     )
 
 
@@ -223,7 +333,7 @@ def _served(
         org=org,
         ns=ns,
         op="code.diagram",
-        query=str(args.get("prefix") or args.get("symbol_id") or args.get("name") or "/"),
+        query=_query(args),
         route=route,
         returned_ids=[n.symbol_id for n in out.node_index if n.symbol_id],
         returned_paths=list(dict.fromkeys(n.path for n in out.node_index if n.path)),
@@ -244,8 +354,11 @@ def _served(
             "kind",
             "max_nodes",
             "max_edges",
-            depth=args["depth"],
+            "repo_group",
+            depth=args.get("depth"),
             direction=args.get("direction"),
+            pr_number=input.pr_number or None,
+            diff_bytes=len(input.diff) or None,
             cached=cached,
         ),
         stage_ms=current_stage_ms(),
@@ -256,7 +369,7 @@ def _served(
         source="cache" if cached else "built",
         results=out.nodes,
         edges=out.edges,
-        depth=args["depth"],
+        depth=args.get("depth"),
         truncated=out.truncated,
         tier=out.tier,
         abstain=empty,
@@ -264,3 +377,17 @@ def _served(
         consumer=input.consumer,
     )
     return out.model_copy(update={"cached": cached, "trace_run_id": trace_run_id})
+
+
+def _query(args: dict[str, Any]) -> str:
+    """The trace row's query: the prefix, the subject, the group, the PR, or `diff` (never
+    its text)."""
+    if args["kind"] == "change":
+        return f"pr {args['pr_number']}" if "pr_number" in args else "diff"
+    return str(
+        args.get("prefix")
+        or args.get("symbol_id")
+        or args.get("name")
+        or args.get("repo_group")
+        or "/"
+    )

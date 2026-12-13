@@ -75,7 +75,7 @@ test("every hook script names its plane, and HOOKS.md lists the same planes for 
 // What the scripted session sends, by plane. The prompt's search is the code
 // pointers' (`prompt_pack`): sent in an indexed checkout unless the install
 // turns them off.
-const CODE = ["code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
+const CODE = ["code.hook_events", "code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
 const POINTERS = ["code.search"];
 const LEDGER = ["cost.record_turns", "run.begin", "run.complete"];
 const MEMORY = [
@@ -118,11 +118,16 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // arrives after SessionStart's short wait for it (the helper waits for the
   // context SessionStart publishes). A session with the memory plane also
   // hears the switches.
+  // The code plane's first session in a repository is also told, once, what
+  // its code hook records: SessionStart then prints JSON.
   const scopeLine =
     /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n\n?/;
   for (const s of [both, unset, code]) {
     assert.equal(s.promptContext, "");
-    assert.equal(s.startText.replace(scopeLine, ""), s === code ? "" : `${SWITCHES_LINE}\n`, s.startText);
+    const out = JSON.parse(s.startText);
+    assert.match(out.systemMessage, /^Loom records this session's code lookups and the paths and line ranges/);
+    const context = out.hookSpecificOutput?.additionalContext ?? "";
+    assert.equal(context.replace(scopeLine, ""), s === code ? "" : `${SWITCHES_LINE}\n`, s.startText);
   }
   const tagLine = /^# Loom memory primer: Save memory about this repository[^\n]*\n\n/;
   assert.equal(memory.startText.replace(tagLine, ""), `${SWITCHES_LINE}\n`, memory.startText);

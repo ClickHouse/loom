@@ -1980,7 +1980,7 @@ _OUT_OF_DATE = "(out of date: PR #12 merged 2026-12-09)"
 def _flag(writer: str = "") -> Any:
     from server.memory.domain.event_refs import EventFlag
 
-    return EventFlag.model_validate({**_MERGED, "cue": "waiting", "writer": writer})
+    return EventFlag.model_validate({**_MERGED, "cue": "in_progress", "writer": writer})
 
 
 def _sign_in(monkeypatch: pytest.MonkeyPatch, *, on: bool = True) -> None:

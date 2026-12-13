@@ -949,7 +949,7 @@ class CellScore:
     num_turns: int
     plugins: list[str]
     mcp_servers: list[str]
-    hook_fired: bool  # plugin arm: at least one shunt decision was logged / denied
+    hook_fired: bool  # plugin arm: the hook found the checkout indexed, or refused a call
     api_key_source: str = ""  # who paid for the cell (init row apiKeySource)
     wall_s: float | None = None  # driver wall clock per cell; confounded, never a gate
     cap_hits: int = 0  # arm D: Read calls the read-window cap rewrote
@@ -962,7 +962,7 @@ def score_cell(
     arm: str,
     seed: int,
     pad: int = 3,
-    shunt_log_lines: int = 0,
+    hook_resolved: bool = False,
     symbol_resolver: Callable[[list[tuple[str, int]]], dict[tuple[str, int], str]] | None = None,
     extra_exclusions: Iterable[str] = (),
     wall_s: float | None = None,
@@ -1063,7 +1063,7 @@ def score_cell(
     if not tr.result_seen:
         reasons.append("no_result_row")
     plugin_arm = arm != "A"
-    hook_fired = (shunt_log_lines > 0 or tr.denied_calls > 0) if plugin_arm else False
+    hook_fired = (hook_resolved or tr.denied_calls > 0) if plugin_arm else False
     return CellScore(
         task_id=task.id,
         arm=arm,
@@ -1838,10 +1838,7 @@ def score_run(
                 seed = int(sdir.name.lstrip("s") or "1")
                 workdir = str(run_dir / "worktrees" / task.id)
                 tr = parse_transcript(tp, workdir=workdir)
-                shunt_lines = 0
-                sl = sdir / "shunt.log"
-                if sl.exists():
-                    shunt_lines = sum(1 for ln in sl.read_text().splitlines() if ln.strip())
+                resolved = False
                 cap_hits = 0
                 cl = sdir / "read_cap.log"
                 if cl.exists():
@@ -1853,6 +1850,7 @@ def score_run(
                     try:
                         meta = json.loads(mp.read_text())
                         wall = float(meta.get("duration_s") or 0.0) or None
+                        resolved = meta.get("shunt_resolved") is True
                         # A plugin arm whose hook resolved the
                         # checkout as not indexed never used the index — it is
                         # excluded like a leaked cell, not scored as the arm
@@ -1866,7 +1864,7 @@ def score_run(
                     arm=adir.name,
                     seed=seed,
                     pad=pad,
-                    shunt_log_lines=shunt_lines,
+                    hook_resolved=resolved,
                     symbol_resolver=symbol_resolver,
                     extra_exclusions=extra,
                     wall_s=wall,
@@ -1930,7 +1928,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     tr_a = parse_transcript(FIXTURE_DIR / "transcript_arm_A.jsonl", workdir="/work/ch")
     tr_c = parse_transcript(FIXTURE_DIR / "transcript_arm_C.jsonl", workdir="/work/ch")
     sa = score_cell(task, tr_a, arm="A", seed=1)
-    sc = score_cell(task, tr_c, arm="C", seed=1, shunt_log_lines=2)
+    sc = score_cell(task, tr_c, arm="C", seed=1, hook_resolved=True)
     assert sa.acc5_view_b == 1.0 and sa.first_gold_rank_b == 3, sa
     assert sc.acc5_view_b == 1.0 and sc.acc5_view_a == 1.0 and sc.first_gold_rank_b == 1, sc
     assert sc.loom_calls == 1 and sc.denied_calls == 1 and sc.hook_fired, sc
@@ -2046,7 +2044,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "cached as 'not indexed')",
     )
     r.add_argument(
-        "--shunt-report", action="store_true", help="let the hook post shunt rows to the server"
+        "--shunt-report",
+        action="store_true",
+        help="let the hook record its events on the server (code.hook_events)",
     )
     r.add_argument("--model", default="sonnet")
     r.add_argument("--max-turns", type=int, default=30)

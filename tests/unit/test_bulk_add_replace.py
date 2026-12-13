@@ -303,6 +303,73 @@ def test_a_changed_source_link_alone_rewrites(
     }
 
 
+@pytest.mark.parametrize(
+    "original",
+    [
+        {"blob_path": "f" * 64, "blob_erased_at": datetime(2024, 5, 1, 10)},
+        {"blob_content_type": "application/pdf", "original_filename": "a.pdf"},
+    ],
+    ids=["erased", "content-type-without-bytes"],
+)
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+def test_an_entry_sends_no_original_to_compare(
+    monkeypatch: pytest.MonkeyPatch, original: dict[str, Any], guarded: bool
+) -> None:
+    """Fails when a reload re-embeds an unguarded entry whose fields its live document
+    holds, for the original the document keeps; a guarded entry, whose write would change
+    that original, is written."""
+    store = _Store(monkeypatch)
+    _load(_entry())
+    store.documents["doc-a"] = store.documents["doc-a"].model_copy(update=original)
+    inserts = store.document_inserts
+    out = _load(_entry(expected_revision=1 if guarded else None))
+    assert out.unchanged == ([] if guarded else ["doc-a"])
+    assert store.document_inserts == inserts + guarded
+
+
+@pytest.mark.parametrize("under_the_claim", [False, True], ids=["before-the-claim", "under-it"])
+def test_a_guarded_entry_reads_the_chunks_that_landed(
+    monkeypatch: pytest.MonkeyPatch, under_the_claim: bool
+) -> None:
+    """Fails when a guarded entry decides on a chunk read a lagging replica served: one
+    its document holds, on a replica the document's chunks have not reached, answers
+    `conflict` rather than `unchanged`, before its source's claim or under it."""
+    store = _Store(monkeypatch)
+    _load(_entry())
+    live_versions = store.live_versions_by_uri
+
+    async def lagging(
+        org: str, namespace: str, uris: list[str], *, embedding_model: str
+    ) -> dict[str, set[int]]:
+        """The newest row's chunks reach a sequentially consistent read alone."""
+        live = await live_versions(org, namespace, uris, embedding_model=embedding_model)
+        if sequential_reads_active():
+            return live
+        return {u: rest for u, v in live.items() if (rest := v - {store.documents[u].version})}
+
+    monkeypatch.setattr(knowledge_repo, "live_versions_by_uri", lagging)
+    guarded = _entry(content="second text", expected_revision=1)
+    if under_the_claim:  # another load stores the same text while this one embeds
+        embed_many = store.embedder.embed_many
+        landed = False
+
+        async def another_load_lands(texts: list[str]) -> list[list[float]]:
+            nonlocal landed
+            if not landed:
+                landed = True
+                same = [_entry(content="second text")]
+                body = KnowledgeBulkAddInput(org="o", namespace="n", entries=same, replace=True)
+                await from_another_request(kh.handle_knowledge_bulk_add(body))
+            return await embed_many(texts)
+
+        monkeypatch.setattr(store.embedder, "embed_many", another_load_lands)
+    else:  # the first send, whose answer was lost
+        assert _load(guarded).outcomes[0].outcome == "published"
+    out = _load(guarded)
+    assert [(o.outcome, o.revision, o.written) for o in out.outcomes] == [("unchanged", 2, False)]
+    assert out.unchanged == ["doc-a"] and store.document_inserts == 2
+
+
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 def test_without_the_flag_the_op_is_as_before(
     monkeypatch: pytest.MonkeyPatch, postgres: bool

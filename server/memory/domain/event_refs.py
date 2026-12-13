@@ -5,8 +5,8 @@ The link worker extracts a memory's refs (`extract`) into loom.memory_event_refs
 joins each cued ref to the PR-history mirror: a number to its item's rows (`item_state`),
 a branch to the newest merged PR opened from it (`branch_state`). It asks `marks` whether
 that item merged or closed after the memory's text was written. A ref is cued when the
-in-flight wording around it ("waiting on #12", "until #12 lands", "in progress on branch
-feat/x") says the memory was written while the item was open. Pure: no I/O.
+in-flight wording around it ("until #12 lands", "PR #12 is not merged yet", "in progress
+on branch feat/x") says the memory was written while the item was open. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -26,14 +26,15 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import CONFIRMED_STATES, verification_state
 
 # Raise on any change to the patterns below: the worker extracts every memory again.
-CUE_VERSION = 2
+CUE_VERSION = 3
 # The cue classes a read honours: a ref whose cue a later build dropped never marks.
-CUE_CLASSES = frozenset(
-    {"in_progress", "waiting", "blocked", "draft", "open", "not_merged", "todo", "until"}
-)
-# Classes that count only near the number: "waiting on #12, a follow-up to #9" waits on
+# "waiting on", "blocked by", "still open" and "TODO" cue nothing: in a memory they more
+# often record history or name something else (a setting, a mechanism) than say that the
+# item is still open.
+CUE_CLASSES = frozenset({"until", "in_progress", "not_merged", "draft"})
+# Classes that count only near the number: "keep it until #12 lands, see #9" holds until
 # #12 alone.
-NEAR_CUES = frozenset({"waiting", "blocked", "until"})
+NEAR_CUES = frozenset({"until"})
 # Refs kept of one memory, as a memory keeps at most 32 code links.
 # not a setting: reads limit their rows by it, so lowering it can hide stored refs
 MAX_REFS = 32
@@ -124,11 +125,6 @@ _CUES = tuple(
             r"|\bafter\b[^.;!?]{0,40}\b(?:lands?|merges?|is merged)\b",
         ),
         (
-            "waiting",
-            r"\bwait(?:ing|s)?\b|\bawait(?:ing|s)?\b|\bpending\b|\bdepends? on\b|\bdepending on\b",
-        ),
-        ("blocked", r"\bblock(?:ed|ing|er)\b"),
-        (
             "in_progress",
             r"\bin[ -]progress\b|\bwip\b|\bwork in progress\b|\bongoing\b|\bunderway\b"
             r"|\bbeing worked on\b|\bin[ -]flight\b",
@@ -139,9 +135,6 @@ _CUES = tuple(
             r"|\b(?:hasn't|has not|haven't|have not) (?:merged|landed)\b|\byet to (?:merge|land)\b",
         ),
         ("draft", r"\bdraft\b"),
-        ("open", r"\bstill open\b|\b(?:is|remains) open\b|\bopen (?:pr|issue|pull request)\b"),
-        # "a follow-up to #9" names what came before, not work still to do
-        ("todo", r"\btodo\b|\bto-do\b|\bfollow[- ]up\b(?!\s+to\b)|\btbd\b"),
     )
 )
 _DONE = r"(?:merged|landed|fixed|closed|resolved|shipped|done|completed|reverted)"
@@ -156,7 +149,7 @@ _CONDITION = re.compile(r"\b(?:until|till|once|after|when|unless|before|if)\b", 
 # Where `_cited` splits a sentence into clauses; a URL's colon ("https://", ":8443") splits
 # none.
 _CLAUSE = re.compile(r"[,;(—]|:(?!//|\d)")
-# A clause break; a comma before another ref keeps a list together ("blocked by #12, #13"),
+# A clause break; a comma before another ref keeps a list together ("until #12, #13 land"),
 # and a URL's colon ("https://", ":8443") is none.
 _BREAK = re.compile(r"[;(—]|:(?!//|\d)|,(?!\s*(?:and\b|or\b|#|PR\b|pull request\b|issue\b))", re.I)
 # Words between a near cue and its number.

@@ -5544,6 +5544,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
         self.call("org.update", &request, options).await
     }
+    /// Call `org.delete`.
+    pub async fn org_delete(
+        &self,
+        request: crate::OrgDeleteInput,
+    ) -> Result<crate::Org, crate::Error> {
+        self.org_delete_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.delete` with per-request options and metadata.
+    pub async fn org_delete_with_options(
+        &self,
+        request: crate::OrgDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+        self.call("org.delete", &request, options).await
+    }
     /// Call `org.set_model_calls`.
     pub async fn org_set_model_calls(
         &self,
@@ -7527,6 +7545,42 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeHookEventsOutput>, crate::CallFailure> {
         self.call("code.hook_events", &request, options).await
     }
+    /// Call `code.agent_use`.
+    pub async fn code_agent_use(
+        &self,
+        request: crate::CodeAgentUseInput,
+    ) -> Result<crate::CodeAgentUseOutput, crate::Error> {
+        self.code_agent_use_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.agent_use` with per-request options and metadata.
+    pub async fn code_agent_use_with_options(
+        &self,
+        request: crate::CodeAgentUseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeAgentUseOutput>, crate::CallFailure> {
+        self.call("code.agent_use", &request, options).await
+    }
+    /// Call `code.agent_sessions`.
+    pub async fn code_agent_sessions(
+        &self,
+        request: crate::CodeAgentSessionsInput,
+    ) -> Result<crate::CodeAgentSessionsOutput, crate::Error> {
+        self.code_agent_sessions_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.agent_sessions` with per-request options and metadata.
+    pub async fn code_agent_sessions_with_options(
+        &self,
+        request: crate::CodeAgentSessionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeAgentSessionsOutput>, crate::CallFailure> {
+        self.call("code.agent_sessions", &request, options).await
+    }
     /// Call `policy.set`.
     pub async fn policy_set(
         &self,
@@ -8869,6 +8923,43 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
         self.call("knowledge.vector_search_set", &request, options)
+            .await
+    }
+    /// Call `knowledge.grep`.
+    pub async fn knowledge_grep(
+        &self,
+        request: crate::KnowledgeGrepInput,
+    ) -> Result<crate::KnowledgeGrepOutput, crate::Error> {
+        self.knowledge_grep_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.grep` with per-request options and metadata.
+    pub async fn knowledge_grep_with_options(
+        &self,
+        request: crate::KnowledgeGrepInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeGrepOutput>, crate::CallFailure> {
+        self.call("knowledge.grep", &request, options).await
+    }
+    /// Call `memory.user_corrections.list`.
+    pub async fn memory_user_corrections_list(
+        &self,
+        request: crate::UserCorrectionsListInput,
+    ) -> Result<crate::UserCorrectionsListOutput, crate::Error> {
+        self.memory_user_corrections_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.user_corrections.list` with per-request options and metadata.
+    pub async fn memory_user_corrections_list_with_options(
+        &self,
+        request: crate::UserCorrectionsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::UserCorrectionsListOutput>, crate::CallFailure> {
+        self.call("memory.user_corrections.list", &request, options)
             .await
     }
 }

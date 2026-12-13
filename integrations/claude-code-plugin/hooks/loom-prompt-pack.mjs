@@ -105,14 +105,8 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import {
-  CACHE_TTL_MS,
-  lastLookup,
-  lookupIndexedRepo,
-  ownIndexed,
-  resolveIndexedRepo,
-  standsFor,
-} from "../lib/repo-scope.mjs";
+import { CACHE_TTL_MS } from "../lib/repo-due.mjs";
+import { lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo, standsFor } from "../lib/repo-scope.mjs";
 import {
   checkPointer,
   codeLookup,

@@ -37,6 +37,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Find who calls this across our repositories](find-callers-across-repositories.md).
   Group the repositories that call each other, then list the call sites of a route
   handler or a protobuf message in the others.
+- [Draw a diagram of a change and paste it into a PR](diagram-a-change.md).
+  Draw what a pull request or a diff touches, with its callers and callees, as Mermaid.
 - [Offer Loom in an agent platform or factory](agent-platforms.md). Add shared memory
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).

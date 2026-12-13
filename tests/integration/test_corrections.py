@@ -177,6 +177,7 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "result": "",
         "reason": "",
         "decided_by": "",
+        "decision_reason": "",
         "cost_usd": 0.0,
         "limits": limits,
         "inputs": served_inputs,
@@ -2319,7 +2320,11 @@ async def test_cancel_rejects_a_plan_and_a_repeat_changes_nothing(team: _Team) -
     )
     assert (rejected["version"], rejected["decided_by"]) == (3, team.name("bob"))
     assert rejected["plan_sha256"] == submitted["plan_sha256"] and rejected["actions"] == []
-    assert rejected["reason"] == WORDS
+    # The closing reason keeps its field; the rejecter's words are served beside it.
+    assert (rejected["reason"], rejected["decision_reason"]) == (
+        WORDS,
+        "The handbook is out of date.",
+    )
     row = (await _heads(team.org, team.ns))[cid]
     assert (row["plan_state"], row["decided_by"], row["decision_reason"], row["actor"]) == (
         "rejected",
@@ -2330,7 +2335,10 @@ async def test_cancel_rejects_a_plan_and_a_repeat_changes_nothing(team: _Team) -
     assert row["plan"] and row["state"] == "closed" and row["reason"] == WORDS
     again = await _cancel(team, ann, cid, "Another reason.")
     assert again.status_code == 200 and again.json()["correction"]["version"] == 3
+    assert again.json()["correction"]["decision_reason"] == "The handbook is out of date."
     assert (await _heads(team.org, team.ns))[cid]["decision_reason"] == row["decision_reason"]
+    read = await team.call(ann, "knowledge.corrections.get", correction_id=cid)
+    assert read["correction"]["decision_reason"] == "The handbook is out of date."
     # A rejected plan takes no further plan, and the next open is a new attempt.
     late = await _submit(team, ann, cid, [_revise(fact, value="The plan is $13 a month.")])
     assert _refused(late) == (409, "PRECONDITION_FAILED", "state"), late.text

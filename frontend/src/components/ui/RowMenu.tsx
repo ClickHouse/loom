@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { GatedItem, menuReasons } from "./GatedItem";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -33,11 +33,16 @@ export interface RowMenuProps {
  * "Actions for <name>". Always visible, never on hover only, at the row's far right after
  * the meta slot; it sits over the row's stretched open button. Keyboard and focus are
  * Radix's: Enter, Space or ArrowDown open it, the arrows move, Escape closes it and focus
- * returns to the trigger. An item that opens a dialog takes the focus there.
+ * returns to the trigger. An item that opens a dialog takes the focus there. The focus the
+ * closing menu gives back opens no tooltip: the person just used the button, and the
+ * tooltip would cover the control beside it.
  */
 export function RowMenu({ name, items, tabIndex }: RowMenuProps) {
   const label = `Actions for ${name}`;
   const prefix = useId();
+  // Set while Radix gives the focus back (synchronously, in its own close handler, unless
+  // the person clicked outside): the trigger's focus then skips the tooltip's open.
+  const givingBack = useRef(false);
   const { idOf, lines } = menuReasons(
     items.map((i) => i.reason),
     prefix,
@@ -52,10 +57,24 @@ export function RowMenu({ name, items, tabIndex }: RowMenuProps) {
           tooltip="More actions"
           tabIndex={tabIndex}
           className="list-row-control"
+          onFocus={(event) => {
+            // Radix's tooltip skips a focus marked as handled.
+            if (givingBack.current) event.preventDefault();
+          }}
         />
       </MenuTrigger>
       {/* Radix names the menu after its trigger; the label names it instead. */}
-      <Dropdown.Content align="end" aria-label={label} aria-labelledby={undefined}>
+      <Dropdown.Content
+        align="end"
+        aria-label={label}
+        aria-labelledby={undefined}
+        onCloseAutoFocus={() => {
+          givingBack.current = true;
+          queueMicrotask(() => {
+            givingBack.current = false;
+          });
+        }}
+      >
         {items.map((item) => (
           <GatedItem
             key={item.label}

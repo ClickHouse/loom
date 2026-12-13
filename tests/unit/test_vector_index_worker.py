@@ -835,6 +835,34 @@ async def test_a_failed_build_is_left_as_it_is_by_a_pass_with_no_budget_for_the_
     assert _written_of(ch, NS) == [vi.FAILED, vi.FAILED] and ch.state().build_age_ms == 0
 
 
+async def test_each_build_written_as_failed_is_counted_by_index_and_reason(ch: _CH) -> None:
+    """`loom.vector_index.failed_builds_total` exports these counts. Each reason of the
+    index reads 0 from its first pass, so the first failure moves the rule's increase,
+    and every pass that fails the check again adds one."""
+    room = (DOCUMENT_INDEX.index_name, vi.CACHE_TOO_SMALL)
+    recall = (DOCUMENT_INDEX.index_name, vi.RECALL_CHECK_FAILED)
+    before = engine.failed_builds()
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.settling()
+    ch.cache_bytes, ch.graph_bytes = 1000, {SCOPE: 801}
+
+    await build.run_once()
+
+    counts = engine.failed_builds()
+    assert ch.state().build == vi.FAILED
+    assert counts[room] == before.get(room, 0) + 1
+    assert counts[recall] == before.get(recall, 0)
+    ch.elapse(60)
+    await build.run_once()
+    assert engine.failed_builds()[room] == before.get(room, 0) + 2
+    ch.cache_bytes = 1002
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.state().build == vi.READY
+    assert engine.failed_builds()[room] == before.get(room, 0) + 2
+
+
 async def test_a_build_failed_for_room_an_index_built_again_gives_back_goes_on(
     ch: _CH,
 ) -> None:

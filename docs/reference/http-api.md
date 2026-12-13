@@ -228,9 +228,9 @@ A request passes these gates in order, and the first that refuses answers:
 
 ```mermaid
 flowchart LR
-  A["token"] --> B["JSON parse"] --> C["misspelled write field"] --> C2["single-user fill"] --> D["input validation"]
-  D --> E["role + namespace authz"] --> F["history policy"] --> G["rate limit"]
-  G --> H["idempotency replay"] --> I["handler"]
+  A["token"] --> B["JSON parse"] --> R["early rate charge"] --> C["misspelled write field"] --> C2["single-user fill"] --> D["input validation"]
+  D --> E["role + namespace authz"] --> G["namespace rate limit"] --> F["history policy"]
+  F --> H["idempotency replay"] --> I["handler"]
 ```
 
 MCP `tools/call` runs the same sequence, but for the single-user fill, which is HTTP's

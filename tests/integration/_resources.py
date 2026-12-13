@@ -14,6 +14,8 @@ sends a call again after a rate limit refuses it, the namespace's, the org's or 
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
+`letters_id` draws a random id of letters alone, for a value the server is to grade no
+sensitivity.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import os
 import re
 import secrets
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -32,6 +35,8 @@ import pytest
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
 _minted: set[str] = set()
+# The ten digits of a hexadecimal id as the ten letters after `f`.
+_DIGITS_AS_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
 # Server-side buffers flush every half second or so (namespace write marks
 # every 5 s); a row flushed after the purge is retried once past this window.
@@ -109,6 +114,12 @@ def minted_identity(mint_test_token: Callable[..., str], label: str) -> dict[str
 
 def minted_orgs() -> frozenset[str]:
     return frozenset(_minted)
+
+
+def letters_id() -> str:
+    """A random id of 32 letters: a hexadecimal id with its digits written as the ten
+    letters after `f`, so no run of digits in it reads as a card number."""
+    return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:

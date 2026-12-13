@@ -314,6 +314,10 @@ _INSTEAD: dict[str, str] = {
         "the code hook asks which files changed between two commits; nothing to call"
     ),
     "code.hook_events": "the code hook posts what it checked; nothing to call",
+    "code.agent_use": "a person's report of how coding agents use the code index; nothing to call",
+    "code.agent_sessions": (
+        "a person's list of the coding-agent sessions on the code index; nothing to call"
+    ),
     "code.coverage.watch": (
         "a bot's watch on its own inbox; for the commit the index has reached, call "
         "code.index_status"

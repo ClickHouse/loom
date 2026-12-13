@@ -142,6 +142,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "raw_string",
         "double_encoded",
         "unclassified",
+        # A knowledge write's guard and whether the live revision was another, so the
+        # share of guarded writes and of their conflicts is one GROUP BY away.
+        "expected_revision",
+        "conflict",
         "content_sha256",
         "duplicate_of",
         # What the write-time check decided and whether the

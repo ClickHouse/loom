@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { ID_RE } from "./code-contract.mjs";
+import { CLIENT_IDS, ID_RE } from "./code-contract.mjs";
+import { hookClient } from "./hook-client.mjs";
 
 const valid = (value) => typeof value === "string" && ID_RE.test(value);
 // Every hook request declares its origin, even when the host supplies no prompt identity.
@@ -13,8 +14,23 @@ export function promptIdOf(payload) {
   return prompt && turn && prompt !== turn ? "" : prompt || turn || "";
 }
 
+/** The client a hook request names: the payload's `client` (the code hook's
+ *  call) when the server knows it, else the hook's own (hookClient) when it
+ *  does; "" for neither. */
+function clientOf(payload) {
+  if (CLIENT_IDS.includes(payload.client)) return payload.client;
+  const own = hookClient();
+  return CLIENT_IDS.includes(own) ? own : "";
+}
+
+/** The headers a hook request declares for `payload`: its origin, client,
+ *  session, prompt, tool call and hook event, each only when the server
+ *  stores it. */
 export function promptHeaders(payload = {}) {
   const headers = { ...HOOK_CALL };
+  const client = clientOf(payload);
+  // Spelled as repoHeader spells it, so the one request's two never add up to a list.
+  if (client) headers["X-Loom-Client"] = client;
   const prompt = promptIdOf(payload);
   if (valid(payload.session_id)) headers["x-loom-conversation-id"] = payload.session_id;
   if (valid(prompt)) headers["x-loom-prompt-id"] = prompt;

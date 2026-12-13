@@ -62,8 +62,9 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
+  tokenId,
 } from "../lib/loom-client.mjs";
-import { captureFields, entryKey, readEntry, tokenId } from "../lib/capture-review.mjs";
+import { captureFields, entryKey, readEntry } from "../lib/capture-review.mjs";
 import { commandsPost, endCommands } from "../lib/command-cost.mjs";
 import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";

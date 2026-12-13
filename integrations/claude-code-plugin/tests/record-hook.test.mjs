@@ -309,7 +309,8 @@ const CALLS = {
   },
   codeAnswer: {
     tool_name: `${LOOM_TOOL}loom_code_search`,
-    tool_input: { query: "combine" },
+    // The repository it answered for: an answer without one reports no outcome.
+    tool_input: { query: "combine", namespace: "code-x" },
     tool_response: { structuredContent: { trace_run_id: "trace-1", results: [{ path: "parser.py" }] } },
   },
 };
@@ -391,6 +392,15 @@ test("in code mode a session that holds a code answer still reports the read and
     assert.ok(await until(() => outcomes() === 1), "the read of a returned path is reported");
     await fire("shellRead");
     assert.ok(await until(() => outcomes() === 2), "the grep after the answer is reported");
+    // Each to the repository the answer was for, not the token's default namespace.
+    const posted = loom.bodies.filter((b) => b.op === "code.outcome").map((b) => JSON.parse(b.raw));
+    assert.deepEqual(
+      posted.map((b) => [b.action, b.org, b.namespace, b.trace_run_id]),
+      [
+        ["opened_file", "", "code-x", "trace-1"],
+        ["fell_back_grep", "", "code-x", "trace-1"],
+      ],
+    );
     assert.ok(await recorded(box));
     // A command that neither reads a returned path nor greps says nothing about the answer.
     await fire("shellSlice");
@@ -469,7 +479,16 @@ test("the launcher hands a tool call to a copy where the capture script, started
       const copy = notedCopy(box);
       try {
         if (traced) {
-          const held = [{ ts: Date.now(), traceId: "trace-1", paths: ["parser.py"], abstained: false }];
+          const held = [
+            {
+              ts: Date.now(),
+              traceId: "trace-1",
+              paths: ["parser.py"],
+              abstained: false,
+              org: "",
+              namespace: "code-x",
+            },
+          ];
           writeJsonFile(codeStashPath(SESSION, box.tmp), held);
         }
         // The file context, the mentor hint, the test line and the blast radius are the

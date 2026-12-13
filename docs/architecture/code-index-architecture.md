@@ -907,6 +907,71 @@ statements.
 - **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
   `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
   coverage envelope, on call edges, one walk per direction asked, run together.
+- **Service.** The handler authorizes the repository group (`groups.authorize`) and
+  picks the member to highlight as every group read picks the member it leads with
+  (`groups.lead_of`): the namespace the request named, which must be a member, and none
+  without one. `server/code/app/diagram/service.py` reads every member's index state in
+  one statement and folds `contract_edges` (the repository groups architecture) per
+  consumer, provider and contract kind, summing the sites of each key. The edge read
+  takes up to 20,000 (consumer, provider, kind, key) rows, the size of the provider key
+  cap, plus one: a read that returns the extra row notes
+  `code_index: contract_edges_capped`, and the reply is served but not kept. Every edge
+  is dotted and the reply is a lower bound, with tier `contract` when an edge is drawn
+  and `""` for a group with none.
+- **Change.** `server/code/app/diagram/change.py` draws a pull request or a diff.
+  - The source is resolved before the cache is read and without a graph read: a pull
+    request the PR ledger, else the mirror, holds as merged inside the indexed head
+    (`merged_pr_facts`), else an open one named by its head and its merge base with the
+    branch tip as the mirror holds them (`pr_overlay.open_pr_tips`), else a 404. A merged
+    pull request's diff is the one the review brief maps (`review_brief_build.merged_diff`
+    and `reversed_on_index`): reversed, so its old side is the merge commit the index
+    holds, with each file that changed since the merge moved to where its lines are on the
+    indexed head, a test file included (`merged_diff(tests=True)`), since the diagram
+    draws test functions, which the brief does not read as subjects. A file whose lines
+    cannot be moved is left out of the touch, so its lines land on no other code, and is
+    listed in `unplaced` with `drifted_since_merge`. An open pull request is read through
+    its overlay, whose post-image edges carry the head's line numbers.
+  - Either diff is cut to `code.impact`'s 200,000 characters at a file boundary
+    (`pr_overlay.cut_diff`), or inside a first file longer than that before the hunk that
+    crosses the cap: a hunk header without its lines reads as changing its whole old
+    range, and with no hunk of that file under the cap nothing is read, since its header
+    alone reads as changing every definition in it. The source files inside the indexed
+    prefixes that the cut leaves out in whole or in part are found as the review brief
+    finds them (`review_brief_build.cut_paths`); the summary counts them and `causes`
+    holds `diff_cut`.
+  - On a miss the touched symbols are `code.impact`'s for the same diff
+    (`impact.diff_touch`). The first 40 seed one hop of callers and callees (the walk is
+    `_walk_edges`, both directions together); a later touched symbol is drawn, as touched,
+    only where a walk reaches it, and the ones none reaches are counted in the `more`
+    node. An edge is drawn thick when its call line is among the old-side lines the diff
+    rewrites or, for a post-image edge, among the lines it adds; the neighbours on a thick
+    edge rank first, so a lower `max_nodes` folds the changed call sites last.
+  - `unplaced` names each run of changed lines (a hunk's run of removed and added lines,
+    or a hunk sent without its lines) that holds a line `place_lines` placed on no
+    definition, once (`diff.unplaced_runs`): a run that replaces lines by its first old
+    line, and one that only adds lines by its first new line. A pull request's file whose
+    new side `_new_side` read and parsed (`DiffTouch.new_side`, at most 50 files) has its
+    added lines placed there. A function whose name the file holds a different number of
+    times on each side pairs with no row (`paired_extents`), so a run added in it is named
+    even when its removed lines touch it.
+  - A `diff` has no new side, nor has a pull request's file past those 50 or not parsed,
+    so `place_lines` places none of the lines added there, and a run is left off the list
+    when the touched definitions' old extents hold it (`_held`, over the extents
+    `_FileSpans` reads): a run that replaces lines when one holds its first old line, so a
+    rewritten `def` line is its function's; a run that only adds lines when one holds the
+    old line it follows, or ends above it with only blank lines between them as the hunks
+    show, unless the first of its lines that is neither blank nor a comment starts at
+    column 0 and is no closing bracket (`_new_statement`), a new top-level statement. A
+    row carries no column, so this approximates: a column-0 line added inside a multi-line
+    string is listed, and a method added after a touched method's last line is held.
+    `causes` still name `code.impact`'s `unmapped_changes`: without a new side the touched
+    symbols stay a floor.
+  - The summary's 300 characters cannot hold every count and lever when every cap is hit
+    at once: the counts no other field carries come first (the touched symbols drawn of
+    all, the files cut from the diff, the unplaced runs and drifted files, the changed
+    files not indexed) and fit together, the levers go in a closing sentence that yields
+    first, and a clause past the line yields whole, so only the counts `unplaced`,
+    `omitted_nodes`, `omitted_edges` and `truncated` also carry can be left out.
 - **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
   (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
   text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
@@ -918,7 +983,23 @@ statements.
   the index state and at most one cache row, and draws nothing. The handler reads the
   cache before it builds at a stable head and stores the reply only when the build noted
   no degradation and the stamp read after it is unchanged; a stored reply this build
-  cannot validate is drawn again.
+  cannot validate is drawn again. A change diagram's key adds the merge commit, or an
+  open pull request's head and merge base, so a push is a miss and a hit loads no
+  overlay; a source named while a read degraded (a mirror lookup that failed names a
+  merged pull request as an open one) is drawn and not stored. A change drawn from a
+  caller's `diff` is session content and never enters the shared cache: it is kept in the
+  process cache `code.diagram_diff` for five minutes, keyed by the caller (`label_actor`)
+  with a digest of the key, in the web process that drew it: another caller draws it
+  again, and so may the same caller when a replica's several web processes serve the
+  repeat from another one.
+- **Service cache.** A service diagram spans namespaces, so it stays out of
+  `CommitCache`, whose rows are keyed by one namespace: a member's erasure would leave its
+  edges stored under another member's key. The process cache `code.diagram_service`
+  (300 seconds) keys it by the org, the group, the highlighted member, every member's
+  graph stamp and the caps, so a member that ingests is a miss. The group is authorized
+  on every call before the lookup, so a member that becomes unreadable refuses at once,
+  and a reply is stored only when the build noted no degradation and no member's stamp,
+  read again after it, moved. Another replica draws the diagram again.
 
 ## Query patterns
 
@@ -1463,10 +1544,67 @@ The hook is one policy and a thin adapter per client:
   written.
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
-  read or search it judged is one event: `answered`, or `ran_locally` with its reason.
-  A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
-- The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
-  are pending, flushes the batch as `code.outcome` rows before the hook replies.
+  read or search it judged is one event of the server's `CodeHookEvent` shape:
+  `answered`, `ran_locally` or `no_full_answer` with its reason, or `observed`. A
+  GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+- The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
+  detached flusher posts them to `code.hook_events` (below).
+
+### Hook events
+
+An event names the tool, the path and lines, the search pattern (redacted, then cut to
+256 characters), the tokens the call let into the context and the answer's, the answer's
+op, tool and trace, the indexed and base commits, and what it follows. The tokens are the
+file's bytes divided by four, or the share of them a ranged read's span covers, cut to
+what the client shows of one call: each adapter's `READ_CAPS` (Claude Code: a `Read` to
+25,000 tokens, a whole `Read` of a file over 256 KB, which Claude Code refuses, to 100,
+and a `Bash` output to 30,000 characters; Codex documents no cap).
+
+A call after an answer of the same session follows it, in this order:
+
+| Row | Call                                                                                      | Event                                                 |
+| --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | the identical call again                                                                  | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
+| 2   | a whole read of the answered file, or a grep for the answered symbol                      | `ran_locally`, `repeat_allowed`, `worked_around`      |
+| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)      | its own decision, follow `followed`                   |
+| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)            | its own decision, `followed` with that answer's trace |
+| 5   | a grep after a Loom code tool's answer that abstained or returned no path                 | its own decision, `fell_back` with that trace         |
+| 6   | under Codex, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
+
+A call of a file that may differ from the indexed commit follows nothing. Codex's MCP
+calls carry no session, so the server cannot tie them to the hook's answer: row 6 is the
+hook's own record, from a `PreToolUse` group that matches those two tools.
+
+The spool is one owner-only JSON-lines file per server, token (hashed), repository and
+session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second extension
+keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
+included, while its lines wait for a server that may not take them yet. A spool is flushed at 20 lines, a minute after its last post, at
+Stop and SessionEnd (the capture hook), and once it has been idle ten minutes (any
+judged call or SessionStart, at most once per ten minutes). A flush renames the spool to
+a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
+detached with the hook's environment and client, so the hook waits on no request and the
+flusher posts to the server the hook resolved. A line leaves the spool only once the
+server stored or refused it:
+
+| Answer of `code.hook_events` | The chunk                                                                                          |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| 2xx, or another 4xx          | done                                                                                               |
+| 404                          | back to its spool; nothing is posted to that server for an hour (a server of the previous release) |
+| 401, 403                     | back to its spool, posted only under the token that judged it                                      |
+| none, 408, 429, 5xx          | kept unchanged in a retry file, which the next flush posts first: the server may have stored it    |
+
+Lines are posted in chunks of 200 per scope, and a line older than seven days is dropped.
+Posting a chunk again unchanged lets the server drop what it already stored. A flush
+takes each retry file by a rename, as it takes a spool, oldest first, and once a post
+fails (no answer, 408, 429 or 5xx) or answers 404 it posts nothing more: the rest of its
+claims go back to their spools, so an outage costs one post and at most one new retry file
+per flush. A spool keeps its newest 2,000 lines, and a user's retry files at most 2,000
+lines together, dropping the oldest files, so a server that never answers costs bounded
+files.
+
+The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
+`integrations/code-hook/`, the closure of the entry's and the flusher's imports with a
+`code-hook.json` that carries the plugin's version, and the wheel ships it.
 
 The host decides which calls start the hook. Codex starts it before every read, search and
 shell command. Claude Code starts it before `Read` and `Grep`, and before a shell command
@@ -1542,8 +1680,9 @@ scopes a file-local name under `$anonymous_namespace_<path>` or under the path, 
 a member of a template without its arguments. That outline
 asks for no token budget and for the sixteen declaration kinds of `DEFINITION_KINDS`
 (functions, classes, interfaces, type aliases, enums, constants and the like), so a large
-file's list is not cut before the definition. Any other answer runs as
-`index_unanswered`. An outline at another commit also expires the cached entry, so the
+file's list is not cut before the definition. Any other answer runs as `no_full_answer`:
+`index_partial` when the outline does not list the definition, `index_error` for an
+outline at another commit. An outline at another commit also expires the cached entry, so the
 next judged call looks the repository up again, and a symbol grep it stopped keeps the
 symbol's one answer.
 

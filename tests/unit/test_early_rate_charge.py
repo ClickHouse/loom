@@ -5,10 +5,12 @@ entry's process slot, before `loom_op` routing and the screen, both of which rea
 grants and write refusal rows. An early refusal is ledgered with an empty body and,
 on MCP, answers at once. The namespace tier comes after authorization and before the
 audit row and the first-write registration, and a call it refuses gets its org token
-back."""
+back. An identity field UTF-8 cannot encode is refused right after the charge and the
+org's slot, over HTTP after session protection too, before any other gate reads it."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -344,3 +346,116 @@ def test_an_mcp_batch_charges_each_tools_call_and_leaves_no_slot(world: dict[str
     answers = {a["id"]: a["result"]["isError"] for a in r.json()}
     assert answers == {0: False, 1: False, 2: True}
     _no_slots_left()
+
+
+IDENTITY_FIELDS = ("agent", "namespace", "org", "run_id", "session_id", "user_id")
+LONE = "x\ud800"
+
+
+def _post_bytes(world: dict[str, Any], who: str, path: str, body: dict[str, Any]) -> Any:
+    """`body` as the bytes a client sends: `json.dumps` writes a lone surrogate as its
+    six-character escape, where a client's own encoder may refuse or rewrite the string."""
+    return world["client"].post(
+        path,
+        content=json.dumps(body).encode("ascii"),
+        headers={"Authorization": f"Bearer {who}", "Content-Type": "application/json"},
+    )
+
+
+def _mcp_bytes(world: dict[str, Any], who: str, params: dict[str, Any]) -> dict[str, Any]:
+    call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
+    r = _post_bytes(world, who, "/mcp", call)
+    assert r.status_code == 200, r.text
+    result: dict[str, Any] = r.json()["result"]
+    return result
+
+
+def _is_the_refusal(body: dict[str, Any], field: str) -> None:
+    assert (body["code"], body["field"]) == ("VALIDATION_FAILED", field), body
+    assert f"`{field}`" in body["message"] and "x" not in body["message"].split("`")[2]
+
+
+@pytest.mark.parametrize("field", IDENTITY_FIELDS)
+def test_http_refuses_an_identity_field_utf8_cannot_encode_before_the_body_gates(
+    world: dict[str, Any], field: str
+) -> None:
+    """Fails when the field reaches branch resolution, validation, authorization or the
+    handler, or when the refusal's ledger row carries the body."""
+    r = _post_bytes(
+        world, "alice", "/v1/test.early_probe", {"org": ORG, "namespace": NS, field: LONE}
+    )
+    assert r.status_code == 422, r.text
+    _is_the_refusal(r.json()["detail"], field)
+    assert world["seen"]["gate"] == ["session"]  # charged and session-protected, no further
+    assert world["seen"]["ran"] == []
+    assert world["seen"]["ledger"] == [("http", "VALIDATION_FAILED", {})]
+    _no_slots_left()
+
+
+@pytest.mark.parametrize("field", IDENTITY_FIELDS)
+def test_mcp_refuses_an_identity_field_utf8_cannot_encode_before_routing_and_the_screen(
+    world: dict[str, Any], field: str
+) -> None:
+    """Fails when the field reaches `loom_op` routing, the screen or the handler, when the
+    refusal's ledger row carries the arguments, or when the call keeps a slot."""
+    result = _mcp_bytes(world, "alice", _tool({"org": ORG, "namespace": NS, field: LONE}))
+    assert result["isError"] is True
+    _is_the_refusal(result["structuredContent"], field)
+    assert world["seen"]["gate"] == [] and world["seen"]["ran"] == []
+    assert world["seen"]["ledger"] == [("mcp", "VALIDATION_FAILED", {})]
+    assert world["seen"]["slept"] == []  # answered at once
+    _no_slots_left()
+
+
+def test_mcp_refuses_the_identity_field_of_a_loom_op_call_before_routing(
+    world: dict[str, Any],
+) -> None:
+    """Fails when `loom_op` hides its op's arguments from the check."""
+    inner = {"org": ORG, "namespace": NS, "user_id": LONE, "memory_key": "k"}
+    params = {"name": "loom_op", "arguments": {"op": "memory.get", "arguments": inner}}
+    result = _mcp_bytes(world, "alice", params)
+    assert result["isError"] is True
+    _is_the_refusal(result["structuredContent"], "user_id")
+    assert world["seen"]["gate"] == []  # not routed
+    assert world["seen"]["ledger"] == [("mcp", "VALIDATION_FAILED", {})]
+    _no_slots_left()
+
+
+def test_an_mcp_notification_with_such_an_identity_field_gets_no_answer(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a call sent without an id is answered, or is not ledgered as refused."""
+    call = {"jsonrpc": "2.0", "method": "tools/call", "params": _tool({"org": ORG, "agent": LONE})}
+    r = _post_bytes(world, "alice", "/mcp", call)
+    assert (r.status_code, r.content) == (202, b"")
+    assert world["seen"]["ran"] == []
+    assert world["seen"]["ledger"] == [("mcp", "VALIDATION_FAILED", {})]
+    _no_slots_left()
+
+
+def test_two_such_identity_fields_name_the_first_in_alphabetical_order(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the field named depends on the order the body lists them in."""
+    body = {"org": ORG, "namespace": NS, "user_id": LONE, "agent": LONE}
+    r = _post_bytes(world, "alice", "/v1/test.early_probe", body)
+    assert r.status_code == 422 and r.json()["detail"]["field"] == "agent"
+    result = _mcp_bytes(world, "alice", _tool(body))
+    assert result["structuredContent"]["field"] == "agent"
+
+
+def test_identity_fields_utf8_can_carry_are_served(world: dict[str, Any]) -> None:
+    """Fails when the refusal reaches a non-ASCII name, an emoji a client escaped as its
+    two UTF-16 halves, or the `-` that names no user or session."""
+    body = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "agènt-中文-\U0001f600",
+        "user_id": "-",
+        "session_id": "-",
+    }
+    assert "\\ud83d\\ude00" in json.dumps(body)  # the pair, as two escapes
+    r = _post_bytes(world, "alice", "/v1/test.early_probe", body)
+    assert r.status_code == 200, r.text
+    assert _mcp_bytes(world, "alice", _tool(body))["isError"] is False
+    assert world["seen"]["ran"] == [NS, NS]

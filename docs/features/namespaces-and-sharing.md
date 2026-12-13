@@ -1214,12 +1214,9 @@ operation declares, which the owning agent's token does not carry. A writer
 settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying
 again stands behind the content as it is, `revoke=true` withdraws the verification, and
-either way the row leaves the kind. One row stays listed after it is verified again: a
-row whose stored content hash is unset while the verified hash still matches its value
-answers `changed=false` to the actor who verified it; a revoke, or another actor's
-verification, settles it. A conflicted row with a stale verification is one item under
-each of the two kinds. A proposal is never listed as a stale verification, and neither
-is a row whose verification was revoked.
+either way the row leaves the kind. A conflicted row with a stale verification is one
+item under each of the two kinds. A proposal is never listed as a stale verification,
+and neither is a row whose verification was revoked.
 
 Inside a kind of memory rows the order is `served_count`, most first, then the oldest
 write.

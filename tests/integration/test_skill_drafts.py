@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 from tests.integration._skills import draft_no_publisher
 
@@ -276,7 +277,13 @@ def test_a_stale_save_conflicts_and_a_retry_writes_nothing(space: _Space, ch_cli
 
     # The audit rows hold names, numbers and hashes: no file text and no note.
     admin = space.token("admin", "sa:skill-admin")
-    audit = space.ok("audit.list", admin, limit=100)
+
+    def saved() -> dict[str, Any] | None:
+        audit = space.ok("audit.list", admin, limit=100)
+        return audit if sum(r["event_type"] == "skill.save" for r in audit["rows"]) >= 5 else None
+
+    # The transport's row lands after the call answers.
+    audit = wait_until(saved, description="the five saves' audit rows")
     saves = [r for r in audit["rows"] if r["event_type"] == "skill.save"]
     assert len(saves) == 5
     assert "Roll back with the last tag" not in str(audit) and "zq7" not in str(audit)

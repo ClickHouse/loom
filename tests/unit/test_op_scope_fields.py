@@ -11,11 +11,11 @@ into `namespace`.
 
 Out of this pattern: names that resolve to a namespace indirectly (`code.repos`'
 `repo` / `repos`, filtered by readability; `repo_group` on `code.search`, `code.grep`,
-`code.symbol`, `code.callers` and `code.impact` (refused by `code.callees`), whose every
-member `server.code.app.groups.authorize` checks), `namespace_scope` (the `all_mine`
-fan-out, which `server/auth/fanout.py` filters through the gate), a
-collection's `parent` (`collection.create` / `move`, checked for WRITER by
-`server/identity/app/collections.py`), `scope_value` (`erasure.request` /
+`code.symbol`, `code.callers`, `code.impact` and `code.diagram` (refused by
+`code.callees`), whose every member `server.code.app.groups.authorize` checks),
+`namespace_scope` (the `all_mine` fan-out, which `server/auth/fanout.py` filters
+through the gate), a collection's `parent` (`collection.create` / `move`, checked for
+WRITER by `server/identity/app/collections.py`), `scope_value` (`erasure.request` /
 `erasure.export`, whose target `scope_type` decides; checked for an org-wide or
 namespace ADMIN by `server.erasure.app.handlers.handle_erasure_request` and
 `handle_erasure_export`), and fields of nested models.
