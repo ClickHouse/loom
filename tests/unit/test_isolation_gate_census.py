@@ -42,8 +42,8 @@ SERVERS, LITE = "tenant-isolation", "tenant-isolation-lite"
 # Each server mode, with the Postgres major it runs.
 SERVER_MODES = {"clickhouse": None, "postgres-16": "16", "postgres-18": "18"}
 _HARNESS = "python -m tests.integration._lite_server"
-# What starts a test command: pytest, or the Lite harness, which passes its other arguments
-# on to pytest.
+# What starts a test command, by base name so a venv's `.venv/bin/pytest` counts: pytest,
+# or the Lite harness, which passes its other arguments on to pytest.
 _RUNNERS = {"pytest", _HARNESS.split()[-1]}
 _NARROWED = re.compile(r"(^|\s)(-k|-m|--deselect)(\s|=|$)|::")
 # The directories that hold the two files: a test command naming one runs them.
@@ -106,8 +106,11 @@ def _test_commands(run: str) -> list[list[str]]:
             continue
         for command in re.split(r"&&|\|\||[;|]", line):
             words = command.split()
-            starts = [i for i, word in enumerate(words) if word in _RUNNERS]
-            if starts:
+            starts = [
+                i for i, w in enumerate(words) if w.strip("\"'").rsplit("/", 1)[-1] in _RUNNERS
+            ]
+            # `pip install pytest` installs the runner and runs nothing.
+            if starts and "install" not in words[: starts[0]]:
                 found.append(words[starts[0] + 1 :])
     return found
 
@@ -148,6 +151,10 @@ def test_a_stray_run_of_the_files_is_found() -> None:
     ignored = " ".join(f"--ignore={path}" for path in FILES)
     assert strays(f"pytest -q {FILES[0]}") == [FILES[0]]
     assert strays("pytest tests/integration -q -m oldest_clickhouse") == list(FILES)
+    assert strays(".venv/bin/pytest tests/integration -q") == list(FILES)
+    assert strays('"$PWD/.venv/bin/pytest" -q tests/') == list(FILES)
+    assert strays("uv pip install pytest pytest-asyncio") == []
+    assert strays("pip install --upgrade pytest") == []
     assert strays(f"pytest -q tests/integration/ {ignored}") == []
     assert strays("ruff check tests") == []
     # With no path, pytest runs `tests`, and the Lite harness `tests/integration`.
