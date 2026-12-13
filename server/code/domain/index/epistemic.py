@@ -40,6 +40,24 @@ in fact exact. Both are knowable from what the handler already holds:
                                          cap, a hop read cut at its row limit, a
                                          page): the answer lists part of it
 
+code.callers and code.impact add the cross-repository causes after the envelope is
+classified, and either one makes the answer a lower bound:
+
+                 contract_match          `repo_group` was given and the targets carry
+                                         a contract key: callers in the group's other
+                                         repositories are matched by contract, never
+                                         bound by a graph
+                 cross_repo_not_searched:<group>
+                                         a call without `repo_group` whose namespace
+                                         the group holds beside another repository, on
+                                         a target that carries a contract key: its
+                                         other repositories may call it
+
+The `cross_repo` block itself also carries deployment_unknown (gateways and rewrites
+are not seen), calls_not_extracted:<namespace> (a member holding no contract fact),
+deadline (the leg ran past its deadline) and truncated. A valued cause is
+`<token>:<value>`, with no space, so an agent splits it on the first `:`.
+
 Pure: no I/O, no settings import.
 """
 
@@ -94,6 +112,12 @@ CAUSE_NO_COVERAGE = "no_coverage"
 # code.test_gate only, with `at_commit` older than the indexed head: the head's links,
 # filtered to the test files that commit holds (the operations page, `at_commit`).
 CAUSE_HEAD_LINKS = "head_links"
+# The cross-repository leg (server/code/app/cross_repo.py), named in the module docstring.
+CAUSE_CONTRACT_MATCH = "contract_match"
+CAUSE_DEPLOYMENT_UNKNOWN = "deployment_unknown"
+CAUSE_CROSS_REPO_NOT_SEARCHED = "cross_repo_not_searched"  # valued: ":<group>"
+CAUSE_CALLS_NOT_EXTRACTED = "calls_not_extracted"  # valued: ":<namespace>"
+CAUSE_DEADLINE = "deadline"
 CAUSES: tuple[str, ...] = (
     CAUSE_UNRESOLVED,
     CAUSE_AMBIGUOUS,
@@ -103,6 +127,8 @@ CAUSES: tuple[str, ...] = (
     CAUSE_CTOR,
     CAUSE_STALE,
     CAUSE_TRUNCATED,
+    CAUSE_CONTRACT_MATCH,
+    CAUSE_CROSS_REPO_NOT_SEARCHED,
 )
 
 

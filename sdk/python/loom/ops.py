@@ -7576,6 +7576,7 @@ class CodeCallersInput(TypedDict, total=False):
     candidate_min_confidence: NotRequired[Optional[float]]
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeCallersBody(TypedDict, total=False):
@@ -7599,6 +7600,7 @@ class CodeCallersBody(TypedDict, total=False):
     candidate_min_confidence: NotRequired[Optional[float]]
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeCallersOutput(TypedDict, total=False):
@@ -7623,6 +7625,7 @@ class CodeCallersOutput(TypedDict, total=False):
     causes: NotRequired[list[str]]
     by_hop_counts: NotRequired[dict[str, int]]
     candidate_sites: NotRequired[Optional["CodeCandidateSitesWire"]]
+    cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     trace_run_id: NotRequired[str]
 
 
@@ -7784,6 +7787,28 @@ class CodeCandidateSiteWire(TypedDict, total=False):
     confidence: Required[float]
     disposition: Required[str]
     candidates: NotRequired[int]
+
+
+class CrossRepoBlock(TypedDict, total=False):
+    "Callers in the repository group's other members, found through contract facts."
+
+    rows: Required[list["CrossRepoRow"]]
+    per_member: Required[dict[str, int]]
+    truncated: Required[bool]
+    epistemic: NotRequired[Literal["lower_bound"]]
+    causes: Required[list[str]]
+    keys: NotRequired[int]
+    note: NotRequired[str]
+
+
+class CrossRepoRow(TypedDict, total=False):
+    namespace: Required[str]
+    repo: Required[str]
+    site: Required[str]
+    line_text: Required[str]
+    match: Required[Literal["http_route", "idl", "package_export"]]
+    key: Required[str]
+    hint: Required[str]
 
 
 class CodeChangedPathsInput(TypedDict, total=False):
@@ -8716,6 +8741,7 @@ class CodeImpactInput(TypedDict, total=False):
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
+    repo_group: NotRequired[str]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -8744,6 +8770,7 @@ class CodeImpactBody(TypedDict, total=False):
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
+    repo_group: NotRequired[str]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -8763,6 +8790,7 @@ class CodeImpactOutput(TypedDict, total=False):
     ambiguous_calls: NotRequired[int]
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
+    cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     by_hop_counts: NotRequired[dict[str, int]]
     truncated: NotRequired[bool]
     resolved_by: NotRequired[str]
@@ -12030,10 +12058,19 @@ class CuratorLastPass(TypedDict, total=False):
     llm_calls: NotRequired[int]
     spend_usd: NotRequired[float]
     questions: NotRequired[list["CuratorQuestionCount"]]
+    corrections: NotRequired[list["CuratorCorrectionCount"]]
 
 
 class CuratorQuestionCount(TypedDict, total=False):
     "How many of its questions a pass decided one way: the questions people keep"
+
+    code: Required[str]
+    title: Required[str]
+    count: Required[int]
+
+
+class CuratorCorrectionCount(TypedDict, total=False):
+    "How many of the namespace's reported facts the correction step of a pass ended"
 
     code: Required[str]
     title: Required[str]
@@ -12061,6 +12098,13 @@ class CuratorProposals(TypedDict, total=False):
     with_opinion: NotRequired[int]
     opinion_withheld: NotRequired[int]
     unavailable: NotRequired[str]
+    accepted_7d: NotRequired[int]
+    rejected_7d: NotRequired[int]
+    accepted_30d: NotRequired[int]
+    rejected_30d: NotRequired[int]
+    overridden_30d: NotRequired[int]
+    overridden_since: NotRequired[Optional[str]]
+    overridden_unavailable: NotRequired[str]
 
 
 class CuratorFlagged(TypedDict, total=False):
@@ -12226,6 +12270,9 @@ class CuratorDrafts(TypedDict, total=False):
     cap: NotRequired[int]
     items: NotRequired[list["CuratorDraft"]]
     unavailable: NotRequired[str]
+    accepted_30d: NotRequired[int]
+    rejected_30d: NotRequired[int]
+    rewritten_30d: NotRequired[int]
 
 
 class CuratorDraft(TypedDict, total=False):

@@ -891,8 +891,12 @@ It is not a copy of the chat turn. See
 
 The coding-agent plugins do not follow this instruction for their own capture. They
 send the session to `memory.set_from_messages`, which writes extracted facts directly.
-Those facts are not proposals. The instruction covers the agent's own `memory.set`
-calls. To constrain what extraction keeps, see
+With [capture review](../integrations/claude-code.md#capture-review) on, the plugin
+sends `proposed: true` with the session, and in a namespace that is the person's own
+the server holds each extracted fact as a proposal until the person keeps it, through
+the agent ("review Loom memories") or on the dashboard. The instruction covers the
+agent's own `memory.set` calls, which capture review does not hold. To constrain what
+extraction keeps, see
 [when captures keep task-only instructions](./extraction.md#when-captures-keep-task-only-instructions).
 
 ### Citing a document on a proposal
@@ -1465,7 +1469,9 @@ In this mode the curator sends content of this namespace to the deployment's mod
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
 that no search answered, the text of open missing-knowledge reports, cut to 600
-characters, and the passages of its shared documents that answer them. A namespace with
+characters, the passages of its shared documents that answer them, and each reported
+fact of its shared scope that is not marked `high`, with the words of the report about
+it and the passages of its shared documents on the subject. A namespace with
 no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,

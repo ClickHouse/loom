@@ -38,7 +38,7 @@ from server.memory.domain import curator as codes
 from server.memory.store import curator as store
 from server.memory.store import learnings
 from server.observability import capture_consent, degradations
-from server.observability.budget import namespace_over_cap
+from server.observability.budget import budget_snapshot, namespace_over_cap
 from server.settings import settings
 from server.workers.registry import enabled_worker_names
 
@@ -113,6 +113,19 @@ async def under_cap(org: str, namespace: str) -> bool:
         share=float(settings.curator_cap_share),
         fail_open=False,
     )
+
+
+async def cap_left(org: str, namespace: str) -> float | None:
+    """What the curator may still spend in the namespace in USD: its share of the daily
+    cost cap less its own spend, and never more than the whole cap leaves; 0 when
+    nothing is left. None for a namespace with no cap. No entry of `GATES`: it sizes
+    the limit of a prepared correction and stops nothing by itself. A cap or a spend
+    that cannot be read raises, and its caller prepares nothing."""
+    snapshot = await budget_snapshot(org, namespace, operation=OPERATION)
+    if snapshot.cap <= 0:
+        return None
+    share = codes.curator_cap(snapshot.cap, float(settings.curator_cap_share))
+    return max(0.0, min(share - snapshot.own, snapshot.cap - snapshot.spent))
 
 
 async def guide(org: str, namespace: str) -> NamespaceGuideGetOutput | None:

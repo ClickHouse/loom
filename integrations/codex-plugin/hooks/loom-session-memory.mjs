@@ -39,6 +39,12 @@
 // nothing off, and one that ever went off sends no repository rows and no
 // change record, which read the whole session.
 //
+// With capture review on (lib/capture-review.mjs) a window carries `proposed`,
+// so in a namespace that is the token's own its memories wait for the
+// developer's OK, and `expire_offered_before` once some were offered to them.
+// The switch and the cached ownership are read at each window, so turning
+// review on, or a token that acts as the developer, holds the next window.
+//
 // Off-switch: LOOM_SESSION_MEMORY=off. LOOM_SESSION_MEMORY_EVERY_TURNS (40)
 // and LOOM_SESSION_MEMORY_IDLE_MINUTES (30) set when a Stop hands off; 0 turns
 // that rule off. Needs a writer token; fire-and-forget through the detached
@@ -52,10 +58,12 @@ import {
   planeEnabled,
   readStdinJson,
   resolveScope,
+  resolveServerUrl,
   resolveToken,
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { captureFields, entryKey, readEntry, tokenHash } from "../lib/capture-review.mjs";
 import { commandsPost, endCommands } from "../lib/command-cost.mjs";
 import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
@@ -75,7 +83,7 @@ import { editedFiles } from "../lib/working-memory.mjs";
 import { recalledStashPath } from "../lib/run-hook.mjs";
 import { keptObjs, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
 import { completeLines, fileSize, parseLines, readRange, readTail } from "../lib/transcript.mjs";
-import { readCursor, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
+import { readCursor, readJsonFile, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import { journalTurns, readJournal, rowsSince } from "../lib/turn-journal.mjs";
 
 const EVENTS = ["PreCompact", "Stop", "SessionEnd"];
@@ -210,11 +218,21 @@ async function handOff(event, payload, from, handedOffAt, view) {
   }
   const { before, objs } = window.session();
   const echoes = sessionToolEchoes(objs);
-  const opts = { echoes, before };
-  const body = sessionMemoryBody(resolveScope(payload.cwd), payload, window.turns, opts);
+  const scope = resolveScope(payload.cwd);
+  const opts = { echoes, before, review: reviewFields(scope, payload.session_id) };
+  const body = sessionMemoryBody(scope, payload, window.turns, opts);
   if (!body) return;
   if (event === "SessionEnd" && !view.everOff) await addChange(body, payload, transcript, objs);
   return { post: { op: "memory.set_from_messages", body }, next: window.next };
+}
+
+/** Capture review's fields for this window: the switch, and this token's
+ *  cached ownership of the namespace, read now; the session's start from the
+ *  state its SessionStart wrote (0 without one). */
+function reviewFields(scope, sessionId) {
+  const startedAt = Number(readJsonFile(sessionStatePath("capreview", sessionId)).started_at) || 0;
+  const entry = readEntry(entryKey(resolveServerUrl(), scope.org, scope.namespace));
+  return captureFields(entry, { sessionId, startedAt, digest: tokenHash(resolveToken()) });
 }
 
 /** What the session changed in its checkout, for its fix record: asked of git

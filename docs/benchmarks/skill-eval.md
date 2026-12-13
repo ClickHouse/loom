@@ -142,7 +142,7 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 The second command runs the `loom-switch` cases: what the agent says and calls when the
 person asks it not to keep something, and after the switch skill's two forms. The first
 also runs the case where the person asks it not to keep something, which grades the
-`loom-memory` skill's text.
+`loom-memory` skill's text, and the capture-review cases, which grade its "Review" section.
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock
 (`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user

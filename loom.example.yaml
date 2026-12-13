@@ -70,6 +70,11 @@ settings:
   # [restart]
   # ch_secure: null
 
+  # Set to true for replicated MergeTree tables. Create both databases as `Replicated`
+  # first. When unset, follow the `_migrations` engine or use the original DDL on a
+  # fresh install. [restart]
+  # ch_replicated_mergetree: null
+
   # Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment`
   # ("<op> <request_id>"), so query_log rows group by shape. A statement that carries a
   # secret, or one run as the analyst, gets its shape alone. Off by default: readers
@@ -989,23 +994,15 @@ settings:
   # admin reissues an expired one (org.update reissue_owner_claim). [live]
   # org_owner_claim_ttl_hours: 72
 
-  # Live memories one org may hold; 0 = no limit. A per-org limit set through
-  # /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set.
-  # [live]
+  # Live memories one org may hold under the Postgres memory authority; 0 = no limit. A
+  # per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up there
+  # needs this and the next one set. [live]
   # org_default_max_memories: 0
 
-  # Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks
-  # chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set
-  # replaces it. [live]
+  # Live knowledge sources one org may hold under the Postgres memory authority, each at
+  # most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through
+  # /v1/admin/tenant_quota.set replaces it. [live]
   # org_default_max_documents: 0
-
-  # Seconds between counts of every org's live memories and sources, with no router
-  # under the ClickHouse authority; counted only while a limit is set. At least 60.
-  # [restart]
-  # org_usage_measure_interval_s: 300
-
-  # Seconds between each process's reads of those counts, at least 5. [restart]
-  # org_usage_refresh_s: 30
 
   # Seconds between recounts of an org's live memories and sources under the Postgres
   # authority, which correct its usage counters; at least 3600. An org is first counted

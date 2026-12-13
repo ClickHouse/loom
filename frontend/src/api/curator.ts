@@ -13,6 +13,19 @@ export interface CuratorProposals {
   decided_7d: number;
   /** Why the section was not computed, or "". */
   unavailable?: string;
+  /** Proposals accepted, and rejected, in the last 7 days and in the last 30. A server on
+   *  an earlier build sends none of the four. */
+  accepted_7d?: number;
+  rejected_7d?: number;
+  accepted_30d?: number;
+  rejected_30d?: number;
+  /** Decisions a person made against the model's stored opinion, in the last 30 days or
+   *  since `overridden_since` when that is later. */
+  overridden_30d?: number;
+  /** How far back the stored opinions behind the count reach; null when none was read. */
+  overridden_since?: string | null;
+  /** Why `overridden_30d` was not computed, or "". */
+  overridden_unavailable?: string;
 }
 
 /** The tokens the guide and the pinned facts spend of their startup budgets. */
@@ -270,6 +283,11 @@ export interface CuratorDrafts {
   items: CuratorDraft[];
   /** Why the section lists nothing, or "". */
   unavailable?: string;
+  /** The drafts decided in the last 30 days: accepted, rejected, and rewritten by their
+   *  reviewer. A server on an earlier build sends none of the three. */
+  accepted_30d?: number;
+  rejected_30d?: number;
+  rewritten_30d?: number;
 }
 
 /** Every section is optional: a server on an earlier build answers the ones it has. So is

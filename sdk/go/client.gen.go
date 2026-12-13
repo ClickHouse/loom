@@ -1040,6 +1040,12 @@ type CostSummaryRow = wire.CostSummaryRow
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CrossRepoBlock is a model used by Loom operations.
+type CrossRepoBlock = wire.CrossRepoBlock
+
+// CrossRepoRow is a model used by Loom operations.
+type CrossRepoRow = wire.CrossRepoRow
+
 // CuratorAsked is a model used by Loom operations.
 type CuratorAsked = wire.CuratorAsked
 
@@ -1048,6 +1054,9 @@ type CuratorBudget = wire.CuratorBudget
 
 // CuratorCode is a model used by Loom operations.
 type CuratorCode = wire.CuratorCode
+
+// CuratorCorrectionCount is a model used by Loom operations.
+type CuratorCorrectionCount = wire.CuratorCorrectionCount
 
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft = wire.CuratorDraft

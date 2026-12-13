@@ -1,11 +1,13 @@
-"""The early refusals at an org's memories limit under the ClickHouse authority: a run
-that commits in batches is refused whole before its first, the curator drafts nothing for
-an org with no room, and an instance import names a target org it would take past its
-limit, or whose usage it cannot know."""
+"""The early refusals at an org's memories limit under the Postgres authority, by the org's
+count: a run that commits in batches is refused whole before its first, the curator drafts
+nothing for an org a commit found at its limit, and an instance import names a target org
+it would take past its limit. A ClickHouse-only deployment refuses none of them. The stores
+here are the ClickHouse fakes; only the early checks run as under the Postgres authority."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +18,6 @@ import pytest
 from server.cli import instance_import
 from server.cli.instance_plan import NsDecision
 from server.core import org_quota, pg
-from server.core import runtime_overrides as ro
 from server.core.errors import QuotaExceededError
 from server.identity.app import namespace_snapshot
 from server.memory.app import copy_rules
@@ -26,13 +27,18 @@ NOW = datetime(2026, 6, 1)
 
 
 @pytest.fixture(autouse=True)
-def limited(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Org `o` holds 1 memory of its limit of 3."""
+def counts(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], int]:
+    """Org `o` holds 1 counted memory of its limit of 3; org `free` has no limit."""
     org_quota.reset()
-    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    counted = {("o", org_quota.MEMORIES): 1, ("free", org_quota.MEMORIES): 40}
+
+    async def read(org: str, unit: str) -> int | None:
+        return counted.get((org, unit))
+
+    monkeypatch.setattr(org_quota, "counted_usage", read)
     org_quota.set_limit("o", org_quota.MEMORIES, 3)
-    org_quota.record("o", org_quota.MEMORIES, 1)
-    yield
+    yield counted
     org_quota.reset()
 
 
@@ -48,6 +54,7 @@ def _memory(key: str, version: int, *, deleted: bool = False) -> dict[str, Any]:
 
 
 async def _restore(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> AsyncMock:
+    """namespace.restore of `rows` into org `o`; the mock its refusal of held rows runs."""
     held = AsyncMock()
     snapshot = namespace_snapshot.memory_snapshot
     monkeypatch.setattr(snapshot, "without_erased", AsyncMock(return_value=([], 0)))
@@ -86,35 +93,48 @@ def _judged(n: int) -> Any:
     )
 
 
+class _Proposed(Exception):
+    """The run reached its first proposal."""
+
+
+async def _copy_rule_run(monkeypatch: pytest.MonkeyPatch, proposals: int) -> None:
+    """A copy rule run in org `o` that would propose `proposals` new keys, stopped at its
+    first proposal (`_Proposed`)."""
+    monkeypatch.setattr(copy_rules, "_evaluate", AsyncMock(return_value=_judged(proposals)))
+    monkeypatch.setattr(copy_rules, "_propose", AsyncMock(side_effect=_Proposed))
+    stored = {"org": "o", "namespace": "n", "rule_id": "r", "from_namespace": "s", "revision": 1}
+    await copy_rules.evaluated(
+        stored,
+        SimpleNamespace(),  # type: ignore[arg-type]
+        dry_run=False,
+        scope=SimpleNamespace(),  # type: ignore[arg-type]
+        actor="human:x",
+        audit_actor="human:x",
+        trigger="request",
+        now=NOW,
+        ch=None,
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_copy_rule_run_past_the_limit_proposes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    propose = AsyncMock()
-    monkeypatch.setattr(copy_rules, "_evaluate", AsyncMock(return_value=_judged(3)))
-    monkeypatch.setattr(copy_rules, "_propose", propose)
-    stored = {"org": "o", "namespace": "n", "rule_id": "r", "from_namespace": "s", "revision": 1}
     with pytest.raises(QuotaExceededError):
-        await copy_rules.evaluated(
-            stored,
-            SimpleNamespace(),  # type: ignore[arg-type]
-            dry_run=False,
-            scope=SimpleNamespace(),  # type: ignore[arg-type]
-            actor="human:x",
-            audit_actor="human:x",
-            trigger="request",
-            now=NOW,
-            ch=None,
-        )
-    propose.assert_not_awaited()
+        await _copy_rule_run(monkeypatch, 3)
+    with pytest.raises(_Proposed):
+        await _copy_rule_run(monkeypatch, 2)
 
 
 @pytest.mark.asyncio
-async def test_the_curator_drafts_only_for_an_org_with_room() -> None:
-    assert await curator._memory_room("o")
-    org_quota.record("o", org_quota.MEMORIES, 2)
+async def test_the_curator_drafts_only_for_an_org_with_room(
+    counts: dict[tuple[str, str], int],
+) -> None:
+    assert await curator._memory_room("o")  # no commit found it at its limit: nothing read
+    counts[("o", org_quota.MEMORIES)] = 3
+    org_quota.hold("o", org_quota.MEMORIES)  # a commit of this process was refused
     assert not await curator._memory_room("o")
-    assert await curator._memory_room("other-org-with-no-limit")
+    assert await curator._memory_room("free")
 
 
 def _decision(action: str) -> NsDecision:
@@ -131,43 +151,41 @@ def test_a_created_namespace_counts_every_head_and_a_merge_only_live_ones() -> N
 
 
 def _problems(landing: dict[tuple[str, str], int]) -> list[str]:
-    from collections import Counter
-
     plan: Any = SimpleNamespace(problems=[])
     asyncio.run(instance_import._quota_problems(plan, Counter(landing)))
     return plan.problems
 
 
-def test_an_import_names_an_org_it_would_take_past_its_limit_once_counted() -> None:
-    # No count read yet: the check cannot know the org's usage.
-    assert _problems({("o", "memories"): 1}) == [
-        "o: the org's live memories are not counted yet, so its limit cannot be checked: "
-        "plan again once the org_usage_measure worker has run"
-    ]
-    org_quota._pass_at = NOW.timestamp()  # a count was read
+def test_an_import_names_an_org_it_would_take_past_its_limit(
+    counts: dict[tuple[str, str], int],
+) -> None:
     assert _problems({("o", "memories"): 2, ("free", "memories"): 50}) == []
     assert _problems({("o", "memories"): 3}) == [
         "o: the import writes 3 live memories, past the 2 the org's limit leaves: a "
         "platform admin raises it (/v1/admin/tenant_quota.set) first"
     ]
+    del counts[("o", org_quota.MEMORIES)]  # not counted yet: its commits check nothing
+    assert _problems({("o", "memories"): 3}) == []
 
 
 @pytest.mark.asyncio
-async def test_a_cli_process_reads_the_limits_and_the_counts_before_it_writes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    org_quota.reset()
-    snapshot: ro.Snapshot = {ro.TENANT_QUOTA: {("o", "memories"): {"limit": 5}}}
-    monkeypatch.setattr(ro, "load", AsyncMock(return_value=snapshot))
-    refresh = AsyncMock(return_value=0)
-    monkeypatch.setattr(org_quota, "refresh", refresh)
-    await org_quota.load_once()
-    assert org_quota.limit("o", org_quota.MEMORIES) == 5
-    refresh.assert_awaited_once()
-    # Under the Postgres authority the commits check: the limits are read, no count.
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    ro.load.reset_mock()  # type: ignore[attr-defined]
-    refresh.reset_mock()
-    await org_quota.load_once()
-    ro.load.assert_awaited_once()  # type: ignore[attr-defined]
-    refresh.assert_not_awaited()
+async def test_clickhouse_only_refuses_none_of_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ClickHouse-only deployment holds no org to a memories limit: a restore and a copy
+    rule run past it go on, the curator drafts and an import names no problem, with no
+    count read."""
+
+    async def unread(*args: object) -> None:
+        raise AssertionError("a count was read")
+
+    monkeypatch.setattr(org_quota, "pg", pg)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(org_quota, "counted_usage", unread)
+    org_quota.hold("o", org_quota.MEMORIES)
+    rows = [_memory(f"k{i}", 1) for i in range(5)]
+    assert (await _restore(monkeypatch, rows)).await_count == 1
+    with pytest.raises(_Proposed):
+        await _copy_rule_run(monkeypatch, 5)
+    assert await curator._memory_room("o")
+    plan: Any = SimpleNamespace(problems=[])
+    await instance_import._quota_problems(plan, Counter({("o", "memories"): 50}))
+    assert plan.problems == []

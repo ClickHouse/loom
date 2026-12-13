@@ -1694,6 +1694,19 @@ full stop covers it.
     whose question is no longer kept, with the same evidence and the same acceptance by
     hash, and an erasure it runs leaves a draft whose report it deleted: N's residue
     census counts that draft, and the next run of the erasure on N removes it.
+    A pass of N also prepares corrections
+    ([prepared corrections](curator.md#prepared-corrections)), with no migration: it
+    sends the embedder and the model each reported fact of the shared scope that is
+    not marked `high`, with the words of the report about it, from the first pass a
+    replica of N runs for a namespace in `assist`, and an operator who wants none
+    sent sets the namespace to `findings` before the first replica is upgraded. N-1
+    prepares no correction, and its `curator.status` answers no `corrections` on
+    `last_pass`, which a client reads as empty. N-1 serves a correction N's pass
+    opened to the namespace's admins as it serves any other, and accepts its plan
+    under the same rule. Until the last replica of N-1 is replaced, it also serves
+    such a correction to a token whose principal is `process:curator` as its opener,
+    which N refuses. The step opens nothing until every live replica stores
+    corrections (migration 150).
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
@@ -4562,7 +4575,28 @@ full stop covers it.
      `tests/integration/test_run_ledger.py::test_store_writes_visible_to_owner_and_admin_only`
      check N's side, and the mixed-version gate does not check this rule.
 
-234. **A Go module the tier moved past without building** (no migration): N's
+234. **A rewritten draft and the count of them** (no migration; a `rejected` row of
+     `loom.learnings_queue` whose `decision_reason` is `rewritten:` and the id of the
+     reviewer's fact): nothing is gated. A build without the rewrite refuses the
+     decision `rewrite` at validation, with 422 `VALIDATION_FAILED`, and writes nothing.
+     It reads a rewritten draft as rejected, which is how it is stored: it refuses to
+     promote it, a repeated rejection changes nothing, and its answers carry no
+     `decision` and no `memory_id`. It stores a `reason` a person sends that begins with
+     `rewritten:` as any other reason, which N refuses with 422. So on N a draft
+     rejected with `rewritten:` and an id reads as rewritten, and the `drafts` section
+     of `curator.status` counts it under `rewritten_30d` and not under `rejected_30d`.
+     Nothing is disclosed: the count names no fact, and the fact such a reason names
+     is opened under the caller's own token. After a rollback to a build without the
+     rewrite, a rewritten draft stays a rejected row with its reason, and the
+     reviewer's fact stays an ordinary memory row, which that build serves
+     ([drafted answers](curator.md#rolling-back)). A build without the counts answers
+     `curator.status` without them, and the command line and the dashboard then print
+     no line for them. `tests/unit/test_curator_status.py` checks that the count reads
+     a stored `rewritten:` reason with an id as rewritten whoever wrote it, and
+     `tests/integration/test_curator.py` that N refuses such a reason from a caller;
+     the mixed-version gate does not check this rule.
+
+235. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves

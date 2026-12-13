@@ -114,6 +114,7 @@ import {
   writeRecording,
 } from "../lib/recording.mjs";
 import { compose, conflictsAttention, resetShown, serverGaps } from "../lib/attention.mjs";
+import { captureReviewItems, captureReviewShown, entryKey } from "../lib/capture-review.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
   applyPluginOptions,
@@ -137,12 +138,15 @@ import {
 } from "../lib/instructions.mjs";
 
 /** Where another plane adds items to the "needs attention" section: each
- *  provider is `async ({ scope, token, serverUrl, root, client }) =>
- *  AttentionItem[]` (lib/attention.mjs), checks its own plane, reads through
- *  postBounded or local state, and runs beside the primer's other reads; a
- *  failure counts as no item. `root` is the checkout's root ("" outside one,
- *  without a remote or with the memory plane off), `client` the coding agent. */
-const attentionProviders = [instructionsOfferProvider];
+ *  provider is `async ({ scope, token, serverUrl, root, client, payload,
+ *  namespaceState }) => AttentionItem[]` (lib/attention.mjs), checks its own
+ *  plane, reads through postBounded or local state, and runs beside the
+ *  primer's other reads; a failure counts as no item. `root` is the
+ *  checkout's root ("" outside one, without a remote or with the memory plane
+ *  off), `client` the coding agent, `payload` the hook's, `namespaceState`
+ *  the promise of this start's `namespaceState` (null without the memory
+ *  plane). */
+const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
@@ -268,6 +272,9 @@ async function main() {
   // The primer's parts are independent bounded reads: run them side by side,
   // so a hung server costs the session one request bound, not one per part
   // (two where the pack is asked again: startPack).
+  // One namespace.get serves the recording line, the notices and capture
+  // review's ownership (`captureReviewItems`), which waits for it.
+  const nsRead = memory ? namespaceState(scope, token, serverUrl) : null;
   const [
     { versionLine, body: healthBody },
     result,
@@ -291,11 +298,13 @@ async function main() {
     // Read whenever memory runs, not only where the recording line is
     // printed: the notices read it too. `record_sessions` may turn recording
     // on from it (`recordOnce`), beside the other reads.
-    memory ? namespaceState(scope, token, serverUrl).then((state) => recordOnce(scope, token, serverUrl, state)) : null,
+    nsRead ? nsRead.then((state) => recordOnce(scope, token, serverUrl, state)) : null,
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
     Promise.all(
-      attentionProviders.map((provide) => provide({ scope, token, serverUrl, root, client }).catch(() => [])),
+      attentionProviders.map((provide) =>
+        provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead }).catch(() => []),
+      ),
     ).then((lists) => lists.flat()),
   ]);
 
@@ -338,6 +347,8 @@ async function main() {
   if (memory && scope.repo) {
     noteOfferPrinted(scope.repo.id, attention.printed, { root, client }, { sessionId: payload.session_id });
   }
+  // A capture-review gap line is told once per token: marked once printed.
+  captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
   const primer = renderPrimer({
     notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
@@ -451,8 +462,9 @@ async function namespaceState(scope, token, serverUrl) {
   if (cached && !(cached.neverSet && recordSessions())) return cached;
   const body = await postBounded("namespace.get", { org: scope.org, namespace: scope.namespace }, { token, serverUrl });
   const state = namespaceStateFrom(body);
-  if (state) cacheNamespaceState(scope, serverUrl, state);
-  return state;
+  if (!state) return null;
+  cacheNamespaceState(scope, serverUrl, state);
+  return { ...state, fetched: true }; // this token's answer, this session
 }
 
 function cacheNamespaceState(scope, serverUrl, state) {

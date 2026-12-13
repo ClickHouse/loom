@@ -264,8 +264,10 @@ Clients:
   In an indexed checkout their code hook, by default, refuses two kinds of call with
   the index's answer: a whole-file read of a file over 800 lines, with the file's
   declarations, and a one-file grep for a symbol, with its definition, once per symbol
-  per session; targeted reads, tree-wide greps, files with uncommitted changes or that
-  git does not track, and any call the index does not answer in full run locally. With
+  per session. It answers only for files unchanged since the indexed commit: a file
+  changed by a commit since then, by an edit or that git does not track runs locally,
+  and so do targeted reads, tree-wide greps and any call the index does not answer in
+  full. With
   `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.
@@ -368,8 +370,15 @@ generated from the same schemas.
   `lower_bound`, with `causes`:
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,
-  `truncated`. History answers are always `lower_bound`. No static index sees dispatch
-  through function pointers.
+  `truncated`, `contract_match`, `cross_repo_not_searched:<group>`. The last two come
+  from a target with a contract key (an HTTP route it serves, an IDL type or method it
+  defines, a published package it is in), which makes the answer `lower_bound` even when
+  the conditions above hold: given `repo_group`, the causes end with `contract_match`;
+  without it, in a namespace a group holds beside another repository, they end with
+  `cross_repo_not_searched:<group>`
+  ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
+  History answers are always `lower_bound`. No static index sees dispatch through
+  function pointers.
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.
 - **Literal cost.** Literals are answered from a 3-gram index. A rare identifier is
@@ -379,7 +388,10 @@ generated from the same schemas.
 
 ## Limits
 
-- Only merged code on configured branches. Your working tree is yours to grep.
+- Only merged code on configured branches. Your working tree is yours to grep: the
+  code hook answers only for files unchanged since the indexed commit, and never lays
+  your changes over the index.
+- The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
 - Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`

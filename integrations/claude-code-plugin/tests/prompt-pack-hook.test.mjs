@@ -948,7 +948,7 @@ test("a search answer injects only its places to edit, one pointer per place", a
     { LOOM_PROMPT_PACK_TOP_K: "5" },
   );
   assert.equal(await context(mixed, prompt), `${LEAD}\n- src/records.py:879-1025 RecordIndex`);
-  // Source the hook does not hold to definitions is the file's content.
+  // Source in a language neither rule names is the file's content.
   const ruby = await contractFixture(
     t,
     answer([

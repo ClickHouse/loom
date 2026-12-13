@@ -953,8 +953,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "suspended, and its owner claim's hash and times; no memory, no subject or email."
     ),
     "loom.org_usage": (
-        "with no router under the ClickHouse authority, each org's counts of live memories "
-        "and sources and when they were taken; no memory, no subject."
+        "no longer written; each org's counts of live memories and sources from an earlier "
+        "build; no memory, no subject."
     ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects a redeemed owner claim made org "

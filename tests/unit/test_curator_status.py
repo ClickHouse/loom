@@ -20,6 +20,7 @@ import asyncio
 import inspect
 import json
 import re
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -113,9 +114,15 @@ RUNNING = (
 # A guide as the namespace's registry serves it.
 GUIDE = NamespaceGuideGetOutput(found=True, revision=1, content="What the team keeps.")
 # What `last_pass` says of the model work and the repeated questions of a pass that
-# made no call and decided no question: every pass outside `assist` mode, and a row
-# whose metadata does not say.
-NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
+# made no call, decided no question and took up no reported fact: every pass outside
+# `assist` mode, and a row whose metadata does not say.
+NO_MODEL_WORK = {
+    "model": "not_called",
+    "llm_calls": 0,
+    "spend_usd": 0.0,
+    "questions": [],
+    "corrections": [],
+}
 
 
 def _id(n: int) -> str:
@@ -365,14 +372,25 @@ def _draft_reads(
     waiting: int | None = None,
     questions: dict[str, str] | Exception | None = None,
     checks: dict[str, list[Passage]] | None = None,
+    decided: tuple[int, int, int] | Exception = (0, 0, 0),
 ) -> list[str]:
     """Answer the reads of the `drafts` section: `rows` as the drafts that wait, newest
     first, `waiting` as how many the namespace holds when a test narrows the list,
     `questions` as the question of each gap the gaps list still shows, or what that
-    read raises, and `checks` as the quote check's answers for the tokens of the
-    document at each address. Returns the addresses checked, in order."""
+    read raises, `checks` as the quote check's answers for the tokens of the
+    document at each address, and `decided` as the drafts accepted, rejected and
+    rewritten in the last 30 days, or what that count raises. Returns the addresses
+    checked, in order."""
     held = rows or []
     checked: list[str] = []
+
+    async def curator_draft_decisions(org: str, ns: str) -> dict[str, int]:
+        assert (org, ns) == (ORG, NS)
+        if isinstance(decided, Exception):
+            raise decided
+        return dict(zip(("accepted_30d", "rejected_30d", "rewritten_30d"), decided, strict=True))
+
+    monkeypatch.setattr(learnings, "curator_draft_decisions", curator_draft_decisions)
 
     async def pending_curator_drafts(
         org: str, ns: str, *, limit: int, candidate_ids: list[str] | None = None
@@ -419,7 +437,10 @@ def _store(
     *,
     queue: tuple[int, int] = (0, 0),
     filed: int = 0,
-    decided: int = 0,
+    decided: tuple[int, int, int, int] = (0, 0, 0, 0),
+    passes: list[dict[str, Any]] | None = None,
+    requests: list[dict[str, Any]] | None = None,
+    decisions: list[dict[str, Any]] | None = None,
     harmed: list[tuple[int, int]] | None = None,
     failed: list[tuple[str, int]] | None = None,
     rows: list[dict[str, Any]] | None = None,
@@ -448,7 +469,11 @@ def _store(
     the error the count read raises, and `targets` as the memory rows and documents the
     open incorrect and outdated reports are about, most reports first (`_reported`), or
     the error the target read raises. Returns the report reads made, in the order they
-    started. `harmed` as (row number, reports), `failed`
+    started. `decided` as the proposals accepted and rejected in the last 7 days, then
+    in the last 30; `passes` and `requests` as the pass rows and the request rows the
+    lookback of the stored opinions reads, each newest first (`_opined`), and
+    `decisions` as the decisions people made (`_decided`), which the fake narrows to
+    the ids and the time the read names. `harmed` as (row number, reports), `failed`
     as (key, failed runs that relied on it), `rows` as the rows the namespace holds,
     `pinned` as (row number, characters the startup context prints of its value) in key
     order, `unmeasured` as the pinned row numbers whose listed version is gone when its
@@ -472,14 +497,31 @@ def _store(
         return mode
 
     async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
-        # The newest pass of any age, of this namespace alone.
-        assert (org, namespaces, lower, limit) == (ORG, [NS], 0, 1)
-        return [newest] if newest else []
+        # The newest pass of any age, of this namespace alone, or the lookback's range.
+        assert (org, namespaces, lower) == (ORG, [NS], 0)
+        if limit == 1:
+            return [newest] if newest else []
+        assert limit == codes.OPINION_LOOKBACK_ROWS
+        return (passes or [])[:limit]
 
     async def request_rows(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
-        # The newest request of any age, of this namespace alone: one statement.
-        assert (org, namespaces, lower, each) == (ORG, [NS], 0, 1)
-        return [request] if request else []
+        # The newest request of any age, of this namespace alone, or the lookback's
+        # range: one statement each.
+        assert (org, namespaces, lower) == (ORG, [NS], 0)
+        if each == 1:
+            return [request] if request else []
+        assert each == codes.REQUEST_LOOKBACK_ROWS
+        return (requests or [])[:each]
+
+    async def decisions_by_people(
+        org: str, ns: str, ids: list[str], *, since_s: int, limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        # As the statement answers: the decisions on the ids named, none before
+        # `since_s` or older than 30 days, one row more than `limit` at most.
+        assert (org, ns) == (ORG, NS) and ids == sorted(set(ids)) and ids
+        floor_ms = max(since_s, NOW - 30 * DAY) * 1000
+        found = [d for d in decisions or [] if d["id"] in ids and d["decided_ms"] >= floor_ms]
+        return found[: limit + 1]
 
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # No pending proposal a model may be sent: the opinions are read in `assist`
@@ -564,8 +606,9 @@ def _store(
     async def proposals_filed(org: str, ns: str, **_: Any) -> int:
         return filed
 
-    async def proposals_decided(org: str, ns: str, **_: Any) -> int:
-        return decided
+    async def proposal_decisions(org: str, ns: str, **_: Any) -> dict[str, int]:
+        names = ("accepted_7d", "rejected_7d", "accepted_30d", "rejected_30d")
+        return dict(zip(names, decided, strict=True))
 
     async def harmed_ids(org: str, ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
         return [{"id": _id(n), "harm": harm} for n, harm in (harmed or [])][:limit]
@@ -677,7 +720,8 @@ def _store(
     for name, fn in (
         ("proposal_queue", proposal_queue),
         ("proposals_filed", proposals_filed),
-        ("proposals_decided", proposals_decided),
+        ("proposal_decisions", proposal_decisions),
+        ("decisions_by_people", decisions_by_people),
         ("harmed", harmed_ids),
         ("failed_keys", failed_keys),
         ("rows_by_key", rows_by_key),
@@ -790,6 +834,14 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "with_opinion": 0,
             "opinion_withheld": 0,
             "unavailable": "",
+            # No decision in 30 days, and no stored opinion to decide against.
+            "accepted_7d": 0,
+            "rejected_7d": 0,
+            "accepted_30d": 0,
+            "rejected_30d": 0,
+            "overridden_30d": 0,
+            "overridden_since": None,
+            "overridden_unavailable": "",
         },
         "flagged": {
             "items": [],
@@ -839,8 +891,16 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "last_reminder": None,
             "unavailable": "",
         },
-        # No drafted answer waits.
-        "drafts": {"open": 0, "cap": 20, "items": [], "unavailable": ""},
+        # No drafted answer waits, and none was decided in 30 days.
+        "drafts": {
+            "open": 0,
+            "cap": 20,
+            "items": [],
+            "unavailable": "",
+            "accepted_30d": 0,
+            "rejected_30d": 0,
+            "rewritten_30d": 0,
+        },
         # The fakes' deployment has a provider and its switch set; the namespace set no
         # mode and has no guide.
         "setup": [
@@ -1477,7 +1537,9 @@ _READS = (
     (run, "request_rows"),
     (store, "proposal_queue"),
     (store, "proposals_filed"),
-    (store, "proposals_decided"),
+    (store, "proposal_decisions"),
+    (store, "decisions_by_people"),
+    (learnings, "curator_draft_decisions"),
     (store, "harmed"),
     (store, "failed_keys"),
     (store, "rows_by_key"),
@@ -1571,10 +1633,11 @@ async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
     answered = run.pass_rows
 
     async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
-        # One read a call: the newest pass row.
-        reading.append(org)
-        if len(reading) == curator_status.CALLS_AT_ONCE:
-            every_turn_taken.set()
+        # Two reads a call: the newest pass row, counted here, and the lookback's range.
+        if limit == 1:
+            reading.append(org)
+            if len(reading) == curator_status.CALLS_AT_ONCE:
+                every_turn_taken.set()
         await leave.wait()
         raise BackendUnavailableError("the pass row could not be read")
 
@@ -3341,11 +3404,33 @@ def _event(n: int, kind: str, count: int, days_ago: int, ns: str = NS) -> str:
     )
 
 
-def _decision(event: str, age_days: int, ns: str = NS) -> str:
+def _decision(
+    event: str,
+    age_days: int,
+    ns: str = NS,
+    *,
+    actor: str = "human:reviewer",
+    n: int | None = None,
+    content: int | None = None,
+) -> str:
+    """One audit row written `age_days` days ago by `actor`. With `n`, the decision on
+    proposal `n` as `memory.proposal_decide` records it: its id and the hash of the
+    content decided, `_sha(n)` unless `content` names another."""
+    subject = (
+        "{}"
+        if n is None
+        else json.dumps(
+            {
+                "memory_key": f"lesson-{n}",
+                "memory_id": _id(n),
+                "content_sha256": _sha(n if content is None else content),
+            }
+        )
+    )
     return (
         "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, request_id) "
         f"VALUES (now64(3) - toIntervalDay({age_days}), '{event}', '{ORG}', '{ns}', "
-        "'human:reviewer', '{}', 'r')"
+        f"'{actor}', '{subject}', 'r')"
     )
 
 
@@ -3397,10 +3482,18 @@ async def test_the_queue_counts_pending_filed_and_decided_from_the_rows() -> Non
     )
     assert await store.proposal_queue(ORG, NS, ch=ch) == {"pending": 2, "oldest_days": 12}
     assert await store.proposals_filed(ORG, NS, ch=ch) == 2
-    assert await store.proposals_decided(ORG, NS, ch=ch) == 2
+    # One of each in the last 7 days, and the acceptance of ten days ago in the 30.
+    assert await store.proposal_decisions(ORG, NS, ch=ch) == {
+        "accepted_7d": 1,
+        "rejected_7d": 1,
+        "accepted_30d": 2,
+        "rejected_30d": 1,
+    }
     assert await store.proposal_queue(ORG, "empty", ch=ch) == {"pending": 0, "oldest_days": 0}
     assert await store.proposals_filed(ORG, "empty", ch=ch) == 0
-    assert await store.proposals_decided(ORG, "empty", ch=ch) == 0
+    assert await store.proposal_decisions(ORG, "empty", ch=ch) == dict.fromkeys(
+        ("accepted_7d", "rejected_7d", "accepted_30d", "rejected_30d"), 0
+    )
 
 
 @needs_clickhouse
@@ -3748,6 +3841,14 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "with_opinion": 0,
         "opinion_withheld": 0,
         "unavailable": "",
+        "accepted_7d": 0,
+        "rejected_7d": 1,
+        "accepted_30d": 0,
+        "rejected_30d": 1,
+        # No pass row holds an opinion, so no decision row is read for the count.
+        "overridden_30d": 0,
+        "overridden_since": None,
+        "overridden_unavailable": "",
     }
     assert [(i.code, i.memory_id, i.memory_key, i.count) for i in out.flagged.items] == [
         ("harm_reported", _id(1), "harmed", 2),
@@ -3877,14 +3978,20 @@ def _queued(
     ns: str = NS,
     at: int = NOW,
     version: int = 1,
+    reason: str = "",
+    decided_days: int = 0,
 ) -> str:
-    """A review candidate under the curator's key prefix, as the queue stores it."""
+    """A review candidate under the curator's key prefix, as the queue stores it. A
+    decided one was decided `decided_days` days ago, with `reason`."""
     proposed = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M:%S")
+    decided = "NULL" if status == "pending" else f"now() - toIntervalDay({decided_days})"
     return (
         "INSERT INTO loom.learnings_queue (candidate_id, org, namespace, memory_key, "
         "memory_type, proposed_value, source_kind, source_resource_id, evidence, status, "
-        f"proposed_at, version) VALUES ('{_id(n)}', '{ORG}', '{ns}', 'curator/gap/{n}', "
-        f"'semantic', '{value}', '{kind}', 'gap-{n}', '{{}}', '{status}', '{proposed}', {version})"
+        "proposed_at, decided_at, decision_reason, version) "
+        f"VALUES ('{_id(n)}', '{ORG}', '{ns}', 'curator/gap/{n}', "
+        f"'semantic', '{value}', '{kind}', 'gap-{n}', '{{}}', '{status}', '{proposed}', "
+        f"{decided}, '{reason}', {version})"
     )
 
 
@@ -4214,6 +4321,9 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
         "cap": 20,
         "items": [],
         "unavailable": "unreadable",
+        "accepted_30d": 0,
+        "rejected_30d": 0,
+        "rewritten_30d": 0,
     }
     assert [note.split(" (")[0] for note in degradations.current()] == [
         "curator.status: drafts_unread"
@@ -4369,9 +4479,15 @@ async def test_the_last_pass_of_the_status_skips_a_request(
     _store(monkeypatch, mode="assist", request=request)
     out = await _status(sections=["opinions"])
     assert (out.state, out.last_pass) == ("waiting", None)
-    # The request is read only with the section that serves it.
+    # The newest request is read only with the section that serves it: the queue's
+    # section reads the request rows of the lookback, and no other.
     _store(monkeypatch, mode="assist", request=request)
-    monkeypatch.setattr(run, "request_rows", None)
+
+    async def lookback_only(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        assert each == codes.REQUEST_LOOKBACK_ROWS, "the newest request was read"
+        return []
+
+    monkeypatch.setattr(run, "request_rows", lookback_only)
     out = await _status(sections=["proposals"])
     assert out.opinions is None and out.proposals is not None
 
@@ -4423,3 +4539,551 @@ def test_the_rolling_upgrades_page_states_the_request_rule() -> None:
     assert "reads `expired`" in text
     assert "below the version floor" in text
     assert "A rollback needs no step" in text
+
+
+# ---------------------------------------------------------------- the decisions counted
+
+
+def _opined(
+    age_s: int, *said: tuple[Any, ...], request: bool = False, now: int = NOW
+) -> dict[str, Any]:
+    """A closed pass row, or with `request` a closed request row, that started `age_s`
+    seconds before `now` and stores one opinion for each `(proposal, verdict)` of
+    `said`: on the content `_sha(proposal)`, or on `_sha` of a third member."""
+    stored = [
+        {
+            "memory_id": _id(n),
+            "hash_prefix": curator_opinions.hash_prefix(_sha(content[0] if content else n)),
+            "verdict": verdict,
+            "reason": "unclear" if verdict == "unclear" else "in_scope",
+            "guide_revision": 3,
+        }
+        for n, verdict, *content in said
+    ]
+    metadata = json.dumps({"prompt_version": 1, "opinions": stored})
+    return (_request if request else _pass)(NOW - now + age_s, "completed", metadata)
+
+
+def _decided(decision: str, age_s: int, n: int, content: int | None = None) -> dict[str, Any]:
+    """A person's decision on proposal `n`, made `age_s` seconds before NOW on the
+    content `_sha(n)`, or `_sha(content)`, as `decisions_by_people` answers it."""
+    return {
+        "event_type": f"memory.proposal_{decision}",
+        "decided_ms": (NOW - age_s) * 1000,
+        "id": _id(n),
+        "content_sha256": _sha(n if content is None else content),
+    }
+
+
+async def _queue(monkeypatch: pytest.MonkeyPatch, **reads: Any) -> Any:
+    """The `proposals` section over the fakes `reads` set."""
+    _store(monkeypatch, **reads)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    return out.proposals
+
+
+def _against(queue: Any) -> tuple[int, str | None, str]:
+    return queue.overridden_30d, queue.overridden_since, queue.overridden_unavailable
+
+
+async def test_the_queue_serves_the_decisions_and_their_seven_day_sum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `decided_7d` is not the two 7-day counts added up, or a 30-day
+    count is served under a 7-day name."""
+    queue = await _queue(monkeypatch, decided=(2, 3, 8, 30))
+    assert (queue.accepted_7d, queue.rejected_7d, queue.decided_7d) == (2, 3, 5)
+    assert (queue.accepted_30d, queue.rejected_30d) == (8, 30)
+
+
+async def test_an_accept_of_does_not_fit_and_a_reject_of_fits_are_overridden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when either is not counted, or when an acceptance of `fits` or a
+    rejection of `does_not_fit`, which agree with the model, is."""
+    said = _opined(3 * DAY, (1, "does_not_fit"), (2, "fits"), (3, "fits"), (4, "does_not_fit"))
+    queue = await _queue(
+        monkeypatch,
+        passes=[said],
+        decisions=[
+            _decided("accept", DAY, 1),
+            _decided("reject", DAY, 2),
+            _decided("accept", DAY, 3),
+            _decided("reject", DAY, 4),
+        ],
+    )
+    assert _against(queue) == (2, _iso(NOW - 3 * DAY), "")
+    # A request's row holds opinions as a pass's does.
+    asked = _opined(3 * DAY, (1, "does_not_fit"), request=True)
+    queue = await _queue(monkeypatch, requests=[asked], decisions=[_decided("accept", DAY, 1)])
+    assert _against(queue) == (1, _iso(NOW - 3 * DAY), "")
+
+
+async def test_unclear_and_an_opinion_on_other_content_are_never_overridden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision counts against an `unclear` verdict, against an opinion
+    on text the proposal no longer held when it was decided, or on a proposal no row
+    holds an opinion on."""
+    said = _opined(3 * DAY, (1, "unclear"), (2, "fits", 20), (3, "does_not_fit"))
+    queue = await _queue(
+        monkeypatch,
+        passes=[said],
+        decisions=[
+            _decided("accept", DAY, 1),
+            _decided("reject", DAY, 1),
+            # Proposal 2 was rewritten after the opinion: the decision is on other text.
+            _decided("reject", DAY, 2),
+            _decided("accept", DAY, 9),
+        ],
+    )
+    assert _against(queue) == (0, _iso(NOW - 3 * DAY), "")
+    # The same rows count one decision once it is on the content the opinion read.
+    queue = await _queue(monkeypatch, passes=[said], decisions=[_decided("reject", DAY, 2, 20)])
+    assert queue.overridden_30d == 1
+
+
+async def test_an_opinion_stored_after_the_decision_is_not_compared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A proposal rejected, proposed again with the same text and given an opinion
+    later: fails when the first rejection counts against the later `fits`, or when an
+    older opinion is compared in place of the newest one stored before a decision."""
+    later = _opined(DAY, (1, "fits"))
+    queue = await _queue(monkeypatch, passes=[later], decisions=[_decided("reject", 2 * DAY, 1)])
+    assert queue.overridden_30d == 0
+    # Rejected again after the opinion: that decision is the override.
+    queue = await _queue(
+        monkeypatch,
+        passes=[later],
+        decisions=[_decided("reject", 2 * DAY, 1), _decided("reject", DAY - 60, 1)],
+    )
+    assert queue.overridden_30d == 1
+    # Of two opinions before a decision the newest is compared: the model changed its
+    # mind to `fits`, and the acceptance agrees with it.
+    queue = await _queue(
+        monkeypatch,
+        passes=[_opined(DAY, (1, "fits")), _opined(3 * DAY, (1, "does_not_fit"))],
+        decisions=[_decided("accept", 60, 1), _decided("accept", 2 * DAY, 1)],
+    )
+    # The acceptance of two days ago came after the `does_not_fit` alone.
+    assert queue.overridden_30d == 1
+
+
+async def test_a_newer_unclear_opinion_is_the_one_compared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision counts against an older `fits` or `does_not_fit` while a
+    newer row stored `unclear` on the same content before the decision."""
+    passes = [
+        _opined(DAY, (1, "unclear"), (2, "unclear")),
+        _opined(3 * DAY, (1, "fits"), (2, "does_not_fit")),
+    ]
+    decisions = [_decided("reject", 60, 1), _decided("accept", 60, 2)]
+    queue = await _queue(monkeypatch, passes=passes, decisions=decisions)
+    assert _against(queue) == (0, _iso(NOW - 3 * DAY), "")
+    # A decision between the two rows came after the older verdict alone.
+    queue = await _queue(monkeypatch, passes=passes, decisions=[_decided("reject", 2 * DAY, 1)])
+    assert queue.overridden_30d == 1
+
+
+async def test_overridden_since_is_the_oldest_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither range at its bound: fails when the time is not the start of the oldest
+    row read, a pass's or a request's, or is null while a row holds an opinion."""
+    passes = [_opined(DAY, (1, "fits")), _pass(9 * DAY)]
+    queue = await _queue(monkeypatch, passes=passes)
+    assert _against(queue) == (0, _iso(NOW - 9 * DAY), "")
+    older = _opined(12 * DAY, (2, "unclear"), request=True)
+    queue = await _queue(monkeypatch, passes=passes, requests=[older])
+    assert queue.overridden_since == _iso(NOW - 12 * DAY)
+    # Only `unclear` opinions: the time is served, and no decision row is read.
+    queue = await _queue(monkeypatch, requests=[older], decisions=[_decided("accept", 60, 2)])
+    assert _against(queue) == (0, _iso(NOW - 12 * DAY), "")
+
+
+async def test_a_range_at_its_row_bound_sets_overridden_since_and_earlier_decisions_are_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a range that returned as many rows as its bound does not move the
+    time to the start of its oldest row, when the later of two such starts is not the
+    one served, or when a decision before the time is counted: the rows that would
+    hold its opinion were not read."""
+    bound = codes.OPINION_LOOKBACK_ROWS
+    passes = [_opined(DAY + n * 60, (1, "fits")) for n in range(bound)]
+    oldest_pass = DAY + (bound - 1) * 60
+    early, late = _decided("reject", 2 * DAY, 1), _decided("reject", 60, 1)
+    request = _opined(5 * DAY, (1, "fits"), request=True)
+    queue = await _queue(monkeypatch, passes=passes, requests=[request], decisions=[early, late])
+    # The request of five days ago is older than the oldest pass read: the passes
+    # between the two were not read, so the count starts at the oldest pass.
+    assert _against(queue) == (1, _iso(NOW - oldest_pass), "")
+    # One row under the bound: every pass was read, and the earlier decision counts
+    # against the request's opinion.
+    queue = await _queue(
+        monkeypatch, passes=passes[:-1], requests=[request], decisions=[early, late]
+    )
+    assert _against(queue) == (2, _iso(NOW - 5 * DAY), "")
+    # Both ranges at their bound: the later of the two starts.
+    requests = [
+        _opined(600 + n, (1, "fits"), request=True) for n in range(codes.REQUEST_LOOKBACK_ROWS)
+    ]
+    queue = await _queue(monkeypatch, passes=passes, requests=requests, decisions=[early, late])
+    assert _against(queue) == (1, _iso(NOW - 600 - codes.REQUEST_LOOKBACK_ROWS + 1), "")
+
+
+async def test_a_namespace_with_no_stored_opinion_reads_no_decision_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `decisions_by_people` is called, or `overridden_since` is not null,
+    for a namespace whose rows hold no opinion: one that never ran in `assist` mode."""
+    _store(monkeypatch, mode="findings", passes=[_pass(DAY), _pass(2 * DAY)])
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a decision row was read with no stored opinion")
+
+    monkeypatch.setattr(store, "decisions_by_people", unread)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None and _against(out.proposals) == (0, None, "")
+    # Nor does a call that asks for the opinions alone, whatever the rows hold: the
+    # count belongs to the `proposals` section.
+    _store(monkeypatch, mode="findings", passes=[_opined(3 * DAY, (1, "fits"))])
+    monkeypatch.setattr(store, "decisions_by_people", unread)
+    out = await _status(sections=["opinions"])
+    assert out.proposals is None and out.opinions is not None
+
+
+async def test_more_than_5_000_matching_decisions_serve_no_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read cut at its bound is counted, which would read as the whole
+    count, or when it serves a time beside the code."""
+    assert codes.OVERRIDE_DECISION_ROWS == 5000
+    said = [_opined(3 * DAY, (1, "fits"))]
+    many = [_decided("reject", 60 + n, 1) for n in range(5001)]
+    queue = await _queue(monkeypatch, passes=said, decisions=many)
+    assert _against(queue) == (0, None, "too_large")
+    # At the bound the count is whole.
+    queue = await _queue(monkeypatch, passes=said, decisions=many[:5000])
+    assert _against(queue) == (5000, _iso(NOW - 3 * DAY), "")
+
+
+class _Slices:
+    """A client that answers each statement with as many rows as it asks for."""
+
+    def __init__(self, each: int) -> None:
+        self.each = each
+        self.asked: list[tuple[int, int]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        self.asked.append((len(params["ids"]), params["lim"]))
+        row = {"event_type": "memory.proposal_reject", "decided_ms": 1, "content_sha256": ""}
+        return [{**row, "id": params["ids"][0]}] * min(self.each, params["lim"])
+
+
+async def test_the_decision_read_stops_once_it_is_over_its_bound() -> None:
+    """Fails when a slice is read after the rows passed the bound, or when the slices
+    together may return more than one row over it."""
+    ids = [str(uuid.UUID(int=n)) for n in range(4000)]
+    ch = _Slices(each=10_000)
+    rows = await store.decisions_by_people(ORG, NS, ids, since_s=0, limit=5000, ch=ch)
+    assert len(rows) == 5001 and len(ch.asked) == 1 and ch.asked[0][1] == 5001
+    # Under the bound every slice is read, each for what is left of it.
+    ch = _Slices(each=7)
+    rows = await store.decisions_by_people(ORG, NS, ids, since_s=0, limit=5000, ch=ch)
+    assert len(ch.asked) > 1 and sum(n for n, _ in ch.asked) == 4000
+    assert [lim for _, lim in ch.asked] == [5001 - 7 * i for i in range(len(ch.asked))]
+    assert len(rows) == 7 * len(ch.asked)
+    assert await store.decisions_by_people(ORG, NS, [], since_s=0, limit=5000, ch=ch) == []
+
+
+async def test_the_lookback_is_read_once_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the opinions and the count of overridden ones each read the stored
+    opinions: a call would read both ranges of the ledger twice."""
+    said = _opined(3 * DAY, (1, "fits"), (2, "does_not_fit"))
+    _store(
+        monkeypatch,
+        mode="assist",
+        guide=GUIDE.model_copy(update={"revision": 3}),
+        passes=[said],
+        decisions=[_decided("accept", DAY, 2)],
+    )
+    reads: list[str] = []
+    pass_rows, request_rows = run.pass_rows, run.request_rows
+
+    async def passes(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        if limit == codes.OPINION_LOOKBACK_ROWS:
+            reads.append("passes")
+        return await pass_rows(org, namespaces, lower, limit)
+
+    async def requests(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        if each == codes.REQUEST_LOOKBACK_ROWS:
+            reads.append("requests")
+        return await request_rows(org, namespaces, lower, each)
+
+    async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
+        # Proposal 1 still waits, on the content the model read.
+        return [{"id": _id(1), "memory_key": "k1", "version": 1, "content_sha256": _sha(1)}]
+
+    monkeypatch.setattr(run, "pass_rows", passes)
+    monkeypatch.setattr(run, "request_rows", requests)
+    monkeypatch.setattr(store, "opinion_rows", opinion_rows)
+    out = await _status(sections=["proposals", "opinions"])
+    assert out.proposals is not None and out.opinions is not None
+    # Both readers were served from the one read.
+    assert [o.memory_id for o in out.opinions.items] == [_id(1)]
+    assert (out.proposals.with_opinion, out.proposals.overridden_30d) == (1, 1)
+    assert sorted(reads) == ["passes", "requests"]
+
+
+async def test_the_scheduled_pass_counts_no_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the counts a scheduled pass stores read the stored opinions or a
+    decision row: the pass stores how many proposals wait, and nothing of an opinion."""
+    _store(monkeypatch, queue=(4, 2), passes=[_opined(DAY, (1, "fits"))])
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the scheduled pass read the stored opinions")
+
+    monkeypatch.setattr(run, "pass_rows", unread)
+    monkeypatch.setattr(run, "request_rows", unread)
+    monkeypatch.setattr(store, "decisions_by_people", unread)
+    assert await curator_status.count_sections(ORG, NS, ["proposals"], 20) == {"proposals": (4, "")}
+
+
+@needs_clickhouse
+async def test_a_policy_rejection_of_fits_is_not_an_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over the statement: fails when a rejection by the review policy, by a service
+    account or by an actor of neither kind counts against a `fits` opinion, when a
+    decision in another namespace or on a proposal the read does not name is
+    returned, or when a person's decision is left out."""
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_reject", 1, actor="process:proposal_policy", n=1),
+        _decision("memory.proposal_reject", 1, actor="process:deploy-bot", n=2),
+        _decision("memory.proposal_reject", 1, actor="agent:writer", n=3),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=4),
+        _decision("memory.proposal_reject", 1, "other", actor="human:dana", n=4),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=5),
+        _decision("memory.set", 1, actor="human:dana", n=4),
+    )
+    real = store.decisions_by_people
+    wall = int(datetime.now(UTC).timestamp())
+    said = _opined(3 * DAY, *[(n, "fits") for n in (1, 2, 3, 4)], now=wall)
+    _store(monkeypatch, passes=[said])
+
+    async def over_the_table(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return await real(*args, **kwargs, ch=ch)
+
+    monkeypatch.setattr(store, "decisions_by_people", over_the_table)
+    rows = await over_the_table(ORG, NS, [_id(n) for n in (1, 2, 3, 4)], since_s=0, limit=50)
+    assert [(r["event_type"], r["id"], r["content_sha256"]) for r in rows] == [
+        ("memory.proposal_reject", _id(4), _sha(4))
+    ]
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None and out.proposals.overridden_30d == 1
+
+
+@needs_clickhouse
+async def test_the_decision_rows_are_read_inside_the_window_and_from_the_time_named() -> None:
+    """Over the statement: fails when a decision older than 30 days, or one before
+    the time the read names, is returned."""
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_accept", 1, n=1),
+        _decision("memory.proposal_accept", 12, n=1),
+        _decision("memory.proposal_accept", 31, n=1),
+    )
+    wall = int(datetime.now(UTC).timestamp())
+
+    async def ages(since_s: int) -> list[int]:
+        rows = await store.decisions_by_people(ORG, NS, [_id(1)], since_s=since_s, limit=50, ch=ch)
+        return sorted(round((wall * 1000 - r["decided_ms"]) / (DAY * 1000)) for r in rows)
+
+    assert await ages(0) == [1, 12]
+    assert await ages(wall - 5 * DAY) == [1]
+
+
+@needs_clickhouse
+async def test_the_new_counts_follow_the_scope_rule_of_decided_7d(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over the statement: fails when `decided_7d` differs from the two 7-day counts,
+    when a rejection by the review policy is left out, when a decision 8 days old is
+    in a 7-day count or one 31 days old in a 30-day count, or when a row of another
+    namespace or another event is counted. Every decision of the namespace counts,
+    whoever made it and whatever proposal it is on."""
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_accept", 1, n=1),
+        _decision("memory.proposal_accept", 2, actor="human:other", n=2),
+        _decision("memory.proposal_reject", 3, actor="process:proposal_policy", n=3),
+        _decision("memory.proposal_reject", 6, actor="process:deploy-bot", n=4),
+        _decision("memory.proposal_reject", 6, n=4),
+        _decision("memory.proposal_reject", 8, n=5),
+        _decision("memory.proposal_accept", 29, n=6),
+        _decision("memory.proposal_accept", 31, n=7),
+        _decision("memory.proposal_accept", 1, "other", n=1),
+        _decision("memory.proposal_file", 1, n=8),
+        _decision("memory.set", 1, n=9),
+    )
+    counts = await store.proposal_decisions(ORG, NS, ch=ch)
+    assert counts == {"accepted_7d": 2, "rejected_7d": 3, "accepted_30d": 3, "rejected_30d": 4}
+    real = store.proposal_decisions
+    _store(monkeypatch)
+
+    async def over_the_table(org: str, ns: str) -> dict[str, int]:
+        return await real(org, ns, ch=ch)
+
+    monkeypatch.setattr(store, "proposal_decisions", over_the_table)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    assert out.proposals.decided_7d == 5 == counts["accepted_7d"] + counts["rejected_7d"]
+
+
+# ---------------------------------------------------------------- the drafts decided
+
+# An id as the review writes it after the marker, and in the other spellings ClickHouse
+# and the domain's rule both read as one.
+_FACT = "0a1b2c3d-0000-4000-8000-00000000000f"
+_REASONS = (
+    f"rewritten:{_FACT}",
+    f"rewritten:{_FACT.upper()}",
+    f"rewritten:{_FACT.replace('-', '')}",
+    "rewritten:",
+    "rewritten:not-an-id",
+    f"rewritten:{_FACT[:-1]}",
+    f"rewritten: {_FACT}",
+    f"rewritten:{_FACT} ",
+    f"Rewritten:{_FACT}",
+    f"was rewritten:{_FACT}",
+    "rewritten by hand",
+    "",
+)
+
+
+@needs_clickhouse
+async def test_the_statements_marker_rule_is_the_domains() -> None:
+    """Over the statement: fails when it and `rewritten_fact` disagree on a row, for
+    each reason and status of the table. A draft a build without the rewrite stored
+    as rejected with the marker and an id is such a row, and counts as rewritten."""
+    cases = [(status, reason) for status in ("rejected", "promoted") for reason in _REASONS]
+    ch = LocalCH(
+        ddl("learnings_queue"),
+        *[
+            _queued(n, status, reason=reason, ns=f"case-{n}")
+            for n, (status, reason) in enumerate(cases)
+        ],
+    )
+    assert codes.rewritten_fact("rejected", _REASONS[0]) == _FACT
+    for n, (status, reason) in enumerate(cases):
+        rewritten = bool(codes.rewritten_fact(status, reason))
+        assert await learnings.curator_draft_decisions(ORG, f"case-{n}", ch=ch) == {
+            "accepted_30d": int(status == "promoted"),
+            "rewritten_30d": int(rewritten),
+            "rejected_30d": int(status == "rejected" and not rewritten),
+        }, (status, reason)
+
+
+@needs_clickhouse
+async def test_draft_counts_read_the_kind_and_the_window() -> None:
+    """Over the statement: fails when a candidate of another kind under a draft-shaped
+    key, a draft decided 31 days ago, a pending draft, another namespace's draft or an
+    older version of a decided one is counted."""
+    marker = f"rewritten:{_FACT}"
+    ch = LocalCH(
+        ddl("learnings_queue"),
+        _queued(1, "promoted"),
+        _queued(2, "rejected", reason="not what the page says", decided_days=29),
+        _queued(3, "rejected", reason=marker),
+        _queued(4, "promoted", kind="knowledge_gap"),
+        _queued(5, "rejected", kind="memory_supporters", reason=marker),
+        _queued(6, "promoted", decided_days=31),
+        _queued(7, "rejected", reason=marker, decided_days=31),
+        _queued(8),
+        _queued(9, "promoted", ns="other"),
+        # Pending, then rejected: counted once, at its newest version.
+        _queued(10),
+        _queued(10, "rejected", version=9),
+    )
+    assert await learnings.curator_draft_decisions(ORG, NS, ch=ch) == {
+        "accepted_30d": 1,
+        "rejected_30d": 2,
+        "rewritten_30d": 1,
+    }
+    assert await learnings.curator_draft_decisions(ORG, "empty", ch=ch) == {
+        "accepted_30d": 0,
+        "rejected_30d": 0,
+        "rewritten_30d": 0,
+    }
+
+
+async def test_the_draft_decisions_are_served_when_the_open_drafts_are_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the open drafts takes the three counts with it,
+    when the counts are served as zeros after their own read failed, or when the
+    section is asked for and they are not read."""
+    _store(monkeypatch, mode="off")
+    _draft_reads(monkeypatch, rows=[_draft(1)], decided=(1, 2, 3))
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None and (out.open, out.unavailable) == (1, "")
+    assert (out.accepted_30d, out.rejected_30d, out.rewritten_30d) == (1, 2, 3)
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise BackendUnavailableError("the queue could not be read")
+
+    monkeypatch.setattr(learnings, "pending_curator_drafts", unread)
+    degradations.begin()
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None and (out.open, out.items, out.unavailable) == (0, [], "unreadable")
+    assert (out.accepted_30d, out.rejected_30d, out.rewritten_30d) == (1, 2, 3)
+
+    _draft_reads(monkeypatch, rows=[_draft(1)], decided=BackendUnavailableError("no count"))
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None and out.unavailable == "unreadable"
+    assert (out.accepted_30d, out.rejected_30d, out.rewritten_30d) == (0, 0, 0)
+
+
+@needs_clickhouse
+async def test_a_marker_reason_an_older_build_stored_counts_as_rewritten() -> None:
+    """Over the statement: a build without the rewrite stores a rejection whose reason a
+    person typed as the marker and an id. Fails when that draft is not counted under
+    `rewritten_30d`, or is counted under `rejected_30d` as well: the rule the
+    rolling-upgrades page states for the counts."""
+    typed = f"{codes.REWRITTEN_PREFIX}{_id(77)}"
+    ch = LocalCH(
+        ddl("learnings_queue"),
+        _queued(1, "rejected", reason=typed),
+        _queued(2, "rejected", reason="rewritten by hand"),
+    )
+    assert await learnings.curator_draft_decisions(ORG, NS, ch=ch) == {
+        "accepted_30d": 0,
+        "rejected_30d": 1,
+        "rewritten_30d": 1,
+    }
+
+
+def test_the_rolling_upgrades_page_states_the_rewritten_draft_rule() -> None:
+    """Fails when the rule on a rewritten draft leaves the page, or stops stating what
+    a build without the rewrite does with the decision, the stored row and a typed
+    reason, how the counts read such a row, and what a rollback leaves."""
+    page = (
+        Path(__file__).resolve().parents[2] / "docs/architecture/rolling-upgrades.md"
+    ).read_text()
+    rule = re.search(
+        r"^\d+\. \*\*A rewritten draft and the count of them\*\*(.*?)(?=^\d+\. \*\*|^## )",
+        page,
+        re.S | re.M,
+    )
+    assert rule is not None
+    text = " ".join(rule.group(1).split())
+    assert "no migration" in text
+    assert f"`{codes.REWRITTEN_PREFIX}`" in text
+    assert "refuses the decision `rewrite` at validation" in text
+    assert "reads a rewritten draft as rejected, which is how it is stored" in text
+    assert "as any other reason" in text
+    assert "counts it under `rewritten_30d` and not under `rejected_30d`" in text
+    assert "under the caller's own token" in text
+    assert "After a rollback" in text

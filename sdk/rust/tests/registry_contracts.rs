@@ -11679,6 +11679,11 @@ fn code_callers() {
         "code.callers:candidate_sites"
     );
     assert_eq!(
+        encoded["cross_repo"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.callers:cross_repo"
+    );
+    assert_eq!(
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.callers:trace_run_id"
@@ -11789,6 +11794,11 @@ fn code_callees() {
         "code.callees:candidate_sites"
     );
     assert_eq!(
+        encoded["cross_repo"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.callees:cross_repo"
+    );
+    assert_eq!(
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.callees:trace_run_id"
@@ -11869,6 +11879,11 @@ fn code_impact() {
         encoded["causes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.impact:causes"
+    );
+    assert_eq!(
+        encoded["cross_repo"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.impact:cross_repo"
     );
     assert_eq!(
         encoded["by_hop_counts"],

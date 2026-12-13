@@ -39,6 +39,11 @@ export const RAN_LOCALLY_REASONS = Object.freeze([
   "budget_unrecorded", // a denial whose budget spend could not be written: passed rather than lock the agent out
   "compound_command", // a Bash command of several parts: a refusal would withhold every part
   "index_unanswered", // the index did not answer the lookup in full: nothing to refuse with
+  "changed_since_index", // a commit since the base changed the file: it differs from the indexed commit
+  "index_base_unknown", // no base commit both the checkout and the server hold: nothing in the checkout is answered
+  "base_diff_capped", // too many files differ from the indexed commit to list: nothing in the checkout is answered
+  "repeat_allowed", // the call repeats one the hook answered, or works around that answer: it runs
+  "shunt_off", // LOOM_CODE_SHUNT, local-first or `git config loom.codeShunt` turned the hook off
 ]);
 
 /** What the agent did after an answer, in the enum's order: for a hook answer

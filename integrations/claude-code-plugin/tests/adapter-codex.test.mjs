@@ -7,10 +7,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, parse, reply } from "../lib/adapters/codex.mjs";
+import { ALLOW_OUTPUT, CLIENT, mcpTool, parse, reply } from "../lib/adapters/codex.mjs";
+import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { reply as claudeReply } from "../lib/adapters/claude-code.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
+import { withEnv } from "./host-env.mjs";
 
 const CWD = path.resolve("/work/repo");
 
@@ -54,6 +56,23 @@ test("Codex reads Claude Code's output, with its own allow output", () => {
   assert.deepEqual(reply(deny), claudeReply(deny));
   const rewrite = { action: "rewrite", input: { pattern: "x", output_mode: "content" }, events: [] };
   assert.deepEqual(reply(rewrite), claudeReply(rewrite));
+});
+
+test("a refusal of the maximum size reaches Codex whole, naming its MCP tools", () => {
+  // Codex runs the same scripts, CLAUDE_PLUGIN_ROOT or not: its model sees the tool as the server lists it.
+  withEnv({ CLAUDE_PLUGIN_ROOT: "/plugin" }, () => assert.equal(mcpTool("code.outline"), "loom_code_outline"));
+  const declarations = Array.from({ length: 400 }, (_, i) => ({
+    qualified_name: `pkg.module.Class.method_${i}`,
+    signature: `def method_${i}(self, context, limit)`,
+    start_line: i * 10 + 1,
+    end_line: i * 10 + 9,
+  }));
+  const answer = readAnswer({ path: "a.py", lineCount: 4000, sha: "abc", namespace: "n", declarations, mcpTool });
+  const text = refusalText({ sha: "abc", tool: "cat", path: "a.py", answer });
+  assert.ok(text.length <= MAX_REFUSAL_CHARS, String(text.length));
+  assert.match(text, /more declarations omitted; call loom_code_outline path="a\.py" namespace="n" for all\n/);
+  const { stdout } = reply({ action: "deny", text, events: [] });
+  assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason, text);
 });
 
 test("the entry started with `codex` judges a shell call and lets a Read payload run", async () => {

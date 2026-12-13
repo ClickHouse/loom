@@ -3,6 +3,7 @@ larger than a page, and a memory whose only vector row is a stub counts as missi
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from typing import Any
 
@@ -138,7 +139,9 @@ def _refuse(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize("kind", ["too long here", "400", "403", "413", "422"])
-def test_a_refused_text_leaves_only_its_row_out(monkeypatch: Any, kind: str) -> None:
+def test_a_refused_text_leaves_only_its_row_out(
+    monkeypatch: Any, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
     """A 403 too: a proxy in front of the provider can answer one text's content 403."""
     from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
@@ -146,8 +149,12 @@ def test_a_refused_text_leaves_only_its_row_out(monkeypatch: Any, kind: str) -> 
     error = None if kind == "too long here" else _status(int(kind))
     embedder = _RefusesOneText(error)
     ch = _PagingCH(_refuse(_memories(3), 1))
-    out = _run_with(monkeypatch, ch, embedder, force=True, limit=3)
+    with caplog.at_level(logging.WARNING, logger="server.memory.app.ops"):
+        out = _run_with(monkeypatch, ch, embedder, force=True, limit=3)
     assert out.processed == 2 and out.left_out == 1 and sorted(_keys(ch)) == ["k0", "k2"]
+    # the warning names the refusal by its status, or by its class when it has none
+    why = "EmbedderInputTooLarge" if kind == "too long here" else kind
+    assert f"memory.reindex: 1 of 3 rows left out ({why})" in caplog.messages
     # The page, [k2], [k1, k0], [k1], [k0]; a provider's refusal adds one probe a call.
     assert embedder.calls == (5 if kind == "too long here" else 6)
 
