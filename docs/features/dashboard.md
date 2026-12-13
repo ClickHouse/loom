@@ -708,6 +708,14 @@ to its writers. Any other reader of the namespace sees its published skills, eac
 revision that is served, and no draft. The Library's empty state and a procedural memory's
 drawer link to the page.
 
+A draft can also be started from memories. **Start a skill draft**, in the drawer of a
+procedural memory and on the **Startup budget** and **Pins to remove** cards of the Review
+queue's Curator tab, opens the editor of a new skill of the namespace on a text the server
+built from those memories, with each of them as the draft's evidence
+([start a draft from memories](skills.md#start-a-draft-from-memories)). The editor opens
+over the drawer or the tab, and nothing of a memory is put in the page's address. The
+control stays in view when it cannot be used, with the reason.
+
 The toolbar searches names and descriptions and shows the server's count of the skills that
 match: "73 skills", or "50 of 73 skills" while the list shows fewer than match. **Load
 more**, under the rows, reads the next page with the same search and filters and adds its
@@ -980,7 +988,9 @@ you publish the draft yourself.
 - When the skill's latest revision is not the one your text started from, nothing is
   stored: someone saved or deleted a revision in between, or a new skill's name is already
   held. The editor shows the latest revision beside your text to merge, and the next save
-  names it. With no revision left, the next save starts the skill as a new one.
+  names it. With no revision left, the next save starts the skill as a new one. A draft
+  started from memories keeps those memories as its evidence, and the editor says how many
+  entries the latest revision cites that the save leaves out.
 - A text saved on top of a revision keeps that skill's name: **Send for review** is off
   while the text names another skill.
 - A save the server refuses, such as a namespace at its limit of skills, shows the
@@ -2286,7 +2296,10 @@ fact was served on, and the readers and sessions it was served to, as counts: "S
 5 of 7 days to 4 readers in 9 sessions". It says the days alone for a fact whose readers
 were not counted, and when the readers of the namespace could not be counted the card
 says above its list that facts read by many readers are not listed. The key opens that fact in the drawer, where it is edited, pinned
-or unpinned; the tab itself writes nothing. Where more than one agent, user or session
+or unpinned. The tab changes no memory; a skill draft started from it is saved by the skill
+editor. **Start a skill draft** on **Startup budget** starts one from the namespace's pinned
+facts, and on **Pins to remove** from the facts that card lists
+([start a draft from memories](skills.md#start-a-draft-from-memories)). Where more than one agent, user or session
 holds a fact under the key, the drawer opens the one the finding lists. Under each key of
 **Needs a second look**, **Served revisions** opens the same fact with its
 [Served revisions](#served-revisions) section unfolded. A list holds at

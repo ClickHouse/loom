@@ -2,9 +2,11 @@
 off, each member reads only the sessions they wrote; with recording on, every session.
 
 Two people write a turn each while recording is on, then an admin turns it off. The
-second member's conversation search, thread list, thread read, ref read and `memory.recall`
-then hold no turn of the first member's, and the same reads find both once recording is on again (the
-positive control, so an empty answer cannot pass by accident)."""
+second member's conversation search, thread list, thread read, ref read and
+`memory.recall` then hold no turn of the first member's, nor does a memory's provenance
+call the first member's conversation live or its evidence name one, and the same reads
+find both once recording is on again (the positive control, so an empty answer cannot
+pass by accident)."""
 
 from __future__ import annotations
 
@@ -51,6 +53,8 @@ class _Team:
             person("ben", "writer"),
         )
         self.ok(self.admin, "conversation.set_logging", {"enabled": True})
+        # thread -> a memory key its capture wrote
+        self.captured: dict[str, str] = {}
 
     def ok(self, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
         r = _post(self.base, token, op, {"org": self.org, "namespace": self.ns, **body})
@@ -58,14 +62,17 @@ class _Team:
         return dict(r.json())
 
     def say(self, token: str, thread: str, text: str) -> None:
-        turn = {"agent": "a", "thread_id": thread, "role": "user", "content": text}
-        self.ok(token, "conversation.append", turn)
-        messages = [{"role": "user", "content": text}]
-        self.ok(
+        msg_id = f"{thread}-m0"
+        turn = {"agent": "a", "thread_id": thread, "msg_id": msg_id, "role": "user"}
+        self.ok(token, "conversation.append", {**turn, "content": text})
+        messages = [{"role": "user", "content": text, "msg_id": msg_id}]
+        out = self.ok(
             token,
             "memory.set_from_messages",
             {"agent": "a", "session_id": thread, "messages": messages},
         )
+        if out["written"]:
+            self.captured[thread] = str(out["written"][0]["memory_key"])
 
     def recording(self, on: bool) -> None:
         self.ok(self.admin, "conversation.set_logging", {"enabled": on})
@@ -105,6 +112,19 @@ class _Team:
         )
         assert r.status_code == 200, r.text[:300]
         return dict(r.json())
+
+    def source_open(self, token: str, key: str) -> bool:
+        out = self.ok(token, "memory.provenance", {"agent": "a", "memory_key": key})
+        assert out["found"], out
+        return bool(out["thread_exists"])
+
+    def evidence_links(self, token: str, thread: str) -> set[tuple[str, str, bool]]:
+        """The (thread_id, msg_id, recorded) of each evidence item of the memory `thread`'s
+        capture wrote."""
+        body = {"agent": "a", "session_id": thread, "memory_key": self.captured[thread]}
+        out = self.ok(token, "memory.evidence", body)
+        assert out["found"] and out["items"], out
+        return {(i["thread_id"], i["msg_id"], i["recorded"]) for i in out["items"]}
 
     def recalled(self, token: str) -> set[str]:
         out = self.ok(token, "memory.recall", {"agent": "*", "query": f"rollout {self.nonce}"})
@@ -187,6 +207,32 @@ def test_a_ref_is_read_in_the_callers_other_namespace_and_names_it(team: _Team) 
     assert window["source"] == "conversation"
     assert [t["ref"] for t in window["turns"]] == [f"session:ana-{team.nonce}#1"]
     assert f"Ana's rollout window {team.nonce}" in window["turns"][0]["content"]
+
+
+def test_provenance_calls_a_thread_live_only_in_reach(team: _Team) -> None:
+    """Fails when `memory.provenance` calls a conversation live that `conversation.get`
+    answers as missing for the caller: with recording off, Ben opens none of Ana's
+    threads, while Ana still opens hers."""
+    ana, source = f"ana-{team.nonce}", f"source_{team.nonce}"
+    body = {"agent": "a", "memory_key": source, "value": "Tuesday"}
+    team.ok(team.ana, "memory.set", {**body, "source_trace": f"conversation:{ana}"})
+    assert team.source_open(team.ben, source) is True
+    team.recording(False)
+    assert team.source_open(team.ben, source) is False
+    assert team.source_open(team.ana, source) is True
+
+
+def test_evidence_names_a_turn_only_in_reach(team: _Team) -> None:
+    """Fails when a memory's evidence item names a conversation, or a turn in it, that
+    `conversation.get` answers as missing for the caller: with recording off, Ben opens
+    none of Ana's threads, while Ana still opens hers."""
+    ana = f"ana-{team.nonce}"
+    assert ana in team.captured, "the capture of Ana's turn wrote no memory"
+    linked = {(ana, f"{ana}-m0", True)}
+    assert team.evidence_links(team.ben, ana) == linked
+    team.recording(False)
+    assert team.evidence_links(team.ben, ana) == {("", "", False)}
+    assert team.evidence_links(team.ana, ana) == linked
 
 
 def test_namespace_get_answers_own_and_the_change_time(team: _Team) -> None:

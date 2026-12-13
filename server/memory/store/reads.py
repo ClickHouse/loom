@@ -21,9 +21,10 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
@@ -692,6 +693,30 @@ async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, st
         params={"org": org, "keys": keys},
     )
     return int(rows[0]["n"]) if rows else 0
+
+
+async def evidence_turn_rows(
+    ch: _CHClient, org: str, namespace: str, ids: list[str], scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """The live `loom.memory_evidence` rows of `ids` in the caller's read `scope`, each
+    with the session (`ev_session`) and the metadata `msg_id` (`turn_id`) of the turn it
+    copies. Versioned, not FINAL: the latest row per id."""
+    params: dict[str, Any] = {"o": org, "n": namespace, "ids": ids}
+    return await ch.query_all(
+        "SELECT toString(evidence_id) AS eid, argMax(role, created_at) AS role, "
+        "argMax(observed_at, created_at) AS observed_at, "
+        "argMax(content, created_at) AS content, "
+        # Not aliased `session_id`: a narrowed scope filters that column in WHERE.
+        "argMax(session_id, created_at) AS ev_session, "
+        "JSONExtractString(argMax(metadata, created_at), 'msg_id') AS turn_id, "
+        "argMax(tombstoned_at, created_at) AS tomb_latest "
+        "FROM loom.memory_evidence "
+        "WHERE org = {o:String} AND namespace = {n:String} "
+        "AND evidence_id IN {ids:Array(UUID)}"
+        + scope_and(scope, params)
+        + " GROUP BY evidence_id HAVING tomb_latest IS NULL",
+        params,
+    )
 
 
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
@@ -1478,17 +1503,21 @@ def memory_id_where(
     *,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
-    the statement's `org` and `ns`), and only ids whose text starts with `id_prefix` ('' = no
-    filter)."""
+    the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
+    filter), and only memories kept for the scope `applies` names ('' = any,
+    `fact_scope.applies_sql`)."""
     if ref_states is not None:
         where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
         params["ref_states"] = list(ref_states)
     if id_prefix:
         where.append("startsWith(toString(memory_id), {id_prefix:String})")
         params["id_prefix"] = id_prefix
+    if applies:
+        where.append(fact_scope.applies_sql(applies))
 
 
 def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]) -> None:
@@ -1556,6 +1585,7 @@ async def list_by_namespace(
     contains: str | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -1570,6 +1600,7 @@ async def list_by_namespace(
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
     exclude_undecided: bool = False,
+    line: ServeLine | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
@@ -1584,13 +1615,15 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
-      - ref_states, id_prefix: memory.list's id filters (`memory_id_where`)
+      - ref_states, id_prefix, applies: memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
       - exclude_undecided: no row that reads undecided, as session start lists
+      - line: only rows an automatic surface serves on that line of work
+                     (`fact_scope.in_line_sql`); None = every row
 
     Ordering:
       - "created_at_desc" (default) — recent-first feed shape
@@ -1637,6 +1670,9 @@ async def list_by_namespace(
         params["anonymized"] = ANONYMIZED_REASON
     if exclude_undecided:
         where.append("NOT " + memory_stage.UNDECIDED_SQL)
+    if line is not None:
+        where.append(fact_scope.in_line_sql())
+        params.update(fact_scope.in_line_params(line))
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     _content_where(
@@ -1651,7 +1687,7 @@ async def list_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
-    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix, applies=applies)
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
     if exclude_memory_types:
@@ -1876,6 +1912,7 @@ async def count_by_namespace(
     contains: str | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -1920,7 +1957,7 @@ async def count_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
-    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix, applies=applies)
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since

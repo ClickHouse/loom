@@ -129,7 +129,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    memory remains written. Under Postgres, the commit already includes the revision audit
    row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
-   batched call where the embedder supports it.
+   batched call where the embedder supports it. A write that replaces a live,
+   searchable value adds that value's text to the same call
+   (`restates.set_retired_text`), for the restate probe in step 13.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -230,6 +232,14 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     revision's entity projection, whose dropped facts they close. A long value is also split
     into `memory_chunks`, fail-open, while those steps run, since neither reads what the
     other writes; a failure of those steps is raised once the chunk write has ended.
+    The restate probe's reads run beside them, since they read rows of other keys only;
+    the flags it finds are written after the response.
+
+**Restatements of a replaced value** (`server/memory/app/restates.py`). A write that
+replaces a live value also probes the replaced text against the rows of other keys and
+flags, one-sided, the rows that still state it
+([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements);
+modules, reads and writes in [coding-session control](coding-session-control.md#restatements-of-a-replaced-value)).
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after
@@ -2666,6 +2676,88 @@ through `guidance_heads`, which reads Postgres heads there.
   carries it. An erasure N-1 runs misses the table
   ([rule 203](rolling-upgrades.md#the-rules)).
 
+## Scoped memories
+
+A memory can apply to one line of work instead of everywhere, by its tags
+(`server/memory/domain/fact_scope.py`): `scope:session` to one session lineage (the
+row's `session_id`, or the `lineage:<id>` tag of a session that continued under another
+id), `scope:branch` to one branch of one repository (with `branch:<b>` and
+`repo:<10 hex>`), and `scope:person` to one person (with `person:<16 hex>`, the first 16
+hex digits of the SHA-256 of the org, a zero byte and the owner's `kind:subject` case
+folded, so a tag names nobody). When several are present session wins, then branch, then
+person. Tags match as stored, case-sensitively.
+
+- **The line.** A request names its line with the `X-Loom-Lineage`, `X-Loom-Branch` and
+  `X-Loom-Repo` headers, which both transports bind to the request
+  (`server/memory/domain/request_repo.py`), and its person is the session owner
+  (`provenance.session_owner`). `serve_line.current_serve_line` reads them into a
+  `ServeLine`; a branch counts only with a repository. A missing or malformed header
+  names nothing, which narrows: a request that names no line is served no session or
+  branch memory.
+- **Automatic surfaces.** The startup primer, `context.pack`, `memory.for_file`, the
+  memory stack, the procedures a pack or the stack matches, and `loom_search` serve a
+  scoped memory only on its line (`fact_scope.in_line`). Where a surface reads rows
+  itself the predicate is in the statement, before the limit: `in_line_sql` in
+  `list_by_namespace(line=)` (a pack's startup listing and another namespace's pins), in
+  `memory.for_file`'s reads of the caller's, their other and the taken-up namespaces, and
+  in the stack's pinned and recent reads. Over search hits it runs in Python
+  (`serve_line.drop_out_of_line`): a pack asks the search for five hits more
+  (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to `top_k`, so the hits it drops
+  do not leave the section short, and keeps the computed, derived and observation rows
+  the search serves on top of them (`context_block.is_tier0`); the search judges a pack's
+  taken-up hits on the pack's line before it cuts them to three
+  (`MemorySearchInput._serve_line`), so a hit off it gives its place to the next one;
+  `loom_search` drops them unless the call sets `include_scoped`. `procedure.match`,
+  called by a pack or the stack with their line (`ProcedureMatchInput._serve_line`),
+  leaves out a procedure off it, judged on the row read for its body. The code plane's
+  lessons and the profile digest leave out every
+  scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
+  rows (`tests/unit/test_fact_scope.py`).
+- **Fail closed.** A search hit is judged, and its printed line labelled, on the head
+  read's tags, else the ones a search leg or the `include_tags` point read stamped
+  (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a
+  leg's copy can hold after the head dropped them. The point read stamps a hit only from its own writer's row, or, for a hit
+  that names no writer, when every live row of the key holds the same tags
+  (`search_tag_filter.tags_of_hit`): one key is often live under several writers. A hit
+  whose tags were not read is left out, never served for want of them, and the answer
+  notes `fact_scope_unverified` as partial.
+- **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
+  `include_scoped` serve every row with `fact_scope`, `fact_branch` and
+  `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
+  `serve_line.mark_hits` on search hits, judged on the stored tags `fact_scope` came
+  from, `person_label` on a person row, whose owner only the server can tell). Another
+  person's row is named by its recorded writer only when that writer's person tag is the
+  row's: a caller's revision records the reviser as `actor`, so a row a teammate revised
+  last reads `(applies to one person)`.
+  The wire leaves the three fields out on a row that applies everywhere. A printed line
+  carries one label: out of date wins; an undecided row's label names its scope inside
+  it, `(undecided, this session only)`, so the legend still says to ask before acting on
+  it; a decided row's is its scope label alone. `memory.list`
+  takes `applies` (`fact_scope.applies_sql`, positive `has` terms the `tags_skip` index
+  can use) in its list and count reads.
+- **Apply everywhere.** `memory.apply_everywhere` (`server/memory/app/apply_everywhere.py`)
+  is a Revise: it writes a new version without the scope tags through
+  `update.revise_fetched_row`, the revision path `memory.update_by_id` takes (the
+  `if_match_sha256` check, the lock, the expiry, the conflict check, the blacklist, the
+  review rule, the audit row), conditional on the version of the head it read (a
+  revision since answers 409 `PRECONDITION_FAILED`, one of the tags alone included, which
+  keeps the content hash), and keeps the row's `char_limit` and its provenance tags
+  (`fact_scope.kept_tags`).
+  `undo` reads the two newest versions with the head's reach, not through
+  `memory.history` (it serves no text), and writes the older one's tags back only while
+  both are live versions of one memory that differ in scope tags alone (the history of a
+  key also lists a deleted memory's versions). A row named by id is found through
+  `namespace_for_id` with the writer role and by key through `row_reach`; a row the
+  caller cannot write answers `not_found`, as a missing one does.
+- **Cost.** The line comes from request state and one SHA-256; the SQL surfaces add one
+  array predicate over rows their key prefix already reads (a negated `hasAny` cannot use
+  the skip index), and the Python surfaces scan at most `top_k` plus ten hits.
+- **Scope is relevance, not authorization.** Every read keeps the token's
+  `(org, namespace)` and its read scope, so a forged header only brings back rows the
+  caller could already list.
+- **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
+  ([rule 224](rolling-upgrades.md#the-rules)).
+
 ## Audit rows
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
@@ -2803,5 +2895,6 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   [conflicts and refusal](../features/memory/conflicts-and-refusal.md),
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
-- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md).
+- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
+  [coding-session control](coding-session-control.md).
 - [Operations reference](../reference/operations.md#memory).

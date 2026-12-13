@@ -2,11 +2,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  draftSkillFromMemories,
+  getMemory,
   getMemoryById,
+  listMemories,
   listRunsPage,
+  type Identity,
   type MemoryById,
+  type MemoryDetail,
+  type MemoryListEntry,
+  type MemoryListResponse,
   type MyNamespaceEntry,
   type RunRow,
+  type SkillDraftResponse,
+  type SkillMemoryRef,
   type WhoAmI,
 } from "../../api";
 import {
@@ -30,12 +39,16 @@ import { generatedOpsText } from "../../test/opNames";
 import { CuratorPanel } from "./Curator";
 
 vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
-// The read by id that names the identity holding a finding's fact, and the run list a role
-// below admin is shown the newest pass from.
+// The read by id that names the identity holding a finding's fact, the run list a role
+// below admin is shown the newest pass from, and what a start of a skill draft reads.
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
+  getMemory: vi.fn(),
   getMemoryById: vi.fn(),
   listRunsPage: vi.fn(),
+  listMemories: vi.fn(),
+  draftSkillFromMemories: vi.fn(),
+  checkSkill: vi.fn(async () => ({ ok: false, refusals: [], findings: [], operations: [] })),
 }));
 
 const person: WhoAmI = {
@@ -1384,5 +1397,387 @@ describe("CuratorPanel's Drafted answers card", () => {
     vi.mocked(curatorStatus).mockClear();
     await show({ ...waiting(3), mirrored_source: false, mirrored_source_note: "" });
     expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
+  });
+});
+
+describe("CuratorPanel starts a skill draft", () => {
+  const START = "Start a skill draft";
+  const BUDGET = "Startup budget";
+  const UNPIN = "Pins to remove";
+  const start = (title: string) => within(card(title)).getByRole("button", { name: START });
+  const editor = () => screen.findByRole("dialog", { name: "New skill" });
+  const idle = (title: string) => waitFor(() => expect(start(title)).not.toHaveAttribute("aria-busy"));
+
+  /** A pinned row as the list read answers it: its writer, no id, and no value asked for. */
+  const pin = (key: string, over: Partial<MemoryListEntry> = {}): MemoryListEntry => ({
+    memory_key: key,
+    memory_type: "semantic",
+    confidence: 1,
+    version: 1,
+    created_at: "2026-01-02T03:04:05Z",
+    expires_at: null,
+    pinned: true,
+    tags: [],
+    agent: "support",
+    user_id: "-",
+    session_id: "-",
+    sensitivity: "",
+    ...over,
+  });
+  /** The row a read of `key` under the writer `id` answers: that writer's, with the id the
+   *  draft must copy. */
+  const whole = (id: Identity, key: string, over: Partial<MemoryDetail> = {}): MemoryDetail => ({
+    found: true,
+    memory_id: `id-${key}`,
+    agent: id.agent,
+    user_id: id.user_id,
+    session_id: id.session_id,
+    value: `Text of ${key}.`,
+    memory_type: "semantic",
+    confidence: 1,
+    version: 1,
+    pinned: true,
+    created_at: null,
+    ...over,
+  });
+  /** The writer and the key of each row a start read whole, in the order read. */
+  const readWhole = () =>
+    vi.mocked(getMemory).mock.calls.map(([id, key]) => [id.agent, id.user_id, id.session_id, key]);
+  const listed = (entries: MemoryListEntry[], total = entries.length): MemoryListResponse => ({
+    entries,
+    truncated: false,
+    total,
+    today: 0,
+  });
+  /** The server's draft of the memories asked for: one section and one entry a memory. */
+  const built = (refs: SkillMemoryRef[]): SkillDraftResponse => ({
+    ok: false,
+    refusals: [],
+    findings: [],
+    name: "",
+    description: "",
+    content_sha256: "",
+    bytes: 0,
+    file_count: 1,
+    operations: [],
+    draft: `---\nname:\ndescription:\n---\n\n${refs.map((r) => `## ${r.key}\n\nText of ${r.key}.`).join("\n\n")}\n`,
+    evidence: refs.map((r) => ({ kind: "memory", namespace: r.namespace, id: `id-${r.key}` })),
+  });
+  const asked = () => vi.mocked(draftSkillFromMemories).mock.calls[0][1].map((r) => r.key);
+  const unpin = (items: CuratorFinding[]): CuratorStatus => ({ ...FULL, unpin: { items, unavailable: "" } });
+  const UNUSED = "Pinned, with no use labelled in 30 days";
+
+  beforeEach(() => {
+    vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => built(refs));
+    vi.mocked(getMemory).mockImplementation(async (id, key) => whole(id, key));
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) => held(id, id.replace(/^id-/, "")));
+  });
+
+  // Fails if the list read is not the pinned one, leaves out the pins of a user or a session
+  // or asks for a value, if a kept row is not read under its writer, if the draft is not
+  // asked for the kept rows in the order listed, or if the evidence list is empty.
+  it("starts a draft from the pinned rules", async () => {
+    vi.mocked(listMemories).mockResolvedValue(
+      listed([pin("no-force-push", { session_id: "s-9" }), pin("review-first", { agent: "reviewer" })]),
+    );
+    await show(FULL);
+    await userEvent.click(start(BUDGET));
+    const dialog = await editor();
+    const [identity, limit, opts] = vi.mocked(listMemories).mock.calls[0];
+    expect(identity).toMatchObject({ org: "acme", namespace: "team", user_id: "*", session_id: "*" });
+    expect(limit).toBe(200);
+    expect(opts).toMatchObject({ pinnedOnly: true, include_profile: true });
+    expect(opts?.fields).toEqual(["memory_key", "version", "agent", "user_id", "session_id", "sensitivity"]);
+    expect(readWhole()).toEqual([
+      ["support", "-", "s-9", "no-force-push"],
+      ["reviewer", "-", "-", "review-first"],
+    ]);
+    for (const [id] of vi.mocked(getMemory).mock.calls) expect(id).toMatchObject({ org: "acme", namespace: "team" });
+    expect(vi.mocked(draftSkillFromMemories).mock.calls[0].slice(0, 2)).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      [
+        { namespace: "team", key: "no-force-push" },
+        { namespace: "team", key: "review-first" },
+      ],
+    ]);
+    expect(
+      within(dialog)
+        .getAllByRole("checkbox")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Memory team no-force-push id-no-force-push", "Memory team review-first id-review-first"]);
+    expect((within(dialog).getByLabelText("SKILL.md") as HTMLTextAreaElement).value).toContain("## review-first");
+    expect(vi.mocked(getMemoryById)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the text of another writer's newer row of a pinned key is opened as the draft
+  // of the pinned row: the server reads a key's newest row, whoever wrote it.
+  it("opens no editor when the draft would copy another row of a pinned key", async () => {
+    vi.mocked(listMemories).mockResolvedValue(listed([pin("no-force-push"), pin("commit-style")]));
+    vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => ({
+      ...built(refs),
+      evidence: refs.map((r) => ({
+        kind: "memory",
+        namespace: r.namespace,
+        id: r.key === "commit-style" ? "id-of-a-later-writer" : `id-${r.key}`,
+      })),
+    }));
+    await show(FULL);
+    await userEvent.click(start(BUDGET));
+    expect(await within(card(BUDGET)).findByRole("alert")).toHaveTextContent(
+      /^commit-style is held by more than one writer and the draft would copy another row, so no draft was started\.$/,
+    );
+    await idle(BUDGET);
+    expect(screen.queryByRole("dialog", { name: "New skill" })).toBeNull();
+  });
+
+  // Fails if a second pin of a key is named to the server, read whole, or left out without
+  // the editor saying so.
+  it("uses a key two writers pinned once and says the other row was left out", async () => {
+    vi.mocked(listMemories).mockResolvedValue(listed([pin("deploy"), pin("deploy", { agent: "reviewer" })]));
+    await show(FULL);
+    await userEvent.click(start(BUDGET));
+    const dialog = await editor();
+    expect(asked()).toEqual(["deploy"]);
+    expect(readWhole()).toEqual([["support", "-", "-", "deploy"]]);
+    expect(
+      within(dialog).getByText("Started from 1 memory of team. It is named as the draft's evidence."),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("1 memory was left out: 1 is under a key already used.")).toBeInTheDocument();
+  });
+
+  // Fails if, of two pins of a key, the start keeps the row listed first where another was
+  // written last: the server copies the last written, and the start would stop on its id.
+  it("keeps, of two pins of a key, the row the server copies", async () => {
+    vi.mocked(listMemories).mockResolvedValue(
+      listed([pin("deploy"), pin("deploy", { agent: "reviewer", version: 2 })]),
+    );
+    vi.mocked(getMemory).mockImplementation(async (id, key) => whole(id, key, { memory_id: `id-${key}-${id.agent}` }));
+    vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => ({
+      ...built(refs),
+      evidence: refs.map((r) => ({ kind: "memory", namespace: r.namespace, id: `id-${r.key}-reviewer` })),
+    }));
+    await show(FULL);
+    await userEvent.click(start(BUDGET));
+    const dialog = await editor();
+    expect(asked()).toEqual(["deploy"]);
+    expect(readWhole()).toEqual([["reviewer", "-", "-", "deploy"]]);
+    expect(within(dialog).getByRole("checkbox", { name: "Memory team deploy id-deploy-reviewer" })).toBeInTheDocument();
+    expect(within(dialog).getByText("1 memory was left out: 1 is under a key already used.")).toBeInTheDocument();
+  });
+
+  // Fails if 51 memories are asked for or read whole, if a row left out is, or if the editor
+  // does not say how many were left out and why.
+  it("takes the first 50 pins and says how many it left out", async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => pin(`rule-${i}`, i === 3 || i === 7 ? { user_id: "u1" } : {}));
+    vi.mocked(listMemories).mockResolvedValue(listed(rows, 64));
+    await show(FULL);
+    await userEvent.click(start(BUDGET));
+    const dialog = await editor();
+    expect(asked()).toHaveLength(50);
+    expect(asked()).not.toContain("rule-3");
+    expect(asked()).not.toContain("rule-7");
+    expect(asked().at(-1)).toBe("rule-51");
+    expect(vi.mocked(getMemory).mock.calls.map((c) => c[1])).toEqual(asked());
+    expect(
+      within(dialog).getByText(
+        "14 memories were left out: 2 are filed under a user, 12 are past the 50 a draft may cite.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Started from 50 memories of team. They are named as the draft's evidence."),
+    ).toBeInTheDocument();
+  });
+
+  // Fails if a row labelled high is read whole or named to the server, whose answer would
+  // carry its value, if the list read asks for values, or if a read by id asks for one.
+  it("reads no value of a memory labelled high", async () => {
+    vi.mocked(listMemories).mockResolvedValue(listed([pin("api-key-rule", { sensitivity: "high" }), pin("open-rule")]));
+    await show(unpin([finding("api-key-rule", "unused_pin", UNUSED), finding("open-rule", "unused_pin", UNUSED)]));
+    await userEvent.click(start(BUDGET));
+    await editor();
+    expect(asked()).toEqual(["open-rule"]);
+    expect(vi.mocked(getMemory).mock.calls.map((c) => c[1])).toEqual(["open-rule"]);
+    expect(vi.mocked(listMemories).mock.calls[0][2]?.fields).not.toContain("value");
+    cleanup();
+
+    vi.mocked(draftSkillFromMemories).mockClear();
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) =>
+      held(id, id.replace(/^id-/, ""), id === "id-api-key-rule" ? { sensitivity: "high" } : {}),
+    );
+    await showNext(unpin([finding("api-key-rule", "unused_pin", UNUSED), finding("open-rule", "unused_pin", UNUSED)]));
+    await userEvent.click(start(UNPIN));
+    const dialog = await editor();
+    expect(asked()).toEqual(["open-rule"]);
+    for (const call of vi.mocked(getMemoryById).mock.calls) expect(call[2]).toMatchObject({ omit_high_value: true });
+    expect(within(dialog).getByText("1 memory was left out: 1 is labelled high.")).toBeInTheDocument();
+  });
+
+  // Fails if a fact listed under two reasons is read or used twice, if the facts are not
+  // read one after another in the order listed, or if another card has the control.
+  it("starts a draft from the rows of a finding", async () => {
+    await show(
+      unpin([
+        finding("spring-sale-banner", "unused_pin", UNUSED),
+        finding("old-runbook", "unused_pin", UNUSED),
+        finding("spring-sale-banner", "over_budget", "Oldest pin past the startup budget"),
+      ]),
+    );
+    expect(screen.getAllByRole("button", { name: START })).toHaveLength(2);
+    for (const title of ["Needs a second look", "Out of date", "Worth pinning"])
+      expect(within(card(title)).queryByRole("button", { name: START })).toBeNull();
+    await userEvent.click(start(UNPIN));
+    const dialog = await editor();
+    expect(vi.mocked(getMemoryById).mock.calls.map((c) => c[1])).toEqual(["id-spring-sale-banner", "id-old-runbook"]);
+    expect(asked()).toEqual(["spring-sale-banner", "old-runbook"]);
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+    expect(vi.mocked(listMemories)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a draft is started without a listed fact, or if the line does not name it.
+  it("a fact that is gone stops the start and names its key", async () => {
+    await show(
+      unpin([finding("spring-sale-banner", "unused_pin", UNUSED), finding("old-runbook", "unused_pin", UNUSED)]),
+    );
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) =>
+      id === "id-old-runbook" ? { ...held("", ""), found: false } : held(id, id.replace(/^id-/, "")),
+    );
+    await userEvent.click(start(UNPIN));
+    expect(await within(card(UNPIN)).findByRole("alert")).toHaveTextContent(
+      /^old-runbook could not be read, so no draft was started\.$/,
+    );
+    expect(vi.mocked(draftSkillFromMemories)).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "New skill" })).toBeNull();
+    await idle(UNPIN);
+
+    // A row the id names in another namespace is not the fact the card listed.
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) =>
+      held(id, id.replace(/^id-/, ""), { namespace: "restored" }),
+    );
+    await userEvent.click(start(UNPIN));
+    expect(await within(card(UNPIN)).findByRole("alert")).toHaveTextContent(
+      /^spring-sale-banner could not be read, so no draft was started\.$/,
+    );
+    expect(vi.mocked(draftSkillFromMemories)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a control that cannot be used is hidden, says no reason, or sends a read.
+  it("keeps the start visible with its reason with nothing pinned, nothing listed and no skills", async () => {
+    await show({
+      ...FULL,
+      primer: { ...must(FULL.primer, "the primer"), pinned: 0 },
+      unpin: { items: [], unavailable: "" },
+    });
+    expect(start(BUDGET)).toHaveAccessibleDescription("No pinned fact to start from.");
+    expect(start(UNPIN)).toHaveAccessibleDescription("No listed fact to start from.");
+    for (const title of [BUDGET, UNPIN]) {
+      expect(start(title)).toHaveAttribute("aria-disabled", "true");
+      await userEvent.click(start(title));
+    }
+    expect(vi.mocked(listMemories)).not.toHaveBeenCalled();
+    expect(vi.mocked(getMemoryById)).not.toHaveBeenCalled();
+
+    // A code index holds no skill, whatever it has pinned.
+    await showNext(FULL);
+    act(() => useStore.setState({ myNamespaces: [{ ...member("admin"), kind: "code" }] }));
+    for (const title of [BUDGET, UNPIN])
+      expect(start(title)).toHaveAccessibleDescription(
+        "This namespace holds no skills: a skill lives in a memory namespace.",
+      );
+    // An unavailable section lists nothing to start from.
+    await showNext({ ...FULL, unpin: { items: [], unavailable: "too_large" } });
+    expect(start(UNPIN)).toHaveAccessibleDescription("No listed fact to start from.");
+  });
+
+  // Fails if the start puts a key or a value in the URL or in the history entry.
+  it("the seed is not in the address", async () => {
+    vi.mocked(listMemories).mockResolvedValue(listed([pin("no-force-push")]));
+    await show(FULL);
+    const before = { href: window.location.href, state: window.history.state, entries: window.history.length };
+    await userEvent.click(start(BUDGET));
+    await editor();
+    expect(window.location.href).toBe(before.href);
+    expect(window.history.length).toBe(before.entries);
+    expect(window.history.state).toEqual(before.state);
+    expect(window.location.href).not.toContain("no-force-push");
+  });
+
+  // Fails if an editor opens on a failed read, if the control stays busy, or if the line
+  // does not say what could not be read.
+  it("a pinned read that fails opens no editor and shows the error", async () => {
+    await show(unpin(["a", "b", "c", "d"].map((k) => finding(k, "unused_pin", UNUSED))));
+    vi.mocked(listMemories).mockRejectedValueOnce(new ApiError({ status: 503, message: "busy", requestId: "req-1" }));
+    await userEvent.click(start(BUDGET));
+    const alert = await within(card(BUDGET)).findByRole("alert");
+    expect(alert).toHaveTextContent(/^The pinned facts could not be read, so no draft was started\. /);
+    expect(alert).toHaveTextContent("req-1");
+    await idle(BUDGET);
+    expect(screen.queryByRole("dialog", { name: "New skill" })).toBeNull();
+    expect(vi.mocked(draftSkillFromMemories)).not.toHaveBeenCalled();
+
+    // The third read of a pinned row fails: the fourth is not read.
+    vi.mocked(listMemories).mockResolvedValue(listed(["a", "b", "c", "d"].map((k) => pin(k))));
+    vi.mocked(getMemory).mockImplementation(async (id, key) => {
+      if (key === "c") throw new ApiError({ status: 503, message: "busy", requestId: "req-3" });
+      return whole(id, key);
+    });
+    await userEvent.click(start(BUDGET));
+    await waitFor(() =>
+      expect(within(card(BUDGET)).getByRole("alert")).toHaveTextContent(
+        /^c could not be read, so no draft was started\. /,
+      ),
+    );
+    expect(within(card(BUDGET)).getByRole("alert")).toHaveTextContent("req-3");
+    expect(vi.mocked(getMemory).mock.calls.map((c) => c[1])).toEqual(["a", "b", "c"]);
+    await idle(BUDGET);
+
+    // A pinned row deleted since the list: the read answers no row, no id to name as
+    // evidence, or the row another agent holds under the key.
+    for (const gone of [{ found: false, memory_id: undefined }, { memory_id: undefined }, { agent: "reviewer" }]) {
+      vi.mocked(getMemory).mockImplementation(async (id, key) => whole(id, key, key === "b" ? gone : {}));
+      await userEvent.click(start(BUDGET));
+      await waitFor(() =>
+        expect(within(card(BUDGET)).getByRole("alert")).toHaveTextContent(
+          /^b could not be read, so no draft was started\.$/,
+        ),
+      );
+      await idle(BUDGET);
+    }
+    expect(screen.queryByRole("dialog", { name: "New skill" })).toBeNull();
+    expect(vi.mocked(draftSkillFromMemories)).not.toHaveBeenCalled();
+    vi.mocked(getMemory).mockImplementation(async (id, key) => whole(id, key));
+
+    // The third read of a finding's facts fails: the fourth is not read.
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) => {
+      if (id === "id-c") throw new ApiError({ status: 503, message: "busy", requestId: "req-2" });
+      return held(id, id.replace(/^id-/, ""));
+    });
+    await userEvent.click(start(UNPIN));
+    const stopped = await within(card(UNPIN)).findByRole("alert");
+    expect(stopped).toHaveTextContent(/^c could not be read, so no draft was started\. /);
+    expect(stopped).toHaveTextContent("req-2");
+    expect(vi.mocked(getMemoryById).mock.calls.map((c) => c[1])).toEqual(["id-a", "id-b", "id-c"]);
+    await idle(UNPIN);
+    expect(screen.queryByRole("dialog", { name: "New skill" })).toBeNull();
+    expect(vi.mocked(draftSkillFromMemories)).not.toHaveBeenCalled();
+
+    // A press after a failure reads again, and the line of the failure leaves.
+    vi.mocked(listMemories).mockResolvedValue(listed([pin("no-force-push")]));
+    await userEvent.click(start(BUDGET));
+    await editor();
+    expect(screen.queryByText(/The pinned facts could not be read/)).toBeNull();
+  });
+
+  // Fails if a start with every pin left out reads a row whole, asks the server for a draft
+  // or opens an editor.
+  it("says nothing is left when every pin was left out", async () => {
+    vi.mocked(listMemories).mockResolvedValue(listed([pin("mine", { user_id: "u1" })]));
+    await show(FULL);
+    await userEvent.click(start(BUDGET));
+    expect(await within(card(BUDGET)).findByRole("status")).toHaveTextContent(
+      "1 memory was left out: 1 is filed under a user. Nothing is left to start from.",
+    );
+    expect(vi.mocked(getMemory)).not.toHaveBeenCalled();
+    expect(vi.mocked(draftSkillFromMemories)).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "New skill" })).toBeNull();
   });
 });

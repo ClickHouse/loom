@@ -50,6 +50,7 @@ def _row(namespace: str, key: str, text: str, *, day: int = 1, **fields: Any) ->
         outside_scope=False,
         actor="human:lee",
         version=1,
+        tags=[],
     )
     row.__dict__.update(fields)
     return row
@@ -743,9 +744,10 @@ def _hit(namespace: str, key: str, text: str, *, sim: float = 0.8, **fields: Any
         similarity=sim,
         rank_score=sim,
         valid_at="2026-01-02T00:00:00",
-        **{"memory_type": "semantic", "author": author, "tags": [], **fields},
+        **{"memory_type": "semantic", "author": author, **fields},
     )
     hit._row_version = 4
+    hit._row_tags = ()  # the leg read the row's tags: none
     return hit
 
 

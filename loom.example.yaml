@@ -4547,6 +4547,16 @@ settings:
   # proposals than this is refused with a 422. [live]
   # memory_proposals_scan_cap: 2000
 
+  # Days a session memory waiting for its writer's review (capture review) is kept once
+  # it has been offered to them; older offered ones are rejected as `expired` at the
+  # writer's next capture. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_ttl_days: 14
+
+  # Offered session memories one writer keeps waiting in a namespace: past it the oldest
+  # are rejected as `backlog` at the next capture, and past three times it the oldest of
+  # all waiting ones. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_cap: 30
+
   # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
   # read leg. [live]
   # memory_summary_entity_ttl_s: 60.0

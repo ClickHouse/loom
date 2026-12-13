@@ -4013,7 +4013,7 @@ async def test_a_verdict_is_never_reached_against_an_erased_peer(
 
     monkeypatch.setattr(pg_memory, "erased_ids", _erased)
     rows = [{"memory_id": gone}, {"memory_id": kept}]
-    assert await conflicts._without_erased("o", "n", rows) == [{"memory_id": kept}]
+    assert await conflicts.without_erased("o", "n", rows) == [{"memory_id": kept}]
 
 
 def _delivery_pass(monkeypatch: pytest.MonkeyPatch, publish: Any) -> dict[str, list[Any]]:

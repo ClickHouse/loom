@@ -240,6 +240,8 @@
  "memory_bulk_follow_max_pairs",
  "memory_calibration_namespace_miss_ttl_s",
  "memory_calibration_namespace_ttl_s",
+ "memory_capture_proposal_cap",
+ "memory_capture_proposal_ttl_days",
  "memory_capture_structured_answers",
  "memory_classify_timeout_s",
  "memory_code_links_sweep_interval_s",

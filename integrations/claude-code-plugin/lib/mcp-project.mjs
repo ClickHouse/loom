@@ -152,12 +152,41 @@ export function removeExitedProjects({
   }
 }
 
-/** The hook is a direct child of the client. Written before any network work. */
-export function publishProject(payload, { pid = process.ppid, identity = processIdentity, tmp } = {}) {
-  const parent = identity(pid);
-  if (!parent?.born || !path.isAbsolute(String(payload.cwd || "")) || !payload.session_id) return null;
-  const project = { identity: parent, cwd: payload.cwd, session: payload.session_id };
-  return writeJsonFile(contextPath(parent, tmp), project) ? project : null;
+/** The client process above the hook or helper: the nearest ancestor that is
+ *  not a known shell, at most MAX_ANCESTORS up; null when none is found. */
+export function clientProcess({ pid = process.ppid, identity = processIdentity, deadline = Infinity } = {}) {
+  for (let n = 0; n < MAX_ANCESTORS && pid > 1; n++) {
+    const current = identity(pid);
+    if (!current?.born || !Number.isSafeInteger(current.parent) || current.parent === current.pid) return null;
+    if (!isShell(current.name)) return current;
+    pid = current.parent;
+    if (Date.now() >= deadline) return null;
+  }
+  return null;
+}
+
+/** `client`'s context file, {identity, cwd, session}, when it is that
+ *  client's; null otherwise. */
+export function hostContext(client, { tmp } = {}) {
+  if (!client) return null;
+  const context = readJsonFile(contextPath(client, tmp), null);
+  return context?.identity?.born === client.born &&
+    context.identity.pid === client.pid &&
+    path.isAbsolute(String(context.cwd || "")) &&
+    context.session
+    ? context
+    : null;
+}
+
+/** The client's context file: its checkout and session. Written before any
+ *  network work. */
+export function publishProject(
+  payload,
+  { pid = process.ppid, identity = processIdentity, client = clientProcess({ pid, identity }), tmp } = {},
+) {
+  if (!client?.born || !path.isAbsolute(String(payload.cwd || "")) || !payload.session_id) return null;
+  const project = { identity: client, cwd: payload.cwd, session: payload.session_id };
+  return writeJsonFile(contextPath(client, tmp), project) ? project : null;
 }
 
 /** A helper may sit below a shell. Only the nearest client above known shells can match.
@@ -171,28 +200,12 @@ export async function sessionProject({
   waitMs = CONTEXT_WAIT_MS,
 } = {}) {
   const deadline = Date.now() + waitMs;
-  let client = null;
-  for (let n = 0; n < MAX_ANCESTORS && pid > 1; n++) {
-    const current = identity(pid);
-    if (!current?.born || !Number.isSafeInteger(current.parent) || current.parent === current.pid) break;
-    if (!isShell(current.name)) {
-      client = current;
-      break;
-    }
-    pid = current.parent;
-    if (waitMs > 0 && Date.now() >= deadline) break;
-  }
+  const client = clientProcess({ pid, identity, deadline: waitMs > 0 ? deadline : Infinity });
   if (!client) return null;
-  const file = contextPath(client, tmp);
   do {
-    const context = readJsonFile(file, null);
-    if (
-      context?.identity?.born === client.born &&
-      context.identity.pid === client.pid &&
-      path.isAbsolute(String(context.cwd || "")) &&
-      context.session
-    ) {
-      touchPrivateFile(file);
+    const context = hostContext(client, { tmp });
+    if (context) {
+      touchPrivateFile(contextPath(client, tmp));
       return context;
     }
     if (Date.now() >= deadline) return null;
