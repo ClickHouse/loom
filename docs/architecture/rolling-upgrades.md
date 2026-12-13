@@ -4836,6 +4836,17 @@ full stop covers it.
      since keeps its own) and counts them again. A rollback leaves both tables, which N-1
      ignores.
 
+248. **Frontmatter properties are served and filtered** (no migration; the
+     `properties` column of rule 247): N's `knowledge.get` answers `properties`, its
+     `knowledge.list` rows carry them whatever `fields` names, and its `knowledge.add`,
+     `upsert` and `bulk_add` answers carry `properties_skipped`; N-1's lack all three,
+     and each has a default on the wire, so a generated SDK of N decodes N-1's answer with
+     `properties` null. N-1 names `property_equals` in `ignored_args` and answers the
+     list unfiltered; the Python and TypeScript SDKs raise `NotAppliedError` on such an
+     answer. A document N-1 wrote last keeps the record of its last N write: its list row
+     serves `null`, and it matches no filter, from the time its text changes until N
+     writes it again. A rollback changes no data.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

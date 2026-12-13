@@ -10,7 +10,7 @@ from collections.abc import Collection
 
 # The fields whose value, when not the default, refuses `delimiter`, in the order a fault
 # names them. Each change that adds such a knowledge.list field appends it here.
-DELIMITER_EXCLUSIVE: tuple[str, ...] = ("order",)
+DELIMITER_EXCLUSIVE: tuple[str, ...] = ("order", "property_equals")
 
 ONE_FOLDER = "delimiter lists one folder: send at most one uri_prefix"
 

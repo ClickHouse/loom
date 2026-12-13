@@ -15,20 +15,22 @@ reader lists documents as folders, reads a range of a document's lines and greps
 document's original can also hide text from its reader; [hidden text](#hidden-text)
 describes how the extractor marks it. [Sections and section keys](#sections-and-section-keys)
 and [anchors](#anchors-channels-forms-repository-scope) describe how a write records the
-document's sections and the code its text says it describes.
+document's sections and the code its text says it describes, and [properties](#properties)
+how its frontmatter's values are served and filtered.
 
-| Term         | Meaning                                                                                                                               |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Document     | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                             |
-| Head         | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                  |
-| Claim        | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.          |
-| Guard        | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                      |
-| Outcome      | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`. |
-| Folder       | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                   |
-| Line         | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                      |
-| Section key  | A section's identity inside its document, kept across a heading rename, a move and a level change.                                    |
-| Parse record | The document's `loom.document_parses` row: its sections, repository scope and anchor warnings, for one revision of its text.          |
-| Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                              |
+| Term         | Meaning                                                                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Document     | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                                |
+| Head         | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                     |
+| Claim        | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.             |
+| Guard        | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                         |
+| Outcome      | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`.    |
+| Folder       | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                      |
+| Line         | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                         |
+| Section key  | A section's identity inside its document, kept across a heading rename, a move and a level change.                                       |
+| Parse record | The document's `loom.document_parses` row: its sections, repository scope, properties and anchor warnings, for one revision of its text. |
+| Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                                 |
+| Property     | A scalar value of the document's frontmatter, served by key as text and filtered on exactly.                                             |
 
 ## Sections and section keys
 
@@ -164,6 +166,37 @@ order of their sections, then by channel and declaration, never in the store's k
 order, which would differ between an unreadable repository and none. Erasure deletes a
 namespace's rows with it, and a user's rows by whole key, so FINAL never serves an older
 version of a key whose newest one was the user's.
+
+## Properties
+
+Every top-level key of a document's YAML frontmatter other than the anchor keys, the link
+keys (`replaces`, `supersedes`) and the `loom-repo`, `loom-auto-anchors` and `loom-check`
+switches is a property: its scalar value as text, keyed as written, at most 32 keys of 64
+characters with values of up to 256 (`frontmatter.read_frontmatter`). A list, a mapping,
+a null and anything past a bound is left out and named in the write's
+`properties_skipped`; nothing about properties refuses a write or edits its text.
+
+`knowledge.get` reads the properties from the text it returns. A `knowledge.list` row and
+the `property_equals` filter read them from the parse record, and only from a record
+that is current for the live document, by one rule: the record's `content_sha256` equals
+the document's, or, for a document stored without a hash, its `doc_version` equals the
+document's version (`document_parses.is_current`, and `current_semi_join` as its SQL
+form). Text identity, not the version: a metadata-only write moves the document's version
+but leaves its text and hash, so the record stays current (most such writes write none),
+and the document keeps its properties and stays in the filter. A document whose text no
+record holds yet lists `properties: null` and matches no filter.
+
+`property_equals` (up to 4 pairs) is a semi-join inside the list's statement over
+`loom.documents`: the `(namespace, source_uri, content_sha256)` keys of the listed
+namespaces' current records that hold every pair (`mapContains` first, so a key the
+record lacks never matches). It reads the records' key ranges and their
+`content_sha256`, `doc_version` and `properties` columns, never a document's text. A
+source's mirrored copies are kept by their own records, read in the selection's batches
+(`source_listing`). It selects rather than lists a folder, so it does not combine with
+`delimiter` (`list_filters.DELIMITER_EXCLUSIVE`). The properties and anchor warning counts
+of a page's rows, by time or in a folder, are one point read of the page's records
+(`document_parses.page_parses`), and a row's `properties` ride whatever its `fields` name,
+as its `anchor_warnings` do, so a reader never names a field an older build would refuse.
 
 ## Following code
 
@@ -600,7 +633,8 @@ text says, and no model reads it.
 - `server/knowledge/app/document_effects.py`: `after_publish`, `after_publish_many`,
   `after_delete`.
 - `server/knowledge/app/anchor_views.py`: `read`, `outline`.
-- `server/knowledge/store/document_parses.py`, `server/knowledge/store/document_anchors.py`.
+- `server/knowledge/store/document_parses.py`: `is_current`, `current_semi_join`,
+  `page_parses`; `server/knowledge/store/document_anchors.py`.
 - `server/code/app/anchor_follow.py`: `follow_to`, `follow`, `retry_unparsed`,
   `recheck_rows`, `catch_up`, `AnchorSubject`.
 - `server/code/app/anchor_reads.py`: `RepoReads`, `MirrorLimits`, `Cursor`.
