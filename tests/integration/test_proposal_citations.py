@@ -19,7 +19,7 @@ import pytest
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text, text_sha256
 from tests.integration._eventually import eventually
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import letters_id, past_rate_limit, unique_org
 
 NO_COUNTS = {"found": 0, "not_in_cited_revision": 0, "unchecked": 0}
 
@@ -41,16 +41,6 @@ def _cite(key: str, quote: str, *, version: int = 1, namespace: str = "") -> dic
     return {"ref": {**named, "key": key, "version": version}, "quote": quote}
 
 
-# The ten digits of a hexadecimal id as the ten letters after `f`.
-_DIGITS_AS_LETTERS = str.maketrans("0123456789", "ghijklmnop")
-
-
-def _word() -> str:
-    """A random id of 32 letters, as unlike every other as the hexadecimal id it is
-    written from."""
-    return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
-
-
 def _value() -> str:
     """A fact unlike every other: no conflict check reads two of them as one.
 
@@ -59,7 +49,7 @@ def _value() -> str:
     of those. Written from hexadecimal ids, about one value in 6,000 holds a run of 15
     or 16 digits that reads as a card number and is graded `high`, and a listing
     answers a null `citation_check` for a `high` proposal."""
-    return f"Fact {_word()} holds for {_word()} and {_word()}"
+    return f"Fact {letters_id()} holds for {letters_id()} and {letters_id()}"
 
 
 class Space:
