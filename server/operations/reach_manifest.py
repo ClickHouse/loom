@@ -59,7 +59,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "code.changed_paths": ("sdk_method",),
+    "code.changed_paths": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.context_pack": (
         "sdk_method",
         "dashboard",

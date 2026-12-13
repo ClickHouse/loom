@@ -927,7 +927,7 @@ HTTP 503, raised as `server.core.pg_lease.PublicationPending`. 503: the write is
 
 #### `QUOTA_EXCEEDED`
 
-HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write would take its org past its limit on what it holds: `unit` (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the count taken at `measured_at` (UTC; null… Category `capacity`, retryable: no.
+HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's `usage` as counted at `measured_at`… Category `capacity`, retryable: no.
 
 #### `RATE_LIMITED`
 

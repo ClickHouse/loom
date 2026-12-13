@@ -36,9 +36,9 @@ class WorkflowState:
     operator_policy: str = ""
     max_tokens: int = 4096
     extra_tags: list[str] = field(default_factory=list)
-    # Per-call fallback for bi-temporal `valid_at`. Applied to every
-    # emitted fact that the extractor didn't anchor itself. None =
-    # leave the row's valid_at NULL.
+    # Per-call fallback for bi-temporal `valid_at`: the first stand-in start for a fact
+    # the extractor gave no start, or one on a later day than its end, unless the fact
+    # ended on or before it (`_stand_in_start`). None = no call default.
     valid_at: datetime | None = None
 
     # Populated by fetch_existing_memories step

@@ -412,15 +412,6 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="cell",
     ),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60, runs_under="cell"),
-    # Always on under the ClickHouse authority: with no org limit set a pass runs no
-    # statement.
-    _Worker(
-        "org_usage_measure",
-        "server.identity.workers.org_usage_measure",
-        None,
-        "org_usage_measure_interval_s",
-        runs_under="clickhouse",
-    ),
     # Always on under the Postgres authority. A pass may run two timed-out recounts besides
     # its budget: the headroom is the timeout's upper bound, the pass budget (PASS_BUDGET_S)
     # and a minute for connects and locks.
@@ -989,7 +980,6 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
-    "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
 }
 

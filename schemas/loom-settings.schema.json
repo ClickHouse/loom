@@ -6539,13 +6539,13 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it."
+          "description": "Live knowledge sources one org may hold under the Postgres memory authority, each at most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it."
         },
         "org_default_max_memories": {
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Live memories one org may hold; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set."
+          "description": "Live memories one org may hold under the Postgres memory authority; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up there needs this and the next one set."
         },
         "org_host_suffix": {
           "default": "",
@@ -6569,12 +6569,6 @@
           "type": "string",
           "description": "Comma-separated org names reserved beside the built-in list (www, api, admin, ...), with a router or without one. Sign-up and a cell's newly configured orgs refuse one; a platform admin's org.create may take one, and an org that comes any other way, such as a first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away (docs/architecture/cells.md, \"The name rule\"). \"\" = the built-in list alone."
         },
-        "org_usage_measure_interval_s": {
-          "default": 300,
-          "minimum": 60,
-          "type": "integer",
-          "description": "Seconds between counts of every org's live memories and sources, with no router under the ClickHouse authority; counted only while a limit is set. At least 60."
-        },
         "org_usage_recount_interval_s": {
           "default": 604800,
           "minimum": 3600,
@@ -6587,12 +6581,6 @@
           "minimum": 10,
           "type": "integer",
           "description": "Seconds one org's recount may run, 10 to 300: its snapshot holds back the Postgres vacuum horizon meanwhile. `loom org-usage recount` counts a larger org with none."
-        },
-        "org_usage_refresh_s": {
-          "default": 30,
-          "minimum": 5,
-          "type": "integer",
-          "description": "Seconds between each process's reads of those counts, at least 5."
         },
         "orphan_vector_reconcile_enabled": {
           "default": true,
