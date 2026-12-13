@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 Rgb = tuple[int, int, int]
+ColorKeyword = Literal["transparent", "inherit", "currentcolor"]
 
 # What hid a passage: DOCX run properties, contrast and size, HTML attributes and
 # inline styles, a PDF's text render mode; the extractor contract lists the same.
@@ -130,6 +131,18 @@ CSS_NAMED: Mapping[str, Rgb] = {
 _FUNCTION = re.compile(r"rgba?\(([^()]*)\)")
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(%?)")
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)  # one left open runs to the end
+_COLOR_KEYWORDS: Mapping[str, ColorKeyword] = {
+    "transparent": "transparent",
+    "inherit": "inherit",
+    "currentcolor": "currentcolor",
+}
+_DECLARATION = re.compile(r"(?:[^;\\]|\\.)+", re.S)  # up to a `;` that no backslash escapes
+_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", re.S)
+_IMPORTANT = re.compile(r"!\s*important\s*$")
+_HTML_SPACE = " \t\n\f\r"
+_SHORT_HEX = re.compile(r"#[0-9a-fA-F]{3}")
+_ASTRAL = re.compile(r"[^\u0000-\uffff]")
+_NOT_HEX = re.compile(r"[^0-9a-fA-F]")
 
 
 def mark(reason: str, place: str) -> dict[str, str]:
@@ -189,15 +202,14 @@ def _rgb_function(args: str) -> Rgb | Literal["transparent"] | None:
     return "transparent" if alpha <= 0 else (r, g, b)
 
 
-def css_color(value: str) -> Rgb | Literal["transparent", "inherit"] | None:
+def css_color(value: str) -> Rgb | ColorKeyword | None:
     """A CSS colour: hex (an alpha of 0 is `transparent`), `rgb()`/`rgba()`, a
-    named colour or `transparent`; `inherit` and `currentcolor` read `inherit`;
-    anything else (`var()`, `hsl()`, a gradient) None, unknown."""
+    named colour, `transparent`, `inherit` or `currentcolor`; anything else
+    (`var()`, `hsl()`, a gradient) None, unknown."""
     v = value.strip().lower()
-    if v in ("inherit", "currentcolor"):
-        return "inherit"
-    if v == "transparent":
-        return "transparent"
+    keyword = _COLOR_KEYWORDS.get(v)
+    if keyword is not None:
+        return keyword
     if v.startswith("#"):
         digits = _hex_digits(v)
         if digits is None:
@@ -209,15 +221,60 @@ def css_color(value: str) -> Rgb | Literal["transparent", "inherit"] | None:
     return CSS_NAMED.get(v)
 
 
+def legacy_color(value: str) -> Rgb | None:
+    """A colour attribute of HTML's own (`bgcolor`, `<font color>`, `<body text>`)
+    as HTML parses it: a named colour, `#rgb`, else its hex digits (any other
+    character read as 0) split into three parts, two digits kept of each, so `fff`
+    is #0f0f0f and `ffff` yellow; None for an empty value or `transparent`, which
+    set no colour."""
+    if not value:
+        return None
+    v = value.strip(_HTML_SPACE)
+    if v.isascii() and v.lower() == "transparent":
+        return None
+    named = CSS_NAMED.get(v.lower()) if v.isascii() else None
+    if named is not None:
+        return named
+    if _SHORT_HEX.fullmatch(v):
+        r, g, b = (int(d, 16) * 17 for d in v[1:])
+        return r, g, b
+    v = _NOT_HEX.sub("0", _ASTRAL.sub("00", v)[:128].removeprefix("#")) or "0"
+    v += "0" * (-len(v) % 3)
+    n = len(v) // 3
+    parts = [v[i * n : (i + 1) * n][-8:] for i in range(3)]
+    while len(parts[0]) > 2 and all(p[0] == "0" for p in parts):
+        parts = [p[1:] for p in parts]
+    r, g, b = (int(p[:2], 16) for p in parts)
+    return r, g, b
+
+
+def _unescape(m: re.Match[str]) -> str:
+    """A CSS escape's character: a hex code point (one out of range is U+FFFD), or
+    the character after the backslash."""
+    if m.group(1) is None:
+        return m.group(2)
+    n = int(m.group(1), 16)
+    return chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"
+
+
+def _css_text(text: str) -> str:
+    """CSS text with its escapes decoded, lowercased."""
+    return _ESCAPE.sub(_unescape, text).lower()
+
+
 def inline_style(style: str) -> dict[str, str]:
-    """A `style` attribute's declarations: comments parting tokens as CSS reads
-    them, `name: value` split on `;`, the names and values lowercased and
-    `!important` dropped, the last of a name kept."""
+    """A `style` attribute's declarations as CSS reads them: comments part tokens,
+    an escaped `;` ends no declaration, escapes are decoded (`n\\one` is `none`),
+    names and values lowercased and `!important` dropped. The last of a name is
+    kept, in the place it was declared, so the order says which of two
+    properties that set one thing (`background`, `background-color`) wins."""
     out: dict[str, str] = {}
-    for declaration in _COMMENT.sub(" ", style).split(";"):
+    for declaration in _DECLARATION.findall(_COMMENT.sub(" ", style)):
         name, colon, value = declaration.partition(":")
         if colon:
-            out[name.strip().lower()] = value.lower().replace("!important", "").strip()
+            name = _css_text(name).strip()
+            out.pop(name, None)
+            out[name] = _IMPORTANT.sub("", _css_text(value)).strip()
     return out
 
 

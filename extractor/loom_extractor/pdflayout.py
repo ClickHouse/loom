@@ -291,10 +291,25 @@ class Span:
         return self.centre or ((self.x0 + self.x1) / 2, self.y)
 
 
+@dataclass
+class _Raw:
+    """A run of text as pypdf hands it over, in user space: where it starts and
+    ends, its size and font, its text, the matrices its operator started at, and
+    whether it was drawn invisibly."""
+
+    start: tuple[float, float]
+    end: tuple[float, float]
+    size: float
+    font: _Widths
+    text: str
+    matrices: tuple[tuple[Any, ...], tuple[Any, ...]]
+    invisible: bool
+
+
 def _render_mode(value: Any, current: int) -> int:
-    """The mode a `Tr` operand sets: a number cut to a whole one, as PDFium and
-    pdf.js read `3.0`; one outside 0 to 7, or no number, leaves `current`, as
-    PDFium ignores it."""
+    """The mode a `Tr` operand sets: a number cut to a whole one, as PDF viewers
+    read `3.0`; one outside 0 to 7, or no number, leaves `current`, as viewers
+    ignore it."""
     return int(value) if isinstance(value, (int, float)) and 0 <= value < 8 else current
 
 
@@ -349,8 +364,7 @@ def spans(
     from the shown page (y down) to it."""
     to, width, height = _display(page)
     fonts: dict[int, _Widths] = {}
-    # Each run: its start and end in user space, its size, its font, its text.
-    raw: list[list[Any]] = []
+    raw: list[_Raw] = []
     last: list[Any] = [None]  # the matrices of the call before
     pad: list[Any] = [None]  # spaces an operator showed before its next piece: (matrices, width)
     mode = [0]  # the text render mode in force
@@ -399,6 +413,7 @@ def spans(
         m = _mul([float(v) for v in tm], [float(v) for v in cm])
         sx = math.hypot(m[0], m[1]) or 1.0
         fsize = abs(float(size or 0)) or 1.0
+        drawn = fsize * math.hypot(m[2], m[3])  # the size the text is drawn at
         ux, uy = m[0] / sx, m[1] / sx
         # pypdf reports the matrices a text operator started at: a piece of one
         # operator (cut where its font changes, a ligature from another font)
@@ -406,9 +421,11 @@ def spans(
         here = (tuple(tm), tuple(cm))
         same = last[0] == here
         last[0] = here
-        if same and raw and raw[-1][5] == here:
+        if same and raw and raw[-1].matrices == here:
             run = raw[-1]
-            twice = run[3] is fw and run[4].strip() == body.strip() and run[6] == invisible
+            twice = (
+                run.font is fw and run.text.strip() == body.strip() and run.invisible == invisible
+            )
             if body.strip() and twice:
                 # the same text, in the same font, at the same place again: drawn
                 # twice (a faked bold, a shadow), read once
@@ -416,18 +433,16 @@ def spans(
                     dropped.append(Span(0, 0, 0, fsize, fw.bold, fw.mono, body.strip()))
                 return
             adv = fw.of(body) / 1000 * fsize * sx
-            end = (run[1][0] + ux * adv, run[1][1] + uy * adv)
-            if run[6] == invisible:
-                run[1] = end
-                run[4] += body
+            end = (run.end[0] + ux * adv, run.end[1] + uy * adv)
+            if run.invisible == invisible:
+                run.end = end
+                run.text += body
                 return
             # drawn in the other mode: a run of its own, from where the last one ends
             lead = len(body) - len(body.lstrip())
             skip = fw.of(body[:lead]) / 1000 * fsize * sx
-            origin = (run[1][0] + ux * skip, run[1][1] + uy * skip)
-            raw.append(
-                [origin, end, fsize * math.hypot(m[2], m[3]), fw, body[lead:], here, invisible]
-            )
+            origin = (run.end[0] + ux * skip, run.end[1] + uy * skip)
+            raw.append(_Raw(origin, end, drawn, fw, body[lead:], here, invisible))
             return
         if not body.strip():  # spaces open no run: they push the next piece of their operator on
             pad[0] = (
@@ -443,30 +458,22 @@ def spans(
         pad[0] = None
         adv = fw.of(body[lead:]) / 1000 * fsize * sx
         ox, oy = m[4] + ux * start, m[5] + uy * start
-        raw.append(
-            [
-                (ox, oy),
-                (ox + ux * adv, oy + uy * adv),
-                fsize * math.hypot(m[2], m[3]),
-                fw,
-                body[lead:],
-                here,
-                invisible,
-            ]
-        )
+        end = (ox + ux * adv, oy + uy * adv)
+        raw.append(_Raw((ox, oy), end, drawn, fw, body[lead:], here, invisible))
 
     page.extract_text(
         visitor_text=visit, visitor_operand_before=before, visitor_operand_after=after
     )
     runs = []
-    for a, b, size, fw, text, _, invisible in raw:
-        stripped = text.rstrip()
+    for r in raw:
+        stripped = r.text.rstrip()
         if not stripped:
             continue
-        cut = fw.of(text[len(stripped) :]) / 1000 * size  # the trailing spaces' width
-        length = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
-        end = (b[0] - (b[0] - a[0]) / length * cut, b[1] - (b[1] - a[1]) / length * cut)
-        runs.append((to(*a), to(*end), size, fw, stripped, invisible))
+        cut = r.font.of(r.text[len(stripped) :]) / 1000 * r.size  # the trailing spaces' width
+        (ax, ay), (bx, by) = r.start, r.end
+        length = math.hypot(bx - ax, by - ay) or 1.0
+        end = (bx - (bx - ax) / length * cut, by - (by - ay) / length * cut)
+        runs.append((to(ax, ay), to(*end), r.size, r.font, stripped, r.invisible))
 
     def direction(a: tuple[float, float], b: tuple[float, float]) -> int:
         return round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) / 90) % 4 * 90

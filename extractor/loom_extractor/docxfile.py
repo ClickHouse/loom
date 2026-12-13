@@ -320,8 +320,11 @@ class _Runs:
         are not read), and the hidden passages lifted out of it, read in `around`."""
         visible: list[str] = []
         passages = Passages()
+        last: str | None = None  # the piece read last, hidden or visible
 
         def put(piece: str, reason: str) -> None:
+            nonlocal last
+            last = piece
             if not passages.add(piece, reason):
                 visible.append(piece)
 
@@ -334,8 +337,8 @@ class _Runs:
             elif tag in _PIECES:
                 put(_PIECES[tag], reason)
             elif tag == _P:
-                if visible and visible[-1] != "\n":
-                    put("\n", "")  # a text box's paragraph inside this one
+                if last is not None and last != "\n":
+                    put("\n", "")  # parts it from the paragraph read before, hidden or not
                 inner = self.context(node, ctx, textbox=in_paragraph or ctx.textbox)
                 for child in node:
                     visit(child, inner, "", True)

@@ -538,11 +538,11 @@ paragraph and opens no section, so hidden text never reaches a section path. The
 whether the parser checked the whole file, with a warning naming what it could not check. The rules read the bytes
 alone, with fixed thresholds that no setting changes, so the same bytes give the same marks.
 
-| Format | Hidden text                                                                                                                                                                                                                                                                                                                            | Place                                                                                 | Not checked when                      |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
-| DOCX   | a run set vanished (`vanish`), special-vanished (`spec_vanish`) or web-hidden (`web_hidden`); one of 2 points or less (`tiny_font`); one whose colour is under 1.2:1 against its background (`low_contrast`)                                                                                                                           | `paragraph N` (the body's paragraphs with text), `table N`, `footnote N`, `endnote N` | its styles part cannot be read        |
-| HTML   | an element with a `hidden` attribute (`hidden_attribute`), or an inline style of `display:none` (`display_none`), `visibility:hidden` (`visibility_hidden`), a zero `font-size` (`font_size_zero`), a zero `opacity` (`opacity_zero`), or a text colour under 1.2:1 against its background or transparent (`color_matches_background`) | `line N`                                                                              | its elements nest past 1,024          |
-| PDF    | text drawn in render mode 3, which neither fills nor strokes (`render_mode_invisible`), unless it lies over a scan                                                                                                                                                                                                                     | `page N`                                                                              | a page's drawing cannot be read whole |
+| Format | Hidden text                                                                                                                                                                                                                                                                                                                            | Place                                                                                 | Not checked when                                              |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| DOCX   | a run set vanished (`vanish`), special-vanished (`spec_vanish`) or web-hidden (`web_hidden`); one of 2 points or less (`tiny_font`); one whose colour is under 1.2:1 against its background (`low_contrast`)                                                                                                                           | `paragraph N` (the body's paragraphs with text), `table N`, `footnote N`, `endnote N` | its styles part cannot be read                                |
+| HTML   | an element with a `hidden` attribute (`hidden_attribute`), or an inline style of `display:none` (`display_none`), `visibility:hidden` (`visibility_hidden`), a zero `font-size` (`font_size_zero`), a zero `opacity` (`opacity_zero`), or a text colour under 1.2:1 against its background or transparent (`color_matches_background`) | `line N`                                                                              | its elements nest past 1,024 or as the reader does not follow |
+| PDF    | text drawn in render mode 3, which neither fills nor strokes (`render_mode_invisible`), unless it lies over a scan                                                                                                                                                                                                                     | `page N`                                                                              | a page's drawing cannot be read whole                         |
 
 **DOCX.** A run's properties resolve as Word resolves them: the run's own, then its character style's `basedOn` chain,
 its paragraph style's (the default paragraph style's for a paragraph that names none), then the document defaults. Set
@@ -557,31 +557,37 @@ none of its own is unknown. Only a colour with a hex value is judged: `auto` and
 are not, and neither is text in a text box, whose shape's fill is not read. The paragraph mark's properties hide no text
 (a run-in heading sets `specVanish` there), and a run of spacing alone hides nothing.
 
-**HTML.** The `hidden` attribute hides an element unless its value is `until-found` (the browser's find shows it).
-`display:none`, `opacity:0` and `hidden` hide the whole subtree; a descendant's `visibility:visible` shows it again
+**HTML.** The `hidden` attribute hides an element unless its value is exactly `until-found` (the browser's find shows
+it). `display:none`, `opacity:0` and `hidden` hide the whole subtree; a descendant's `visibility:visible` shows it again
 under `visibility:hidden` or `collapse`, and a descendant's own absolute size under `font-size:0` (one relative to a
-zero size, `2em` or `150%`, stays zero). A text colour, set by `color` or a `<font color>`, is judged against the
-nearest background an element or an ancestor sets inline (`background-color`, the first colour of `background`,
-`bgcolor`), and the page's background is white only when the page holds no stylesheet: a `<style>` element or a
+zero size, `2em` or `150%`, stays zero). Text is judged in the colour that fills it: a `-webkit-text-fill-color`, else
+its `color`, set inline or by a `<font color>` or `<body text>` read as HTML reads those attributes (`fff` is #0f0f0f).
+It is judged against the nearest background an element or an ancestor sets inline: the colour of `background-color` or
+`background`, whichever is declared last (`currentcolor` is the element's text colour), else the `bgcolor` of a table's
+element or the body. The page's background is white only when the page holds no stylesheet: a `<style>` element or a
 stylesheet `<link>` may set any element's colours, so with one a colour is judged only against a background set inline.
-A background image, a gradient or a value the reader does not resolve (`var()`) leaves the background unknown, and text
-over it is not judged by colour. Neither is text that an element or an ancestor paints other than in its colour: a
-background clipped to the text (`background-clip: text`, gradient text), a `-webkit-text-fill-color` or a
-`-webkit-text-stroke`. An element whose `role` is `tabpanel` is not hidden by its own `hidden`, `display:none` or
-`visibility:hidden`, as a documentation site's inactive tab writes it: its text is the page's. Every declaration of an
-inline style is read, its comments parting tokens as CSS reads them. Styles follow the elements as HTML nests them: the
-end tags HTML lets a writer leave out are implied, an end tag or an implied end closes nothing across HTML's scopes (a
-table, a cell, a button, a list, MathML's text elements), so a stray one never ends a hidden element early, an `option`
-ends only an `option` that is the innermost open element, and a slash ends no element that is not void (`<span hidden/>`
-hides what follows it up to `</span>`). A table does not end an open `p`, as in a page without a doctype, so its text
-reads as hidden rather than shown. A formatting element (`b`, `font`) that HTML opens again after a block closed it is
-not followed. Past 1,024 open elements the page is not checked: an element there is read under the styles of the deepest
-one followed, and once one reads as hidden the rest of the page does too, since end tags that deep are counted, not
-matched.
+A background image (`background-image`, an image in `background`, the `background` attribute of a table's element or
+the body), a gradient or a value the reader does not resolve (`var()`) leaves the background unknown, and text over it
+is not judged by colour. Neither is text painted other than by its fill: under a background clipped to the text
+(`background-clip: text`, gradient text) or a `-webkit-text-stroke` of some width. An element whose `role` is
+`tabpanel` is not hidden by its own `hidden`, `display:none` or `visibility:hidden`, as a documentation site's inactive
+tab writes it: its text is the page's. Every declaration of an inline style is read as CSS reads it: comments part
+tokens, escapes are decoded (`n\one` is `none`) and `!important` is dropped. Styles follow the elements as HTML builds
+them: the end tags HTML lets a writer leave out are implied, an end tag or an implied end closes nothing across HTML's
+scopes (a table, a cell, a button, a list, MathML's text elements), so a stray one never ends a hidden element early, an
+`option` ends only an `option` that is the innermost open element, and a slash ends no element that is not void
+(`<span hidden/>` hides what follows it up to `</span>`). A table ends an open `p` unless the page is in quirks mode (no
+doctype, or a transitional HTML 4.01 one without its system identifier). Text and elements a table holds outside its
+cells read under the table's parent, where HTML puts them, and a formatting element (`b`, `font`) that a block closed
+is opened again before the next text, as HTML opens it, until its own end tag or the end of its cell. Where the reader
+does not follow the nesting the page is not checked: a formatting element's end tag that crosses a block (HTML moves
+the block out of it), more than 64 formatting elements left open, a table in an open `p` under a doctype whose mode is
+not known, and past 1,024 open elements, where an element is read under the styles of the deepest one followed and,
+once one reads as hidden, the rest of the page reads as hidden too, since end tags that deep are counted, not matched.
 
 **PDF.** The render mode is graphics state: `q` and `Q` save and restore it, and a form XObject draws in its own. A `Tr`
 operand written as a real number is cut to a whole one (`3.0` is 3), and one outside 0 to 7 leaves the mode as it was,
-as PDFium reads them. pypdf hands a line's text over in one piece, so a piece drawn partly invisibly is hidden whole,
+as PDF viewers read them. pypdf hands a line's text over in one piece, so a piece drawn partly invisibly is hidden whole,
 invisible spaces included. It also hands text over while an operator runs (where the text's direction changes, and the
 line before a `'` or `"`), and a piece handed over while an invisible operator runs is hidden with it. Invisible text
 over a scan is the scan's text layer and is read as text: a scan is an image of 50 pixels per inch or more (a one-pixel

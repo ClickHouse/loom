@@ -353,8 +353,8 @@ original's formatting, so detection happens there, and the artifact carries what
   are read and marked with the boolean `attrs.hidden`, in the shape stored artifacts and other extractors write it.
   `hidden_text` is a key of its own.
 - **Checked, per artifact.** `attrs.hidden_checked` says whether the parser checked the whole file: false when a DOCX's
-  styles cannot be read, an HTML page nests past what its styles are followed for, or a PDF page's drawing cannot be read
-  whole. An extractor that does not mark hidden text sets nothing, so its artifacts read as not checked. The capability
+  styles cannot be read, an HTML page nests its elements past what their styles are followed for or in a way the reader
+  does not follow, or a PDF page's drawing cannot be read whole. An extractor that does not mark hidden text sets nothing, so its artifacts read as not checked. The capability
   `hidden_text: true` says a service sets the flag on every DOCX, HTML and PDF artifact.
 - **Same bytes, same marks.** The rules read the file alone, with thresholds fixed in the extractor (contrast under
   1.2:1, a size of 2 points or less, a scan at 50 pixels per inch or more): a setting would make the marks depend on the
@@ -363,12 +363,12 @@ original's formatting, so detection happens there, and the artifact carries what
   scan's text layer only over an image of at least 50 pixels per inch under which any visible text holds under a tenth
   of the invisible text's characters: a stamp or a page number added to a scan leaves it a scan, while the page's own
   text over a blank image does not make the hidden text beside it readable.
-- **Unsure reads as hidden.** Where the reader keeps an HTML element open that a browser might close (an end tag that
-  matches nothing open, a table after an open `p`), text keeps the enclosing styles. Past the depth followed, where end
-  tags can only be counted, once an element reads as hidden the rest of the page does too, and the artifact says it was
-  not checked. PDF text pypdf hands over while an invisible operator runs is hidden with it. Text the reader cannot
-  judge (a colour over an unknown background, a shading pattern or a table style that shades, gradient or outlined text,
-  text in a DOCX text box) is not marked.
+- **Unsure is said, not guessed.** An HTML page's styles follow its elements as a browser builds them. Where the reader
+  does not follow that (a formatting element's end tag across a block, a table in an open `p` under a doctype whose mode
+  it does not know, nesting past the depth followed), the artifact says the page was not checked; past the depth, where
+  end tags can only be counted, once an element reads as hidden the rest of the page does too. PDF text pypdf hands over
+  while an invisible operator runs is hidden with it. Text the reader cannot judge (a colour over an unknown background,
+  a shading pattern or a table style that shades, gradient or outlined text, text in a DOCX text box) is not marked.
 
 The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
 text says, and no model reads it.
