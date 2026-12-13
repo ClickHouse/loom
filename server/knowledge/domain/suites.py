@@ -40,7 +40,7 @@ _SELECTION_COLUMNS = {
     "document": ("source_uris", "source_uri_prefixes"),
 }
 # Each ClickHouse table of the suites and the Postgres table that holds its rows under the
-# Postgres authority (schemas/pg_migrations/035_suites.sql).
+# Postgres authority (schemas/pg_migrations/037_suites.sql).
 PG_TABLES = {
     "loom.knowledge_suites": "loom.suite_revisions",
     "loom.knowledge_suite_results": "loom.suite_result_sets",

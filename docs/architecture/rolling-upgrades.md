@@ -334,7 +334,7 @@ full stop covers it.
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not. Under the Postgres authority, N-1's erasure
     also leaves N's rows of `loom.suite_revisions`, `loom.suite_result_sets` and
-    `loom.suite_drafts` (rule 251): for a namespace saga the command deletes, under each
+    `loom.suite_drafts` (rule 252): for a namespace saga the command deletes, under each
     namespace's suite lock, the Postgres suite rows with no ClickHouse twin of their id,
     and refuses once a build that writes Postgres alone has booted
     (`loom.suites_backfill.pg_only_since`).
@@ -4905,9 +4905,9 @@ full stop covers it.
      one. A rollback stores nothing N-1 cannot read; the mixed-version gate does not check
      this rule.
 
-251. **The regression suites in Postgres** (`loom.suite_revisions`,
+252. **The regression suites in Postgres** (`loom.suite_revisions`,
      `loom.suite_result_sets`, `loom.suite_drafts`, `loom.suites_backfill` and
-     `loom.suite_sends`, Postgres migration `035_suites.sql`; the `id` column of the three
+     `loom.suite_sends`, Postgres migration `037_suites.sql`; the `id` column of the three
      ClickHouse suite tables, migration `221_knowledge_suite_ids.sql`): under the Postgres
      authority, N commits every revision, result set and draft to both stores in one
      Postgres transaction that holds the namespace's suite lock, with an `id` in both;

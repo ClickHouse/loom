@@ -428,7 +428,7 @@ Upgrading to the first release after 1.4 does not roll: it is
    records and anchors of documents written before it, which an old replica's erasure
    left (rule 247). Under the Postgres authority it also deletes a namespace's regression
    suite rows in Postgres whose ClickHouse twin an old replica's erasure deleted (rule
-   251). Without `--resume` it counts them and exits 1 if any are left. Data written
+   252). Without `--resume` it counts them and exits 1 if any are left. Data written
    after the erasure stays. A run that stops on a store error has not checked the
    erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs

@@ -3,7 +3,7 @@ a page at a time under the namespace's suite lock, from the marker less its marg
 row before the first walk ended), and a pass goes on from the last namespace the walk
 copied; `loom erasure-re-verify` deletes the Postgres suite rows an erasure by
 such a build left without a ClickHouse twin, and refuses once a Postgres-only build has
-booted (docs/architecture/rolling-upgrades.md, rule 251)."""
+booted (docs/architecture/rolling-upgrades.md, rule 252)."""
 
 from __future__ import annotations
 

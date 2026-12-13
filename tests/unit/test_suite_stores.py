@@ -2,7 +2,7 @@
 writes ClickHouse alone may serve: every write commits to both stores in one Postgres
 transaction under the namespace's lock, with a committed send row before each
 ClickHouse insert; every read adds Postgres's rows to the ClickHouse tail's; the
-erasure waits out live send rows (docs/architecture/rolling-upgrades.md, rule 251)."""
+erasure waits out live send rows (docs/architecture/rolling-upgrades.md, rule 252)."""
 
 from __future__ import annotations
 

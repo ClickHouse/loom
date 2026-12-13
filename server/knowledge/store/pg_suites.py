@@ -1,7 +1,7 @@
 """The Postgres statements of a namespace's regression suites under the Postgres
 authority: `loom.suite_revisions`, `loom.suite_result_sets` and `loom.suite_drafts`, the
 backfill's marker `loom.suites_backfill` and the send rows `loom.suite_sends`
-(schemas/pg_migrations/035_suites.sql).
+(schemas/pg_migrations/037_suites.sql).
 
 While builds that write ClickHouse alone may serve, every suite write commits to both
 stores in one transaction holding the namespace's lock (`writing`), and every read takes
