@@ -102,8 +102,8 @@ class RecheckRolloutRefused(OverloadedError):
 
 
 class RecheckRefusedFirstWrite(RecheckRolloutRefused):
-    """`RecheckRolloutRefused` of a call's first write, raised again by a caller that knows
-    nothing of the call is in, so an op that is not idempotent can mark it retryable."""
+    """`RecheckRolloutRefused` of a revision's own commit: the revision is not in. A handler
+    whose revision is its call's first write marks it retryable."""
 
 
 # Set once this process read every live process keeping recheck times; one below that
@@ -141,13 +141,14 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
         raise RecheckRolloutRefused(
             "no live Loom process was read (ClickHouse did not answer, or no server is "
             "running), so whether every one keeps recheck times is unknown; retry once a "
-            "server of this build runs and ClickHouse answers",
+            "server of a build that keeps recheck times runs and ClickHouse answers",
             retry_after_s=30,
         )
     if any(int(r["schema_version"] or 0) < recheck.MIGRATION for r in live):
         raise RecheckRolloutRefused(
             "a live process of a build that does not keep recheck times still serves; "
-            "retry once the rollout is done",
+            "retry once the rollout is done (a write already answered may be in: read it "
+            "back first)",
             retry_after_s=30,
         )
     _recheck_kept_everywhere = True

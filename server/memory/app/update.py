@@ -1141,8 +1141,10 @@ async def _commit_revision(
             "the memory or its policy changed during this write"
         ) from None
     except pg_publish.RecheckRolloutRefused as e:
-        # The revision's own commit: nothing reached either store before it.
-        raise pg_publish.RecheckRefusedFirstWrite(e.message, retry_after_s=30) from None
+        # The revision's own commit was refused: the revision is not in.
+        raise pg_publish.RecheckRefusedFirstWrite(
+            e.message, retry_after_s=e.extra["retry_after_s"]
+        ) from None
     for r in emb_rows:
         pg_admission.remember(identity_key(memory_row), int(r["version"]), list(r["embedding"]))
     return committed
