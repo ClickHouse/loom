@@ -289,7 +289,7 @@ def test_results_and_drafts_send_only_after_a_statement_on_the_transaction(
 def test_the_transaction_sets_its_bounds(both: _Stores) -> None:
     _publish()
     idle, lock, statement = both.conn.settings
-    assert idle == f"{pg.idle_across_ch_write_ms()}ms"
+    assert idle == f"{pg_suites._idle_ms()}ms"
     assert lock == f"{pg_suites.SUITES_LOCK_WAIT_MS}ms"
     assert statement == f"{pg_suites.SUITES_LOCK_WAIT_MS + 1000}ms"
     # every statement on the session has a client bound past the server's
@@ -305,15 +305,15 @@ def test_the_idle_bound_outlasts_a_read_with_the_send_row_and_an_insert() -> Non
     # a pool place, a new connection, and the statement to the pool's command_timeout
     pooled_ms = (pg.acquire_wait_s() + statement_s + (statement_s + 1)) * 1000
     # before a result or draft write's Postgres insert, and after it
-    assert pg.idle_across_ch_write_ms() >= pg.idle_across_ch_read_ms() + pooled_ms
-    assert pg.idle_across_ch_write_ms() >= insert_ms
+    assert pg_suites._idle_ms() >= pg.idle_across_ch_read_ms() + pooled_ms
+    assert pg_suites._idle_ms() >= insert_ms
 
 
 def test_the_idle_bound_is_none_when_reads_are_unbounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 0)
-    assert pg.idle_across_ch_write_ms() == 0
+    assert pg_suites._idle_ms() == 0
 
 
 class _Lease:
@@ -353,7 +353,7 @@ def test_a_publish_takes_and_releases_its_claim_within_the_claim_statement_bound
     assert _claim_bounds(monkeypatch) == [leases.statement_bound(suites_app._CLAIM_TTL_S)] * 2
 
 
-def test_a_clickhouse_only_publish_takes_and_releases_its_claim_as_before(
+def test_a_clickhouse_only_publish_takes_and_releases_its_claim_at_the_class_defaults(
     both: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: False)

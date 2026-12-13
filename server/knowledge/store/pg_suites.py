@@ -22,10 +22,11 @@ from typing import Any, NamedTuple
 
 import asyncpg
 
-from server.core import pg
+from server.core import pg, rmt_carry
 from server.core.datetimes import to_whole_ms
 from server.core.errors import OverloadedError
 from server.knowledge.domain.suites import MAX_SUITES, PG_TABLES
+from server.settings import settings
 
 # How long a suite write waits for its namespace's lock before it answers 503.
 SUITES_LOCK_WAIT_MS = 2000  # not a setting: a request's wait, as a busy claim's
@@ -326,15 +327,36 @@ async def taken_or_dismissed(
 # --- writes ---------------------------------------------------------------------------
 
 
+def _idle_ms() -> int:
+    """How long a suite write's transaction may sit idle between two of its statements.
+    A result or draft write waits longest: one ClickHouse read and its send row's pooled
+    statement before its Postgres insert, its ClickHouse insert alone after it. A
+    publish runs every ClickHouse statement of its claim within the statement bound of
+    the claim's TTL (`_CLAIM_TTL_S` in `server/knowledge/app/suites.py`), the take
+    before its first read (its `wait_s` and one more attempt) and the release after its
+    insert (one statement) included. The larger of the read's allowance
+    (`pg.idle_across_ch_read_ms`) with a pooled statement, and an insert's send bound
+    with 10 s for its reconnects; 0 (none) when reads are unbounded."""
+    read_ms = pg.idle_across_ch_read_ms()
+    if read_ms == 0:
+        return 0
+    insert_ms = int((rmt_carry.send_bound_s() + 10) * 1000)
+    # A pooled statement: the wait for a place, opening a connection, and the statement
+    # up to the pool's client bound, a second past the server's.
+    statement_ms = settings.pg_statement_timeout_ms
+    pooled_ms = int(pg.acquire_wait_s() * 1000) + 2 * statement_ms + 1000
+    return max(read_ms + pooled_ms, insert_ms)
+
+
 @asynccontextmanager
 async def writing(org: str, namespace: str, *, exclusive: bool) -> AsyncIterator[Any]:
     """One transaction on a short dedicated session holding the namespace's lock
     (`pg.lock_suites`), waited for `SUITES_LOCK_WAIT_MS` (503 past it), committed when the
     block ends and rolled back by closing the session when it raises. The transaction
-    may sit idle across a ClickHouse read or insert (`pg.idle_across_ch_write_ms`);
-    every other statement has a server bound and a client one past it. A Postgres error
-    in the block or the commit that a retry may clear answers 503 POSTGRES_UNAVAILABLE,
-    `outcome_unknown` when it was the commit's."""
+    may sit idle across a ClickHouse read or insert (`_idle_ms`); every other statement
+    has a server bound and a client one past it. A Postgres error in the block or the
+    commit that a retry may clear answers 503 POSTGRES_UNAVAILABLE, `outcome_unknown`
+    when it was the commit's."""
     async with pg.dedicated(session_class="short") as conn:
         committing = False
         try:
@@ -342,7 +364,7 @@ async def writing(org: str, namespace: str, *, exclusive: bool) -> AsyncIterator
             await conn.execute(
                 "SELECT set_config('idle_in_transaction_session_timeout', $1, true), "
                 "set_config('lock_timeout', $2, true), set_config('statement_timeout', $3, true)",
-                f"{pg.idle_across_ch_write_ms()}ms",
+                f"{_idle_ms()}ms",
                 f"{SUITES_LOCK_WAIT_MS}ms",
                 f"{_STATEMENT_MS}ms",
                 timeout=_CLIENT_S,

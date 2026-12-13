@@ -88,6 +88,8 @@ REQUIRED_MIGRATION = 138  # tests/unit/test_proposal_requirement.py ties it to t
 DOCUMENTS_MIGRATION = 189  # tests/unit/test_knowledge_suites.py ties it to the file
 REQUIREMENT_EVENT = "knowledge.suites.requirement"
 # The TTL of a publish's claim on its namespace's suites, which bounds the work under it.
+# The Postgres transaction's idle bound counts on it and on the take's `wait_s`
+# (`pg_suites._idle_ms`).
 _CLAIM_TTL_S = 30
 
 

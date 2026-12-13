@@ -270,7 +270,7 @@ async def _their_pending(
     """The boundary, the tail's marks, and the tail's pending drafts that no Postgres
     row dismisses and no Postgres revision holds. The two tail reads run at once: a
     write's transaction sits idle across one ClickHouse read at a time
-    (`pg.idle_across_ch_write_ms`)."""
+    (`pg_suites.writing`)."""
     edge, tail = await _edges(conn)
     marks, found = await asyncio.gather(
         suite_drafts.tail_marks(org, namespace, suite, tail, case_ids),

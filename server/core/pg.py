@@ -548,29 +548,6 @@ def idle_across_ch_read_ms() -> int:
     return max(int(idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
 
 
-def idle_across_ch_write_ms() -> int:
-    """How long a suite write's transaction may sit idle between two of its statements.
-    A result or draft write waits longest: one ClickHouse read and its send row's pooled
-    statement before its Postgres insert, its ClickHouse insert alone after it. A
-    publish runs every ClickHouse statement of its claim within the claim's statement
-    bound (`knowledge.suites.publish`), the take before its first read (a 5 s wait and
-    one more attempt) and the release after its insert (one statement) included. The
-    larger of the read's allowance (`idle_across_ch_read_ms`) with a pooled statement,
-    and an insert's send bound with 10 s for its reconnects; 0 (none) when reads are
-    unbounded."""
-    from server.core import rmt_carry
-
-    read_ms = idle_across_ch_read_ms()
-    if read_ms == 0:
-        return 0
-    insert_ms = int((rmt_carry.send_bound_s() + 10) * 1000)
-    # A pooled statement: the wait for a place, opening a connection (`_acquire`), and
-    # the statement up to the pool's client bound, a second past the server's.
-    statement_ms = settings.pg_statement_timeout_ms
-    pooled_ms = int(acquire_wait_s() * 1000) + 2 * statement_ms + 1000
-    return max(read_ms + pooled_ms, insert_ms)
-
-
 def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
     _check_process()
     loop = asyncio.get_running_loop()
