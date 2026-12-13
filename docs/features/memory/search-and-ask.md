@@ -658,9 +658,9 @@ inside the caller's [session reach](../conversations-and-sessions.md#searching-p
 and the namespace's retention window, like session search, of which it is the evidence
 leg.
 
-The op is not listed on MCP: an agent finds the same turns, with refs to read around them,
-in the conversation section of `loom_search` or through `conversation.search`. Over HTTP,
-the SDKs and `loom_op` it answers as before.
+The op is not on MCP: `loom_op` refuses it and names `conversation.search` and
+`loom_search`, whose conversation section finds the same turns with refs to read around
+them. It is callable over HTTP and from the SDKs.
 
 ## After changing the embedding model
 
