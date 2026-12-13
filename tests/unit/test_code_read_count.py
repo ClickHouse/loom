@@ -15,6 +15,7 @@ from server.code.domain import bundle, units
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.units import CHARS_PER_TOKEN, rate_table
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.test_code_read_bundle import HEAD, Env, World, install, py_file
 
@@ -168,37 +169,59 @@ def _outcome(env: Env, **args: Any) -> str:
 
 
 BOTH = {"whole", "partial"}
+OUTLINES = {"partial"}  # without a mirror, never whole
+REFUSED = {"refused"}
 
 
+@pytest.mark.parametrize("mirror", [True, False])
 @pytest.mark.parametrize("mcp", [False, True])
 @pytest.mark.parametrize(
     ("root", "token_budget", "layout", "sizes", "outcomes"),
     [
-        ("s/", 4_000, (2, 3, True), range(1_200, 2_400, 23), (BOTH, BOTH)),
+        # `outcomes`: what the bundle answers without a mirror and with one, each over
+        # HTTP and over MCP.
+        ("s/", 4_000, (2, 3, True), range(1_200, 2_400, 23), ((OUTLINES,) * 2, (BOTH,) * 2)),
         # A summary of every file whole longer than SUMMARY_PLAN_CHARS: the reserve both
         # sides take grows with it. A step of 3 bytes is under a token a file.
-        ("p" * 497 + "/", 4_000, (2, 3, True), range(400, 1_900, 3), (BOTH, BOTH)),
+        (
+            "p" * 497 + "/",
+            4_000,
+            (2, 3, True),
+            range(400, 1_900, 3),
+            ((OUTLINES,) * 2, (BOTH,) * 2),
+        ),
         # The least budget and one file, the bundle's own fields costed at their widest:
         # beside a 251-character path they leave no room, so the bundle is refused and the
         # count does not fit; beside a 51-character one the file fits over HTTP until it
         # outgrows the budget.
-        ("q" * 240 + "/", 500, (1, 1, False), range(1, 700, 7), ({"refused"}, {"refused"})),
-        ("q" * 40 + "/", 500, (1, 1, False), range(1, 700, 7), (BOTH, {"refused"})),
+        ("q" * 240 + "/", 500, (1, 1, False), range(1, 700, 7), ((REFUSED,) * 2, (REFUSED,) * 2)),
+        (
+            "q" * 40 + "/",
+            500,
+            (1, 1, False),
+            range(1, 700, 7),
+            ((OUTLINES, REFUSED), (BOTH, REFUSED)),
+        ),
+        # The note a bundle without a mirror carries leaves no room beside a 75-character
+        # path over HTTP and a 12-character one over MCP, where a mirror's bundle has room.
+        ("q" * 64 + "/", 500, (1, 1, False), range(1, 700, 7), ((REFUSED,) * 2, (BOTH, REFUSED))),
+        ("q/", 500, (1, 1, False), range(1, 700, 7), ((OUTLINES, REFUSED), (BOTH, BOTH))),
     ],
 )
 def test_fits_agrees_with_the_bundle_at_the_edge(
     monkeypatch: pytest.MonkeyPatch,
+    mirror: bool,
     mcp: bool,
     root: str,
     token_budget: int,
     layout: tuple[int, int, bool],
     sizes: range,
-    outcomes: tuple[set[str], set[str]],
+    outcomes: tuple[tuple[set[str], set[str]], tuple[set[str], set[str]]],
 ) -> None:
     # The files are lines of ASCII "x", which escape within the estimate's 1.08.
     seen = set()
     for size in sizes:
-        world = World()
+        world = World(mirror=mirror)
         children, files_each, top = layout
         _scope(world, children, files_each, size, root, top=top)
         env = install(monkeypatch, world)
@@ -206,9 +229,37 @@ def test_fits_agrees_with_the_bundle_at_the_edge(
         counts = env.call(**args, count_only=True).counts
         assert counts is not None
         outcome = _outcome(env, **args)
-        assert (outcome == "whole") is counts.fits, size
+        if mirror:
+            assert (outcome == "whole") is counts.fits, size
+        else:  # outlines only: `fits` is still the estimate, false where a bundle is refused
+            assert outcome != "refused" or not counts.fits, size
         seen.add(outcome)
-    assert seen == outcomes[mcp]
+    assert seen == outcomes[mirror][mcp]
+
+
+def test_a_count_answers_for_the_mirror_of_the_server_that_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Replicas share the cache table, and only one without a mirror costs the note its
+    # bundle carries: at 500 tokens it leaves no room beside this path.
+    root = "q" * 64 + "/"
+    world = World()
+    _scope(world, 1, 1, 50, root, top=False)
+    env = install(monkeypatch, world)
+    args = {"prefix": root, "token_budget": 500}
+    counts = env.call(**args, count_only=True).counts
+    assert counts is not None and counts.fits
+    world.mirror = False
+    for _ in range(2):  # not kept: the note names the mirror's state, which a clone changes
+        with degradations.scoped() as notes:
+            counts = env.call(**args, count_only=True).counts
+        assert counts is not None and not counts.fits
+        assert env.traces[-1]["args"]["cached"] is False
+        assert not [n for n in notes if isinstance(n, str)]  # the count carries no note
+    assert _outcome(env, **args) == "refused"
+    world.mirror = True
+    env.call(**args, count_only=True)
+    assert env.traces[-1]["args"]["cached"] is True
 
 
 @pytest.mark.parametrize("mcp", [False, True])

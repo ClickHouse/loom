@@ -489,7 +489,15 @@ def test_the_next_call_names_only_a_file_the_range_read_serves(env: Env) -> None
 
 def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reserve() -> None:
     prefix = "p" * 199 + "/"
-    scope = Scope(prefix, 1_234, 61_200, 99_999, False, (4_000, 5_000), prefix + "x")
+    scope = Scope(
+        prefix=prefix,
+        files=1_234,
+        tokens=61_200,
+        expected_output=99_999,
+        no_mirror=False,
+        fan_in_units=(4_000, 5_000),
+        outline_capped=prefix + "x",
+    )
     budget = bundle.budget_for(30_000, mcp=True)
     bound = bundle.summary_bound(prefix, budget, files=1_234, tokens=61_200, widest=250)
     assert "1,234 files, est. 61,200 tokens over 12,000" in bound
@@ -507,7 +515,7 @@ def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reser
     # A longer prefix: the reserve is the longest whole summary, every clause it can carry.
     long = '"q' * 400 + "/"
     longest = bundle.summary(
-        Scope(long, 2_000, 12_000, 1_234_567, True),
+        Scope(prefix=long, files=2_000, tokens=12_000, expected_output=1_234_567, no_mirror=True),
         budget,
         full=2_000,
         outline=0,
@@ -533,8 +541,16 @@ def test_the_bound_from_counts_is_no_shorter_than_a_summary_the_bundle_writes(
         "src/", budget, files=files, tokens=tokens, widest=bundle.escaped_len(path)
     )
     for scope in (
-        Scope("src/", files, tokens, 9_999_999, True, (4_000, units), path),
-        Scope("src/", files, tokens, 0, False),
+        Scope(
+            prefix="src/",
+            files=files,
+            tokens=tokens,
+            expected_output=9_999_999,
+            no_mirror=True,
+            fan_in_units=(4_000, units),
+            outline_capped=path,
+        ),
+        Scope(prefix="src/", files=files, tokens=tokens, expected_output=0, no_mirror=False),
     ):
         said = bundle.summary(
             scope,
@@ -647,7 +663,7 @@ def test_the_character_cap_demotes_before_the_token_one() -> None:
         f.text, f.mode = text, "full"
         files.append(f)
     budget = Budget(20_000, 20_000, 1.0, 20_000, False, 48_000)
-    scope = Scope("", 6, 0, 0, False)
+    scope = Scope(prefix="", files=6, tokens=0, expected_output=0, no_mirror=False)
     fitted = bundle.fit(files, budget, scope, (100, 400), (80, 320))
     assert fitted.total < budget.effective  # tokens had room
     full = [r for r in fitted.files if r["mode"] == "full"]
@@ -790,7 +806,8 @@ def test_an_outline_is_measured_only_when_a_block_needs_it() -> None:
     bundle.plan(files, budget, 500, 400)
     for f in files:
         f.text = text
-    bundle.fit(files, budget, Scope("", 3, 0, 0, False), (500, 2_000), (400, 1_600))
+    scope = Scope(prefix="", files=3, tokens=0, expected_output=0, no_mirror=False)
+    bundle.fit(files, budget, scope, (500, 2_000), (400, 1_600))
     assert all(f.mode == "full" and "outline_len" not in vars(f) for f in files)
 
 
@@ -805,6 +822,7 @@ def test_a_300_body_file_over_budget_renders_each_block_once(
     budget = bundle.budget_for(6_000, mcp=True)
     bundle.plan([f], budget, 500, 400)
     f.text = text
+    scope = Scope(prefix="", files=1, tokens=0, expected_output=0, no_mirror=False)
     rendered: list[int] = []
     real_render, real_dumps = bundle.outline_text, json.dumps
     dumps = [0]
@@ -819,7 +837,7 @@ def test_a_300_body_file_over_budget_renders_each_block_once(
 
     monkeypatch.setattr(bundle, "outline_text", render)
     monkeypatch.setattr(bundle.json, "dumps", count_dumps)
-    fitted = bundle.fit([f], budget, Scope("", 1, 0, 0, False), (700, 2_800), (600, 2_400))
+    fitted = bundle.fit([f], budget, scope, (700, 2_800), (600, 2_400))
     monkeypatch.undo()
     assert rendered == [1]
     # One measure per source line, outline line and unit, and none per demotion.
@@ -851,7 +869,10 @@ def test_the_skeleton_costs_the_same_at_every_budget_of_a_transport(
     # costs them as the budget it was named at did.
     def skeletons(token_budget: int) -> list[tuple[int, int]]:
         budget = bundle.budget_for(token_budget, mcp=mcp)
-        reads = read_bundle._Reads(FakeRepo(env.world), "org", "ns", "src/", budget, 250)  # type: ignore[arg-type]
+        repo: Any = FakeRepo(env.world)
+        reads = read_bundle._Reads(
+            repo, "org", "ns", "src/", budget, 250, cfg=None, git_dir=GIT_DIR
+        )
         block = reads._bundle_block("src/: a summary")
         counts = CountBlock(total_tokens=9_999, files=12, budget=budget.budget, fits=False)
         return [
@@ -997,6 +1018,37 @@ def test_a_file_past_the_read_cap_is_an_outline_and_the_rest_are_read(
     assert {p: files[p].text for p in small} == small
     assert all(big not in oids for oids in env.world.blob_reads)
     assert "unreadable source" not in out.bundle.summary
+
+
+def test_files_past_what_one_request_reads_keep_their_outlines(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    # Every file fits whole by the estimate, but one request reads only as many bytes as
+    # `a.py` and `b.py` hold: they are read whole, and every file after them in plan order
+    # keeps its outline without bodies, or without one is left out for the budget.
+    texts = {}
+    for name in ("a", "b", "c"):
+        text, units = py_file([name])
+        texts[f"{name}.py"] = text
+        env.world.add(f"{name}.py", text, units=units)
+    env.world.add("d.py", "x = 1\n")
+    read = [env.world.files[p]["blob_sha"] for p in ("a.py", "b.py")]
+    cut = sum(len(env.world.blobs[b]) for b in read)
+    monkeypatch.setattr(gitrepo, "SOURCE_BYTES_PER_REQUEST", cut)
+    out = env.call(prefix="")
+    assert out.bundle is not None
+    files = {f.path: f for f in out.bundle.files}
+    assert {p: (files[p].mode, files[p].text) for p in ("a.py", "b.py")} == {
+        p: ("full", texts[p]) for p in ("a.py", "b.py")
+    }
+    assert files["c.py"].mode == "outline" and "--- body" not in files["c.py"].text
+    assert [r.model_dump() for r in out.bundle.left_out] == [
+        {"path": "d.py", "tokens": bundle.file_cost_estimate("d.py", 6), "reason": "budget"}
+    ]
+    assert env.world.blob_reads == [read]
+    summary = out.bundle.summary
+    assert "2 full, 1 outline with 0 bodies by fan-in; 1 left out" in summary
+    assert 'code.read path="c.py"' in summary
 
 
 def test_a_git_failure_turns_planned_files_into_outlines_noted_and_not_kept(

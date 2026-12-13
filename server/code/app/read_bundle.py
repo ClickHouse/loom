@@ -28,7 +28,7 @@ from server.code.domain import bundle
 from server.code.domain.bundle import TRANSPORT_ALLOWANCE, Budget, FilePlan, largest_budget
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.index.graph_stamp import graph_stamp
-from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.repos import RepoConfig, repo_for_namespace
 from server.code.domain.spread import round_robin_by_file
 from server.code.domain.units import estimate_json_tokens, reply_chars
 from server.code.store.index import CodeRepo
@@ -106,8 +106,10 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
     count = input.count_only
     route = "prefix_count" if count else "prefix_bundle"
     budget = bundle.budget_for(input.token_budget, mcp=invocation.declared("transport") == "mcp")
-    repo = CodeRepo()
-    state, as_of = await asyncio.gather(repo.all_state(org, ns), index_as_of(repo, org, ns))
+    repo, cfg = CodeRepo(), repo_for_namespace(org, ns)
+    state, as_of, git_dir = await asyncio.gather(
+        repo.all_state(org, ns), index_as_of(repo, org, ns), present_dir(cfg)
+    )
     head = str((state.get("git_head") or {}).get("value") or "")
     if not head:
         raise NotFoundError(f"namespace '{ns}' has no indexed commit; code.index_status says why")
@@ -121,7 +123,9 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         "reserve": reserve,
         "stamp": stamp,
     }
-    reads = _Reads(repo, org, ns, prefix, budget, reserve)
+    if count:  # `fits` answers for this server's bundle, noted when it has no mirror
+        parts["mirror"] = bool(git_dir)
+    reads = _Reads(repo, org, ns, prefix, budget, reserve, cfg=cfg, git_dir=git_dir)
 
     async def build() -> dict[str, Any]:
         async def attempt(_head: str) -> dict[str, Any]:
@@ -161,7 +165,9 @@ def _check(out: CodeReadOutput, budget: Budget, reserve: int = 0) -> None:
     bundle within its effective budget, and over MCP every reply within its characters.
     A miss is a bug, neither sent nor cached."""
     dumped = degradations.on_response(out.model_dump(mode="json"))
-    tokens = bundle.reply_tokens(dumped) + math.ceil(reserve / 4) if out.bundle is not None else 0
+    tokens = 0  # a count is bounded in characters only, over MCP
+    if out.bundle is not None:
+        tokens = bundle.reply_tokens(dumped) + math.ceil(reserve / 4)
     chars = reply_chars(dumped) + reserve
     if tokens <= budget.effective and (budget.max_chars is None or chars <= budget.max_chars):
         return
@@ -237,15 +243,25 @@ def _trace(
 
 
 class _Reads:
-    """One namespace's bundle or count build."""
+    """One namespace's bundle or count build on this server, whose mirror of the
+    repository is `git_dir` ('' without one)."""
 
     def __init__(
-        self, repo: CodeRepo, org: str, ns: str, prefix: str, budget: Budget, reserve: int
+        self,
+        repo: CodeRepo,
+        org: str,
+        ns: str,
+        prefix: str,
+        budget: Budget,
+        reserve: int,
+        *,
+        cfg: RepoConfig | None,
+        git_dir: str,
     ) -> None:
         self.repo, self.org, self.ns, self.prefix = repo, org, ns, prefix
         self.budget, self.reserve = budget, reserve
-        self.cfg = repo_for_namespace(org, ns)
-        self.indexed: tuple[str, ...] = self.cfg.path_prefixes if self.cfg is not None else ()
+        self.cfg, self.git_dir = cfg, git_dir
+        self.indexed: tuple[str, ...] = cfg.path_prefixes if cfg is not None else ()
 
     def skeleton(
         self, *, bundle_block: BundleBlock | None = None, counts: CountBlock | None = None
@@ -312,7 +328,18 @@ class _Reads:
         )
 
     async def counts(self) -> dict[str, Any]:
+        """The scope's counts, not kept without a mirror: `fits` then costs the note that
+        names the mirror's state, which a clone changes."""
+        if not self.git_dir:
+            degradations.unkeepable()
         return {"counts": (await self._count_block(bundle_block=None)).model_dump()}
+
+    async def _note_no_mirror(self) -> None:
+        """Without a mirror, note why: the bundle then holds outlines only. A bundle notes
+        it before its own fields are costed, which carry it."""
+        if not self.git_dir:
+            gap = (await history_dir(self.cfg, clone=False))[1]
+            degradations.partial("git_mirror", "source_unread", gap)
 
     async def _count_block(self, *, bundle_block: BundleBlock | None) -> CountBlock:
         """The counts of the scope, children fitted to the reply: to its characters over
@@ -335,7 +362,7 @@ class _Reads:
             files=totals["scope_files"],
             children_more=totals["children_total"],
             budget=b.budget,
-            fits=self._fits(totals),
+            fits=await self._fits(totals),
         )
         tokens, chars = self.skeleton(counts=block, bundle_block=bundle_block)
         if bundle_block is not None and not bundle.leaves_room(b, tokens, chars, left_out=False):
@@ -355,21 +382,25 @@ class _Reads:
             }
         )
 
-    def _fits(self, totals: dict[str, int]) -> bool:
+    async def _fits(self, totals: dict[str, int]) -> bool:
         """Whether a bundle at this budget is every file whole by the estimate: the scope
         within BUNDLE_MAX_FILES files (a larger one is answered with counts), each file one
         a bundle reads (`_file_plan`), every file whole within the budget beside the
         summary of every file whole, and the room a bundle needs for its own fields at
-        their widest, without which it is refused."""
+        their widest, without which it is refused. Both checks cost the note a bundle built
+        on this server records before them (`_note_no_mirror`), which a count does not
+        carry, so it is recorded in a scope of its own."""
         b, files, tokens = self.budget, totals["scope_files"], totals["scope_tokens"]
-        if (
-            totals["unreadable_files"]
-            or files > bundle.BUNDLE_MAX_FILES
-            or tokens + self._whole_reserve() > b.effective
-        ):
+        if totals["unreadable_files"] or files > bundle.BUNDLE_MAX_FILES:
             return False
-        bound = self._bound(files, tokens, totals["widest_path"])
-        return bundle.leaves_room(b, *self.skeleton(bundle_block=bound))
+        noted = degradations.current()
+        with degradations.scoped():
+            degradations.restore(noted)
+            await self._note_no_mirror()
+            if tokens + self._whole_reserve() > b.effective:
+                return False
+            bound = self._bound(files, tokens, totals["widest_path"])
+            return bundle.leaves_room(b, *self.skeleton(bundle_block=bound))
 
     async def bundle(self) -> dict[str, Any]:
         b = self.budget
@@ -390,16 +421,13 @@ class _Reads:
         files = [_file_plan(r, cap) for r in rows]
         capped = await self._outlines(files)
         counted = await self._fan_in(files)
-        git_dir = await present_dir(self.cfg)
-        if not git_dir:  # noted before the reply's own fields are costed
-            gap = (await history_dir(self.cfg, clone=False))[1]
-            degradations.partial("git_mirror", "source_unread", gap)
+        await self._note_no_mirror()
         scope = bundle.Scope(
             prefix=self.prefix,
             files=len(files),
             tokens=sum(bundle.file_cost_estimate(f.path, f.size_bytes) for f in files),
             expected_output=totals["expected_output_files"],
-            no_mirror=not git_dir,
+            no_mirror=not self.git_dir,
             fan_in_units=counted,
             outline_capped=capped,
         )
@@ -410,7 +438,7 @@ class _Reads:
             raise self._too_small(*skeleton)
         await asyncio.to_thread(bundle.plan, files, b, skeleton[0], self._whole_reserve())
         with code_span("bundle.blobs"):
-            await self._sources(git_dir, files, cap)
+            await self._sources(files, cap)
         said = bundle.summary(
             scope, b, full=len(files), outline=0, bodies=0, left=0, unread=0, first="", child=""
         )
@@ -489,14 +517,14 @@ class _Reads:
         bundle.with_fan_in(files, sites)
         return (len(chosen), len(units)) if len(chosen) < len(units) else (0, 0)
 
-    async def _sources(self, git_dir: str, files: list[FilePlan], cap: int) -> None:
+    async def _sources(self, files: list[FilePlan], cap: int) -> None:
         """The text of every file the plan carries whole or with bodies, whole files
         first, up to SOURCE_BYTES_PER_REQUEST, none past `cap` bytes (the plan reads no
         such file); a file past the total, or whose blob is missing or not UTF-8, keeps
         its outline only (`bundle.fit`). A missing blob (a mirror behind the indexed head)
         keeps the bundle out of the cache; a blob id addresses its content, so one that is
         not UTF-8 is so on every read. Without a mirror, nothing is read."""
-        if not git_dir:
+        if not self.git_dir:
             return
         wanted: list[FilePlan] = []
         spent = 0
@@ -510,7 +538,7 @@ class _Reads:
                 f.mode, f.bodies = "outline" if f.outline else "left_out", []
         try:
             blobs = await gitrepo.read_blobs(
-                git_dir,
+                self.git_dir,
                 [f.blob for f in wanted],
                 max_bytes_each=cap,
                 max_total=gitrepo.SOURCE_BYTES_PER_REQUEST,

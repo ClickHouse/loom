@@ -361,7 +361,7 @@ def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env:
         f.bodies.sort(key=lambda u: u.start_line)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Scope:
     """What the summary says of the scope besides the plan's counts."""
 
@@ -441,7 +441,13 @@ def summary_bound(prefix: str, budget: Budget, *, files: int, tokens: int, wides
     largest = largest_budget(budget)
     units, path = outline_rows_max(largest), "x" * widest
     scope = Scope(
-        prefix, files, tokens, EXPECTED_OUTPUT_WIDEST, True, (FAN_IN_UNITS_MAX, units), path
+        prefix=prefix,
+        files=files,
+        tokens=tokens,
+        expected_output=EXPECTED_OUTPUT_WIDEST,
+        no_mirror=True,
+        fan_in_units=(FAN_IN_UNITS_MAX, units),
+        outline_capped=path,
     )
     return summary(
         scope,
@@ -462,7 +468,13 @@ def whole_summary_reserve(prefix: str, budget: Budget) -> int:
     effective budget in tokens, EXPECTED_OUTPUT_WIDEST expected-output files), at least
     SUMMARY_PLAN_CHARS. A count's `fits` and a bundle's all-whole check reserve the same,
     so they agree on the estimate."""
-    scope = Scope(prefix, BUNDLE_MAX_FILES, budget.effective, EXPECTED_OUTPUT_WIDEST, True)
+    scope = Scope(
+        prefix=prefix,
+        files=BUNDLE_MAX_FILES,
+        tokens=budget.effective,
+        expected_output=EXPECTED_OUTPUT_WIDEST,
+        no_mirror=True,
+    )
     longest = summary(
         scope,
         budget,

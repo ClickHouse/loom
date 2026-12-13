@@ -1038,10 +1038,12 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   450 characters), so they agree on the estimate. The room a bundle keeps for its own
   fields is costed from what a count reads too: the longest summary a scope of that many
   files and tokens can carry with its longest JSON-escaped path, each number at the
-  transport's largest budget. So a count's `fits` is false whenever a bundle at that
-  budget would be refused. The statement also counts the files a bundle does not read
-  whole (no blob id, past the cap, a notebook); any one of them makes `fits` false, as
-  the bundle is then never every file whole. The count measures the longest path in SQL
+  transport's largest budget, and the note a bundle built on that server records first
+  (`git_mirror: source_unread` without a mirror), which the count does not carry. So a
+  count's `fits` is false whenever a bundle at that budget on that server would be
+  refused. The statement also counts the files a bundle does not read whole (no blob id,
+  past the cap, a notebook); any one of them makes `fits` false, as the bundle is then
+  never every file whole. The count measures the longest path in SQL
   from three RE2 classes over its code points (`bundle.ESCAPES_TO_TWO_RE`,
   `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
   pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
@@ -1080,13 +1082,14 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   and again before it is sent; a miss is logged and answers 500, never an oversized
   reply.
 - **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
-  keyed by the prefix, budget, fill, the request's reserve and graph stamp, and built at
-  a stable head. A request that ran or waited on a build is traced as built. A bundle
-  request that did is held to the `prefix_bundle` latency budget; a count, and any hit,
-  keeps `code.read`'s base budget. A bundle without a mirror, with a blob the mirror does
-  not hold or with a failed fan-in read is served and not kept. A blob that is not UTF-8
-  gives its file an outline, and the bundle is kept, since the blob id addresses its
-  content.
+  keyed by the prefix, budget, fill, the request's reserve and graph stamp, a count also
+  by whether the server holds a mirror, and built at a stable head. A request that ran
+  or waited on a build is traced as built. A bundle request that did is held to the
+  `prefix_bundle` latency budget; a count, and any hit, keeps `code.read`'s base budget.
+  A bundle without a mirror, with a blob the mirror does not hold or with a failed fan-in
+  read is served and not kept, and so is a count without a mirror, since the note it
+  costs names the mirror's state, which a clone changes. A blob that is not UTF-8 gives
+  its file an outline, and the bundle is kept, since the blob id addresses its content.
 
 ## Query patterns
 
