@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -11,6 +11,7 @@ from server.memory.app.projections import (
     _repair_contradictory_triples,
     write_entity_edges,
 )
+from server.memory.domain.graph_quality import triple_start
 
 # The repair's transaction time, in whole seconds as ClickHouse stores it.
 _T = datetime(2026, 9, 12, 10, 0, 0)
@@ -344,6 +345,20 @@ async def test_an_ended_value_with_no_start_does_not_close_a_value_that_began_be
     }
     repairs = await _repair_contradictory_triples(_bulk_input(), [london], ch=ch, at=_T)
     assert [(r.old_object, r.new_object) for r in repairs] == [("london", "paris")]
+
+
+def test_a_new_triple_with_no_start_starts_before_an_end_that_had_passed() -> None:
+    """The start a new triple takes in its relation's order: its `valid_from`; else, for
+    one whose end had passed when it was seen, a second before that end; else none, and
+    it starts when seen. Fails when an end still to come dates the triple, which keeps
+    the older value open until then, or when an ended triple starts at its arrival."""
+    end, seen = datetime(2026, 3, 1), datetime(2026, 12, 12)
+    assert triple_start(datetime(2025, 1, 1), end, seen) == datetime(2025, 1, 1)
+    assert triple_start(None, end, seen) == datetime(2026, 2, 28, 23, 59, 59)
+    assert triple_start(None, end, end) == datetime(2026, 2, 28, 23, 59, 59)
+    assert triple_start(None, None, seen) is None
+    assert triple_start(None, datetime(2027, 3, 1), seen) is None
+    assert triple_start(None, datetime(2027, 3, 1, tzinfo=UTC), seen) is None
 
 
 @pytest.mark.asyncio

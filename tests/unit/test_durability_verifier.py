@@ -237,6 +237,54 @@ def test_the_prompt_names_the_fail_safes_and_the_three_tasks() -> None:
     assert "When unsure, do not list it" in p and '"stored"' in p
 
 
+# --- scoped facts ---------------------------------------------------------------------
+
+_SCOPED = [
+    {"key": "k0", "value": "Skip the slow tests.", "scope": "session", "source_role": "user"},
+    {"key": "k1", "value": "Use high effort for planning.", "scope": "branch"},
+    {"key": "k2", "value": "Always run the tests.", "source_role": "user"},
+    {"key": "k3", "value": "Skip the slow tests for now.", "scope": "session"},
+]
+
+
+@pytest.mark.asyncio
+async def test_scope_mark_in_prompt() -> None:
+    primary = _Scripted(_answer())
+    await dv.verify(_SCOPED, [primary])
+    lines = primary.calls[0].splitlines()
+    assert "0. [user] [this session only] (k0) Skip the slow tests." in lines
+    assert "1. [this branch only] (k1) Use high effort for planning." in lines
+    assert "2. [user] (k2) Always run the tests." in lines
+    p = dv.VERIFIER_SYSTEM_PROMPT
+    assert "A fact marked [this session only] or [this branch only] is an instruction" in p
+    assert "DROP it when it is the task itself, one step of it" in p
+
+
+@pytest.mark.asyncio
+async def test_scoped_fact_verified() -> None:
+    """A scoped fact is judged with every other fact: kept when a model keeps it, dropped
+    when every model says DROP."""
+    kept = await dv.verify(_SCOPED, [_Scripted(_answer()), _Scripted(_answer())])
+    assert [f["key"] for f in kept.kept] == ["k0", "k1", "k2", "k3"]
+    both = [_Scripted(_answer(drop=[0, 1])), _Scripted(_answer(drop=[0, 1]))]
+    dropped = await dv.verify(_SCOPED, both)
+    assert [f["key"] for f in dropped.kept] == ["k2", "k3"]
+    assert {f["key"] for f in dropped.dropped} == {"k0", "k1"}
+
+
+@pytest.mark.asyncio
+async def test_no_fold_across_scope() -> None:
+    """The override never retires the standing rule nor the other way round; two facts of
+    one scope label still fold."""
+    across = _answer(groups=[([2, 0], 0)], superseded=[(2, 1)])
+    res = await dv.verify(_SCOPED, [_Scripted(across)])
+    assert [f["key"] for f in res.kept] == ["k0", "k1", "k2", "k3"] and not res.dropped
+    within = _answer(groups=[([0, 3], 3)])
+    res = await dv.verify(_SCOPED, [_Scripted(within)])
+    assert [f["key"] for f in res.kept] == ["k1", "k2", "k3"]
+    assert [(f["key"], f["_duplicate_of"]) for f in res.dropped] == [("k0", "k3")]
+
+
 # --- Part D: a user's decision of a stored idea nobody decided ------------------------
 
 _IDEA = ("m-idea", "Move CI caching to a Redis sidecar — floated by the assistant")
@@ -538,7 +586,13 @@ def test_the_captures_repository_is_its_repo_tags_or_else_its_project_tags() -> 
 
 
 def _row(key: str, value: str, tags: list[str], **fields: object) -> SimpleNamespace:
-    served = {"status": "active", "tombstoned_at": None, "expires_at": None, "valid_to": None}
+    served = {
+        "status": "active",
+        "tombstoned_at": None,
+        "expires_at": None,
+        "valid_to": None,
+        "session_id": "s-earlier",
+    }
     return SimpleNamespace(
         memory_key=key, memory_id=f"id-{key}", value=value, tags=tags, **{**served, **fields}
     )

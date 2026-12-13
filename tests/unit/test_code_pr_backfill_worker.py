@@ -15,6 +15,7 @@ import pytest
 
 from server.clients.github import GitHubError, MergedPR, RateLimited
 from server.code.workers import pr_history as w
+from server.core import ttl_cache
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock
@@ -30,9 +31,9 @@ def clock() -> Iterator[ManualClock]:
     clock = ManualClock(t=10_000.0)
     with (
         patch.object(w, "time", SimpleNamespace(monotonic=clock.monotonic)),
+        patch.object(ttl_cache, "time", SimpleNamespace(monotonic=clock.monotonic)),
         patch.object(w, "asyncio", SimpleNamespace(sleep=clock.async_sleep)),
         patch.object(w, "_walked", []),
-        patch.object(w, "_walk_failed", {}),
         patch.object(w, "_searched", {}),
     ):
         yield clock

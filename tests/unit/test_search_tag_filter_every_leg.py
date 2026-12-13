@@ -180,6 +180,10 @@ async def test_lexical_union_pool_selects_the_rows_tags(monkeypatch: pytest.Monk
 # ------------------------------------------------------------------ the belt
 
 
+# The writer of a row the point read finds: (agent, user_id, session_id).
+WRITER = ("a", "-", "-")
+
+
 def _hit(key: str, source: str = "fact", row_tags: list[str] | None = None) -> _MemorySearchHit:
     hit = _MemorySearchHit(
         memory_key=key,
@@ -237,11 +241,11 @@ async def test_belt_drops_a_fused_row_lacking_the_tag_and_says_so(
 ) -> None:
     reads: list[list[str]] = []
 
-    async def _read(org: str, nss: list[str], keys: list[str]) -> dict[tuple[str, str], list[str]]:
+    async def _read(org: str, nss: list[str], keys: list[str]) -> tag_belt.RowTags:
         reads.append(sorted(keys))
         return {
-            ("ns", "unknown_ok"): ["subsystem:Storages"],
-            ("ns", "unknown_leak"): ["subsystem:General"],
+            ("ns", "unknown_ok"): {WRITER: ("subsystem:Storages",)},
+            ("ns", "unknown_leak"): {WRITER: ("subsystem:General",)},
         }
 
     monkeypatch.setattr(tag_belt, "read_row_tags", _read)
@@ -272,7 +276,7 @@ async def test_belt_drops_a_fused_row_lacking_the_tag_and_says_so(
 async def test_belt_fails_open_on_the_read_and_counts_the_unverified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _read(*a: Any, **k: Any) -> dict[tuple[str, str], list[str]]:
+    async def _read(*a: Any, **k: Any) -> tag_belt.RowTags:
         raise RuntimeError("ch down")
 
     monkeypatch.setattr(tag_belt, "read_row_tags", _read)
@@ -281,6 +285,31 @@ async def test_belt_fails_open_on_the_read_and_counts_the_unverified(
     kept = await tag_belt.enforce_hard_tag_filter(hits, _inp(tags=["x"]), work, ["ns"])
     assert [x.memory_key for x in kept] == ["unknown"]
     assert work == {"tag_filter_dropped": 1, "tag_filter_unverified": 1}
+
+
+@pytest.mark.asyncio
+async def test_belt_judges_a_hit_on_its_own_writers_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One key live under two writers: the belt judges a hit on the row of the writer it
+    names, and drops one that names none, since the writers' tags differ; it stamps only
+    tags it knows."""
+    other = ("b", "-", "-")
+
+    async def _read(org: str, nss: list[str], keys: list[str]) -> tag_belt.RowTags:
+        return {("ns", "k"): {WRITER: ("subsystem:General",), other: ("subsystem:Storages",)}}
+
+    monkeypatch.setattr(tag_belt, "read_row_tags", _read)
+    mine, theirs, nameless = _hit("k"), _hit("k"), _hit("k")
+    mine._row_identity, theirs._row_identity = other, WRITER
+    work: dict[str, Any] = {}
+    kept = await tag_belt.enforce_hard_tag_filter(
+        [mine, theirs, nameless], _inp(tags=["subsystem:Storages"]), work, ["ns"]
+    )
+    assert kept == [mine] and work == {"tag_filter_dropped": 2}
+    assert (mine._row_tags, theirs._row_tags, nameless._row_tags) == (
+        ("subsystem:Storages",),
+        ("subsystem:General",),
+        None,
+    )
 
 
 # -------------------------------------------------- the wire hits are stamped
@@ -428,11 +457,11 @@ async def test_ask_injection_legs_are_held_to_the_hard_filter(
 
     reads: list[list[str]] = []
 
-    async def _read(org: str, nss: list[str], keys: list[str]) -> dict[tuple[str, str], list[str]]:
+    async def _read(org: str, nss: list[str], keys: list[str]) -> tag_belt.RowTags:
         reads.append(sorted(keys))
         return {
-            ("ns", "injected_ok"): ["subsystem:MergeTree"],
-            ("ns", "injected_leak"): ["kind:observation"],
+            ("ns", "injected_ok"): {WRITER: ("subsystem:MergeTree",)},
+            ("ns", "injected_leak"): {WRITER: ("kind:observation",)},
         }
 
     monkeypatch.setattr(tag_belt, "read_row_tags", _read)

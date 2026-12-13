@@ -668,8 +668,71 @@ between two upstream requests or before its answer, keeps what it subscribed and
 its source remembers, and the source's next call subscribes the rest. The watch statuses
 are those of a [live read](#live-read-statuses).
 
+**What Loom asks.** At each turn of a `selected_refresh` registration, before it decides
+which copies are due, the sync pass sends one watch call: the registration's source id,
+its selection generation and its selected ids in stored order. A `snapshot` is read
+once and a `live` registration keeps no copy, so neither asks, and a paused registration
+takes no turn. The call is sent only while the authority a read needs holds, read as the
+turn reads it: the collection's approval and the owner's worker account are current and
+the owner's standing holds; `require_current` reads the registration and that authority
+again after the reply. When a check does not hold no call is made, and the turn decides
+what the loss means where it reads the authority for its own requests. The call takes one
+slot of the channel's sync share, the one a turn's copies and checks use, under the
+channel's deadline. Its grant expires two seconds before that deadline (after 8 seconds
+at the default), so the worker, whose own deadline is the grant's expiry at the latest,
+answers `timeout` for a slow server while Loom still waits. A selection of more than 240
+ids, or whose JSON array is past 524,288 bytes, sends no call.
+
+**The lease.** Twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, at most 3,600
+seconds, so the worker is still watching when the next pass asks. With an interval of
+3,600 seconds or more no lease outlasts the interval: the worker would forget the
+source, with what it heard, before the next pass asked, and each call would start a new
+watch and answer no notice. Loom then sends no watch call, and every resource is read at
+its interval.
+
+**What a notice does.** A selected id the answer names is due for a read of its text in
+that turn, whatever its interval or its wait, after the resources without a copy and
+before the other stored copies. That read is a refresh like any other: it spends the
+pass's document bound, an unchanged digest writes nothing, and a denial, a timeout or an
+`unsupported` answer is handled as a refresh's is. A read the bound holds back waits for
+its interval, and the hint is gone. The notice itself never retires a copy, never moves a
+copy's confirmation time and never records a listing: only the read's own answer does
+what a read's answer does. An id outside the selection is ignored. `list_changed` is
+read for its type and changes nothing, since a registration's selection is fixed. A
+refusal of the call, `watching: false` and an answer that names nothing leave the turn
+to its intervals. After a call the worker gave no answer, because the channel's deadline
+passed or the connection failed, the pass sends that worker no other watch call, so a
+worker that hangs costs a pass one deadline and not one a source. A `timeout` or
+`unavailable` the worker answers most often names one account's server and ends nothing:
+the pass still asks the worker for its other sources, and a server too slow for the call
+costs one deadline for each source read through it, as each read of it does. The worker
+cuts no request in flight: one still running at the grant's expiry has at least the two
+seconds before the channel's deadline to end, one on a worker clock a second behind. A
+request that runs past that deadline, as one the server leaves unanswered does at the
+default `request_seconds`, makes the call read as no answer, and the pass sends the
+worker no other watch call.
+
+**Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers
+that gave a pass no answer lives in that pass, in one process. A notice heard by one
+worker replica is answered only by that replica, so a hint can arrive a pass late or be
+lost with a worker restart, and the interval refresh reads the resource either way.
+
+**What is shown.** A turn that read at least one named resource records the time it
+asked for the notices as `hinted_at`, in the source's sync state rows of
+`loom.code_index_state`: the namespace's row beside its status and times, and the row
+under the source's mirror. The value is a time and nothing else. The namespace's row
+keeps it until a later turn records a newer one.
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `worker.hinted_at`
+to the registration's owner with the writer role and to a namespace administrator, in a
+request that serves a private source: `""` when no turn read early, and `null` to
+everyone else.
+
 **Rolling upgrade.** A worker build or a proxy configuration without the route answers
-`404`, and no stored value changes meaning.
+`404`, which Loom reads as `denied`: no notice is heard and the turn goes on by its
+intervals. A Loom build without the call sends none, so the worker's lease passes and
+its session ends; it rewrites the namespace's state row without `hinted_at`, so the time
+is answered empty until a notice next makes a turn read early. No stored value changes
+meaning.
 
 ## Account enrollment
 
@@ -833,9 +896,18 @@ request without the cookie cannot spend another person's attempt, and it is spen
 the worker is asked. Standing is read from the finish's own token, never from the
 cookie: the caller and the approval are checked as in the start, the approval's
 generation must be the entry's, and one transaction of the account store reads the
-erasure ledger and locks the approval row, all before the worker is called. The account
-is then linked through the same enrollment `knowledge.source.worker_enroll` runs, with
-the caller's agent, session, actor and source class.
+erasure ledger, locks the approval row and writes the account's row, all before the
+worker is called. That row is the account at generation 1, inactive, with the caller's
+agent, session, actor and source class and the deadline of its link (`link_until`), 120
+seconds ahead on the Postgres clock. The transaction commits before the grant that
+carries the code is issued: a finish whose row is not committed sends no code and
+answers `unavailable`. The account is then linked through the same enrollment
+`knowledge.source.worker_enroll` runs, whose consume activates that row, sets its
+verified resource realm and clears the deadline, only while the deadline is ahead. While
+the deadline is set the row is not an account to its owner: the member page and a
+disconnect leave it out, and a live read, a source registration and a reader link refuse
+it as they refuse any inactive account. An enrollment at any other generation does not
+activate it.
 
 A worker call or a link that answers `overloaded` is made again with a fresh grant after
 a random wait of 100 to 300 ms, until 10 seconds after a start arrived and 30 seconds
@@ -843,9 +915,10 @@ after a finish arrived; past that the answer is `unavailable`. The repeat is saf
 worker refuses `overloaded` before it writes, and its finish answers `ok` for a binding
 whose token it already stored. A finish reads the caller, the approval and the erasure
 ledger again before each grant that carries the code, so a role removed during a wait,
-or an erasure that may reach the collection started during it, hands over no code. An
-erasure of the collection that starts while the worker's call is in flight is not seen:
-the worker stores the token, and the link refuses the account.
+or an erasure that may reach the collection started during it, hands over no code. A
+repeat finds the row its first attempt wrote and keeps its deadline. An erasure of the
+collection that starts while the worker's call is in flight finds that row: it asks the
+worker to delete the connection's token and deletes the row, and the link is refused.
 A deployment with no routes file, without the Postgres knowledge authority, with
 authentication off or with mirrored sources off answers `unavailable` to a start and has
 no entry for a finish to find.
@@ -1196,7 +1269,9 @@ The Postgres tables hold collection approvals, worker accounts, their enrollment
 challenges and team reader links. Each row holds scoped identity, provenance, opaque
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
 upstream endpoint. Issuing a challenge removes its connection's consumed and expired
-ones. Account revocation keeps its generation fence until erasure.
+ones. Account revocation keeps its generation fence until erasure. A restore relies on
+that: an account row stays, active or revoked, until an erasure deletes it, so after a
+ClickHouse restore a registration whose account row is absent is one to remove again.
 
 A member ends their own accounts on one profile of a collection with
 `knowledge.source.worker_disconnect`, which names the worker and the profile digest and
@@ -1264,9 +1339,11 @@ follows that ownership:
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 
-An account row is the only record of where a person's upstream token is, so both
-erasures ask the worker to delete the token before they delete the row
-(`mcp_worker_credentials.revoke_accounts`). The accounts are read 200 at a time in
+An account row is the only record of where a person's upstream token is, and it is
+committed before the worker is sent the code, so both erasures ask the worker to delete
+the token before they delete the row (`mcp_worker_credentials.revoke_accounts`). The row
+of a link in flight, with its deadline set, is paged, asked about and deleted like any
+other. The accounts are read 200 at a time in
 connection order, a namespace erasure's by organization and namespace and an owner's by
 organization and subject under the owner's cutoff, so an account written at or after the
 cutoff is neither asked about nor deleted. An account its owner disconnects while an
@@ -1289,7 +1366,8 @@ attempts budget still ends; a pass that deleted none counts, so a worker that ne
 confirms ends the erasure abandoned. A process whose routes file is configured and not
 loaded fails the same way and asks nobody. The step runs only under the Postgres
 authority, and a restore replay never runs it: a worker's secret mount is not a restored
-store.
+store. After a Postgres restore `loom reconcile` deletes a deleted owner's accounts,
+challenges and reader links again without asking a worker.
 
 Three kinds of account are skipped, and the delete that follows removes their rows: an
 account on a profile no person authorizes, whose record is the operator's; an account
@@ -1327,6 +1405,36 @@ record the worker kept, or routes that do not name the worker or the profile or 
 profile no person's authorization) the token may stay in the worker's mount and Loom
 writes one audit row, `worker_account.orphaned`, with the worker's and the connection's
 ids; the operator deletes that token record.
+
+The row of the link is removed last: once the worker answered `deleted`, or once the
+audit row is written, and never before either, because until then it is the record of
+where the token is. Where the worker left no token (it answered `denied` or
+`overloaded`, or was sent nothing) only the row is removed. The removal waits for
+Postgres one second of its own, counted after the asking. A row the link activated is
+not removed: it is the account the cleanup revoked, and stays disconnected.
+
+A link that did not complete within its deadline is undone by the
+`worker_account_link_sweep` worker, which is always on under the Postgres authority.
+Every 60 seconds it reads up to 32 rows, of any organization, whose deadline has passed,
+oldest first, and runs the finish's cleanup for each: `authorize_revoke` at generation
+1, up to three asks within 3 seconds, and the row deleted on `deleted`. On any other
+outcome it writes `worker_account.orphaned` with the row's organization, namespace and
+actor and the worker's and the connection's ids, then deletes the row; a row whose audit
+row was not written stays for the next pass. So a row a finish could not remove (its
+removal failed, or its audit row was not written) is removed by a pass. The pass links
+no account: a link needs the caller's standing, read from the caller's own token.
+
+The deadline is 120 seconds. A link lands at most about 70 seconds after its row is
+written (30 seconds of hand-over retries, one worker call and one link attempt of 29
+seconds) and its cleanup ends about 5 seconds later, so a pass meets no finish that
+still runs, and the consume refuses a link that comes later than the deadline. A pass
+with no row past its deadline reads once and succeeds. With such a row, a process whose
+routes file is configured and not loaded asks nobody, writes nothing and fails the pass
+with the retryable error an erasure raises; a deployment with no routes file has no
+worker to ask, so the audit row is written and the row deleted. The cleanup is at least
+once: two supervisors that overlap, or a pass after a finish that wrote its audit row
+and did not remove its row, ask the worker again, which changes nothing there, and can
+write a second `worker_account.orphaned` row for one connection.
 
 ## Stored copies and refresh
 
@@ -1573,11 +1681,11 @@ in `copies`:
 `knowledge.source.list` and `inspect` answer `paused` to every reader of the namespace.
 To the registration's owner and a namespace administrator, in a request that declares
 session protection, the `worker` block also answers the source's `status`,
-`last_synced_at` and `requested_at` (`null` to anyone else, `""` when nothing is
-recorded yet), and `inspect` answers the selected resource ids (`worker.resources`) to
-the owner alone. The state is the registration's own: registering resets the sync state
-row of its name before the row goes active, so nothing a removed source of that name
-recorded is answered for it.
+`last_synced_at`, `requested_at` and `hinted_at` ([change notices](#change-notices))
+(`null` to anyone else, `""` when nothing is recorded yet), and `inspect` answers the
+selected resource ids (`worker.resources`) to the owner alone. The state is the
+registration's own: registering resets the sync state row of its name before the row
+goes active, so nothing a removed source of that name recorded is answered for it.
 
 During a rolling upgrade a replica one release behind honours a stored pause on every
 read path. Asked to pause or resume a worker source of either kind, or to refresh a

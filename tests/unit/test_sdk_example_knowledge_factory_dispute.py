@@ -462,7 +462,7 @@ async def test_the_dispute_case_passes_and_prints_the_three_states(
     assert said[at[0] - 1] == f"  {NAME}: suspected; churned customer: alternatives"
     assert (said[at[1] - 1], said[at[2] - 1]) == (f"  {NAME}: allowed", f"  {NAME}: suspected")
     assert said[-2:] == [
-        "1 of 26 coverage entries exercised",
+        "1 of 28 coverage entries exercised",
         "case dispute: passed; qualified is read from a default run",
     ]
     # One allow is recorded, the reviewer's, and no write of the run named a winner.

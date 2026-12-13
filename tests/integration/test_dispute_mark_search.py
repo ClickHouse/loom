@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._eventually import eventually  # noqa: E402
+from tests.integration._eventually import eventually, term_leg_joined  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
@@ -325,7 +325,7 @@ async def test_an_ask_notes_the_other_claim_as_served(
 
         # An answer the model writes serves the same hits, and no step of it is degraded
         # by the mark.
-        out = await _call(bot, "memory.ask", query=QUERY, top_k=5)
+        out = await term_leg_joined(lambda: _call(bot, "memory.ask", query=QUERY, top_k=5))
         governed = [h for h in out["results"] if h.get("governed")]
         assert out["source"] == "synthesized" and governed
         others = governed[0]["use_guidance"]["definition_dispute"]["others"]

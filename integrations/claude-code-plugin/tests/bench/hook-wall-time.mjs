@@ -25,6 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { repoIdentity } from "../../lib/loom-client.mjs";
 import { hostStarts } from "../hook-if.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -104,9 +105,14 @@ function sandbox() {
   const cwd = path.join(dir, "work");
   for (const d of [path.join(home, ".loom"), tmp, cwd]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(home, ".loom", "token"), TOKEN, { mode: 0o600 });
+  // The rules offer off, as for every session but at most one a day: the
+  // offer's background plan would call github.com and add a process and an op.
+  const origin = "https://github.com/example/bench.git";
+  const offers = { instructions_offer: { [repoIdentity(origin).id]: { off: true } } };
+  fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify(offers), { mode: 0o600 });
   const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
-  git("remote", "add", "origin", "https://github.com/example/bench.git");
+  git("remote", "add", "origin", origin);
   fs.mkdirSync(path.join(cwd, "src"));
   for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(cwd, "src", `m${i}.py`), `def f${i}():\n    return ${i}\n`);
   git("add", "-A");

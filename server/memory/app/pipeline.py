@@ -21,13 +21,16 @@ from server.core.hashing import hash_text
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REFUSED,
+    REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
     _RefusedFact,
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
+from server.memory.app import capture_review
 from server.memory.app.assistant_learnings import file_assistant_rules
+from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
 from server.memory.domain import memory_stage
 from server.memory.domain.decision_schema import (
@@ -226,10 +229,18 @@ async def _step_fetch_existing_memories(
             user_id=state.user_id,
             session_id=state.session_id,
         )
-        state.existing_memories = await _fetch_relevant_existing_memories(
+        found = await _fetch_relevant_existing_memories(
             identity,
             state.messages,
             limit=50,
+            line=line_isolation.capture_line(state),
+        )
+        # Only a coding capture's prompt marks a session or branch row and has a scope
+        # field: any other capture extracts everywhere facts, judged against no such row.
+        state.existing_memories = (
+            found
+            if _is_session_capture(state)
+            else [m for m in found if not m.get("scope", "").startswith(("session|", "branch|"))]
         )
     except Exception as e:  # noqa: BLE001 — a failed existing-memory read must not fail extraction
         log.warning("fetch_existing_memories step failed: %s", e)
@@ -393,7 +404,8 @@ async def _step_llm_extract(
         {
             "key": f.memory_key,
             "value": f.value,
-            "tags": list(f.tags),
+            "tags": line_isolation.model_tags(f.tags),
+            "scope": f.scope,
             "entities": list(f.entities or []),
             "entity_types": dict(getattr(f, "entity_types", None) or {}),
             "linked_keys": list(f.linked_keys or []),
@@ -843,7 +855,11 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
         log.warning("verify_durable: stored-memory read failed (non-fatal): %s", e)
         return []
-    return [found.get(t, []) for t in texts]
+    # A fact is already stored only by a row of its own scope key.
+    return [
+        line_isolation.same_scope(found.get(t, []), line_isolation.write_key(f, state))
+        for f, t in zip(facts, texts, strict=True)
+    ]
 
 
 async def _reinforce_restated(state: WorkflowState, memory_ids: list[str]) -> None:
@@ -1051,25 +1067,25 @@ async def _step_hash_dedup(
     config: dict[str, Any],
 ) -> WorkflowState:
     """Drop facts whose canonical hash already exists in
-    state.existing_memories."""
+    state.existing_memories under the fact's scope key."""
     del config
     # The stored column and the fetch step hash the canonical JSON of the
     # value (server.core.hashing.sha256_value); this step hashes the same way.
     from server.core.hashing import sha256_value as _content_sha256
 
-    existing_shas: set[str] = {
-        hash_text(m.get("content_sha256"))
+    existing_shas: set[tuple[str | None, str]] = {
+        (m.get("scope"), hash_text(m.get("content_sha256")))
         for m in state.existing_memories
         if m.get("content_sha256")
     }
     kept: list[dict[str, Any]] = []
     skipped = 0
     for fact in state.extracted_facts:
-        sha = _content_sha256(fact.get("value", ""))
-        if sha in existing_shas:
+        held = (line_isolation.write_id(fact, state), _content_sha256(fact.get("value", "")))
+        if held in existing_shas:
             skipped += 1
             continue
-        existing_shas.add(sha)
+        existing_shas.add(held)
         kept.append(fact)
     state.extracted_facts = kept
     state.skipped_dedup = skipped
@@ -1163,7 +1179,11 @@ def _fact_row(state: WorkflowState, fact: dict[str, Any]) -> tuple[str, list[str
     own = [t for t in fact.get("tags") or [] if not (coding and t == CONSTRAINT_TAG)]
     proposed = _is_session_capture(state) and fact.get("stage") == "proposed"
     extra = [DECISION_TAG, PROPOSED_TAG] if proposed else []
-    candidates = [*own, *state.extra_tags, *_source_role_tags(state.messages, fact), *extra]
+    role_tags = [
+        *_source_role_tags(state.messages, fact),
+        *line_isolation.scope_tags_of(fact, state),
+    ]
+    candidates = [*own, *state.extra_tags, *role_tags, *extra]
     tags = list(dict.fromkeys(t for t in map(str, candidates) if t))
     if proposed:
         return SCHEMA_NAME, tags
@@ -1290,8 +1310,10 @@ async def _adopt(
     """Adopt each stored undecided memory a user's decision decided (`_adopt_one`).
     `pairs` holds one fact per row (`_route_decides` settled the others at the verifier
     step). Returns every fact it did not adopt, which the caller writes as a new fact
-    instead: a user's decision is never skipped."""
-    if not pairs or await _review_rule_holds(state):
+    instead: a user's decision is never skipped. A capture held for its writer's review
+    (`proposed`) adopts nothing, so each decision is written as a waiting fact: an
+    adoption would serve the decision as a new version of the stored row."""
+    if not pairs or state.propose or await _review_rule_holds(state):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []
@@ -1310,12 +1332,12 @@ async def _adopt(
 def _stand_in_start(
     fact: dict[str, Any], state: WorkflowState, end: datetime | None
 ) -> datetime | None:
-    """The start of a fact the extractor gave none: the call's `valid_at`, else (with an
-    observation date) the fact's `temporal_anchor` when it is not in the future, since a
-    plan holds from when it was stated, else the observation date. The first of them
-    before the end the text gave: all fall on or after it for a fact that ended before
-    it was said. A foresight end, set later, is not tested: "until tonight" ends at
-    midnight of the day it was said."""
+    """The start of a fact the extractor gave none, or one on a later day than its end:
+    the call's `valid_at`, else (with an observation date) the fact's `temporal_anchor`
+    when it is not in the future, since a plan holds from when it was stated, else the
+    observation date. The first of them before the end the text gave: all fall on or
+    after it for a fact that ended before it was said. A foresight end, set later, is
+    not tested: "until tonight" ends at midnight of the day it was said."""
     fallbacks = [state.valid_at]
     obs_dt = parse_iso_dt(state.observation_date)
     if obs_dt is not None:
@@ -1330,10 +1352,11 @@ async def _step_bulk_write(
 ) -> WorkflowState:
     """Convert extracted_facts to bulk_set entries and write. First, adopt the stored
     undecided memories the verifier step routed here; a decision not adopted is
-    written with the rest."""
+    written with the rest, so the fleet gate runs after the adoption."""
     del config
     await _file_agent_rules(state)
     state.extracted_facts += await _adopt(state, state.adopting)
+    await line_isolation.hold_scoped_until_fleet(state)
     # The deterministic passes read the messages, not the extractor's output — a session
     # that is only "please forget X" / "got it" extracts to nothing and still has work
     # here. Under an operator policy every row comes from the model that was given it,
@@ -1348,11 +1371,18 @@ async def _step_bulk_write(
     state.premise_facts = len(premise_facts)
     if premise_facts:
         state.extracted_facts = [*state.extracted_facts, *premise_facts]
+    if state.propose or state.expire_before is not None:
+        # Once per extraction, before the write and its admission passes, also for a
+        # batch that extracted nothing. A served batch adds no waiting row.
+        n_new = len(state.extracted_facts) if state.propose else 0
+        await capture_review.expire(state.org, state.namespace, state.expire_before, n_new=n_new)
     if not state.extracted_facts and not forget_requests_from_messages(state.messages):
         return state
 
     from server.memory.app.drops import record_drop
 
+    newest_wins = await _newest_wins(state)
+    state.extracted_facts = await line_isolation.scoped_keys(state, newest_wins=newest_wins)
     # Under `newest_wins` two facts in one batch that share a
     # key are two statements of one attribute, and the later one is the live
     # one. The earlier is dropped with a trace instead of being written as
@@ -1361,7 +1391,6 @@ async def _step_bulk_write(
     # relation are statements of one attribute too: the later one is live, as
     # it would be had the two arrived in separate batches.
     facts = state.extracted_facts
-    newest_wins = await _newest_wins(state)
     facts, dropped = (
         keep_latest_per_key(facts) if newest_wins else keep_latest_relation_keyed(facts)
     )
@@ -1424,9 +1453,15 @@ async def _step_bulk_write(
         if verdict in ("UNCERTAIN", "CORRECT"):
             trace = f"{trace}|verdict={verdict.lower()}"
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
-        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or _stand_in_start(
-            fact, state, fact_valid_to
-        )
+        # A stated start on a later day than the fact's end (the day it was said, for a
+        # fact that ended before) gives way to a stand-in before that end, or none, as for
+        # a fact that ended before it was said. A start on the end's day stays: the row
+        # then holds at no time either, but without it would hold at every date before
+        # its end. `valid_to` is a date, so the day decides, not the time a start gives.
+        stated = parse_iso_dt(fact.get("valid_at"))
+        if stated and fact_valid_to and stated.date() > fact_valid_to.date():
+            stated = None
+        fact_valid_at = stated or _stand_in_start(fact, state, fact_valid_to)
         # Ownership: a fact about someone other than the user
         # carries `about:other`, so the profile fold leaves it out and the
         # reader sees whose preference it is.
@@ -1519,10 +1554,29 @@ async def _write_entries(
         "session_id": state.session_id,
     }
     entries, forgotten = await drop_deleted_values(get_client(), scope, entries)
+    replaces: dict[str, list[str]] = {}
+    if state.propose and entries:
+        # Once an extraction, never once a bulk_set pass: a held capture over a key that
+        # holds a fact waits beside it, under a sibling key, naming the rows it replaces.
+        entries, replaces = await capture_review.rekey_held(state, entries)
     if entries:
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
+        bulk_input._propose = state.propose
+        bulk_input._replaces = replaces
         _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
+        _note_rejected_before(state)
     state.refused = [f.model_dump() for f in forgotten] + state.refused
+
+
+def _note_rejected_before(state: WorkflowState) -> None:
+    """Each fact the write refused because its writer dropped the text in review before,
+    in the drop ledger: once an extraction, never once a bulk_set pass."""
+    from server.memory.app.drops import record_drop
+
+    for refused in state.refused:
+        if refused["verdict"] == REJECTED_BEFORE:
+            key = refused["memory_key"]
+            record_drop(state.org, state.namespace, "capture_review", REJECTED_BEFORE, item=key)
 
 
 def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:

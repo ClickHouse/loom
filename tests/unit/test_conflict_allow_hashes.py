@@ -36,6 +36,7 @@ from server.memory.domain.definition_disputes import (
     dispute_state,
     holds,
 )
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import MemoryRow
 from server.memory.store import conflicts as repo
 from server.memory.store.rows import stored_value_text
@@ -123,6 +124,7 @@ class _World:
                 "run_id": "-",
                 "valid_at": None,
                 "dist": 0.05,
+                "scope_tags": [],
             }
             for head in self.heads.values()
             if head.memory_key != written_key and head.status in ("active", "conflicted")
@@ -230,6 +232,7 @@ async def _write(world: _World, key: str, value: Any, *, path: str = "memory.set
     elif path == "memory.bulk_set":
         how = {"candidate_rows": world.candidates(key), "resolved_policy": "auto_reinforce"}
     result = await cf.check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         org="o",
         namespace="n",
         agent="a",
@@ -421,6 +424,19 @@ async def test_two_peers_under_one_key_with_different_text_make_one_pair_by_key(
     target = world.put(3, B, FRIDAY, conflict_with=[_id(1), _id(2)], status="conflicted")
     await _allow(target)
     assert list(world.pairs) == [(A, B)] and world.hashes() == ("", "")
+
+
+async def test_an_allow_leaves_out_a_superseded_peer_and_binds_the_live_one(
+    world: _World,
+) -> None:
+    """A value a later row replaced holds no claim: the pair binds the live text alone.
+    Fails when the superseded text makes the pair one by key."""
+    world.put(1, A, MONDAY, status="superseded")
+    world.put(2, A, "The deploy day is Tuesday.")
+    target = world.put(3, B, FRIDAY, conflict_with=[_id(1), _id(2)], status="conflicted")
+    await _allow(target)
+    assert list(world.pairs) == [(A, B)]
+    assert world.hashes() == (_sha("The deploy day is Tuesday."), _sha(FRIDAY))
 
 
 async def test_a_failed_pair_insert_after_an_accepted_settle_fails_the_call_and_a_repeat_leaves_one_pair_or_none(

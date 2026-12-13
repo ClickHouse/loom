@@ -60,6 +60,10 @@ class _ConflictRow(ProjectedRow):
     pinned: bool
     created_at: datetime
     conflict_with: list[str]
+    # True when the caller's read scope left out a peer this row names: `conflict_with`
+    # then lists only the peers in that scope, and a resolve without `peer_id` still
+    # writes the others flagged against the row.
+    conflict_with_hidden: bool = False
     content_sha256: str = ""  # "" for a high row
     # Sensitivity tier ('' | low | medium | high); a high row comes without its value.
     sensitivity: str = ""
@@ -84,10 +88,13 @@ class ConflictBacklog(BaseModel):
 
 
 class ConflictsListOutput(BaseModel):
-    # Conflicted memories, newest version first; empty on a `count_only` or `keys_only`
-    # call.
+    # Conflicted memories, newest version first, without a row whose listed version was
+    # gone before its value was read; empty on a `count_only` or `keys_only` call. Such a
+    # row's key was written again, or erased, while the page was read, so a page can hold
+    # fewer rows than `limit`.
     rows: list[_ConflictRow]
-    # Pass as `before_version` for the next page; null on the last page.
+    # The version of the last row the page listed, in `rows` or left out: pass it as
+    # `before_version` for the next page; null on the last page.
     next_before_version: int | None = None
     # The live conflicted count for the namespace; set on a count_only call.
     total: int | None = None
@@ -105,15 +112,18 @@ class ConflictsResolveInput(BaseModel):
     # The conflicted memory the decision is about (an org-wide id); it must live in
     # `namespace`.
     memory_id: str
-    # `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates
-    # the peers; `allow` reactivates all and allowlists each key pair for the two texts it
-    # read; `confirm` records that two definitions disagree. A later edit of either
-    # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
-    # takes the two definitions `memory_id` and `peer_id` name as they read now.
+    # `revise` keeps it and tombstones the peers flagged against it; `contract` tombstones
+    # it and reactivates them; `allow` reactivates it and them and allowlists each key pair
+    # for the two texts it read; `confirm` records that two definitions disagree. An
+    # `allow` records no pair for a peer that was superseded or is a duplicate. A later
+    # edit of either memory of an allowed pair is checked again, and a `confirm` settles no
+    # conflict: it takes the two definitions `memory_id` and `peer_id` name as they read
+    # now.
     decision: ResolveDecision
-    # Optional: scope the resolve to one specific peer (revise against
-    # just that one), which must be flagged too. If unset, the resolve fans
-    # out across the flagged peers in conflict_with. An `allow` whose `peer_id` the
+    # Optional: scope the resolve to one specific peer (revise against just that one),
+    # which must be flagged against it too: conflicted and naming it in its own
+    # conflict_with. If unset, the resolve fans out across the peers flagged against it; a
+    # peer flagged only against other rows is left as it is. An `allow` whose `peer_id` the
     # memory does not list in conflict_with settles no conflict: it is a decision that
     # two definitions both apply. The two must be live definitions saved for the whole
     # namespace under a `definition/` key that share a name and differ in text (the

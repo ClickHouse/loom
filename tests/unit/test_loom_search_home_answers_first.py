@@ -1,6 +1,6 @@
 """When a fact from the caller's home namespace leads the
 memory section, loom_search withholds foreign-namespace memory/knowledge
-rows and the conversation section."""
+rows and the past-session turns after the first two."""
 
 from __future__ import annotations
 
@@ -105,6 +105,14 @@ def _laptop_payload() -> dict[str, Any]:
                     "ts": "2026-08-04T17:49:37",
                     "namespace": "jdoe",
                 },
+                {
+                    "thread_id": "e012",
+                    "msg_id": "77c0",
+                    "role": "assistant",
+                    "content_excerpt": "the test matrix ...",
+                    "ts": "2026-08-01T09:12:00",
+                    "namespace": "jdoe",
+                },
             ]
         },
     }
@@ -115,18 +123,26 @@ def test_the_home_fact_answers_and_the_widening_is_withheld() -> None:
     assert lead is out["memory"]["results"][0]
     assert [h["memory_key"] for h in out["memory"]["results"]] == ["what_i_test"]
     assert out["knowledge"]["results"] == [] and out["knowledge"]["embedding_model"] == "m"
-    assert out["conversations"]["results"] == []
+    # the two best past-session turns stay beside the fact: they quote why it holds
+    assert [h["thread_id"] for h in out["conversations"]["results"]] == ["81f4", "d68f"]
     assert out["withheld"] == {
         "memory": 4,
         "knowledge": 3,
-        "conversations": 2,
+        "conversations": 1,
         "reason": "home_fact_leads",
         "lead": "what_i_test",
     }
     note = withheld_note(out)
     assert (
-        "Withheld 4 memory, 3 knowledge, 2 conversations hit(s)" in note and "[what_i_test]" in note
+        "Withheld 4 memory, 3 knowledge, 1 conversations hit(s)" in note and "[what_i_test]" in note
     )
+
+
+@pytest.mark.parametrize(("keep", "kept"), [(None, 3), (0, 0), (5, 3)])
+def test_a_leading_fact_keeps_the_turns_it_is_asked_to(keep: int | None, kept: int) -> None:
+    answer_first(out := _laptop_payload(), "jdoe", keep_conversations=keep)
+    assert len(out["conversations"]["results"]) == kept
+    assert out["withheld"].get("conversations", 0) == 3 - kept
 
 
 def test_a_foreign_row_within_the_margin_and_home_rows_stay() -> None:

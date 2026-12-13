@@ -376,6 +376,10 @@ FOCUS_TABLES: dict[str, str] = {
     "conversations": "positionCaseInsensitive(content, {tok:String}) > 0 AND tombstoned_at IS NULL",
     "context_blobs": "positionCaseInsensitive(content, {tok:String}) > 0 AND tombstoned_at IS NULL",
     "code_search_trace": "positionCaseInsensitive(query, {tok:String}) > 0",
+    "code_hook_events": (
+        "positionCaseInsensitive(path, {tok:String}) > 0 OR "
+        "positionCaseInsensitive(pattern, {tok:String}) > 0"
+    ),
     "events": (
         "positionCaseInsensitive(payload, {tok:String}) > 0 OR "
         "arrayExists(x -> positionCaseInsensitive(x, {ktok:String}) > 0, keys)"
@@ -394,6 +398,7 @@ _BEHAVIORAL_EXTRA_SKIP = {
     "memory.cross_promote",
     "conflicts.propose_revision",
     "code.outcome",
+    "code.hook_events",
     "memory.demonstrate",
     "namespace.validate",
     "knowledge.synthesize",

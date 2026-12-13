@@ -1,10 +1,13 @@
 """Private canonical-owner verification; it does not widen end-user erasure."""
 
+from collections.abc import Sequence
+
 from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient
 from server.erasure.store.census import (
     connected_account_residue,
     connected_source_residue,
+    worker_account_residue,
     worker_source_residue,
 )
 
@@ -32,6 +35,13 @@ async def require_worker_sources_erased(
     org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> None:
     if await worker_source_residue(org, subject, before=before, ch=ch):
+        raise OverloadedError("worker-source cleanup is incomplete; retry", retry_after_s=1)
+
+
+async def require_worker_accounts_erased(
+    org: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> None:
+    if await worker_account_residue(org, connections, ch=ch):
         raise OverloadedError("worker-source cleanup is incomplete; retry", retry_after_s=1)
 
 

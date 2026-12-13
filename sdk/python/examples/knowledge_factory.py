@@ -1,11 +1,14 @@
 """Run the knowledge factory loop against a disposable Loom deployment with three tokens:
-a weekly report fails on an outdated definition, the reporter files a problem report
-against the revision it read, a writer records its investigation as a correction and
+a weekly report fails on an outdated definition, a scripted person says the definition
+is wrong, the reporter files that turn as a problem report against the revision it
+read, a writer records its investigation as a correction and
 closes it with a change plan that cites the source document, the source document
 changes and the accept of that plan is refused as stale, the writer's next attempt cites
 the changed document, an administrator accepts that plan by its hash, which publishes
 the definition once, and resolves the report with the published revision, and a fresh
-run is served the published definition and passes on other numbers.
+run is served the published definition and passes on other numbers. The definition's
+runs are then read by revision: the failed run is listed under the reported revision
+with its report, and the fresh run under the published one.
 
     python knowledge_factory.py run --result kf-result.json
     python knowledge_factory.py cleanup --result kf-result.json --accept-org-cache-loss
@@ -16,11 +19,14 @@ mcp` also repeats the fresh run over MCP, by operation name, with the reporter's
 and in the case `dispute` reads the dispute and searches the name over MCP. With `run
 --case two-source --stage revoked-access` it repeats the two replies after the revoke
 over MCP. `run --stage NAME` adds an opt-in stage of the case after its own stages, and
-may be repeated.
+may be repeated. `run --agent-cmd CMD` gives the reporter's two turns and the curator's
+turn of this loop to a command the operator names, which reads Loom with the role's
+token and answers one JSON document: the result then reads `mode: "agent"` and records
+the command's models, configuration and usage, and `qualified` is null.
 
-The reporter, the curator, the reviewer and the grader are scripted and no call is
-answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
-well. A pass of this loop reads `qualified: true`: an approval did not outlive the
+Without that flag the reporter, the curator, the reviewer and the grader are scripted and
+no call is answered by a model: a pass shows that Loom keeps its contract, not that an
+agent reasons well. A pass of this loop reads `qualified: true`: an approval did not outlive the
 evidence it named, and a second accept of the applied plan published nothing. The
 inputs, the result document and the limits are in
 docs/guides/knowledge-factory-workflow.md. Exit codes: 0 passed, 1 failed, 3 the
@@ -37,10 +43,13 @@ import json
 import os
 import re
 import secrets
+import shlex
+import shutil
 import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -52,6 +61,44 @@ MODE = "deterministic"
 REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
 ROLES = (REVIEWER, CURATOR, REPORTER)
 AGENTS = {role: f"kf-{role}" for role in ROLES}
+# A run with `--agent-cmd`: the flag, what the result's `mode` then reads, and the file
+# beside the entry that holds the child runner, the checks of a turn and the stand-in
+# command. The file is loaded only for such a run.
+AGENT_FLAG, AGENT_MODE, AGENT_MODULE = "--agent-cmd", "agent", "knowledge_factory_agent.py"
+AGENT_HELP = (
+    "give the reporter's and the curator's turns to this command;"
+    " see the guide, With an agent command"
+)
+# The checks that judge the command's answer, or what the command was served: in an
+# agent run each is recorded under its stage's `agent_observations` and fails no stage.
+# Every other check says what Loom did and fails its stage in either mode.
+AGENT_OBSERVED = frozenset(
+    {
+        "run_1_grade_is_fail",
+        "run_2_grade_is_pass",
+        *(
+            f"run_{number}_{name}"
+            for number in (1, 2)
+            for name in (
+                "credit_counts",
+                "revision_recorded",
+                "served_the_published_copy",
+                "evidence_read",
+            )
+        ),
+        "control_unaffected_by_the_correction",
+        "problem_recorded_by_the_reporter",
+        "run_1_listed_failed_under_the_reported_revision",
+        "reported_revision_names_the_report",
+        "run_2_listed_passed_under_the_published_revision",
+        "reported_and_published_revisions_differ",
+    }
+)
+NOT_RECORDED = "not_recorded"
+# The check of the rule the scripted reviewer holds a command's proposal to, and the
+# reason it rejects one with: a sentence that holds no word of the proposal.
+RULE = "proposal_meets_the_reviewers_rule"
+RULE_REASON = "The proposed definition is not the reviewed correction."
 # One attempt per call: a call that reached its handler is never resent, so a write that
 # is not idempotent is stored once. A call answered 429 is the one the SDK sends again
 # (`pacing`): the rate limiter, or a server process at one of its in-flight limits,
@@ -84,10 +131,12 @@ SOURCE_URI = "urn:loom:example:kf:data-dictionary"
 SOURCE_TITLE = "Data dictionary"
 QUESTION = "What is an active account?"
 GOAL = "Prepare the weekly account report"
-# What the reporter saw, in run 1's reflection and in its report: not the fix, so no
-# column name and no figure.
-PROBLEM = "The definition names a column the numbers source does not have."
+CURATION_GOAL = "Prepare the correction of the reported definition"
 GRADER = "fixture-grader"
+# The two texts `curation.json` holds for the report: what the reporter itself saw, which
+# run 1's reflection records, and the turn of a scripted person, which is the report's
+# problem text unchanged. Neither names the fix, so neither holds a column name or a figure.
+OBSERVATION, PROBLEM_TURN = "observation", "problem_turn"
 # The name of the correction plan's one item and of the stage the curator records, and
 # the two reasons: sentences that hold no column name and no figure.
 PLAN_ITEM = "definition"
@@ -108,9 +157,39 @@ REGISTERED = "{role}_namespace_registered_with_the_marker"
 COLLECTION = "col-kf-{run_id}-{name}"
 CREATED = "{name}_collection_created_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
-# The read behind the revision a run stage prints, and the one behind a copy.
+# The read behind the revision a run stage prints, the one behind a copy, and the one
+# behind the revision a report names.
 SERVED_READ = "run.reliance: the newest version the run was served"
 COPY_READ = "memory.search: scope shared, the term leg off"
+REPORTED_READ = "memory.get before the report"
+# The read behind a run's control revision: labelled with the run, or, in an agent run,
+# the example's own read before the turn.
+CONTROL_READ = "memory.get labelled with the run"
+CONTROL_READ_UNLABELLED = "memory.get before the turn, not labelled"
+# The reads behind a stage's `revision_outcomes`: the listing alone, the listing with
+# the report read by its id where the answer serves no reports, and what the first of
+# them ends with where the report is under another revision than run 1's.
+OUTCOMES_READ = "run.revision_runs: runs_listed, reports"
+OUTCOMES_READ_REPORT = "run.revision_runs: runs_listed; knowledge.reports.get: target_version_text"
+OUTCOMES_READ_ROW = "; the report under the row's revision"
+# As many reports as one `knowledge.reports.list` returns.
+REPORT_ROWS = 200
+# The audit read of the report stage: pages of 500 rows, at most 20 of them, from the
+# client's clock at the start of `setup` less five minutes, which only bounds the read.
+AUDIT_ROWS, AUDIT_PAGES, AUDIT_SLACK_S = 500, 20, 300
+# The events a memory write leaves in the audit log, each with `memory_key` in its
+# subject. Such a row names its writer as kind and subject; an audited op's row holds
+# the bare subject.
+MEMORY_WRITES = (
+    "memory.set",
+    "memory.update",
+    "memory.update_by_id",
+    "memory.bulk_set",
+    "memory.revision",
+)
+# What the proof that the personal request stayed personal covers: a document write
+# leaves no audit row of its own.
+PERSONAL_COVERS = "reports and memory rows"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 # What is wrong with a base URL the SDK refuses, which it does when a client is built.
 ADDRESS = "not an http or https URL with a host"
@@ -176,6 +255,7 @@ NEEDS: dict[str, list[str]] = {
         "evidence",
     ],
     "knowledge.reports.get": ["report_id"],
+    "knowledge.reports.list": ["limit"],
     "knowledge.reports.update": ["report_id", "action", "resolution_revision"],
     "procedure.add": ["name", "situation", "steps"],
     "run.begin": ["goal"],
@@ -184,7 +264,8 @@ NEEDS: dict[str, list[str]] = {
     "run.get": ["run_id"],
     "run.reliance": ["run_id"],
     "run.grade": ["run_id", "grade", "source", "reason"],
-    "audit.list": ["event_type"],
+    "run.revision_runs": ["kind", "key"],
+    "audit.list": ["event_type", "namespace", "since", "limit", "cursor", "actor"],
     "memory.proposals": [],
     "memory.proposal_decide": ["memory_keys", "decision", "approved_sha256", "reason"],
     "memory.provenance": ["memory_key"],
@@ -263,6 +344,13 @@ CASES: dict[str, Case] = {
         "a correction through report, review and publication",
         STAGES,
         opt_in=(
+            # The first: its run must be served the published revision before a later
+            # stage confirms, verifies or holds anything.
+            (
+                "recurrence",
+                "grade a run of the published revision fail and file a related report",
+                "knowledge_factory_stage_recurrence.py",
+            ),
             (
                 "use-guidance",
                 "check the use guidance on what a search serves, and show a person's review"
@@ -357,9 +445,11 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
 # time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
-# `review_policy`, `skills`, `stewardship`, `required_suite` and `use_guidance` each name
-# a flag of the default loop that is no case's. `revoked_access` names its case with its
-# stage, and its stage adds `transports`, the transports its checks were made on.
+# `review_policy`, `recurrence`, `skills`, `stewardship`, `required_suite`,
+# `use_guidance` and `real_agent_run` each name a flag of the default loop that is no
+# case's. `revoked_access`
+# names its case with its stage, and its stage adds `transports`, the transports its
+# checks were made on. `revision_outcomes` is the loop's read of its runs by revision.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -375,11 +465,13 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "interrupted_pass_retry": _entry("criterion", LOOP),
     "stale_source_refusal": _entry("criterion", LOOP),
     "duplicate_publication_guard": _entry("criterion", LOOP),
-    "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
+    "real_agent_run": _entry("criterion", AGENT_FLAG, gates=False),
     "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
     "review_policy": _entry("criterion", "--stage review-policy", gates=False),
     "revoked_access": _entry("criterion", REVOKED_ACCESS, gates=False),
+    "revision_outcomes": _entry("criterion", LOOP, gates=False),
+    "recurrence": _entry("criterion", "--stage recurrence", gates=False),
     "skills": _entry("extension", "--stage skill", gates=False),
     "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
@@ -390,17 +482,20 @@ COVERAGE: dict[str, dict[str, Any]] = {
 }
 
 
-def coverage(case: str, stages: list[str], transport: str = HTTP) -> dict[str, dict[str, Any]]:
+def coverage(
+    case: str, stages: list[str], transport: str = HTTP, agent: bool = False
+) -> dict[str, dict[str, Any]]:
     """The result's `coverage` for a run of `case` with the opt-in `stages` over
-    `transport`: an entry reads exercised when the selection includes its flag, and
-    otherwise carries `needs`, its flag or the word for what is not built. A flag that
-    is no case's is a flag of the default loop: in a run of another case it selects
-    nothing, and its entry needs the loop."""
+    `transport`, with an `agent` command or without: an entry reads exercised when the
+    selection includes its flag, and otherwise carries `needs`, its flag or the word
+    for what is not built. A flag that is no case's is a flag of the default loop: in a
+    run of another case it selects nothing, and its entry needs the loop."""
     selection = {f"--case {case}", *(f"--stage {name}" for name in stages)}
     # An opt-in stage of another case than the loop is named with its case.
     selection |= {f"--case {case} --stage {name}" for name in stages}
     if case == DEFAULT_CASE:
         selection.add(f"--transport {transport}")
+        selection |= {AGENT_FLAG} if agent else set()
     out: dict[str, dict[str, Any]] = {}
     for name, entry in COVERAGE.items():
         by = entry.get("by", "")
@@ -502,6 +597,10 @@ def classify(status: int, detail: dict[str, Any]) -> str:
 class Held:
     """What a later stage needs from an earlier one."""
 
+    # Setup: the client's clock when it began less the slack, as the audit read's
+    # `since`, and the id of the definition's row, whose first write that read starts at.
+    since: str = ""
+    first_row: str = ""
     # Setup: the hash and the promotion of revision 1.
     first_sha256: str = ""
     first_event: str = ""
@@ -533,6 +632,13 @@ class Held:
     promoted_by: Any = None
     # Each run's grader, as the audit row names it.
     graders: dict[str, Any] = field(default_factory=dict)
+    # Each run's grade and reported keys as the example sent them, and whether run 1's
+    # `run.complete` wrote a reflection.
+    sent: dict[str, dict[str, Any]] = field(default_factory=dict)
+    reflected: bool = False
+    # In an agent run, investigation: the definition and the supporting sentence the
+    # command proposed, which every later attempt and the publication use.
+    proposed: dict[str, Any] = field(default_factory=dict)
 
 
 def miss(kind: str, what: str, detail: str) -> dict[str, str]:
@@ -560,10 +666,13 @@ def unset(args: argparse.Namespace, names: tuple[str, ...]) -> list[dict[str, st
     return out
 
 
-def load_fixture(module: ModuleType | None = None) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """The fixture files by name, and a miss for each that is absent or malformed. For
-    a case with a `module`: what its `load_case` returns, under the case file's name,
-    or one miss with the loader's message. The default case's files are then not read."""
+def load_fixture(
+    module: ModuleType | None = None, more: tuple[str, ...] = ()
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """The fixture files by name, with the files `more` names beside the default
+    case's, and a miss for each that is absent or malformed. For a case with a
+    `module`: what its `load_case` returns, under the case file's name, or one miss
+    with the loader's message. The default case's files are then not read."""
     data: dict[str, Any] = {}
     misses = []
     if module is not None:
@@ -573,12 +682,16 @@ def load_fixture(module: ModuleType | None = None) -> tuple[dict[str, Any], list
         except module.CaseError as error:
             misses.append(miss("fixture", name, str(error)))
         return data, misses
-    for name in FIXTURE_FILES:
+    for name in (*FIXTURE_FILES, *more):
         try:
             text = (FIXTURE / name).read_text()
             data[name] = text if name.endswith(".md") else json.loads(text)
         except (OSError, ValueError) as error:
             misses.append(miss("fixture", name, type(error).__name__))
+    curation = data.get("curation.json")
+    for text in (OBSERVATION, PROBLEM_TURN) if isinstance(curation, dict) else ():
+        if not (isinstance(curation.get(text), str) and curation[text]):
+            misses.append(miss("fixture", "curation.json", f"holds no text under {text}"))
     return data, misses
 
 
@@ -664,6 +777,26 @@ def revision(row: dict[str, Any], namespace: str, key: str, read: str) -> dict[s
     }
 
 
+def spellings(subject: str, kind: str) -> list[str]:
+    """The two actors the audit log names one principal by: the bare subject on the row
+    of an audited op, and `kind:subject` on the row of a memory write, where the kind is
+    `human` for a person's token and `process` for a service account's."""
+    return [subject, f"{kind}:{subject}"]
+
+
+def written(row: dict[str, Any]) -> dict[str, Any]:
+    """What one audit row says a memory write stored: its subject, which holds the
+    `memory_key`, the row's `memory_id` and the `content_sha256`, and never the value.
+    Empty for a row of another event and for a subject that is no object."""
+    if row.get("event_type") not in MEMORY_WRITES:
+        return {}
+    try:
+        subject = json.loads(row.get("subject") or "")
+    except ValueError:
+        return {}
+    return dict(subject) if isinstance(subject, dict) else {}
+
+
 def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, Any] | str:
     """The newest revision of the memory `key` that one `run.reliance` answer lists: the
     version of the stored row a read under the run held. For a governed hit that row is
@@ -678,6 +811,38 @@ def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, 
             names = {"kind": "memory", "namespace": namespace, "key": key}
             return {**names, "version": str(max(listed, key=int)), "read": SERVED_READ}
     return "not_recorded"
+
+
+def revision_of(got: dict[str, Any], version: str) -> dict[str, Any] | None:
+    """The element of one `run.revision_runs` answer whose `versions` hold `version`, as
+    decimal text; None when no element does. A revision is found by a version a read
+    receipt named, never by its place in the answer."""
+    for element in got.get("revisions") or []:
+        if version and version in (element.get("versions") or []):
+            return dict(element)
+    return None
+
+
+def listed_run(element: dict[str, Any] | None, run_id: str) -> dict[str, Any] | None:
+    """The entry of the run `run_id` in the `runs_listed` of one element of a
+    `run.revision_runs` answer; None when the element does not list the run."""
+    for run in (element or {}).get("runs_listed") or []:
+        if run.get("run_id") == run_id:
+            return dict(run)
+    return None
+
+
+def listed_outcome(element: dict[str, Any] | None, run_id: str, grade: str) -> tuple[bool, str]:
+    """Whether `element` lists the run `run_id` with `grade`, and what it reads
+    otherwise: `no_revision` when no element holds the version, `not_listed` when the
+    element does not list the run, or the grade it lists."""
+    if element is None:
+        return False, "no_revision"
+    run = listed_run(element, run_id)
+    if run is None:
+        return False, "not_listed"
+    listed = str(run.get("grade") or "not_recorded")
+    return listed == grade, "" if listed == grade else listed
 
 
 def copy_version(found: dict[str, Any], approved: dict[str, Any], key: str = DEFINITION_KEY) -> str:
@@ -727,10 +892,14 @@ def awaits_review(correction: dict[str, Any]) -> tuple[bool, str]:
 
 
 def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
+    """The result document of a run before its first stage. A run with an agent command
+    names the program's file, without its directory and without its arguments."""
+    argv = args.agent_argv
     return {
-        "mode": MODE,
+        "mode": AGENT_MODE if argv else MODE,
+        **({"agent": {"command": Path(argv[0]).name}} if argv else {}),
         "status": "running",
-        "qualified": False if args.case == DEFAULT_CASE else None,
+        "qualified": False if args.case == DEFAULT_CASE and not argv else None,
         "case": args.case,
         "transport": args.transport,
         "stages_selected": list(args.stage),
@@ -752,7 +921,7 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
         "reach": {"role": REPORTER},
         "links": [],
         "observations": {},
-        "coverage": coverage(args.case, args.stage, args.transport),
+        "coverage": coverage(args.case, args.stage, args.transport, bool(argv)),
         "checks": [],
         "ids": {},
         "cleanup": "not_run",
@@ -761,8 +930,10 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
 
 def qualified(result: dict[str, Any]) -> bool | None:
     """True when the run passed and every gating coverage entry is exercised. None for
-    a run of another case than the default loop, whose entries alone gate."""
-    if result["case"] != DEFAULT_CASE:
+    a run of another case than the default loop, whose entries alone gate, and for a
+    run with an agent command, whatever its status: it is one observation of an agent,
+    and the qualification is read from a deterministic run."""
+    if result["case"] != DEFAULT_CASE or result["mode"] != MODE:
         return None
     gating = [entry for entry in result["coverage"].values() if entry["gates_qualified"]]
     return result["status"] == "passed" and all(entry["exercised"] for entry in gating)
@@ -866,8 +1037,14 @@ class Factory:
     governed_definition = staticmethod(governed_definition)
     served_revision = staticmethod(served_revision)
     revision = staticmethod(revision)
+    written = staticmethod(written)
+    spellings = staticmethod(spellings)
+    revision_of = staticmethod(revision_of)
+    listed_run = staticmethod(listed_run)
+    listed_outcome = staticmethod(listed_outcome)
     DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY = DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY
-    QUESTION, GOAL, AGENTS = QUESTION, GOAL, AGENTS
+    QUESTION, GOAL, AGENTS, GRADER = QUESTION, GOAL, AGENTS, GRADER
+    OUTCOMES_READ, OUTCOMES_READ_REPORT = OUTCOMES_READ, OUTCOMES_READ_REPORT
 
     def __init__(
         self,
@@ -877,6 +1054,7 @@ class Factory:
         module: ModuleType | None = None,
         mcp: ModuleType | None = None,
         opt_in: dict[str, ModuleType] | None = None,
+        agent: ModuleType | None = None,
     ) -> None:
         self.args = args
         self.fixture = fixture
@@ -897,6 +1075,11 @@ class Factory:
         # probed with the case's, and a stage that is not selected has no module here.
         self.opt_in = opt_in or {}
         self.needs = merged(self.needs, *(held.NEEDS for held in self.opt_in.values()))
+        # The module of a run with an agent command, None without one: its ops are
+        # probed with the loop's, and a run without the flag never loads it.
+        self.agent = agent
+        if agent is not None:
+            self.needs = merged(self.needs, agent.NEEDS)
         self.run_id = secrets.token_hex(4)
         self.result = new_result(args, self.run_id)
         self.team, self.own = args.team_namespace, args.reporter_namespace
@@ -1004,6 +1187,14 @@ class Factory:
         say("  " + line)
 
     def check(self, name: str, passed: bool, detail: str = "", request_id: str = "") -> bool:
+        """Record one check of the stage that runs and return its value. In an agent run
+        a check of `AGENT_OBSERVED` is recorded under the stage's `agent_observations`
+        and fails no stage: `not_recorded` when the run does not hold what it reads."""
+        if self.agent is not None and name in AGENT_OBSERVED:
+            unread = "failed" if detail != NOT_RECORDED else NOT_RECORDED
+            observed = {"name": name, "outcome": "passed" if passed else unread, "detail": detail}
+            self.entry().setdefault("agent_observations", []).append(observed)
+            return bool(passed)
         self.result["checks"].append(
             {
                 "name": name,
@@ -1044,6 +1235,21 @@ class Factory:
         return self.check(name, stale, answer.text, answer.request_id)
 
     # ---- reads several stages share ------------------------------------------------
+
+    def amended(self) -> dict[str, Any]:
+        """The text of the correction's later attempts and of the publication: the
+        fixture's, or in an agent run the definition the command proposed."""
+        proposed = self.held.proposed
+        return dict(
+            proposed["definition"] if proposed else self.fixture["curation.json"]["amended"]
+        )
+
+    def sentence(self) -> str:
+        """The words of the source document a plan cites: the fixture's, or in an agent
+        run, once the command proposed, the sentence it gave, as it gave it. An empty
+        one is cited empty: the fixture's sentence never stands in for the command's."""
+        held = self.held.proposed or self.fixture["curation.json"]
+        return str(held["supporting_sentence"])
 
     def collection(self, name: str) -> tuple[str, str]:
         """The name of the collection this run creates for the fixture's `name`, and
@@ -1118,9 +1324,10 @@ class Factory:
         names = {"kind": "memory", "namespace": self.team, "key": key}
         return {**names, "version": self.held.copy, "read": COPY_READ}
 
-    async def audit_actor(self, event_type: str, request_id: str) -> Any:
-        """Who Loom recorded as the caller of the audited call `request_id`, read from
-        its audit row; `not_recorded` when no row shows within the wait."""
+    async def audit_row(self, event_type: str, request_id: str) -> dict[str, Any] | None:
+        """The audit row of the audited call `request_id` in the team namespace, as the
+        reviewer reads it; None when no row shows within the wait, and for a call that
+        carried no id."""
 
         def row(got: dict[str, Any]) -> dict[str, Any] | None:
             rows = got.get("rows") or []
@@ -1130,9 +1337,15 @@ class Factory:
             lambda: self.call(REVIEWER, "audit.list", event_type=event_type),
             lambda got: row(got) is not None,
         )
-        if not found:
+        return row(got) if found and request_id else None
+
+    async def audit_actor(self, event_type: str, request_id: str) -> Any:
+        """Who Loom recorded as the caller of the audited call `request_id`, read from
+        its audit row; `not_recorded` when no row shows within the wait."""
+        found = await self.audit_row(event_type, request_id)
+        if found is None:
             return "not_recorded"
-        return {"actor": row(got)["actor"], "held_by": "loom", "read": "audit.list"}
+        return {"actor": found["actor"], "held_by": "loom", "read": "audit.list"}
 
     async def publish(
         self, sha256: str, rationale: str, *, key: str = DEFINITION_KEY
@@ -1183,7 +1396,13 @@ class Factory:
     def input_misses(self) -> list[dict[str, str]]:
         args = self.args
         names = ("base_url", "org", "team_namespace", "reporter_namespace")
-        out = unset(args, (*names, *(f"{role}_api_key" for role in ROLES)))
+        keys = tuple(f"{role}_api_key" for role in ROLES)
+        out = unset(args, names if self.agent is not None else (*names, *keys))
+        if self.agent is not None:
+            # The key options are refused beside the flag: the miss names the variable.
+            where = "not set; with an agent command the token comes from the environment"
+            variables = [f"LOOM_{key.upper()}" for key in keys if not getattr(args, key)]
+            out += [miss("input", variable, where) for variable in variables]
         for name in (self.team, self.own):
             if name and (not NAMESPACE_NAME.fullmatch(name) or name.startswith("personal-")):
                 detail = "use lowercase letters, digits and dashes, and not the personal- prefix"
@@ -1195,6 +1414,9 @@ class Factory:
             out.append(miss("input", "tokens", "the three tokens must differ"))
         if self.result_miss:
             out.append(miss("input", "--result", self.result_miss))
+        if self.agent is not None and shutil.which(args.agent_argv[0]) is None:
+            # The program is not printed: a word of the command line may be a token.
+            out.append(miss("input", AGENT_FLAG, "the program is not found or cannot be run"))
         return out
 
     async def address_misses(self) -> list[dict[str, str]]:
@@ -1399,6 +1621,8 @@ class Factory:
         run reads: revision 1 of the definition, the data dictionary, the procedure and
         the reporter's personal request. The reviewer then reads the shared copy its
         promotion wrote."""
+        started = datetime.now(UTC) - timedelta(seconds=AUDIT_SLACK_S)
+        self.held.since = started.isoformat()
         await self.register_namespaces()
         first = self.fixture["definition.json"]
         fields = {"agent": "-", "memory_key": DEFINITION_KEY, "memory_type": "definition"}
@@ -1428,6 +1652,7 @@ class Factory:
         read = "memory.get before the first promotion"
         self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read)
         self.held.first_sha256, self.held.first_event = row["content_sha256"], event
+        self.held.first_row = str(row.get("memory_id") or "")
         self.held.doc_id = published.get("doc_id")
         self.result["ids"].update(doc_id=published.get("doc_id"), promotion_events=[event])
         self.entry()["copy"] = await self.shared_copy(first)
@@ -1438,24 +1663,45 @@ class Factory:
         """One run of the reporter: begin, two reads labelled with the run, one read in
         the reporter's own namespace, the report, and one explicit `run.complete` that
         reports reliance and no verdict. The grade comes from another token. Once the
-        run is graded the reporter reads the revision Loom recorded it was served."""
+        run is graded the reporter reads the revision Loom recorded it was served.
+
+        In an agent run the report is the command's answer. The example's own reads
+        then carry no label, so the run's receipts are the command's, and the run
+        reports the keys the command says it relied on. The reflection keeps the
+        fixture's observation: none of the command's words is sent to Loom."""
         name = f"run_{number}"
         expected = self.fixture["expected.json"]["runs"][name]
         session = f"kf-{self.run_id}-run-{number}"
-        began = await self.call(REPORTER, "run.begin", session_id=session, goal=GOAL)
-        run_id = str(began["run_id"])
-        labelled = {"agent": "-", "memory_key": PROCEDURE_KEY, "label_run": run_id}
-        procedure = await self.visible(REPORTER, "the procedure", is_found, **labelled)
-        served, definition = await self.served(name, run_id, approved)
+        sent = await self.send(REPORTER, "run.begin", session_id=session, goal=GOAL)
+        run_id = str(self.accepted(sent, "run.begin as reporter")["run_id"])
+        label = "" if self.agent is not None else run_id
+        row = {"agent": "-", "memory_key": PROCEDURE_KEY, "label_run": label}
+        procedure = await self.visible(REPORTER, "the procedure", is_found, **row)
+        served, definition = await self.served(name, label, approved)
         own = {"namespace": self.own, "memory_key": PERSONAL_KEY}
         preference = await self.visible(REPORTER, "the personal request", is_found, **own)
         numbers = self.fixture[f"numbers/{expected['numbers']}.json"]
-        produced = weekly_report(definition, procedure["value"], preference["value"], numbers)
-        report = produced["report"]
-        closing: dict[str, Any] = {"memories_used": [DEFINITION_KEY, PROCEDURE_KEY]}
+        used = [DEFINITION_KEY, PROCEDURE_KEY]
+        if self.agent is None:
+            produced = weekly_report(definition, procedure["value"], preference["value"], numbers)
+            report = produced["report"]
+        else:
+            inputs = {
+                "question": QUESTION,
+                "search": SEARCH,
+                "procedure": {"agent": "-", "memory_key": PROCEDURE_KEY},
+                "personal": own,
+                "numbers": numbers,
+            }
+            reply = await self.agent.turn(self, REPORTER, name, run_id, session, inputs)
+            report, used = reply["answer"]["report"], self.agent.used(self, reply)
+        closing: dict[str, Any] = {"memories_used": used}
         if report and report["active_rate"] is None:
-            closing["reflection"] = {"what_failed": [PROBLEM], "evidence": [DEFINITION_KEY]}
-        closed = await self.call(
+            # The reporter's own sentence: no person has spoken yet.
+            observation = self.fixture["curation.json"][OBSERVATION]
+            closing["reflection"] = {"what_failed": [observation], "evidence": [DEFINITION_KEY]}
+            self.held.reflected = self.held.reflected or number == 1
+        ended = await self.send(
             REPORTER,
             "run.complete",
             session_id=session,
@@ -1464,6 +1710,12 @@ class Factory:
             outcome="none",
             **closing,
         )
+        closed = self.accepted(ended, "run.complete as reporter")
+        self.held.sent[name] = {"keys": used}
+        if self.agent is not None:
+            await self.agent.wrote_nothing(
+                self, REPORTER, run_id, sent.request_id, ended.request_id
+            )
         credit = {field: closed.get(field) for field in expected["credit"]}
         self.check(f"{name}_credit_counts", credit == expected["credit"], json.dumps(credit))
         self.entry()["served"] = served
@@ -1546,7 +1798,7 @@ class Factory:
 
     def control(self, procedure: dict[str, Any], report: Any, week: str) -> dict[str, Any]:
         """The control case: the part of the report the definition does not decide, and
-        the revision of the ordinary row it rests on, as the labelled read served it."""
+        the revision of the ordinary row it rests on, as the example's read served it."""
         expected = self.fixture["expected.json"]
         fields = expected["control"]["fields"]
         want = {name: expected["reports"][week][name] for name in fields}
@@ -1554,7 +1806,10 @@ class Factory:
         return {
             "question": expected["control"]["question"],
             "revision": revision(
-                procedure, self.team, PROCEDURE_KEY, "memory.get labelled with the run"
+                procedure,
+                self.team,
+                PROCEDURE_KEY,
+                CONTROL_READ if self.agent is None else CONTROL_READ_UNLABELLED,
             ),
             "grade": "pass" if got == want else "fail",
         }
@@ -1565,6 +1820,7 @@ class Factory:
         grade once, and read who Loom recorded as the grader."""
         want = self.fixture["expected.json"]["reports"][expected["numbers"]]
         verdict = "pass" if report == want else "fail"
+        self.held.sent.setdefault(name, {})["grade"] = verdict
         self.check(f"{name}_grade_is_{expected['grade']}", verdict == expected["grade"], verdict)
         _, _, closed = await self.until(
             lambda: self.call(REVIEWER, "run.get", run_id=run_id),
@@ -1593,7 +1849,7 @@ class Factory:
         stale = self.agents[REPORTER]
         self.agents[REPORTER] = self.client(REPORTER)
         await stale.close()
-        await self.reporting_run(2, self.fixture["curation.json"]["amended"])
+        await self.reporting_run(2, self.amended())
         first, second = (self.result["runs"][name]["control"] for name in ("run_1", "run_2"))
         same = all(
             first["revision"][name] == second["revision"][name] for name in ("version", "sha256")
@@ -1603,30 +1859,132 @@ class Factory:
 
     # ---- stage 3: report ---------------------------------------------------------------
 
-    async def report(self) -> None:
-        """The reporter reads the definition's source row and files a report against
-        that revision, citing run 1 and its reflection. Sent a second time, the report
-        is the same one. The reviewer takes it, and its resolution is refused while the
-        row holds no newer revision. Only its reporter and an administrator read a
-        report, so the reviewer reads it and hands the curator the target it names and
-        its id."""
-        row = await self.definition_until(REPORTER, self.held.first_sha256)
-        read = revision(row, self.team, DEFINITION_KEY, "memory.get before the report")
-        run_1 = self.result["runs"]["run_1"]["run_id"]
-        cited = [f"run:{run_1}", f"reflection:{run_1}"]
-        # `run_id` names the run that met the problem.
-        filing = {
-            "agent": "-",
-            "run_id": run_1,
-            "kind": "outdated",
-            "target_kind": "memory",
-            "target_key": DEFINITION_KEY,
-            "target_version": read["version"],
-            "target_sha256": read["sha256"],
-            "problem": PROBLEM,
-            "evidence": cited,
-        }
-        self.held.filing = filing
+    async def report_lists(self) -> dict[str, list[dict[str, Any]]]:
+        """The reports of the two namespaces, each listed whole by an administrator of
+        it: the reviewer for the team namespace, and the reporter for its own, which it
+        administers because it registered it. A report lives in the namespace of its
+        target, so a report on the personal request would be in one of the two. No
+        filter is sent: the stored reporter is the person a token stands for, which
+        need not be the subject `whoami` answers. Loom reads the list with sequential
+        consistency, so it is not repeated."""
+        team = await self.call(REVIEWER, "knowledge.reports.list", limit=REPORT_ROWS)
+        own = await self.call(
+            REPORTER, "knowledge.reports.list", namespace=self.own, limit=REPORT_ROWS
+        )
+        return {"team": list(team.get("reports") or []), "own": list(own.get("reports") or [])}
+
+    async def audit_rows(
+        self, since: str, actors: list[str], role: str = REVIEWER, namespace: str = ""
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Every audit row of `namespace`, the team namespace unless one is named, from
+        `since` on whose actor is one of `actors`, newest first, as `role` reads it:
+        pages of `AUDIT_ROWS`, read to the last one, with the filters sent again with
+        every cursor. Loom filters by actor, so no row of another principal is read.
+        Returns the rows and whether the server applied the filter: a build that does
+        not know `actor` serves the page unfiltered and names the field in
+        `ignored_args`. The stage stops at the page bound."""
+        namespace = namespace or self.team
+        filters = {"namespace": namespace, "since": since, "limit": AUDIT_ROWS, "actor": actors}
+        rows: list[dict[str, Any]] = []
+        applied, cursor = True, ""
+        for _ in range(AUDIT_PAGES):
+            page = await self.call(
+                role, "audit.list", **filters, **({"cursor": cursor} if cursor else {})
+            )
+            rows += page.get("rows") or []
+            applied = applied and "actor" not in (page.get("ignored_args") or [])
+            cursor = str(page.get("next_cursor") or "")
+            if not cursor:
+                return rows, applied
+        bound = f"more than {AUDIT_PAGES} pages of {AUDIT_ROWS} rows"
+        raise Stop("failed", f"audit.list: {bound} for {namespace} since {since}")
+
+    async def setup_write(self) -> dict[str, Any] | None:
+        """The audit row of the definition's first write, which `setup` made as the
+        reviewer: the row the reporter's rows are read from. A memory write's row names
+        no request, so the write is recognised by what its subject holds: the key, the
+        id of the row `setup` read back and the hash of the first text. The newest such
+        row is taken: a store that writes a second row for a revision writes it later.
+        A log that does not show a write known to have happened proves nothing about a
+        write that must not have, so the read is repeated until it holds the row. None
+        when the wait is spent or the server did not apply the actor filter."""
+        held = self.held
+        first = {"memory_key": DEFINITION_KEY, "memory_id": held.first_row}
+        first["content_sha256"] = held.first_sha256
+
+        def row(got: tuple[list[dict[str, Any]], bool]) -> dict[str, Any] | None:
+            rows = got[0] if got[1] else []
+            return next((r for r in rows if first.items() <= written(r).items()), None)
+
+        actors = spellings(self.subjects[REVIEWER], "human")
+        got, _, _ = await self.until(
+            lambda: self.audit_rows(self.held.since, actors),
+            lambda got: row(got) is not None or not got[1],
+        )
+        found = row(got)
+        unfiltered = "" if got[1] else "the server did not apply the actor filter; "
+        absent = "" if found else f"{unfiltered}no row of the write since {self.held.since}"
+        self.check("audit_log_shows_the_setup_write", found is not None, absent)
+        return found
+
+    async def reader_writes(self, run_1: str) -> list[str] | str:
+        """The keys the reporter wrote in the team namespace, as the audit log holds
+        them: the distinct `memory_key` of its memory-write rows from the definition's
+        first write on, so a row an earlier run left under a reused namespace name is
+        outside the read. The actor is the one the server set from the token. Run 1's
+        `run.complete` writes its reflection as the reporter, which is the one write
+        the reporter's part of the loop makes there: a read that finds no row has not
+        matched the reporter's rows and fails. Only an agent run whose first report
+        held a rate wrote no reflection, and its read must then find no row. The run's
+        id is written as the run's name. `not_read` when the log does not show the
+        definition's first write: the check is then not made."""
+        control = await self.setup_write()
+        if control is None:
+            return "not_read"
+        actors = spellings(self.subjects[REPORTER], "process")
+        rows, applied = await self.audit_rows(str(control["ts"]), actors)
+        writes = [found for found in map(written, rows) if found]
+        keys = [str(found.get("memory_key") or "") for found in writes]
+        others = [key for key in keys if key != f"reflection:{run_1}"]
+        only = bool(keys) == self.held.reflected and not others
+        unfiltered = "" if applied else "the server did not apply the actor filter"
+        absent = f"{len(others)} row(s) of another key" if others else "no row of the reflection"
+        detail = unfiltered or ("" if only else absent)
+        self.check("reader_wrote_only_its_reflection_to_the_team", applied and only, detail)
+        return sorted({key.replace(run_1, "run_1") for key in keys})
+
+    async def personal_key_found(self) -> bool:
+        """Whether the reporter reads the personal request's key in the team namespace,
+        under its own agent name or as a row of the whole namespace. A read by key that
+        finds no row of the agent it names falls back to the row of any agent, so the
+        two reads cover every agent's row of the key."""
+        own = await self.call(REPORTER, "memory.get", memory_key=PERSONAL_KEY)
+        shared = await self.call(REPORTER, "memory.get", agent="-", memory_key=PERSONAL_KEY)
+        found = is_found(own) or is_found(shared)
+        self.check("personal_request_absent_from_the_team_namespace", not found)
+        return found
+
+    async def receipt(self, run_id: str) -> dict[str, Any] | str:
+        """The revision of the definition the run's receipt holds, read here and never
+        copied from the run's stage: the shared copy a governed hit is served from,
+        which a promotion writes at a version of its own, so it is not the version of
+        the source row a report names. The read is repeated until it lists the version
+        the run's stage recorded, and made once when that stage recorded none."""
+
+        def named(got: dict[str, Any]) -> dict[str, Any] | str:
+            return served_revision(got, self.team, DEFINITION_KEY)
+
+        async def read() -> dict[str, Any]:
+            return await self.call(REPORTER, "run.reliance", run_id=run_id)
+
+        recorded = self.entry("run_1").get("revision")
+        if recorded == "not_recorded":
+            return named(await read())
+        return named(await self.shown(read, lambda got: named(got) == recorded))
+
+    async def file(self, filing: dict[str, Any], read: dict[str, Any]) -> dict[str, str]:
+        """Submit the report twice, have the reviewer take it and try to resolve it
+        with the reported revision, and read it back. Returns the report's id."""
         filed = await self.call(REPORTER, "knowledge.reports.submit", **filing)
         named = {"report_id": str(filed.get("report_id") or "")}
         opened = (filed.get("state"), filed.get("version")) == ("open", 1)
@@ -1650,14 +2008,66 @@ class Factory:
         target = {"kind": got.get("target_kind"), "namespace": self.team}
         target.update(key=got.get("target_key"), version=got.get("target_version_text"))
         same = target == {name: read[name] for name in target}
-        unchanged = got.get("target_changed") is False and got.get("evidence") == cited
+        unchanged = got.get("target_changed") is False and got.get("evidence") == filing["evidence"]
         self.check("report_names_the_revision_that_was_read", same and unchanged)
         kept = (got.get("state"), got.get("version"), got.get("resolution_revision"))
         self.check("report_unchanged_by_the_refused_resolve", kept == ("taken", 2, ""))
         self.held.report_id = named["report_id"]
         self.held.handoff = {**named, "target": target}
         self.result["ids"].update(named)
-        self.entry().update(revision=read, handoff=self.held.handoff)
+        return named
+
+    async def report(self) -> None:
+        """A scripted person says the served definition is wrong, and the reporter files
+        that turn, unchanged, against the revision of the definition's source row it
+        reads, citing run 1 and its reflection. Sent a second time, the report is the
+        same one. The reviewer takes it, and its resolution is refused while the row
+        holds no newer revision. Only its reporter and an administrator read a report,
+        so the reviewer reads it and hands the curator the target it names and its id.
+
+        Around the turn the stage shows from Loom's own records that the reporter's
+        personal request stayed personal: neither namespace lists a report before the
+        turn and the team namespace lists the one report after it, the audit log holds
+        no memory write by the reporter in the team namespace but its reflection, and
+        the request's key is not found there. It prints the reported revision beside
+        the one run 1's receipt holds."""
+        before = await self.report_lists()
+        counted = {name: {"before": len(rows)} for name, rows in before.items()}
+        self.check("no_report_before_the_problem_turn", not (before["team"] or before["own"]))
+        row = await self.definition_until(REPORTER, self.held.first_sha256)
+        read = revision(row, self.team, DEFINITION_KEY, REPORTED_READ)
+        run_1 = self.result["runs"]["run_1"]["run_id"]
+        # `run_id` names the run that met the problem.
+        filing = {
+            "agent": "-",
+            "run_id": run_1,
+            "kind": "outdated",
+            "target_kind": "memory",
+            "target_key": DEFINITION_KEY,
+            "target_version": read["version"],
+            "target_sha256": read["sha256"],
+            "problem": self.fixture["curation.json"][PROBLEM_TURN],
+            # A cited reflection that does not exist is refused: a run that wrote none
+            # is cited alone.
+            "evidence": [f"run:{run_1}", *([f"reflection:{run_1}"] if self.held.reflected else [])],
+        }
+        self.held.filing = filing
+        named = await self.file(filing, read)
+        after = await self.report_lists()
+        for name, rows in after.items():
+            counted[name]["after"] = len(rows)
+        listed = [(found.get("report_id"), found.get("target_key")) for found in after["team"]]
+        one = listed == [(named["report_id"], DEFINITION_KEY)] and not after["own"]
+        self.check("one_report_after_the_problem_turn", one)
+        wrote = await self.reader_writes(run_1)
+        personal = {"reports": counted, "reader_writes_in_the_team_namespace": wrote}
+        personal["found_in_the_team_namespace"] = await self.personal_key_found()
+        personal["covers"] = PERSONAL_COVERS
+        served = await self.receipt(run_1)
+        self.entry().update(reported=read, served=served, handoff=self.held.handoff)
+        # A check that was not made is named: its absence from the checks is no pass.
+        unmade = ["reader_wrote_only_its_reflection_to_the_team"] if wrote == "not_read" else []
+        self.entry().update(personal_request=personal, not_made=unmade)
 
     # ---- stage 4: investigation --------------------------------------------------------
 
@@ -1666,9 +2076,8 @@ class Factory:
         row the curator read, with the sentence of the source document that supports
         it, cited at the revision the curator read."""
         ref = {"kind": "document", "key": SOURCE_URI, "version": self.held.document_revision}
-        quote = self.fixture["curation.json"]["supporting_sentence"]
         item = {"item": PLAN_ITEM, "action": "revise", "target": self.held.target}
-        return [{**item, "value": value, "citations": [{"ref": ref, "quote": quote}]}]
+        return [{**item, "value": value, "citations": [{"ref": ref, "quote": self.sentence()}]}]
 
     async def inspected(self, correction_id: str) -> bool:
         """Record the stage in which the curator read the two inputs, the document at
@@ -1705,6 +2114,10 @@ class Factory:
         if answer.status == 422 and answer.detail.get("reason") == "type_not_supported":
             detail = f"{sent}: the deployment takes no plan item for a definition"
             raise Stop("unavailable", detail, answer.request_id)
+        if answer.refused and self.held.proposed:
+            # The server's own support rule refused the command's proposal: no plan exists.
+            self.check(RULE, False, f"refused_at_close: {answer.text}", answer.request_id)
+            raise Stop("failed", "the proposed correction was refused at close", answer.request_id)
         return dict(self.accepted(answer, sent).get("correction") or {})
 
     async def investigation(self) -> None:
@@ -1756,6 +2169,37 @@ class Factory:
         self.entry().update(
             revision=revision(read, self.team, DEFINITION_KEY, before), correction=first
         )
+        if self.agent is not None:
+            await self.curator_turn()
+
+    async def curator_turn(self) -> None:
+        """In an agent run the command proposes the correction, last in the stage and in
+        a run of its own that the example opens and completes as the curator. The
+        definition and the supporting sentence it answers are held: every later attempt
+        of the correction and the publication use them in place of the fixture's. One
+        turn supplies both later attempts."""
+        assert self.agent is not None
+        session = f"kf-{self.run_id}-curation"
+        sent = await self.send(CURATOR, "run.begin", session_id=session, goal=CURATION_GOAL)
+        run_id = str(self.accepted(sent, "run.begin as curator")["run_id"])
+        reported = self.held.handoff["target"]["version"]
+        inputs = {
+            "definition": {
+                "agent": "-",
+                "memory_key": DEFINITION_KEY,
+                "reported_version": reported,
+            },
+            "source": {"source_uri": SOURCE_URI},
+        }
+        reply = await self.agent.turn(self, CURATOR, "investigation", run_id, session, inputs)
+        closing = {"status": "completed", "outcome": "none"}
+        closing["memories_used"] = self.agent.used(self, reply)
+        ended = await self.send(
+            CURATOR, "run.complete", session_id=session, run_id=run_id, **closing
+        )
+        self.accepted(ended, "run.complete as curator")
+        await self.agent.wrote_nothing(self, CURATOR, run_id, sent.request_id, ended.request_id)
+        self.held.proposed = dict(reply["answer"])
 
     async def reopened(self, first: dict[str, str]) -> None:
         """The curator's host stops once the plan is recorded: its client is closed, and
@@ -1796,12 +2240,15 @@ class Factory:
 
     async def review_plan(self) -> None:
         """While the plan awaits review a reader is served the published definition as
-        before. Only an administrator accepts the plan, and only its opener and an
-        administrator read it: the two writers' accepts are refused, and the reporter
-        is answered as for a correction that does not exist."""
+        before. A search answered `term_leg` `timed_out` served no governed definition,
+        so it is sent again within the visibility wait. Only an administrator accepts the
+        plan, and only its opener and an administrator read it: the two writers' accepts
+        are refused, and the reporter is answered as for a correction that does not exist."""
         held = self.held
         first = held.attempts[0]
-        answer = await self.search()
+        answer = await self.shown(
+            self.search, lambda answer: answer.data.get("term_leg") != "timed_out"
+        )
         served = governed_definition(answer.data) == self.fixture["definition.json"]
         complete = answer.data.get("term_leg") == "complete"
         row = await self.definition(REPORTER)
@@ -1849,6 +2296,14 @@ class Factory:
         other = second["plan_sha256"] != first["plan_sha256"]
         name = "next_attempt_awaits_review_with_the_amended_text"
         self.check(name, made and other, detail)
+        if self.agent is not None:
+            # No accept names a plan built from the command's text before this read.
+            named = {"correction_id": second["correction_id"]}
+            got = await self.shown(
+                lambda: self.call(REVIEWER, "knowledge.corrections.get", **named),
+                lambda got: attempt_of(got.get("correction") or {}) == second,
+            )
+            await self.reviewers_rule(got.get("correction") or {})
         accept = {"correction_id": first["correction_id"], "approved_sha256": first["plan_sha256"]}
         stale = await self.send(REVIEWER, "knowledge.corrections.apply", **accept)
         refused = stale.status == 409 and stale.code == "PRECONDITION_FAILED"
@@ -1862,13 +2317,36 @@ class Factory:
         name = "accept_with_the_first_hash_refused_with_the_current_hash"
         self.superseded(name, earlier, second["plan_sha256"])
 
+    async def reviewers_rule(self, plan: dict[str, Any]) -> None:
+        """In an agent run: hold the plan the reviewer read, which is built from the
+        command's text, to the reviewer's rule. The fields a person reviewed, the term,
+        the aliases and the source column, must equal the fixture's amended text, and
+        the plan's one citation must be found with a quote that holds the corrected
+        column name. The body is the command's. A plan that does not meet the rule is
+        rejected by the reviewer and must then read `rejected`: no accept is sent for
+        it, nothing is published and the stage fails."""
+        assert self.agent is not None
+        reviewed = self.fixture["curation.json"]["amended"]
+        detail = self.agent.rule_miss(plan_item(plan), reviewed)
+        if self.check(RULE, not detail, detail):
+            return
+        named = {"correction_id": str(plan.get("correction_id") or "")}
+        cancelled = await self.call(
+            REVIEWER, "knowledge.corrections.cancel", reason=RULE_REASON, **named
+        )
+        rejected = attempt_of(cancelled.get("correction") or {})
+        self.held.attempts[-1] = rejected
+        self.entry()["rejected"] = rejected
+        state = rejected["plan_state"] or "none"
+        raise Stop("failed", f"{RULE}: the reviewer rejected the plan, which reads {state}")
+
     async def amended_attempt(self) -> tuple[dict[str, Any], dict[str, Any], bool, str]:
         """The curator's next attempt: the same inputs opened again, the stage that names
         what it inspected, and a close with the amended text. Returns the correction as
         the open and as the close answered it, whether the attempt is a new one whose
         inputs Loom read and whose plan awaits review with that text, and what the plan
         reads otherwise."""
-        held, amended = self.held, self.fixture["curation.json"]["amended"]
+        held, amended = self.held, self.amended()
         opened = await self.call(CURATOR, "knowledge.corrections.open", inputs=held.inputs)
         correction = dict(opened.get("correction") or {})
         correction_id = str(correction.get("correction_id") or "")
@@ -2122,10 +2600,14 @@ class Factory:
         once it shows that resolution, holds one publication. The last read is of the
         shared copy the accept's promotion wrote."""
         held = self.held
-        amended = self.fixture["curation.json"]["amended"]
+        amended = self.amended()
         correction_id = held.attempts[-1]["correction_id"]
         got = await self.call(REVIEWER, "knowledge.corrections.get", correction_id=correction_id)
         plan = got.get("correction") or {}
+        if self.agent is not None:
+            # In place of the comparison with the fixture's whole text: `amended` is
+            # then the command's own proposal.
+            await self.reviewers_rule(plan)
         waits, detail = awaits_review(plan)
         offered = "apply" in (plan.get("actions") or [])
         text = plan_item(plan).get("proposed") == amended
@@ -2254,7 +2736,7 @@ class Factory:
         plan's author, the promotion and the audit row. Returns the row as the
         reviewer's `memory.get` served it."""
         held = self.held
-        amended = self.fixture["curation.json"]["amended"]
+        amended = self.amended()
         after = await self.shown(
             lambda: self.definition(REVIEWER), lambda got: got.get("value") == amended
         )
@@ -2289,24 +2771,31 @@ class Factory:
 
     async def evidence(self) -> None:
         """Read back, as the reporter, what Loom holds for each run, for the source of
-        the correction and for the report, and label every link between the stages."""
-        want = [DEFINITION_KEY, PROCEDURE_KEY]
+        the correction and for the report, and label every link between the stages.
+        Each run is compared with the grade the example sent and the keys it reported."""
         for name, run in self.result["runs"].items():
-            grade = self.fixture["expected.json"]["runs"][name]["grade"]
+            # The grade the example sent and the keys it reported for the run: in a
+            # deterministic run the fixture's.
+            sent = self.held.sent[name]
             got = await self.shown(
                 lambda run=run: self.call(REPORTER, "run.get", run_id=run["run_id"]),
-                lambda got, grade=grade: evidence_shown(got, grade),
+                lambda got, grade=sent["grade"]: evidence_shown(got, grade),
             )
             run.update(evidence_of(got, self.held.graders[name]))
-            reported = run["client_reported"].get("keys") == want
-            self.check(f"{name}_evidence_read", evidence_shown(got, grade) and reported)
+            reported = (run["client_reported"].get("keys") or []) == sent["keys"]
+            self.check(f"{name}_evidence_read", evidence_shown(got, sent["grade"]) and reported)
         run_1 = self.result["runs"]["run_1"]["run_id"]
-        problem = await self.shown(
-            lambda: self.call(REPORTER, "memory.get", memory_key=f"reflection:{run_1}"), is_found
-        )
-        value = problem.get("value") if isinstance(problem.get("value"), dict) else {}
-        recorded = bool(value.get("what_failed")) and value.get("evidence") == [DEFINITION_KEY]
-        self.check("problem_recorded_by_the_reporter", recorded)
+        if self.held.reflected:
+            problem = await self.shown(
+                lambda: self.call(REPORTER, "memory.get", memory_key=f"reflection:{run_1}"),
+                is_found,
+            )
+            value = problem.get("value") if isinstance(problem.get("value"), dict) else {}
+            recorded = bool(value.get("what_failed")) and value.get("evidence") == [DEFINITION_KEY]
+            self.check("problem_recorded_by_the_reporter", recorded)
+        else:
+            # Only an agent run whose first report held a rate wrote no reflection.
+            self.check("problem_recorded_by_the_reporter", False, NOT_RECORDED)
         source = {"agent": "-", "memory_key": DEFINITION_KEY}
         provenance = await self.shown(
             lambda: self.call(REPORTER, "memory.provenance", **source),
@@ -2320,7 +2809,118 @@ class Factory:
         resolution = (report.get("state"), report.get("resolution_revision"))
         published = resolution == ("resolved", self.held.published["version"])
         self.check("report_names_the_published_revision", published)
+        await self.revision_outcomes()
         self.result["links"] = self.links()
+
+    def receipt_version(self, name: str) -> str:
+        """The version the run stage `name` read from its run's receipts; empty when
+        the stage recorded none."""
+        found = self.entry(name).get("revision")
+        return str(found["version"]) if isinstance(found, dict) else ""
+
+    async def revisions_read(self) -> dict[str, Any]:
+        """One `run.revision_runs` of the definition as the reviewer, who administers
+        the team namespace and so is served each revision's reports. An answer that
+        ignored an input is not an answer about this key: the run ends `unavailable`."""
+        fields = {"kind": "memory", "key": DEFINITION_KEY}
+        got = await self.call(REVIEWER, "run.revision_runs", **fields)
+        ignored = [name for name in fields if name in (got.get("ignored_args") or [])]
+        if ignored:
+            raise Stop("unavailable", f"run.revision_runs ignored {', '.join(ignored)}")
+        return got
+
+    def report_named(
+        self, got: dict[str, Any], reported: dict[str, Any] | None, published: dict[str, Any] | None
+    ) -> tuple[bool, str]:
+        """Whether the answer `got` names the run's report under `reported`, and what
+        the entry's `read` ends with. Where the record keeps the row the report names
+        as a revision of its own, the report is under that revision, which must not be
+        `published`."""
+
+        def ids(element: dict[str, Any] | None) -> list[str]:
+            return list(((element or {}).get("reports") or {}).get("ids") or [])
+
+        if self.held.report_id in ids(reported):
+            return True, ""
+        # The version the report names: the source row's, as the report stage read it.
+        row = revision_of(got, str(self.held.handoff["target"]["version"] or ""))
+        apart = row is not None and row not in (reported, published)
+        held = apart and self.held.report_id in ids(row)
+        return held, OUTCOMES_READ_ROW if held else ""
+
+    async def revision_outcomes(self) -> None:
+        """Read the revisions of the definition that runs were served, and check each
+        of the two runs by its id: run 1 is listed as failed under the revision its
+        receipt names, with the report, and run 2 as passed under the revision its own
+        receipt names. A receipt is written after the read it records and a grade is
+        read when the call is made, so the read is repeated until both runs are listed
+        with a grade and the report is named. No check reads another run, the newest
+        revision or the order of the answer."""
+        runs, report_id = self.result["runs"], self.held.report_id
+        ids = {name: runs[name]["run_id"] for name in ("run_1", "run_2")}
+        versions = {name: self.receipt_version(name) for name in ids}
+
+        def found(got: dict[str, Any]) -> list[dict[str, Any] | None]:
+            return [revision_of(got, versions[name]) for name in ids]
+
+        def settled(got: dict[str, Any]) -> bool:
+            reported, published = found(got)
+            graded = all(
+                (listed_run(element, run_id) or {}).get("grade")
+                for element, run_id in zip((reported, published), ids.values(), strict=True)
+            )
+            unserved = reported is not None and reported.get("reports") is None
+            return graded and (unserved or self.report_named(got, reported, published)[0])
+
+        def unread(*names: str) -> str:
+            """In an agent run, `not_recorded` when a run stage of `names` read no
+            receipt of its run: the command read nothing under the run's label."""
+            if self.agent is None or all(versions[name] for name in names):
+                return ""
+            return NOT_RECORDED
+
+        got = await self.shown(self.revisions_read, settled)
+        reported, published = found(got)
+        failed, detail = listed_outcome(reported, ids["run_1"], "fail")
+        detail = unread("run_1") or detail
+        self.check("run_1_listed_failed_under_the_reported_revision", failed, detail)
+        named, read_by = self.report_named(got, reported, published)
+        shown = OUTCOMES_READ + read_by
+        if reported is not None and reported.get("reports") is None:
+            # The answer serves this caller no reports: the report says which version
+            # it names, and the reported revision must hold that version.
+            asked = {"report_id": report_id}
+            report = (await self.call(REVIEWER, "knowledge.reports.get", **asked)).get("report")
+            version = str((report or {}).get("target_version_text") or "")
+            named = bool(version) and version in (reported.get("versions") or [])
+            shown = OUTCOMES_READ_REPORT
+        absent = "" if named else ("no_revision" if reported is None else "not_named")
+        self.check("reported_revision_names_the_report", named, unread("run_1") or absent)
+        passed, detail = listed_outcome(published, ids["run_2"], "pass")
+        detail = unread("run_2") or detail
+        self.check("run_2_listed_passed_under_the_published_revision", passed, detail)
+        both = reported is not None and published is not None
+        apart = both and reported != published
+        other = "" if apart else ("one_revision" if both else "no_revision")
+        other = unread("run_1", "run_2") or other
+        self.check("reported_and_published_revisions_differ", apart, other)
+
+        def outcome(name: str, element: dict[str, Any] | None) -> dict[str, Any]:
+            run = listed_run(element, ids[name]) or {}
+            return {
+                "version": versions[name] or "not_recorded",
+                "run_id": run.get("run_id") or "not_recorded",
+                "grade": run.get("grade") or "not_recorded",
+            }
+
+        self.entry()["revision_outcomes"] = {
+            "read": shown,
+            "reported": {
+                **outcome("run_1", reported),
+                "report_id": report_id if named else "not_recorded",
+            },
+            "published": outcome("run_2", published),
+        }
 
     def links(self) -> list[dict[str, Any]]:
         """Each link between the stages, with who holds it and the read that shows it."""
@@ -2429,11 +3029,16 @@ def flag_miss(args: argparse.Namespace, module: ModuleType, case: dict[str, Any]
 
 
 async def run(args: argparse.Namespace) -> int:
-    say("This run checks Loom's contract with scripted roles; it does not measure an agent.")
-    # A module is loaded only when its case is chosen.
+    if args.agent_argv:
+        said = "This run gives the reporter's and the curator's turns to the agent command"
+        say(f"{said}; the reviewer and the grader are scripted.")
+    else:
+        say("This run checks Loom's contract with scripted roles; it does not measure an agent.")
+    # A module is loaded only when its case is chosen, and the agent's only with its flag.
     file_name = CASES[args.case].module
     module = sibling(file_name) if file_name else None
-    fixture, misses = load_fixture(module)
+    agent = sibling(AGENT_MODULE) if args.agent_argv else None
+    fixture, misses = load_fixture(module, agent.FIXTURE_FILES[:1] if agent else ())
     if module is not None and not misses:
         # A flag of the case takes values the fixture names, so it is checked once the
         # fixture loaded and before a client is built or a file is written.
@@ -2446,7 +3051,7 @@ async def run(args: argparse.Namespace) -> int:
     # An opt-in stage is loaded only when it is selected.
     files = {name: file_name for name, _, file_name in CASES[args.case].opt_in}
     opt_in = {name: sibling(files[name]) for name in args.stage}
-    factory = Factory(args, fixture, misses, module, mcp, opt_in)
+    factory = Factory(args, fixture, misses, module, mcp, opt_in, agent)
     result = factory.result
     try:
         await factory.run()
@@ -2458,7 +3063,10 @@ async def run(args: argparse.Namespace) -> int:
     print(json.dumps(result, indent=2))
     exercised = sum(1 for entry in result["coverage"].values() if entry["exercised"])
     counted = f"{exercised} of {len(result['coverage'])} coverage entries exercised"
-    if args.case == DEFAULT_CASE:
+    if agent is not None:
+        say(counted)
+        say(f"agent run: {result['status']}; qualified is read from a deterministic default run")
+    elif args.case == DEFAULT_CASE:
         say(f"{counted}; qualified: {str(result['qualified']).lower()}")
     else:
         say(counted)
@@ -2800,6 +3408,37 @@ def stage_refusal(args: argparse.Namespace) -> str:
     return ""
 
 
+def agent_refusal(args: argparse.Namespace, words: list[str]) -> str:
+    """Why `run` does not take `--agent-cmd` as it was given among the `words` of the
+    command line, '' when it does or the flag was not given. Each message names options
+    and registry words only, never a word that was typed, which may be a token. The
+    command line is held split, without a shell, as `args.agent_argv`: empty for a run
+    without the flag."""
+    args.agent_argv = []
+    if args.agent_cmd is None:
+        return ""
+    if args.case != DEFAULT_CASE:
+        return f"{AGENT_FLAG} is not accepted with --case; valid: {DEFAULT_CASE}"
+    if args.stage:
+        return f"{AGENT_FLAG} is not accepted with --stage"
+    if args.transport == MCP:
+        return f"{AGENT_FLAG} is not accepted with {OVER_MCP}"
+    for role in ROLES:
+        key = f"--{role}-api-key"
+        if any(word == key or word.startswith(key + "=") for word in words):
+            where = "with an agent command the three tokens come from the environment"
+            return f"{AGENT_FLAG} is not accepted with {key}: {where}"
+    try:
+        args.agent_argv = shlex.split(args.agent_cmd)
+    except ValueError:
+        args.agent_argv = []
+    if not args.agent_argv:
+        return f"argument {AGENT_FLAG}: not a command line"
+    if not hasattr(os, "killpg"):
+        return f"{AGENT_FLAG} needs a system with process groups"
+    return ""
+
+
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """The parsed command line. A message of argparse may quote a word of the command
     line, and a word may be a token: no abbreviation is taken, the text of an argparse
@@ -2830,6 +3469,7 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         f"  {name}: {case.line}\n    stages: {', '.join(case.stages)}"
         + "".join(f"\n    {flag} NAME: {text}" for flag, text in case.flags)
         + "".join(f"\n    --stage {stage}: {text}" for stage, text, _ in case.opt_in)
+        + (f"\n    {AGENT_FLAG} CMD: {AGENT_HELP}" if name == DEFAULT_CASE else "")
         for name, case in CASES.items()
     )
     # No environment variable: a selection left in a shell would change a later run.
@@ -2849,6 +3489,11 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     # No environment variable and no `choices`, as for the case and the transport.
     added = "an opt-in stage of the case, run after its own stages; may be repeated"
     runner.add_argument("--stage", action="append", default=[], metavar="NAME", help=added)
+    # No environment variable: a command left in a shell would start a process in a
+    # later run.
+    runner.add_argument(
+        AGENT_FLAG, default=None, metavar="CMD", help=f"with --case {DEFAULT_CASE}: {AGENT_HELP}"
+    )
     runner.add_argument("--org", default=os.environ.get("LOOM_ORG", ""), help="a disposable org")
     for name in ("team", "reporter"):
         variable = f"LOOM_{name.upper()}_NAMESPACE"
@@ -2878,7 +3523,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
             if getattr(args, flag_name(flag)) and args.case != name:
                 parser.error(f"argument {flag}: taken only with --case {name}")
     if args.command == "run":
-        refused = stage_refusal(args)
+        words = sys.argv[1:] if argv is None else argv
+        refused = stage_refusal(args) or agent_refusal(args, words)
         if refused:
             parser.error(refused)
         args.stage = opt_in_of(args.case, args.stage)

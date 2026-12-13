@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import time
 import uuid
+import weakref
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -590,6 +591,27 @@ class _Channel:
         self.after_pause: list[tuple[str, str]] = []
         # Set at every request's start, for a test that waits for one.
         self.asked: asyncio.Event | None = None
+        # A resource's text when it is not the default one.
+        self.texts: dict[str, str] = {}
+        # The ids the server named as changed, answered to the next watch call and then
+        # dropped, as the source worker drops them; `watches` counts the calls.
+        self.changed: tuple[str, ...] = ()
+        self.watches = 0
+
+    async def watch(self, account: Any, *, require_current: Any, **_asked: Any) -> Any:
+        from server.knowledge.app.mcp_worker_read import WorkerWatch
+
+        self.watches += 1
+        named, self.changed = self.changed, ()
+        assert await require_current() == account
+        return WorkerWatch(
+            status="ok",
+            request_id=uuid.uuid4(),
+            watching=True,
+            resumed=True,
+            changed=list(named),
+            list_changed=False,
+        )
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
         self.calls.append((op, scope.resource_id))
@@ -601,7 +623,7 @@ class _Channel:
             self.entered.set()
             await self.release.wait()
         await require_current()
-        return f"text of {scope.resource_id}"
+        return self.texts.get(scope.resource_id, f"text of {scope.resource_id}")
 
     async def copy(self, scope: Any, *, require_current: Any) -> Any:
         from server.knowledge.app.mcp_worker_read import WorkerDocument, WorkerReading
@@ -701,15 +723,28 @@ def _owner_writes(ch_client: Any, org: str) -> None:
 
 
 async def _connected(work: Any) -> Any:
-    """`work()` with this process's ClickHouse client connected, as a worker's is."""
+    """`work()` with this process's ClickHouse client connected, as a worker's is, on the
+    loop `asyncio.run` gives it. Under the Postgres authority the work opens this
+    process's Postgres pool on that loop (the sources lease's lock, the document heads),
+    and the pool is closed before the loop ends. It is kept in a registry of its own:
+    `pg.close_pool()` refuses while another loop holds a pool, and a test that ran
+    before may have left one on the loop the tests share."""
+    from server.core import pg
     from server.core.ch import get_client
 
     ch = get_client()
-    await ch.connect()
-    try:
-        return await work()
-    finally:
-        await ch.disconnect()
+    with pytest.MonkeyPatch.context() as own:
+        if pg.enabled():
+            for registry in ("_pools", "_opening", "_closing"):
+                own.setattr(pg, registry, weakref.WeakKeyDictionary())
+        await ch.connect()
+        try:
+            return await work()
+        finally:
+            await ch.disconnect()
+            if pg.enabled():
+                await pg.close_pool()
+                assert not pg._pools and not pg._closing, "the pool outlives its loop"
 
 
 async def _pass(org: str) -> Any:

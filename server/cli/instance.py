@@ -109,8 +109,8 @@ def _cmd_import(args: argparse.Namespace) -> int:
             return await _plan_and_apply(ch)
 
     async def _plan_and_apply(ch: Any) -> int:
-        # The check and the writes are held to the target orgs' limits, which this process
-        # has not read.
+        # Under the Postgres authority the check and the writes are held to the target orgs'
+        # limits, which this process has not read.
         await org_quota.load_once()
         try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
             planned = await plan_import(ch, bundle, rules)

@@ -8,11 +8,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.domain.definition_check import LapseReason
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 
 # ============================================================
@@ -441,6 +448,13 @@ class MemoryEvidenceItem(BaseModel):
     char_end: int = 0
     # The supporting substring when the link carries a span.
     span: str = ""
+    # The recorded conversation the turn is in, when the caller can open it; "" otherwise.
+    thread_id: str = ""
+    # The turn's message id in that conversation while the message is live; "" otherwise.
+    msg_id: str = ""
+    # True when `thread_id` names a conversation the caller can open; null when the turn's
+    # capture named no session, the item is a memory, or its evidence row is not readable.
+    recorded: bool | None = None
 
 
 class MemoryEvidenceOutput(BaseModel):
@@ -505,11 +519,12 @@ class MemoryProvenanceOutput(BaseModel):
     source_label: str = ""  # human-readable origin
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
-    # Whether the source conversation transcript is still retained (recording
-    # may be off per-namespace, or the 180-day conversation TTL may have lapsed) where
-    # the caller's read scope reads it.
+    # Whether the source conversation is live for the caller: one of its turns is still
+    # retained, in the caller's read scope and session reach; false when the thread read
+    # failed, which `degraded` names as `thread_unread`.
     thread_exists: bool = False
-    # The retained thread's title; empty when the thread is gone or untitled.
+    # The live thread's title; empty when the thread is not live for the caller or is
+    # untitled.
     thread_title: str = ""
     agent: str = ""
     session_id: str = ""
@@ -559,6 +574,9 @@ class _StackEntry(BaseModel):
     # Not on the wire: the document passage a knowledge entry is, for its read receipt
     # (the entry names the document's address, not its revision or the passage).
     _document: Any = PrivateAttr(default=None)
+    # Not on the wire: the scope label a printed line of a pinned or recent entry carries,
+    # such as `(this session only)`; "" for a row that applies everywhere.
+    _scope_label: str = PrivateAttr(default="")
 
     use_guidance: UseGuidance | None = None
     section: Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]
@@ -575,6 +593,16 @@ class _StackEntry(BaseModel):
     # The namespace the row lives in, when it is not the request's: a procedure matched
     # in another of the caller's namespaces. "" = the request's.
     namespace: str = ""
+    # The PR or issue whose merge or close makes a pinned or recent entry out of date; off
+    # the wire when none does.
+    event: EventFlag | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.event is None:
+            data.pop("event", None)
+        return data
 
 
 class MemoryStackOutput(BaseModel):

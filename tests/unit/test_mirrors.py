@@ -104,8 +104,8 @@ async def test_a_present_mirror_whose_fetch_failed_serves_and_names_it(
         raise gitrepo.GitError("missing", returncode=1)
 
     monkeypatch.setattr(bootstrap, "fetch_mirror", _failed)
-    monkeypatch.setattr(bootstrap, "_FOREIGN", {})
-    monkeypatch.setattr(bootstrap, "_HAVE", set())
+    bootstrap._FOREIGN.clear()
+    bootstrap._HAVE.clear()
     monkeypatch.setattr(gitrepo, "run", lacks)
     cfg = _Cfg(str(tmp_path / "r.git"))
     os.makedirs(cfg.git_dir)

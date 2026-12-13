@@ -7,7 +7,8 @@ round trip, and the check issues none of them again."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 from server.memory.app import conflicts as cf
 from server.memory.domain import conflicts as conflict_rules
 from server.memory.domain.conflicts import ConflictPeer
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.settings import settings
 
 _P1 = "11111111-1111-1111-1111-111111111111"
@@ -32,6 +34,7 @@ def _row(mid: str, key: str, value: str, dist: float, pinned: int = 0, run_id: s
         "session_id": "s",
         "run_id": run_id,
         "dist": dist,
+        "scope_tags": [],
         "valid_at": None,
     }
 
@@ -90,7 +93,7 @@ async def _check(value: str, **kw: Any) -> Any:
         new_user_id="-",
     )
     base.update(kw)
-    return await cf.check_on_commit(**base)
+    return await cf.check_on_commit(**base, write_scope=EVERYWHERE_KEY)
 
 
 @pytest.mark.asyncio
@@ -339,6 +342,7 @@ async def test_check_on_commit_with_the_callers_peer_rows_issues_no_peer_stateme
     ch = _RowsCH([])
     monkeypatch.setattr(cf, "get_client", lambda: ch)
     res = await cf.check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         new_user_id="-",
         org="o",
         namespace="ns",
@@ -378,6 +382,7 @@ async def test_checks_against_bound_pairs_make_the_same_number_of_statements(
         ch.query_all = query_all  # type: ignore[method-assign]
         monkeypatch.setattr(cf, "get_client", lambda: ch)
         res = await cf.check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="-",
             org="o",
             namespace="ns",
@@ -406,22 +411,25 @@ async def test_checks_against_bound_pairs_make_the_same_number_of_statements(
     assert edited == no_pair
 
 
-def test_an_ended_fact_with_no_start_is_dated_a_second_before_its_end() -> None:
+def test_a_fact_with_an_end_and_no_start_is_dated_a_second_before_its_end() -> None:
     """`memory.set` and `memory.bulk_set` order a new fact against its peers by this date:
-    its start, else, for a fact that had ended with no start when it arrived, a second
-    before its end, so the fact that replaced it at that end is later. A fact whose end is
-    still to come is ordered by its arrival. Fails when an ended fact is undated, or dated
-    at its end, where a successor dated at that end is not later, or when a coming end
-    dates a fact that holds now."""
-    end, now = datetime(2026, 3, 1), datetime(2026, 12, 12)
+    its start, else, for a fact with an end and no start, a second before that end, so a
+    peer that starts at or after the end (the fact that replaced it, or a later plan) is
+    later and never retired by it. Fails when such a fact is undated, or dated at its end,
+    where a successor dated at that end is not later."""
+    end = datetime(2026, 3, 1)
     date = conflict_rules.conflict_date
-    assert date(datetime(2025, 1, 1), end, now) == datetime(2025, 1, 1)
-    assert date(None, end, now) == datetime(2026, 2, 28, 23, 59, 59)
-    assert date(None, end, end) == datetime(2026, 2, 28, 23, 59, 59)
-    assert date(None, None, now) is None
-    assert date(None, datetime(2027, 3, 1), now) is None
-    assert date(None, datetime(2027, 3, 1, tzinfo=UTC), now) is None
+    assert date(datetime(2025, 1, 1), end) == datetime(2025, 1, 1)
+    assert date(None, end) == datetime(2026, 2, 28, 23, 59, 59)
+    assert date(None, None) is None
     successor = ConflictPeer(
         memory_id="p", memory_key="k", similarity=0.9, pinned=False, canonical="v", valid_at=end
     )
-    assert conflict_rules.later_valid_peers([successor], date(None, end, now)) == [successor]
+    assert conflict_rules.later_valid_peers([successor], date(None, end)) == [successor]
+    coming = datetime(2027, 3, 1)
+    plan = replace(successor, valid_at=datetime(2027, 4, 1))
+    assert conflict_rules.later_valid_peers([plan], date(None, coming)) == [plan]
+    # An end with an offset is compared in UTC: midnight at +09:00 is 15:00 the day before.
+    tokyo = datetime(2027, 3, 1, tzinfo=timezone(timedelta(hours=9)))
+    evening = replace(successor, valid_at=datetime(2027, 2, 28, 18))
+    assert conflict_rules.later_valid_peers([evening], date(None, tokyo)) == [evening]

@@ -8,6 +8,7 @@ import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
 import { Tip } from "./ui/Tooltip";
 import { refBadge } from "../lib/instructionRefs";
+import { scopeBadge } from "../lib/factScope";
 import { truncate, previewValue, SENSITIVE_LABEL } from "../lib/format";
 import { detectEncodedValue, detectEncodedRecord } from "../lib/encoded";
 import { useAbortableEffect } from "../lib/hooks";
@@ -179,6 +180,7 @@ export const MemoryCard = memo(function MemoryCard({
   );
 
   const shown = preview ?? fetched;
+  const scope = scopeBadge(entry);
   const value = shown ? shown.value : null;
   const encoded = shown ? shown.encoded : false;
   const pairs = shown ? shown.pairs : false;
@@ -229,6 +231,13 @@ export const MemoryCard = memo(function MemoryCard({
               <span className="inline-flex shrink-0">
                 <Badge text="Undecided" state="neutral" size="sm" aria-hidden="true" />
                 <span className="sr-only">, undecided: put forward in a session, never decided</span>
+              </span>
+            )}
+            {/* Where the row applies: an automatic recall serves it only there. */}
+            {scope && (
+              <span className="inline-flex shrink-0">
+                <Badge text={scope} state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, {scope}</span>
               </span>
             )}
             {entry.verification === "stale" && (

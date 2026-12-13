@@ -62,7 +62,7 @@ class AdminRoutes:
         )
 
     async def budget_violations(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/budget.violations` (platform_admin). Aggregate recent `budget.violated` events (loom.events) for ops alerting."""
+        """`POST /v1/admin/budget.violations` (platform_admin). Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/budget.violations", json=body or {}
         )

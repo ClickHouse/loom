@@ -22,6 +22,7 @@ from server.erasure.store import ledger, steps_ledgers  # noqa: E402
 from server.knowledge.app import gaps as gaps_app  # noqa: E402
 from server.knowledge.store import gaps as gaps_store  # noqa: E402
 from server.knowledge.workers import knowledge_gaps as worker  # noqa: E402
+from server.settings import settings  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -32,8 +33,6 @@ NS = "gaps"
 @pytest.fixture(autouse=True)
 def _capturing(monkeypatch: pytest.MonkeyPatch) -> None:
     # Misses follow the capture level, `off` by default: these namespaces capture queries.
-    from server.settings import settings
-
     monkeypatch.setattr(settings, "langfuse_capture_io_level", "query")
 
 
@@ -63,8 +62,6 @@ async def _seed(org: str) -> None:
 
 @pytest.fixture(autouse=True)
 def _gaps_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.settings import settings
-
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
 
@@ -97,7 +94,6 @@ async def test_gap_draft_rereads_eligible_questions_and_claims_one_model_attempt
     from server.llm import client
     from server.llm.fake import FakeLLMClient
     from server.memory.store import learnings
-    from server.settings import settings
 
     model = FakeLLMClient()
     calls: list[dict[str, Any]] = []
@@ -174,12 +170,16 @@ async def test_a_namespace_whose_misses_left_the_window_gets_an_empty_build() ->
     assert await heads() == ["what is arr"]
 
     # The live build still lists the namespace, and its pass writes an empty build.
-    pairs, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
+    pairs, _ = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 10_000, refused=(), min_askers=settings.knowledge_gaps_min_askers
+    )
     assert (org, NS) in pairs
     assert await worker.build_namespace(org, NS) == 0
     assert await heads() == []
     # Its latest build holds no gap now, so later passes leave it alone.
-    pairs, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
+    pairs, _ = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 10_000, refused=(), min_askers=settings.knowledge_gaps_min_askers
+    )
     assert (org, NS) not in pairs
 
 
@@ -197,12 +197,40 @@ async def test_a_suspended_orgs_namespaces_take_no_build_slot() -> None:
     await gaps_store.insert_build([gap, marker])
 
     pairs, _ = await gaps_store.namespaces_to_build(
-        gaps_store.MISS_DAYS, 10_000, refused=[held, kept]
+        gaps_store.MISS_DAYS,
+        10_000,
+        refused=[held, kept],
+        min_askers=settings.knowledge_gaps_min_askers,
     )
     assert (active, NS) in pairs
     assert (held, NS) not in pairs and (kept, NS) not in pairs
-    every, _ = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
+    every, _ = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 10_000, refused=(), min_askers=settings.knowledge_gaps_min_askers
+    )
     assert {(active, NS), (held, NS), (kept, NS)} <= set(every)
+
+
+async def test_a_hold_counts_as_the_namespaces_turn_and_keeps_its_last_build() -> None:
+    held, other = unique_org("gapsh"), unique_org("gapso")
+    await _seed(held)
+    await _seed(other)
+    assert await worker.build_namespace(held, NS) == 1
+    assert await worker.build_namespace(other, NS) == 1
+
+    async def pairs() -> list[tuple[str, str]]:
+        found, _ = await gaps_store.namespaces_to_build(
+            gaps_store.MISS_DAYS, 10_000, refused=(), min_askers=settings.knowledge_gaps_min_askers
+        )
+        return found
+
+    before = await pairs()
+    assert before.index((held, NS)) < before.index((other, NS))
+    # A model-call hold kept `held` from building: it now waits behind `other`.
+    await gaps_store.insert_hold(held, NS, time.time_ns())
+    after = await pairs()
+    assert after.index((other, NS)) < after.index((held, NS))
+    # The hold row is not a build: the list still serves the last one.
+    assert [g["head"] for g in await _list(held)] == ["what is arr"]
 
 
 async def test_a_user_erasure_matches_a_mixed_case_subject() -> None:

@@ -138,8 +138,11 @@ def test_the_static_table_set_matches_the_schema() -> None:
     assert "loom.code_repos" in erasure_census.NO_MEMORY_CONTENT
     answers = {s.table: s for s in erasure_census._CENSUS}["loom.code_answers"]
     assert answers.ns_step == answers.user_step == "code_answers.delete"
-    for kept in ("loom.code_search_trace", "loom.code_search_outcome"):
-        assert kept in {s.table for s in erasure_census._CENSUS}
+    # the code telemetry, the hook events included, is the telemetry step's in both scopes
+    census = {s.table: s for s in erasure_census._CENSUS}
+    for kept in ("loom.code_search_trace", "loom.code_search_outcome", "loom.code_hook_events"):
+        assert kept in retire.KEEP_TABLES
+        assert census[kept].ns_step == census[kept].user_step == "code_search_trace.delete"
     # the content tables are the lightweight-delete ones; none of the rest is
     assert censused <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
     assert (

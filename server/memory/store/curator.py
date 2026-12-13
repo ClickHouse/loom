@@ -13,7 +13,9 @@ pass's: the namespaces whose mode lets it read them, and one namespace's mode. T
 two are the model step's: the pending proposals a model may be asked about, with the
 stored hash of each and no value, and the text of the few it asks about, cut in the
 statement. One more is a request's: the pending proposals among the ids it names, with
-the mark and the scope that pass one over."""
+the mark and the scope that pass one over. One is the count of overridden opinions':
+the decisions people made on the proposals it names, each with the content hash the
+audit log recorded for it, which the handler compares and never serves."""
 
 from __future__ import annotations
 
@@ -22,11 +24,13 @@ from datetime import date, timedelta
 from typing import Any
 
 from server.core import org_registry
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
 from server.memory.domain.curator import MODE_OFF
+from server.memory.domain.trust import HUMAN_PREFIX
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000
@@ -52,13 +56,37 @@ _FILED_SQL = """
 """
 
 # The audit log's sort key is (org, namespace, event_type, ts): the two decision events
-# of the window are two key ranges.
-_DECIDED_SQL = """
-    SELECT count() AS decided
+# of the window are two key ranges. One audit row is one decided proposal, whoever
+# decided it and whatever identity the proposal was filed under.
+_DECISIONS_SQL = """
+    SELECT countIf(event_type = 'memory.proposal_accept'
+                   AND ts >= now64(3) - INTERVAL 7 DAY) AS accepted_7d,
+           countIf(event_type = 'memory.proposal_reject'
+                   AND ts >= now64(3) - INTERVAL 7 DAY) AS rejected_7d,
+           countIf(event_type = 'memory.proposal_accept') AS accepted_30d,
+           countIf(event_type = 'memory.proposal_reject') AS rejected_30d
     FROM loom.audit_log
     WHERE org = {org:String} AND namespace = {ns:String}
       AND event_type IN ('memory.proposal_accept', 'memory.proposal_reject')
-      AND ts >= now64(3) - INTERVAL 7 DAY
+      AND ts >= now64(3) - INTERVAL 30 DAY
+"""
+
+# The decisions of the same two key ranges that a person made on the proposals named,
+# no earlier than the window of `_DECISIONS_SQL` and than `since_ms`. The subject is the
+# audit row's JSON: the id and the content hash of the decided proposal are read from
+# it, and nothing else of it.
+_DECISIONS_BY_PEOPLE_SQL = """
+    SELECT event_type,
+           toUnixTimestamp64Milli(ts) AS decided_ms,
+           JSONExtractString(subject, 'memory_id') AS id,
+           JSONExtractString(subject, 'content_sha256') AS content_sha256
+    FROM loom.audit_log
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND event_type IN ('memory.proposal_accept', 'memory.proposal_reject')
+      AND ts >= greatest(now64(3) - INTERVAL 30 DAY, fromUnixTimestamp64Milli({since_ms:Int64}))
+      AND startsWith(actor, {person:String})
+      AND JSONExtractString(subject, 'memory_id') IN {ids:Array(String)}
+    LIMIT {lim:UInt32}
 """
 
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column the GROUP BY reads.
@@ -194,9 +222,9 @@ _USAGE_LABELLED_SQL = """
     LIMIT 1
 """
 
-# A range of the sort key (org, namespace, memory_id, ts) for each id. The table has no
-# TTL, so the time bound is what keeps the read from the whole history of a pin. A
-# retracted label subtracts its count.
+# A range of the sort key (org, namespace, memory_id, ts) for each id; the time bound keeps
+# the read from the whole history of a pin, inside what a usage retention keeps (at least
+# 31 days). A retracted label subtracts its count.
 _USED_SQL = """
     SELECT toString(memory_id) AS id, sum(event_count) AS used
     FROM loom.memory_usage_events
@@ -229,12 +257,61 @@ async def proposals_filed(org: str, namespace: str, *, ch: _CHClient | None = No
     return int((row or {}).get("filed") or 0)
 
 
-async def proposals_decided(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """Proposal decisions (accept or reject) the audit log holds for the last 7 days."""
+async def proposal_decisions(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The proposal decisions the audit log holds for the namespace: those accepted and
+    those rejected in the last 7 days (`accepted_7d`, `rejected_7d`) and in the last 30
+    (`accepted_30d`, `rejected_30d`)."""
     row = await (ch or _default_client()).query_one(
-        _DECIDED_SQL, params={"org": org, "ns": namespace}
+        _DECISIONS_SQL, params={"org": org, "ns": namespace}
     )
-    return int((row or {}).get("decided") or 0)
+    return {
+        k: int((row or {}).get(k) or 0)
+        for k in ("accepted_7d", "rejected_7d", "accepted_30d", "rejected_30d")
+    }
+
+
+async def decisions_by_people(
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    since_s: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The decisions of the last 30 days, none before `since_s` (epoch seconds), that a
+    person made on the proposals `ids`: each with its `event_type`, the millisecond it
+    was made (`decided_ms`), the proposal's `id` and the `content_sha256` the decision
+    recorded. An actor that does not begin with the person prefix made none of them.
+    The ids are bound a slice at a time, and the read stops once it holds more than
+    `limit` rows: an answer of more than `limit` was cut."""
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for part in chunks(sorted(set(ids))):
+        rows += await client.query_all(
+            _DECISIONS_BY_PEOPLE_SQL,
+            params={
+                "org": org,
+                "ns": namespace,
+                "since_ms": int(since_s) * 1000,
+                "person": HUMAN_PREFIX,
+                "ids": part,
+                "lim": int(limit) + 1 - len(rows),
+            },
+        )
+        if len(rows) > limit:
+            break
+    return [
+        {
+            "event_type": str(r["event_type"]),
+            "decided_ms": int(r["decided_ms"]),
+            "id": str(r["id"]),
+            "content_sha256": str(r["content_sha256"]),
+        }
+        for r in rows
+    ]
 
 
 async def harmed(

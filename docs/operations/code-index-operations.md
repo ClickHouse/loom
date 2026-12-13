@@ -334,10 +334,11 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample. A run of the whole tree (no `--paths-file`, `--limit` or
-  `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
-  does not have, once its index phase has ended and before the edge pass and the
-  watermark, and keeps a file outside the entry's `path_prefixes` that the commit has.
+  indexes a sample. A run of the whole tree (no `--paths-file`, `--languages`,
+  `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
+  indexed files that its commit does not have, once its index phase has ended and before
+  the edge pass and the watermark, and keeps a file outside the entry's `path_prefixes`
+  that the commit has.
 - With a local embedding model, `--embed` embeds one text per inference, each inference
   on one thread. The command's own process embeds only when the run starts no worker,
   and then runs as many inferences side by side as the CPUs it may use (its affinity,
@@ -359,7 +360,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   nothing more is handed out. A worker resolves names and imports against what it last
   read of the index, so during the index phase it misses what the other workers are
   writing; each worker reads the index again at the sources and at the edge pass, and
-  such a run owes the edge pass whatever the flags say (`--paths-file` and
+  such a run owes the edge pass whatever the flags say (repairs and
   `--no-edges-second-pass` runs included), so the pass binds them against the finished
   index. One difference remains: a Python call or base class that resolves through
   another file's inherited members reads the `inherits` edges the pass has rewritten so
@@ -395,7 +396,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   its own provider calls, and nothing bounds them across processes. It also stays at one
   for a run that would not run the edge pass in one process, because batches written
   side by side owe that pass: a run with `--no-edges-second-pass`, a `--paths-file`
-  repair without `--edges-second-pass`, and a resumed run with no pass recorded. For
+  or `--contract-facets` repair without `--edges-second-pass`, and a resumed run with
+  no pass recorded. For
   those, `--workers N` or the setting starts the workers and the run then owes the
   pass. A pass recorded by an earlier side-by-side run, whether that run's count was
   sized or set, is owed until a run finishes it: a later run runs it even with
@@ -1522,6 +1524,46 @@ watermark alone. Files whose content is unchanged keep their chunks and embeddin
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
 symbols at once.
 
+**After upgrading to a build with a new language lane**, the files of that language
+indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
+`kotlin`, `swift`) is repair mode over every file of those languages under the entry's
+`path_prefixes` at the tip, listed from the commit, with the edge second pass over them
+(`--no-edges-second-pass` declines it). Every re-read chunk is new, so pass `--embed`:
+without it the chunks are stubs until `--phase embed` runs. Run it once per namespace:
+
+```bash
+docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp --embed
+```
+
+`code.coverage` lists such a language as "(not re-read yet)" in `text_languages` until
+then. A text row of a file outside the prefixes is not re-read, and it stays listed until
+the file is retired. Any other value, or a lane this build has no parser for, exits 2,
+and the flag is not taken with `--paths-file`, `--limit` or `--contract-facets`.
+
+**Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
+that tie a call in one repository to what another defines or publishes (HTTP client
+calls, IDL definitions and references, package manifests and imports) are outside the
+stamp too: a file gets them when it is next ingested. Once every replica runs a build
+that extracts them, run this once per namespace:
+
+```bash
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch \
+  --contract-facets
+```
+
+`--contract-facets` is repair mode over every file at the commit that can state a
+contract fact (TypeScript, JavaScript, Vue, Svelte, Astro, Angular template, Python, Go,
+protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
+then retires the contract facts of the files the index no longer holds, and prints how
+many. Those are rows left at a path that no longer exists by a build that does not
+maintain the table, which deletes or renames a file without them. The step skips a path
+whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a file the
+worker is ingesting meanwhile writes its contract facts before its file row. A read or
+write of this step that fails is printed on stderr and counted among the run's errors,
+and the run still records its pass; run it again to retire the rest. The run
+leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit` and
+`--languages` (exit 2). After a rollback, run it again once the newer build serves.
+
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:
 
@@ -1548,7 +1590,7 @@ copy.
 | `loom code crossref`                         | the SQL/shell test → implementing C++ reference pass (idempotent)                                                                                                                                                                                                                                                       |
 | `loom code coverage-import [--dry-run]`      | imports the newest per-test line coverage run of the configured source into the test map ([measured coverage](#measured-coverage))                                                                                                                                                                                      |
 | `loom code reembed`, `loom code vector-twin` | write a namespace's chunks under a second embedding model's label, or fill a Matryoshka-prefix twin of the vectors, inside ClickHouse; resumable                                                                                                                                                                        |
-| `loom code lint-instructions`                | lists paths and `Qualified::symbol` references in `CLAUDE.md`, `AGENTS.md`, `.claude/**` and skills that no longer resolve at head; `--fail-on-stale` for CI                                                                                                                                                            |
+| `loom code lint-instructions`                | lists paths and `Qualified::symbol` references in `CLAUDE.md`, `AGENTS.md`, `.claude/**` and skills that no longer resolve at head, and drifted copies [`loom instructions sync`](../features/integrations/agent-instructions.md#one-source-for-every-client) wrote; `--fail-on-stale` for CI                           |
 | `loom code export-matrix`                    | writes a "when this file changes, these usually change too" table from merged-PR co-change, for an instructions file                                                                                                                                                                                                    |
 | `loom code export-pairs`                     | exports (query → acted-on unit, hard negatives) retrieval pairs from real traffic, for embedder or reranker tuning                                                                                                                                                                                                      |
 

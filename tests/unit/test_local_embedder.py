@@ -297,7 +297,7 @@ async def test_one_request_runs_one_inference_for_a_query_several_legs_embed(
     from server.observability import genai
 
     monkeypatch.setattr(settings, "embedding_cache_shared", False)
-    query_cache._cache._store.clear()
+    query_cache._cache.clear()
     genai.set_identity(org="acme", namespace="ns", operation="context.pack")
     try:
         e = local_mod.LocalEmbedder(spec="local")
@@ -310,7 +310,7 @@ async def test_one_request_runs_one_inference_for_a_query_several_legs_embed(
         )
     finally:
         genai._identity.set(None)
-        query_cache._cache._store.clear()
+        query_cache._cache.clear()
     assert first == second == third
     assert first[:2] == pytest.approx([0.6, 0.8])
     assert _StubTextEmbedding.calls == [["where is the bound set"]]

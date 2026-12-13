@@ -126,12 +126,14 @@ describe("RepairsPanel", () => {
     expect(api.sweepExpired).toHaveBeenCalledTimes(3);
   });
 
-  it("re-embeds below the last run, and says when none needs it, more remain or some were left out", async () => {
+  it("re-embeds below the last run, and says when none needs it, more remain, some were left out or the run reached the oldest memory", async () => {
     vi.mocked(api.reembedMemories)
       .mockResolvedValueOnce({ processed: 0, left_out: 0, target_model: "m", next_cursor: null })
       .mockResolvedValueOnce({ processed: api.REEMBED_LIMIT, left_out: 0, target_model: "m", next_cursor: "c" })
       .mockResolvedValueOnce({ processed: 3, left_out: 1, target_model: "m", next_cursor: null })
-      .mockResolvedValueOnce({ processed: 0, left_out: 1, target_model: "m", next_cursor: null });
+      .mockResolvedValueOnce({ processed: 0, left_out: 1, target_model: "m", next_cursor: null })
+      .mockResolvedValueOnce({ processed: 2, left_out: 0, target_model: "m", next_cursor: "d" })
+      .mockResolvedValueOnce({ processed: 0, left_out: 0, target_model: "m", next_cursor: null });
     render(<RepairsPanel />);
     const reembed = screen.getByRole("button", { name: "Re-embed stale vectors" });
     await userEvent.click(reembed);
@@ -149,8 +151,25 @@ describe("RepairsPanel", () => {
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("Re-embedded 0 with m; left out 1 that m does not take", "info"),
     );
+    // A run that sent a cursor and found nothing below it reached the oldest memory.
+    await userEvent.click(reembed);
+    await waitFor(() => expect(api.reembedMemories).toHaveBeenCalledTimes(5));
+    await userEvent.click(reembed);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This run reached the oldest memory; the next one starts again at the newest.",
+        "info",
+      ),
+    );
     // The run after a full page goes on from its cursor; the one after the last page starts over.
-    expect(vi.mocked(api.reembedMemories).mock.calls.map((c) => c[1])).toEqual([undefined, undefined, "c", undefined]);
+    expect(vi.mocked(api.reembedMemories).mock.calls.map((c) => c[1])).toEqual([
+      undefined,
+      undefined,
+      "c",
+      undefined,
+      undefined,
+      "d",
+    ]);
   });
 
   it("starts a re-embed over at the newest memory after a run failed", async () => {

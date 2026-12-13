@@ -1207,7 +1207,24 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). Before rolling back to a build that
+`memory_vector_index` worker running (rule 173). Before rolling back to a build without
+`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
+running process and wait until the table carries no TTL (rule 231):
+
+```sql
+SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables
+WHERE database = 'loom' AND name = 'memory_usage_events'
+```
+
+Then delete the rows the readers had left out, with `<days>` the value it had, and roll
+back once the delete has finished:
+
+```sql
+DELETE FROM loom.memory_usage_events
+WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
+```
+
+Before rolling back to a build that
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
@@ -1249,7 +1266,16 @@ row: a key, a prefix or a case it removes from a required suite shows only in th
 counts of its `knowledge.suites.publish` row. A namespace erasure the previous build
 runs once session word search exists leaves the namespace's rows of
 `loom.session_term_freq`, hashed terms and counts; run the erasure again once the
-newer build serves (rule 212). A namespace erasure the previous build runs leaves the
+newer build serves (rule 212). The previous build leaves the contract facts of the
+files it re-indexes, deletes or renames as they were; run
+`loom code backfill --contract-facets` per namespace once the newer build serves
+(rule 214). Before rolling back to a build without session erasure, let
+every session erasure finish: the previous build reads an unfinished one as an erasure of
+every namespace, so the org's memory intake waits, and its conflict resolution and
+projection repair pause, until its recovery worker abandons the saga. Run
+`loom reconcile` and `loom erasure-re-verify` for a session erasure on the newer build,
+and request again each session erasure the previous build abandoned once the newer build
+serves (rule 219). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

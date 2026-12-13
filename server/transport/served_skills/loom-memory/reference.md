@@ -101,6 +101,11 @@ Ask, in order — and write only what earns a "yes":
 5. Did I discover something non-obvious that cost real effort to find?
 6. Did I write anything above as an inference that is now confirmed? (Raise
    `confidence`, drop the "Inferred" prefix.)
+7. Scoped notes: list them with
+   `loom_op memory.list {"tags": ["scope:session", "scope:branch"], "agent": "*", "user_id": "*", "session_id": "*", "limit": 20}`;
+   name the ones from this task to the user and ask whether any should apply
+   everywhere; on yes call
+   `loom_op memory.apply_everywhere {"namespace": "<namespace>", "memory_key": "<key>", "agent": "*"}`.
 
 Then, where the server offers it, call `namespace.validate` for the
 namespace you wrote to and act on findings that name your keys (a
@@ -112,6 +117,19 @@ settled by the namespace's owner: in a namespace you own or administer, call
 `conflicts.resolve`; in any other, or where the call is refused (`OP_NOT_ON_MCP` from a
 server that does not serve it over MCP), leave it to the owner's Review queue in the
 dashboard), or say in your report why you left it.
+
+A memory served with `(out of date: …)` names a PR or issue that has since merged or closed.
+If the reply's legend says a line with `by=` is a teammate's and this line names a writer
+(`by=`, or `by <name>` in the head of a pre-edit block line), tell the user and change
+nothing; say that its writer, or a namespace admin in the dashboard's Memory inspector, can
+update it. Otherwise ask the user once per session, for all of them together, whether to
+update, delete or keep each: before you would rely on one, or else in the same end-of-task
+message as this review, never as a separate question. Act only on the answer:
+`loom_memory_update`, `loom_memory_delete`, or, on a keep, `loom_op memory.verify` with the
+`memory_id` and the `content_sha256` from `loom_memory_get` (as `if_match_sha256`) and
+`actor: "process:you"` (a Loom with sign-in takes the actor from your token and ignores this
+one). To list every out-of-date memory in the namespace, call `loom_op memory.health` with
+`events_only: true` and read `staleness.event_flagged_rows` (`by` names each writer).
 
 ## The gate: verify before you claim, and say so when you cannot
 

@@ -99,6 +99,9 @@ class ExtractedFact:
     # "proposed" when nobody in the messages decided the fact (a coding session's
     # option an assistant or a user put forward); "" otherwise.
     stage: str = ""
+    # "session" or "branch" when the user tied the fact to this session or this branch
+    # (`scope_parse.parse_scope`); "" when it applies everywhere.
+    scope: str = ""
 
 
 @dataclass(frozen=True)
