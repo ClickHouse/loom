@@ -44,13 +44,13 @@ import {
 } from "../../lib/agentUse";
 import {
   CLIENT_BADGE_WORDS,
-  CLIENT_ORDER,
   DECISION_WORDS,
   EMPTY_WORDS,
   FOLLOW_WORDS,
   NEW_OP_WORDS,
   NOTE_PLACEMENT,
   REASON_WORDS,
+  REPORT_CLIENT_ORDER,
   SETUP_REASONS,
   clientLabel,
   isClientId,
@@ -58,7 +58,7 @@ import {
 } from "../../lib/agentUseWords";
 import { docsUrl } from "../../lib/docsLinks";
 import { errorLine } from "../../lib/errorWords";
-import { andList, fmtInt, utcDay } from "../../lib/format";
+import { andList, fmtInt, sentenceCase, utcDay } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { branchOrder } from "../../lib/repositoryCard";
@@ -187,7 +187,7 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
           className="w-56"
         >
           <Select.Item value={ALL}>All clients</Select.Item>
-          {CLIENT_ORDER.map((c) => (
+          {REPORT_CLIENT_ORDER.map((c) => (
             <Select.Item key={c} value={c}>
               {clientLabel(c)}
             </Select.Item>
@@ -211,31 +211,34 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
           <Report shown={shown} siblings={siblings} onClient={pickClient} onEveryBranch={everyBranch} />
         </div>
       ) : tooBig ? (
-        <EmptyState
-          icon="history"
-          title="Too much activity to report in time"
-          description="Choose a shorter window, one branch or one client."
-          actions={
-            <>
-              {days > AGENT_USE_DEFAULT_DAYS && (
-                <Button type="secondary" htmlType="button" onClick={shortenWindow}>
-                  {`Last ${AGENT_USE_DEFAULT_DAYS} days`}
+        // An alert, as ListState's error is: it replaces the skeleton or answers a Retry.
+        <div role="alert">
+          <EmptyState
+            icon="history"
+            title="Too much activity to report in time"
+            description="Choose a shorter window, one branch or one client."
+            actions={
+              <>
+                {days > AGENT_USE_DEFAULT_DAYS && (
+                  <Button type="secondary" htmlType="button" onClick={shortenWindow}>
+                    {`Last ${AGENT_USE_DEFAULT_DAYS} days`}
+                  </Button>
+                )}
+                <Button
+                  type="empty"
+                  htmlType="button"
+                  onClick={() => {
+                    // Retry leaves with this state: focus goes to the page's heading, as ListState's does.
+                    focusInMain(null);
+                    reread();
+                  }}
+                >
+                  Retry
                 </Button>
-              )}
-              <Button
-                type="empty"
-                htmlType="button"
-                onClick={() => {
-                  // Retry leaves with this state: focus goes to the page's heading, as ListState's does.
-                  focusInMain(null);
-                  reread();
-                }}
-              >
-                Retry
-              </Button>
-            </>
-          }
-        />
+              </>
+            }
+          />
+        </div>
       ) : error !== null ? (
         <ListState kind="error" things="agent use" error={error} onRetry={reread} />
       ) : (
@@ -270,7 +273,7 @@ function windowLine({ data, days }: Shown): string {
     recorded &&
       "Code lookups and local read paths are recorded per session; this repository's maintainers see every session",
   ];
-  return `${capitalized(parts.filter(Boolean).join(" · "))}. `;
+  return `${sentenceCase(parts.filter(Boolean).join(" · "))}. `;
 }
 
 // ---------------------------------------------------------------------------
@@ -343,6 +346,7 @@ function Report({
     }),
   );
   const answers = sum.outcomes.followed + sum.outcomes.re_ran + sum.outcomes.worked_around + sum.outcomes.none;
+  const reRanOrWorkedAround = sum.outcomes.re_ran + sum.outcomes.worked_around;
   const newOps = Object.entries(NEW_OP_WORDS).map(([op, words]) => ({ op, words, n: sum.new_ops[op] ?? 0 }));
   return (
     <div className="space-y-6">
@@ -361,7 +365,7 @@ function Report({
         />
         <Stat
           label="Re-ran or worked around"
-          value={fmtInt(sum.outcomes.re_ran + sum.outcomes.worked_around)}
+          value={fmtInt(reRanOrWorkedAround)}
           hint={ofText(sum.re_ran_or_worked_around, "answers")}
         />
         <Stat
@@ -377,7 +381,7 @@ function Report({
         <Stat label="Sessions" value={fmtInt(sum.sessions)} />
         {sum.observed > 0 && (
           <Stat
-            label={capitalized(DECISION_WORDS.observed)}
+            label={sentenceCase(DECISION_WORDS.observed)}
             value={fmtInt(sum.observed)}
             hint="this client's refusals are not checked yet"
           />
@@ -404,7 +408,7 @@ function Report({
             {(["followed", "re_ran", "worked_around", "none"] as const).map((k) => (
               <Stat
                 key={k}
-                label={capitalized(FOLLOW_WORDS[k])}
+                label={sentenceCase(FOLLOW_WORDS[k])}
                 value={fmtInt(sum.outcomes[k])}
                 hint={`of ${fmtInt(answers)} answers`}
               />
@@ -425,7 +429,7 @@ function Report({
             <Stat label="Sessions" value={fmtInt(sum.mcp.sessions)} />
             <Stat label="Index abstained" value={fmtInt(sum.mcp.abstained)} />
             <Stat label="Read a returned file" value={fmtInt(sum.mcp.followed)} />
-            <Stat label={capitalized(FOLLOW_WORDS.fell_back)} value={fmtInt(sum.mcp.fell_back)} />
+            <Stat label={sentenceCase(FOLLOW_WORDS.fell_back)} value={fmtInt(sum.mcp.fell_back)} />
             <Stat
               label="Without a session"
               value={
@@ -455,8 +459,14 @@ function Report({
       {sum.answered > 0 && (
         <section>
           <SectionHeading level={2} label="Answers agents re-ran or worked around" caption="the replies to improve" />
-          {data.top_paths.length === 0 ? (
+          {reRanOrWorkedAround === 0 ? (
             <p className="text-sm text-text-muted">No answer was re-run or worked around in this window.</p>
+          ) : data.top_paths.length === 0 ? (
+            // top_paths leaves out a restricted namespace's paths and an answer with no path.
+            <p className="text-sm text-text-muted">
+              Their files are not listed: a restricted namespace's paths stay hidden, and a search that named no path
+              has none.
+            </p>
           ) : (
             <Table
               aria-label="Answers agents re-ran or worked around"
@@ -488,8 +498,6 @@ function Report({
     </div>
   );
 }
-
-const capitalized = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
 
 /** The funnel's tokens hint: what the figure is, and the clients it leaves out. */
 function tokensHint(sum: AgentUseSum): string {

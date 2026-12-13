@@ -218,6 +218,16 @@ describe("the Agent use tab", () => {
     expect(screen.getByRole("button", { name: "Client" })).toHaveFocus();
   });
 
+  it("offers the clients the report counts, never people's own dashboard calls", async () => {
+    const user = userEvent.setup();
+    show();
+    await screen.findByText("By client");
+    await user.click(screen.getByRole("button", { name: "Client" }));
+    const items = [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
+    expect(items).toContain("claude-code");
+    expect(items).not.toContain("dashboard");
+  });
+
   it("reads one branch, another window, and again on Refresh with the last answer kept and busy", async () => {
     const user = userEvent.setup();
     show();
@@ -415,6 +425,26 @@ describe("the Agent use tab", () => {
     ]);
   });
 
+  it("says no answer was re-run or worked around only when none was, else why no file is listed", async () => {
+    const answered = reportRow({ answered: 2, outcomes: { followed: 2, re_ran: 0, worked_around: 0, none: 0 } });
+    vi.mocked(codeAgentUse).mockResolvedValue(report({ rows: [answered], totals: [answered] }));
+    show();
+    const none = "No answer was re-run or worked around in this window.";
+    const hidden =
+      "Their files are not listed: a restricted namespace's paths stay hidden, and a search that named no path has none.";
+    expect(await screen.findByText(none)).toBeInTheDocument();
+    expect(screen.queryByText(hidden)).toBeNull();
+    cleanup();
+
+    // A restricted namespace's answers: counted above, their paths never served.
+    const reRan = reportRow({ answered: 2, outcomes: { followed: 1, re_ran: 1, worked_around: 0, none: 0 } });
+    vi.mocked(codeAgentUse).mockResolvedValue(report({ rows: [reRan], totals: [reRan], top_paths: [] }));
+    show();
+    expect(await screen.findByText(hidden)).toBeInTheDocument();
+    expect(screen.queryByText(none)).toBeNull();
+    expect(screen.queryByRole("table", { name: "Answers agents re-ran or worked around" })).toBeNull();
+  });
+
   it("names the newer tools in words, each op only in its tooltip", async () => {
     show();
     await screen.findByText("Newer tools");
@@ -551,9 +581,10 @@ describe("the Agent use tab", () => {
     expect(screen.getByText("By client")).toBeInTheDocument();
     cleanup();
 
-    // Nothing on screen: its own state, never the generic error.
+    // Nothing on screen: its own state, announced, never the generic error.
     show();
-    await screen.findByRole("heading", { name: "Too much activity to report in time" });
+    const heading = await screen.findByRole("heading", { name: "Too much activity to report in time" });
+    expect(screen.getByRole("alert")).toContainElement(heading);
     expect(screen.queryByText("Couldn't load agent use")).toBeNull();
     expect(screen.queryByRole("button", { name: "Last 28 days" })).toBeNull();
     await pick(user, "Window", "180");
@@ -565,15 +596,25 @@ describe("the Agent use tab", () => {
 
   it("at the shortest window offers Retry alone, which reads again from the skeleton", async () => {
     const user = userEvent.setup();
-    vi.mocked(codeAgentUse).mockRejectedValue(new ApiError({ status: 422, code: "SCOPE_TOO_LARGE" }));
+    const tooBig = new ApiError({ status: 422, code: "SCOPE_TOO_LARGE" });
+    vi.mocked(codeAgentUse).mockRejectedValue(tooBig);
     show();
     await pick(user, "Window", "7");
     await waitFor(() => expect(lastAsked()).toMatchObject({ since_days: 7 }));
-    await screen.findByRole("heading", { name: "Too much activity to report in time" });
+    const title = { name: "Too much activity to report in time" };
+    const first = await screen.findByRole("heading", title);
+    expect(screen.getByRole("alert")).toContainElement(first);
     expect(screen.queryByRole("button", { name: "Last 28 days" })).toBeNull();
-    vi.mocked(codeAgentUse).mockReturnValue(pending().promise);
+    const again = pending();
+    vi.mocked(codeAgentUse).mockReturnValue(again.promise);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("status", { name: "Loading agent use" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // A second failure mounts the alert anew, so it is announced again.
+    await act(async () => again.reject(tooBig));
+    const second = await screen.findByRole("heading", title);
+    expect(second).not.toBe(first);
+    expect(screen.getByRole("alert")).toContainElement(second);
   });
 
   it("drops an answer for a client the tab has left", async () => {

@@ -19,6 +19,9 @@ export const CLIENT_LABELS = {
 } as const;
 export type AgentClientId = keyof typeof CLIENT_LABELS;
 export const CLIENT_ORDER = Object.keys(CLIENT_LABELS) as AgentClientId[];
+/** The clients code.agent_use counts, in the server's order: every agent client, never people's dashboard calls
+ *  (REPORT_CLIENTS in server/code/domain/clients.py; words test). */
+export const REPORT_CLIENT_ORDER = CLIENT_ORDER.filter((c) => c !== "dashboard");
 /** Whether `id` is a client this build has words for. */
 export const isClientId = (id: string): id is AgentClientId => Object.hasOwn(CLIENT_LABELS, id);
 /** A client's label; "" and a name this build does not know read as the older plugin's. */

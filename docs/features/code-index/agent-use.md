@@ -119,7 +119,7 @@ A repository's **Agent use** tab on the dashboard's **Repositories** page (`/rep
 
 - **Window**: the last 7, 28, 90 or 180 days.
 - **Branch**: every branch, or one.
-- **Client**: every client, or one; a client's name in the **By client** table picks it too.
+- **Client**: every coding agent client, or one; a client's name in the **By client** table picks it too. People's own code calls from the dashboard are not part of the report.
 
 **Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time, the tab offers **Last 28 days** when the window is longer, and **Retry**, and keeps the last report on screen when there is one.
 
@@ -174,7 +174,7 @@ A client whose savings are not measured shows "not measured", and a week's total
 
 **Newer tools** counts the agent's own calls of rename plans (`code.rename_plan`), diagrams (`code.diagram`) and scope reads (`code.read` on a directory).
 
-**Answers agents re-ran or worked around** lists the files whose answers agents re-ran or worked around most, with the branch and the counts: the replies to improve first. A restricted namespace's files are not listed.
+**Answers agents re-ran or worked around** lists the files whose answers agents re-ran or worked around most, with the branch and the counts: the replies to improve first. It leaves out a restricted namespace's files and a search that named no path; when it can list none of those answers, the section says why.
 
 An empty report says why: no code hook event or code call in the window, with a link to [the clients with a code hook](#clients-with-a-code-hook); a deployment that records no code lookups; or no repository you can read. With a client or branch filter set, it says nothing from that client or on that branch was recorded, and offers to clear the filter.
 
