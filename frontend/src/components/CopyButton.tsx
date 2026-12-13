@@ -59,14 +59,14 @@ export function CopyButton({
       onCopy?.(false);
     }
   };
-  const status =
-    state === "copying"
-      ? "Copying…"
-      : state === "done"
-        ? copiedLabel
-        : state === "failed"
-          ? "Copy failed — select the text"
-          : "";
+  const status = (
+    {
+      idle: "",
+      copying: "Copying…",
+      done: copiedLabel,
+      failed: "Copy failed — select the text",
+    } satisfies Record<CopyState, string>
+  )[state];
   return (
     <>
       <Button

@@ -154,6 +154,16 @@ describe("PR packs change diagram", () => {
     expect(await screen.findByLabelText("Change diagram as Mermaid")).toHaveTextContent("open --> pr");
   });
 
+  // The listing reads 0 as no filter, and code.diagram reads it as no PR.
+  it("offers no diagram of PR #0", async () => {
+    listCodeContextPacks.mockResolvedValue({ rows: [], total: 0 });
+    render(<PacksTab id={ID} repo="acme/app" />);
+    await screen.findByText("Packs appear as merges are ingested.");
+    fireEvent.change(screen.getByLabelText("Filter by PR number"), { target: { value: "0" } });
+    expect(await screen.findByText(/^No precomputed pack for PR #0\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Draw the change diagram/ })).toBeNull();
+  });
+
   it("hands the focus to the source a click drew", async () => {
     listCodeContextPacks.mockResolvedValue({ rows: [], total: 0 });
     const read = deferred<CodeDiagram>();
@@ -195,6 +205,23 @@ describe("PR packs change diagram", () => {
     await pressDraw();
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Draw the change diagram/ })).toBeNull());
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "acme/app" }));
+  });
+
+  it("leaves the arrows to the source of an expanded pack, not the rows around it", async () => {
+    listCodeContextPacks.mockResolvedValue({ rows: [pack(3), pack(2)], total: 2 });
+    codeContextPack.mockResolvedValue({ context: "the pack", tokens_used: 30, source: "pack" });
+    codeDiagram.mockResolvedValue(diagram("flowchart LR\n  pr --> three"));
+    render(<PacksTab id={ID} repo="acme/app" />);
+    await screen.findByText("PR 3");
+    openRow(3);
+    const source = await screen.findByRole("region", { name: "Change diagram as Mermaid" });
+    act(() => source.focus());
+    for (const key of ["ArrowDown", "End"]) {
+      // Not prevented, so the browser scrolls the source.
+      expect(fireEvent.keyDown(source, { key })).toBe(true);
+      expect(document.activeElement).toBe(source);
+    }
+    expect(screen.getByText("PR 2").closest("button")).not.toHaveFocus();
   });
 
   it("drops a late diagram of a row that was closed while another opened", async () => {

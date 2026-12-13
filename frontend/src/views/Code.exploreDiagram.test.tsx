@@ -100,7 +100,7 @@ async function openLoad(defs: CodeUnit[], wrap: (tab: ReactElement) => ReactElem
   return view;
 }
 
-const copyButtons = () => screen.getAllByRole("button", { name: "Copy calls diagram" });
+const copyButtons = () => screen.getAllByRole("button", { name: /^Copy calls diagram of / });
 
 beforeEach(() => {
   for (const f of [codeSearch, codeSymbol, codeCallers, codeCallees, codeDiagram]) f.mockReset();
@@ -136,7 +136,9 @@ describe("Explore calls diagram", () => {
     );
     const fold = screen.getByText("Calls diagram source").closest("details") as HTMLDetailsElement;
     expect(fold.open).toBe(false);
-    expect(within(fold).getByLabelText("Calls diagram as Mermaid")).toHaveTextContent("a --> load");
+    expect(within(fold).getByLabelText("Calls diagram of load at src/app.py:3 as Mermaid")).toHaveTextContent(
+      "a --> load",
+    );
     expect(await axeViolations(container)).toEqual([]);
 
     // The second click copies what the first read, at once.
@@ -145,6 +147,26 @@ describe("Explore calls diagram", () => {
     });
     expect(writeText).toHaveBeenCalledWith("```mermaid\nflowchart LR\n  a --> load\n```\n");
     expect(codeDiagram).toHaveBeenCalledTimes(1);
+  });
+
+  // The panel lists several definitions when a name is ambiguous, so each copy and each
+  // source names its definition (axe: landmark-unique).
+  it("names each definition's copy and source, so two open sources read apart", async () => {
+    // A refused clipboard opens each source.
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    codeDiagram.mockResolvedValue(diagram("flowchart LR"));
+    const { container } = await openLoad([
+      unit({ unit_id: "u-1" }),
+      unit({ unit_id: "u-2", path: "src/legacy.py", start_line: 12 }),
+    ]);
+    for (const at of ["src/app.py:3", "src/legacy.py:12"]) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: `Copy calls diagram of load at ${at}` }));
+      });
+      const source = await screen.findByRole("region", { name: `Calls diagram of load at ${at} as Mermaid` });
+      await waitFor(() => expect(source).toBeVisible());
+    }
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("says a failed read failed, on the button and under it", async () => {

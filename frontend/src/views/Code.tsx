@@ -2957,7 +2957,7 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
               }
             >
               {/* An open PR has no pack, and may still have a change diagram. */}
-              {prSettled && (
+              {Number(prSettled) > 0 && (
                 <div className="mt-4 flex w-full flex-col items-center">
                   <ChangeDiagram key={`${id.namespace}:${prSettled}`} id={id} pr={Number(prSettled)} auto={false} />
                 </div>

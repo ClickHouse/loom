@@ -7,7 +7,7 @@ import { codeDiagram, type CodeDiagram, type CodeId, type CodeUnit } from "../..
 import { CopyButton } from "../../components/CopyButton";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Loading, SectionHeading, Summary, TipTarget } from "../../components/ui";
-import { DIAGRAM_CAUSE_WORDS, TIER_WORDS } from "../../lib/agentUseWords";
+import { DIAGRAM_CAUSE_WORDS, TIER_WORDS } from "../../lib/diagramWords";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
@@ -75,6 +75,8 @@ export function MermaidSource({
         aria-label={`${label} as Mermaid`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the source scrolls in this box, and the keyboard scrolls it only once it has focus
         tabIndex={0}
+        // The arrows and Home/End scroll the source, not a row list around it (useRowNav).
+        data-own-keys=""
         className="max-h-96 overflow-auto rounded-lg border border-border bg-surface-2"
       >
         <pre className="m-0 p-3 font-mono text-xs whitespace-pre">{diagram.mermaid}</pre>
@@ -106,9 +108,7 @@ export function ChangeDiagram({ id, pr, auto }: { id: CodeId; pr: number; auto: 
   const [asks, setAsks] = useState(auto ? 1 : 0);
   const [busy, setBusy] = useState(auto);
   const [read, setRead] = useState<DiagramRead | null>(null);
-  // A click's answer replaces the button pressed, unless the read fails again: the focus goes
-  // to the source drawn, else to Try again, else (nothing drawn) to the page's heading. The
-  // mount's own read moves no focus.
+  // Only a click's answer moves the focus (landFocus); the mount's own read moves none.
   const clicked = useRef(false);
   const source = useRef<HTMLElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
@@ -174,6 +174,7 @@ export function CallsDiagram({ id, unit }: { id: CodeId; unit: CodeUnit }) {
   const [read, setRead] = useState<DiagramRead | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const diagram = read && "diagram" in read ? read.diagram : null;
+  const which = `${unit.symbol} at ${unit.path}:${unit.start_line}`;
   // A server that draws no diagrams yet shows nothing, and the button pressed goes with it.
   const absent = read !== null && "error" in read && isOpAbsentNotMissing(read.error);
   useLayoutEffect(() => {
@@ -197,7 +198,14 @@ export function CallsDiagram({ id, unit }: { id: CodeId; unit: CodeUnit }) {
   if (absent) return null;
   return (
     <div className="mt-2 space-y-2">
-      <CopyButton label="Copy calls diagram" text={text} onCopy={(copied) => setCopyFailed(!copied)} className="" />
+      {/* The panel lists several definitions when a name is ambiguous: each name says which. */}
+      <CopyButton
+        label="Copy calls diagram"
+        ariaLabel={`Copy calls diagram of ${which}`}
+        text={text}
+        onCopy={(copied) => setCopyFailed(!copied)}
+        className=""
+      />
       {read && "error" in read && (
         <div className="text-xs text-danger">
           Couldn't draw the calls diagram: {errorLine(read.error, { read: true })}
@@ -207,7 +215,7 @@ export function CallsDiagram({ id, unit }: { id: CodeId; unit: CodeUnit }) {
         <details open={copyFailed || undefined}>
           <Summary className="text-xs">Calls diagram source</Summary>
           <div className="mt-2">
-            <MermaidSource diagram={diagram} label="Calls diagram" />
+            <MermaidSource diagram={diagram} label={`Calls diagram of ${which}`} />
           </div>
         </details>
       )}
