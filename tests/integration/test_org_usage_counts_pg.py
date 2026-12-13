@@ -317,7 +317,9 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
 
     async def _commit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         audits = [audit_row_for(r, request_id="", writer="") for r in rows]
-        done = await pg_memory.commit_versions(rows, audits, publisher_lease=False)
+        done = await pg_memory.commit_versions(
+            rows, audits, writer="human:test", rules={}, publisher_lease=False
+        )
         return done.rows
 
     [a, _b] = await _commit([_row("a"), _row("b")])  # two new keys: +2
@@ -334,6 +336,8 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
         await _commit([_row("a", memory_id=str(a["memory_id"]))])  # back over a tombstone
     assert await _sum("o", MEMORIES) == 1
     assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"]) == {"b"}
+    # The deleted key keeps its tombstone as a head; the refused one never had one.
+    assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"], deleted=True) == {"a", "b"}
 
     # An erasure removes the live head and the tombstoned one; only the live one counted.
     from server.erasure.store import steps_pg

@@ -768,6 +768,143 @@ async def test_callees_carry_the_envelope(intel) -> None:
     assert out.epistemic == "exact"
 
 
+class _CalleeRepo(_Repo):
+    """`DB::A::insert` calls `DB::B::run` from `src/A.cpp`, and `DB::B::run`, in
+    `src/B.cpp`, calls nothing the index holds. With `chain`, `DB::B::run` calls
+    `DB::C::go` from `src/B.cpp`, and `DB::C::go`, in `src/C.cpp`, calls nothing."""
+
+    def __init__(
+        self,
+        *,
+        stale: set[str],
+        callee_tier: str = "scip",
+        covered: frozenset[str] = frozenset({"src/A.cpp", "src/B.cpp", "src/C.cpp"}),
+        chain: bool = False,
+    ) -> None:
+        super().__init__(scip_paths=set(covered))
+        self.stale_paths = stale
+        self.defs = [
+            self.seed,
+            _sym("DB::B::run", "sB", "src/B.cpp", tier=callee_tier),
+            _sym("DB::C::go", "sC", "src/C.cpp"),
+        ]
+        self.calls = {"sA": [_edge("sA", "sB", "DB::A::insert", "DB::B::run", "src/A.cpp")]}
+        if chain:
+            self.calls["sB"] = [_edge("sB", "sC", "DB::B::run", "DB::C::go", "src/B.cpp")]
+
+    async def edges_for_symbols(self, org, ns, ids, *, direction, **_kw):
+        return [e for i in ids for e in self.calls.get(i, [])] if direction == "callees" else []
+
+    async def live_call_misses_for_paths(self, org, ns, paths):
+        return {}
+
+    async def symbol_spans_by_ids(self, org, ns, ids, *, source_only=False, collapse=True):
+        from server.code.store.index.symbol_rank import _prefer_scip
+
+        rows = [dict(r) for r in self.defs if r["symbol_id"] in ids]
+        return _prefer_scip(rows) if collapse else rows
+
+
+async def _callees(h, repo, depth: int):
+    from server.code.api.models_symbol import CodeCallersInput
+
+    with patch.object(h, "CodeRepo", return_value=repo):
+        return await h.handle_code_callees(
+            CodeCallersInput(
+                org="o", namespace="n", name="DB::A::insert", depth=depth, include_ambiguous=False
+            )
+        )
+
+
+async def test_a_deeper_callees_walk_checks_the_files_of_the_symbols_it_expands(intel) -> None:
+    """The only edge is from the seed's file, but a depth-two walk also lists the calls of
+    `DB::B::run`: a file of it the compiler tier has not seen since it changed, or whose
+    document a delta skipped, may hold a call the answer misses."""
+    stale = await _callees(intel, _CalleeRepo(stale={"src/B.cpp"}), depth=2)
+    assert [e.to_symbol for e in stale.edges] == ["DB::B::run"]
+    assert (stale.epistemic, stale.causes) == ("lower_bound", ["scip_stale_files"])
+    assert "src/B.cpp" in stale.note
+    # one hop lists no call of `DB::B::run`, and a fresh file holds none the index lacks
+    for repo, depth in ((_CalleeRepo(stale={"src/B.cpp"}), 1), (_CalleeRepo(stale=set()), 2)):
+        out = await _callees(intel, repo, depth)
+        assert (out.epistemic, out.causes) == ("exact", [])
+
+
+async def test_a_walk_checks_only_the_symbols_it_expanded(intel) -> None:
+    # depth two lists the calls of `DB::B::run`, not those of `DB::C::go`; depth three does
+    shallow = await _callees(intel, _CalleeRepo(stale={"src/C.cpp"}, chain=True), depth=2)
+    assert [e.to_symbol for e in shallow.edges] == ["DB::B::run", "DB::C::go"]
+    assert (shallow.epistemic, shallow.causes) == ("exact", [])
+    deep = await _callees(intel, _CalleeRepo(stale={"src/C.cpp"}, chain=True), depth=3)
+    assert (deep.epistemic, deep.causes) == ("lower_bound", ["scip_stale_files"])
+    assert "src/C.cpp" in deep.note
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # the compiler's row, and the parser's in the file it moved to, above that line
+        [("src/B.cpp", "scip", 30, 30), ("src/Moved.cpp", "treesitter", 1, 5)],
+        # the parser's declaration in a header, listed first, and its definition
+        [("src/B.h", "treesitter", 3, 3), ("src/B.cpp", "treesitter", 10, 20)],
+    ],
+)
+async def test_a_symbol_defined_in_two_files_is_checked_in_both(intel, rows) -> None:
+    """One row per symbol keeps the fresh file's; the stale `src/B.cpp` is the file whose
+    calls the compiler tier may not have seen."""
+    stale = {"src/B.cpp", "src/Moved.cpp"}
+    repo = _CalleeRepo(stale=stale, covered=frozenset({"src/A.cpp", "src/B.cpp"}))
+    repo.defs[1:2] = [
+        {**_sym("DB::B::run", "sB", path, tier=tier), "start_line": start, "end_line": end}
+        for path, tier, start, end in rows
+    ]
+    out = await _callees(intel, repo, depth=2)
+    assert (out.epistemic, out.causes) == ("lower_bound", ["scip_stale_files"])
+    assert "src/B.cpp" in out.note and "src/Moved.cpp" not in out.note
+
+
+async def test_a_stale_parser_row_counts_unless_a_read_finds_no_compiler_tier_there(
+    intel,
+) -> None:
+    """A parser row proves no compiler coverage: the file counts when the coverage read
+    finds the tier there (its line moved since the run) or fails, and not when the read
+    says only the parser tier indexes it."""
+    from server.observability import degradations
+
+    parser = {"stale": {"src/B.cpp"}, "callee_tier": "treesitter"}
+    moved = await _callees(intel, _CalleeRepo(**parser), depth=2)
+    assert (moved.epistemic, moved.causes) == ("lower_bound", ["scip_stale_files"])
+    only = await _callees(intel, _CalleeRepo(**parser, covered=frozenset({"src/A.cpp"})), 2)
+    assert "scip_stale_files" not in only.causes
+
+    repo = _CalleeRepo(**parser, covered=frozenset({"src/A.cpp"}))
+
+    async def boom(org, ns, paths):
+        raise RuntimeError("clickhouse down")
+
+    repo.scip_covered_paths = boom  # type: ignore[method-assign]
+    degradations.begin()
+    unread = await _callees(intel, repo, depth=2)
+    assert (unread.epistemic, unread.causes) == ("lower_bound", ["scip_stale_files"])
+    assert "code_index: compiler_coverage_unread (RuntimeError)" in degradations.current()
+
+
+async def test_a_failed_read_of_the_expanded_symbols_files_never_claims_exact(intel) -> None:
+    from server.observability import degradations
+
+    repo = _CalleeRepo(stale=set())
+
+    async def boom(org, ns, ids, **_kw):
+        raise RuntimeError("clickhouse down")
+
+    repo.symbol_spans_by_ids = boom  # type: ignore[method-assign]
+    degradations.begin()
+    out = await _callees(intel, repo, depth=2)
+    assert (out.epistemic, out.causes) == ("lower_bound", ["scip_stale_files"])
+    assert out.note.endswith("the files of the symbols the walk expanded could not be read")
+    assert "code_index: compiler_freshness_unread (RuntimeError)" in degradations.current()
+
+
 async def test_test_gate_carries_envelope(intel) -> None:
     from server.code.api.models_testing import CodeTestGateInput
 

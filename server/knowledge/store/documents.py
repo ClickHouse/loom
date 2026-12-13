@@ -17,7 +17,6 @@ from typing import Any, Literal, NamedTuple, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import org_quota
 from server.core.ch import own_write_reads, sequential_reads, sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
@@ -26,6 +25,7 @@ from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import list_order
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -611,12 +611,14 @@ async def _revision_rows(
 
 class DocumentHead(NamedTuple):
     """A document's row version, its stored `content_sha256` ('' on a row stored
-    without one), the user it belongs to ('-' for the namespace's own) and whether the
-    head is a deleted one, which only a read that asks for deleted heads returns."""
+    without one), the user it belongs to ('-' for the namespace's own), the revision
+    its text was last written as and whether the head is a deleted one, which only a
+    read that asks for deleted heads returns."""
 
     version: int
     content_sha256: str
     user_id: str
+    revision: int
     deleted: bool = False
 
 
@@ -643,7 +645,7 @@ async def document_heads(
     ch = ch or _default_client()
     authority = pg.enabled()
     rows = await ch.query_all(
-        "SELECT source_uri, version, content_sha256, user_id,"
+        "SELECT source_uri, version, content_sha256, user_id, revision,"
         " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
@@ -656,6 +658,7 @@ async def document_heads(
             int(r["version"]),
             hash_text(r["content_sha256"]),
             str(r["user_id"]),
+            int(r["revision"]),
             bool(r["deleted"]),
         )
         for r in rows
@@ -670,7 +673,7 @@ async def document_heads(
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri].version < head.version:
                 newest[uri] = DocumentHead(
-                    head.version, head.content_sha256, head.user_id, head.deleted
+                    head.version, head.content_sha256, head.user_id, head.revision, head.deleted
                 )
     return {uri: head for uri, head in newest.items() if deleted or not head.deleted}
 
@@ -773,6 +776,7 @@ async def list_with_chunk_counts(
     *,
     include_superseded: bool = False,
     tag_filter: TagFilter | None = None,
+    tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
     order: str = "ingested",
@@ -782,7 +786,8 @@ async def list_with_chunk_counts(
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
-    with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
+    with per-doc live-chunk counts. `tags_none` leaves out a document carrying any one
+    of its tags, as written. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
@@ -805,6 +810,10 @@ async def list_with_chunk_counts(
         extra_where += " AND superseded_at IS NULL"
     if tag_filter is not None:
         extra_where += f" AND {tag_where(tag_filter, params)}"
+    left_out = [t for t in tags_none if t]
+    if left_out:
+        extra_where += " AND NOT hasAny(tags, {tags_none:Array(String)})"
+        params["tags_none"] = left_out
     if dated is not None and dated.since is not None:
         extra_where += " AND dated_at >= {dated_since:DateTime}"
         params["dated_since"] = dated.since
@@ -972,12 +981,6 @@ def new_source(prior: DocumentRow | None) -> int:
     return 1 if prior is None or prior.superseded_at is not None else 0
 
 
-def live_source(prior: DocumentRow | None) -> int:
-    """1 when `prior`, the source's newest row a writer read, is live: a tombstone written
-    over it deletes a live source."""
-    return 1 - new_source(prior)
-
-
 def version_of(doc: DocumentRow | None) -> int:
     """The version a writer read: the document's, or 0 for none."""
     return doc.version if doc is not None else 0
@@ -1044,16 +1047,16 @@ def build_document_row(existing: DocumentRow | None = None, /, **fields: Any) ->
 async def insert_one(
     row: DocumentInsertRow,
     *,
+    admission: DocumentAdmission,
     over: int,
-    sources_added: int,
     retire_older: bool = False,
     built_from: str = "",
     chunked: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one document row, written over the source's version `over` (0: none),
-    the one its writer read. `sources_added`: 1 when the row is live over no live version,
-    -1 when it deletes a live one (`insert_many`). `built_from`: the `doc_id` of the live
+    the one its writer read. `admission`: the read of the required regression suites
+    that names the row's text (`insert_many`). `built_from`: the `doc_id` of the live
     document the row carries columns from (its original, its author), refused once an
     erasure removed it.
     `chunked`: the write inserted the source's chunks at the row's version, which its
@@ -1068,8 +1071,8 @@ async def insert_one(
     """
     await insert_many(
         [row],
+        admission=admission,
         over={row["source_uri"]: over},
-        sources_added=sources_added,
         retire_older={row["source_uri"]} if retire_older else frozenset(),
         built_from=[built_from] if built_from else [],
         chunked=chunked,
@@ -1080,8 +1083,8 @@ async def insert_one(
 async def insert_many(
     rows: list[DocumentInsertRow],
     *,
+    admission: DocumentAdmission,
     over: Mapping[str, int],
-    sources_added: int,
     retire_older: Set[str] = frozenset(),
     built_from: Sequence[str] = (),
     chunked: bool = False,
@@ -1096,25 +1099,24 @@ async def insert_many(
     here (the row or the retirement) is finished by the delivery worker. `built_from` and
     `chunked`: as `insert_one`'s, for every row.
 
-    `sources_added`: the live sources the rows add as their writer read the sources: each
-    row written live over no live version counts 1, each deleting a live one -1. Under
-    the ClickHouse authority a positive count is refused past the org's documents limit
-    (QUOTA_EXCEEDED) before anything is written, and a negative one counted once the rows
-    are in."""
+    `admission`: what the required regression suites said of the texts the writer
+    stores (`server.knowledge.app.document_gate`). A live row it does not name is
+    refused (503) before anything is written, under either authority; a tombstone and
+    a retired row store no text and need no name. The argument has no default, so no
+    writer reaches the store unchecked. Rows a Postgres commit admitted are published
+    by the delivery worker without a second admission."""
     from server.core import pg
 
     if not rows:
         return 0
+    if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
+        raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
-        org = str(rows[0]["org"])
-        org_quota.take(org, org_quota.DOCUMENTS, sources_added)
         try:
             await publish(rows, ch=ch, retire_older=retire_older)
         except asyncio.CancelledError as e:  # its row may land: the writer keeps its chunks
             pg.mark_commit_in_flight(e)
             raise
-        if sources_added < 0:
-            org_quota.record(org, org_quota.DOCUMENTS, sources_added)
         return len(rows)
     from server.knowledge.store import pg_documents
 
@@ -1173,54 +1175,6 @@ async def drop_committed(org: str, namespace: str, source_uri: str, version: int
         from server.knowledge.store import pg_documents
 
         await pg.wait_out(await pg_documents.drop_version(org, namespace, source_uri, version))
-
-
-async def head_is_counted(org: str, namespace: str, source_uri: str, version: int) -> bool:
-    """Whether the source's head is `version`, the row whose insert counted it on the org's
-    tally (`insert_many`'s take), live or since stamped superseded in place. A write that
-    takes that row back calls this before deleting it, then `count_off` after; under the
-    Postgres authority, or with no documents limit, there is nothing to correct and nothing
-    is read (`drop_committed`'s commit counts it there).
-
-    The tally can still end one source low: a text write or a delete that read `version`
-    as the live head and lands after `count_off`'s read (neither takes a claim under the
-    ClickHouse authority), or a limit set for the org between the insert and its take-back.
-    Each costs at most one source, and the next count corrects it. A head that cannot be
-    read answers False: the source stays counted, an early refusal until the next count."""
-    if org_quota.headroom(org, org_quota.DOCUMENTS) is None:
-        return False
-    try:
-        head = await get_one(org, namespace, source_uri, include_superseded=True)
-    except Exception as e:  # the take-back must run: an unread head stays counted
-        log.warning(
-            "documents tally: head of %s/%s %s unread before the take-back's delete; stays counted",
-            org,
-            namespace,
-            source_uri,
-            exc_info=e,
-        )
-        return False
-    return version_of(head) == version
-
-
-async def count_off(org: str, namespace: str, source_uri: str, version: int) -> None:
-    """Count a source off the org's tally once the row at `version`, which `head_is_counted`
-    found counted, is deleted. Records -1 when the head after the delete is none or a
-    tombstone below `version`; a live head or a later tombstone is a write that kept or
-    counted the source itself. A head that cannot be read counts nothing."""
-    try:
-        head = await get_one(org, namespace, source_uri, include_superseded=True)
-    except Exception as e:  # the take-back has run: an unread head stays counted
-        log.warning(
-            "documents tally: head of %s/%s %s unread after the take-back's delete; stays counted",
-            org,
-            namespace,
-            source_uri,
-            exc_info=e,
-        )
-        return
-    if head is None or (head.superseded_at is not None and head.version < version):
-        org_quota.record(org, org_quota.DOCUMENTS, -1)
 
 
 async def publication_may_land(org: str, namespace: str, source_uri: str) -> bool:

@@ -449,8 +449,46 @@ client that receives the answer each keep what they keep.
 
 The source worker can say what an account sees upstream, so that a selection can name
 resources by ids the account can read. Its `POST /v1/list` route answers one page of ids
-and titles for a listing grant; no Loom operation issues that grant, so the route is the
-worker's half of the boundary alone.
+and titles for a listing grant, and
+[`knowledge.source.worker_resources`](../reference/operations/knowledge.md#knowledgesourceworker_resources)
+is the Loom operation that issues that grant, for the caller's own account only.
+
+**Who may call.** A writer of the collection, the role that registers a worker source
+there, under their own sign-in, in a session that declared protection, with mirrored
+sources on. Anyone else is answered `denied` before the deployment, the approval or the
+account is read. The operation then requires the collection's active approval of the
+profile with `live` among its modes, within the routes file (`unavailable` otherwise),
+and reads the account row by the caller's own subject: a connection that is missing,
+inactive, on another profile or another person's is `denied`, and the four cases
+differ in no field of the answer. The caller check and both reads run again after the
+worker's reply and must find the same account, generation and approval generation.
+
+**What Loom keeps.** Nothing. The answer is ids and titles of a private source: the call
+is marked before the worker is asked, so the answer carries `mirrored: true`, and it is
+served only to a declared session. The operation retains no payload, so its ledger row
+holds the closed status and no argument or result, MCP refuses it inside a multi-entry
+batch, and no response is cached. It keeps no replay, so the replay store never holds
+an answer either; a caller that lost one asks again. No document, source, selection or
+copy is written, and no Postgres connection is held while the worker answers.
+
+**Capacity.** A listing takes one of four slots a worker and process, apart from live
+reads, selection proofs, sync and enrollment, under the channel's deadline; a fifth call
+in flight is `overloaded`. The source worker admits a listing under its own read
+limits, as it admits a read, so a worker that admits four requests an organization at
+once can refuse a live read while four listings wait on a slow upstream. The operation
+draws on the namespace's knowledge read bucket.
+A query has at most 1,000 characters and a cursor at most 2,048 bytes, neither with a
+control character, and a cursor holds no Unicode line or paragraph separator either, so
+the line the CLI prints it on is the whole cursor; a signed grant over the worker's bound
+of 24,576 bytes is not sent and answers `unsupported`.
+
+**What Loom accepts back.** Exactly `status`, `request_id`, `items` of `id` and `title`,
+`next_cursor` and `complete`, at most 1,000 items, bound to the grant by its request id
+(`denied` otherwise). A reply with any other field, an id a selection cannot name, a
+title over 4,096 characters, a `next_cursor` Loom would not accept as a cursor, or
+`complete` beside a `next_cursor` is `unsupported` as a whole: a page with a row dropped
+would hide that it was dropped. `complete` describes one page; the pages read together
+are no proof of everything the account holds.
 
 **What the grant binds.** A listing grant is signed by the issuer key of a read grant,
 for the same worker audience, and lives at most 30 seconds. It binds the request, the
@@ -479,6 +517,222 @@ reply of another shape or a page past a limit. The upstream's own 403 is `denied
 without the `upstream_access` reason, which is a verdict about one resource. The
 [source worker](mcp-source-worker.md#reads) page has the rules for rows, titles,
 cursors and `complete`.
+
+## What a server supports
+
+[`knowledge.source.worker_capabilities`](../reference/operations/knowledge.md#knowledgesourceworker_capabilities)
+answers what the server behind the caller's own account offers under its reviewed
+profile, as eight words, before anyone registers a source there. Its input is the five
+fields that name one account: the organization, the namespace, the worker, the profile
+digest and the connection. Each word is `supported`, `unsupported` or `unknown`:
+
+| Key                    | `supported` when                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------- |
+| `listing`              | The server advertises resources and the profile reads by `resources/read`.               |
+| `search`               | The profile maps a search tool and the server lists that tool with the reviewed schemas. |
+| `revisions`            | The profile's read mapping names a revision field.                                       |
+| `removal_evidence`     | Never: no profile reports that a resource was removed.                                   |
+| `subscriptions`        | `listing` is supported and the server advertises resource subscriptions.                 |
+| `list_changes`         | `listing` is supported and the server advertises list change notifications.              |
+| `complete_enumeration` | Never: `unknown` where `listing` is supported, `unsupported` elsewhere.                  |
+| `document_permissions` | Never: a server reports no permissions of a document.                                    |
+
+`complete_enumeration` is `unknown` for a server that lists: its pages can each read
+`complete` and still be no proof of everything the account holds. Every key is null
+unless `status` is `ok`. The dashboard shows the eight words on a connected account in
+the Worker accounts dialog and in the row menu of a registration its owner looks at,
+asking each time the panel opens.
+
+**Who may call.** A viewer of the collection under their own sign-in, in a session that
+declared protection, with mirrored sources on, for their own account only. The checks,
+their order and their answers are those of a [listing](#listing-and-search): `denied`
+before the deployment, the approval or the account is read, `unavailable` without the
+collection's active approval with `live` among its modes, and `denied` alike for a
+connection that is missing, inactive, on another profile or another person's. The caller
+check and both reads run again after the worker's reply.
+
+**What Loom keeps.** Nothing: no document, source, account or cache row is written, and
+no Postgres connection is held while the worker answers. Two calls ask the server twice
+and can differ. The answer is facts about a server, not text of a private source, so it
+carries no `mirrored` mark; the ledger row of the call holds its status and none of the
+eight words.
+
+**Capacity.** A capability read takes one of the four slots a listing takes, so the two
+together hold at most four calls a worker and process, and a fifth in flight is
+`overloaded`. The source worker admits it under its own read limits. The operation draws
+on the namespace's knowledge read bucket.
+
+**What the grant binds.** The grant is a listing grant with the operation
+`capabilities`, no query and no cursor. The worker answers it only on
+`POST /v1/capabilities`, which refuses a `list` or `search` grant as `denied`, as the
+listing route refuses this one.
+
+**What crosses the boundary.** Towards the upstream: `initialize`, and tool discovery
+where the profile maps a read tool, or maps a search tool on a server that advertises
+tools. No resource is listed or read and no tool is called. A tool's description,
+annotations or hints change no word: a tool counts when its name and schemas equal the
+reviewed mapping, and a listed tool past the profile's data bounds counts as not listed,
+as a search refuses it. A mapped read tool that is absent or differs fails the call as
+`unsupported`, as it fails a read; a search tool that is absent or differs makes `search`
+`unsupported`, as does a server that advertises no tools when the profile maps no read
+tool. Towards Loom: the status, the request id and the eight words. Loom accepts exactly
+those keys within 4,096 bytes, bound to the grant by its request id, and a reply that
+claims `removal_evidence`, `document_permissions` or a `supported` `complete_enumeration`,
+or that leaves a key out or adds one, is `unsupported` as a whole.
+
+A capability read answers the statuses of a [live read](#live-read-statuses) with the
+worker's meanings: `reconnect` is an account that must be connected again, `overloaded`
+and `timeout` may be retried, and `unsupported` is a server whose replies the worker
+could not read within its limits, a mapped read tool that is missing or changed, or a
+reply Loom does not accept.
+
+## Change notices
+
+A server can say that a resource changed sooner than a source's interval passes. The
+source worker is the only party that holds a session with the upstream server, so it is
+the one that subscribes. `POST /v1/watch` is the worker's half: one call names the
+resources of one source to watch and collects the ids the server named since the
+source's last call. A notice is a hint to read a resource early. It retires no copy,
+confirms no access and proves no change or deletion history; the interval refresh stays
+the guarantee.
+
+**What the grant binds.** The account binding of a [listing](#listing-and-search)
+grant (the worker, the organization, the namespace, the requester, the connection and
+its generation, the profile digest), the source id, its selection generation, a lease
+of 1 to 3,600 seconds and the SHA-256 of the request body's bytes. The connection's
+record must name the same worker, organization, owner, connection, generation and
+profile digest, as for a read. The worker cannot check the source id or the selection
+generation: they are Loom's keys, and the worker only keeps what it remembers apart by
+them. The lease is how long the worker goes on watching for the source, not the grant's
+life, which is at most 30 seconds. A read, listing or capabilities grant is `denied` on
+this route and this grant on every other.
+
+**What crosses the boundary.** Towards the worker: the grant and a JSON array of 1 to
+240 distinct ids, each 1 to 2,048 bytes with no control character, in at most 524,288
+bytes. A body past a bound, of another shape or with another digest is `invalid` and
+changes nothing that is watched or remembered. Towards the upstream, on one session a
+connection: `initialize`, `resources/subscribe` for each id not yet subscribed,
+`resources/unsubscribe` for each id no source holds any longer, and a `ping` every 30
+seconds. The worker's transport refuses any other request, so a watch reads no resource
+and calls no tool. An id that is not a resource address a read would send is not
+subscribed, and a profile that reads through a mapped tool is not watched at all: a
+subscription names a resource address, and such a profile's ids are not addresses.
+Towards Loom:
+
+| Key            | Meaning                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `watching`     | Whether the worker watches the source. When `false` the other three are `false` or empty.                      |
+| `resumed`      | Whether this worker process was already watching the source, under this selection generation, before the call. |
+| `changed`      | The ids of the body, in its order, that the server named since the source's last answered call.                |
+| `list_changed` | Whether the server said its resource list changed since the source's last answered call.                       |
+
+The worker forgets `changed` and `list_changed` once it has answered them. An address
+the server names counts only when it equals an id of a source, compared as the protocol
+library parses a notified address; a sub-resource's address, and one no source holds, is
+dropped. One source's call never returns another source's notices, on the same
+connection or another.
+
+**Replicas.** Sessions and what they remember are memory of one worker process. Each
+replica opens its own session for a connection it is asked to watch, so a server sees at
+most `watch_sessions` sessions a replica, and a notice reaches only the replica that
+holds the session. `resumed` is `false` for a call that starts the watch on the replica
+that answers it: the source's first call there, the first after its lease passed, after
+another selection generation, after the session ended or after a restart. That call
+could have heard nothing, so an empty `changed` beside `resumed: false` is no hint, and
+no answer means that nothing changed. An id a body adds is watched from that call on,
+whatever `resumed` says.
+
+**When the worker does not watch.** `watching` is `false`, with no session left open,
+when `read_limits.watch_sessions` is 0, when the profile reads through a mapped tool,
+when the server advertises no subscriptions, and when the server names no session or
+refuses the notification stream. The worker remembers the last two for the profile for
+an hour and asks no server of it again meanwhile.
+
+**When a session ends.** With everything it remembered: when no source is left, each
+ending when its lease passes; when the connection's record is revoked, replaced or
+expired, at the next keep-alive at the latest; when a call arrives under another
+connection generation; when the worker's revoke route names the connection, before the
+revocation reads the credential; when the server refuses the notification stream; on any
+failure of the session or a spent request or wire budget; an hour after it opened; and
+when the worker stops. The next call for the connection opens a new session and answers
+`resumed: false`. A call whose request fails on a session an earlier call opened starts
+over on a session opened with the credential the call itself resolved, so a token the
+connection has since replaced answers no `reconnect`; a failure on the call's own
+session is the call's answer.
+
+**Capacity.** A call holds one read slot of the worker while it runs, and the session it
+leaves open holds none. The worker keeps at most `watch_sessions` sessions (32 by
+default, 256 at most), 8 sources a session and 240 ids a source; past the first two a
+call is `overloaded` and changes nothing. A call past its deadline answers `timeout`
+between two upstream requests or before its answer, keeps what it subscribed and what
+its source remembers, and the source's next call subscribes the rest. The watch statuses
+are those of a [live read](#live-read-statuses).
+
+**What Loom asks.** At each turn of a `selected_refresh` registration, before it decides
+which copies are due, the sync pass sends one watch call: the registration's source id,
+its selection generation and its selected ids in stored order. A `snapshot` is read
+once and a `live` registration keeps no copy, so neither asks, and a paused registration
+takes no turn. The call is sent only while the authority a read needs holds, read as the
+turn reads it: the collection's approval and the owner's worker account are current and
+the owner's standing holds; `require_current` reads the registration and that authority
+again after the reply. When a check does not hold no call is made, and the turn decides
+what the loss means where it reads the authority for its own requests. The call takes one
+slot of the channel's sync share, the one a turn's copies and checks use, under the
+channel's deadline. Its grant expires two seconds before that deadline (after 8 seconds
+at the default), so the worker, whose own deadline is the grant's expiry at the latest,
+answers `timeout` for a slow server while Loom still waits. A selection of more than 240
+ids, or whose JSON array is past 524,288 bytes, sends no call.
+
+**The lease.** Twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, at most 3,600
+seconds, so the worker is still watching when the next pass asks. With an interval of
+3,600 seconds or more no lease outlasts the interval: the worker would forget the
+source, with what it heard, before the next pass asked, and each call would start a new
+watch and answer no notice. Loom then sends no watch call, and every resource is read at
+its interval.
+
+**What a notice does.** A selected id the answer names is due for a read of its text in
+that turn, whatever its interval or its wait, after the resources without a copy and
+before the other stored copies. That read is a refresh like any other: it spends the
+pass's document bound, an unchanged digest writes nothing, and a denial, a timeout or an
+`unsupported` answer is handled as a refresh's is. A read the bound holds back waits for
+its interval, and the hint is gone. The notice itself never retires a copy, never moves a
+copy's confirmation time and never records a listing: only the read's own answer does
+what a read's answer does. An id outside the selection is ignored. `list_changed` is
+read for its type and changes nothing, since a registration's selection is fixed. A
+refusal of the call, `watching: false` and an answer that names nothing leave the turn
+to its intervals. After a call the worker gave no answer, because the channel's deadline
+passed or the connection failed, the pass sends that worker no other watch call, so a
+worker that hangs costs a pass one deadline and not one a source. A `timeout` or
+`unavailable` the worker answers most often names one account's server and ends nothing:
+the pass still asks the worker for its other sources, and a server too slow for the call
+costs one deadline for each source read through it, as each read of it does. The worker
+cuts no request in flight: one still running at the grant's expiry has at least the two
+seconds before the channel's deadline to end, one on a worker clock a second behind. A
+request that runs past that deadline, as one the server leaves unanswered does at the
+default `request_seconds`, makes the call read as no answer, and the pass sends the
+worker no other watch call.
+
+**Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers
+that gave a pass no answer lives in that pass, in one process. A notice heard by one
+worker replica is answered only by that replica, so a hint can arrive a pass late or be
+lost with a worker restart, and the interval refresh reads the resource either way.
+
+**What is shown.** A turn that read at least one named resource records the time it
+asked for the notices as `hinted_at`, in the source's sync state rows of
+`loom.code_index_state`: the namespace's row beside its status and times, and the row
+under the source's mirror. The value is a time and nothing else. The namespace's row
+keeps it until a later turn records a newer one.
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `worker.hinted_at`
+to the registration's owner with the writer role and to a namespace administrator, in a
+request that serves a private source: `""` when no turn read early, and `null` to
+everyone else.
+
+**Rolling upgrade.** A worker build or a proxy configuration without the route answers
+`404`, which Loom reads as `denied`: no notice is heard and the turn goes on by its
+intervals. A Loom build without the call sends none, so the worker's lease passes and
+its session ends; it rewrites the namespace's state row without `hinted_at`, so the time
+is answered empty until a notice next makes a turn read early. No stored value changes
+meaning.
 
 ## Account enrollment
 
@@ -609,6 +863,19 @@ profile that is not provisioned read alike.
   to `<the deployment's public address>/worker-connect/callback`, a dashboard address.
   The page there posts what the authorization server returned to the finish route with
   the person's token. Neither route nor that address opens a trace span.
+- **The dashboard page.** The dashboard takes `state`, `code` and `error` out of the
+  address in its first effect, before any request of its own leaves, and leaves the bare
+  path there. It keeps the values in memory for that page load alone, in no browser
+  store, cookie or history state, and posts them once: `{state, error}` when the address
+  held an `error`, else `{state, code}`. An address with no `state`, with neither a
+  `code` nor an `error`, or with a `state` or a `code` past the route's bounds is not
+  posted. For `connected`, `declined` and `unavailable` the page is replaced with the
+  Library of the answered collection, its Sources section open, where the result is
+  said once; `expired`, an answer with no collection and a failed request end on the
+  page. The values go with the page: a person whose sign-in loads the dashboard again
+  starts the connection again. The page at that address answers
+  `Referrer-Policy: no-referrer`, so no request the page causes, its own scripts and
+  styles included, carries the address as its referrer.
 
 `POST /v1/worker-connect/finish` takes the caller's bearer token, the cookie and
 `{state, code}`, or `{state, error}` for a declined consent. Any other body answers 400
@@ -629,9 +896,18 @@ request without the cookie cannot spend another person's attempt, and it is spen
 the worker is asked. Standing is read from the finish's own token, never from the
 cookie: the caller and the approval are checked as in the start, the approval's
 generation must be the entry's, and one transaction of the account store reads the
-erasure ledger and locks the approval row, all before the worker is called. The account
-is then linked through the same enrollment `knowledge.source.worker_enroll` runs, with
-the caller's agent, session, actor and source class.
+erasure ledger, locks the approval row and writes the account's row, all before the
+worker is called. That row is the account at generation 1, inactive, with the caller's
+agent, session, actor and source class and the deadline of its link (`link_until`), 120
+seconds ahead on the Postgres clock. The transaction commits before the grant that
+carries the code is issued: a finish whose row is not committed sends no code and
+answers `unavailable`. The account is then linked through the same enrollment
+`knowledge.source.worker_enroll` runs, whose consume activates that row, sets its
+verified resource realm and clears the deadline, only while the deadline is ahead. While
+the deadline is set the row is not an account to its owner: the member page and a
+disconnect leave it out, and a live read, a source registration and a reader link refuse
+it as they refuse any inactive account. An enrollment at any other generation does not
+activate it.
 
 A worker call or a link that answers `overloaded` is made again with a fresh grant after
 a random wait of 100 to 300 ms, until 10 seconds after a start arrived and 30 seconds
@@ -639,9 +915,10 @@ after a finish arrived; past that the answer is `unavailable`. The repeat is saf
 worker refuses `overloaded` before it writes, and its finish answers `ok` for a binding
 whose token it already stored. A finish reads the caller, the approval and the erasure
 ledger again before each grant that carries the code, so a role removed during a wait,
-or an erasure that may reach the collection started during it, hands over no code. An
-erasure of the collection that starts while the worker's call is in flight is not seen:
-the worker stores the token, and the link refuses the account.
+or an erasure that may reach the collection started during it, hands over no code. A
+repeat finds the row its first attempt wrote and keeps its deadline. An erasure of the
+collection that starts while the worker's call is in flight finds that row: it asks the
+worker to delete the connection's token and deletes the row, and the link is refused.
 A deployment with no routes file, without the Postgres knowledge authority, with
 authentication off or with mirrored sources off answers `unavailable` to a start and has
 no entry for a finish to find.
@@ -911,13 +1188,32 @@ their accounts and links in every namespace, and one of the owner removes the re
 ## Command line
 
 `loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
-`worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-preview`
-and `worker-register` call these nine operations on a running server with the CLI's
-token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each prints the
-answer as JSON and exits 1 when its `status` is not `ok`. `worker-disconnect --namespace
+`worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-resources`,
+`worker-capabilities`, `worker-preview` and `worker-register` call these eleven operations
+on a running server with the CLI's token, as an SDK caller does
+([CLI reference](../reference/cli.md)). Each
+prints the answer as JSON and exits 1 when its `status` is not `ok`. `worker-capabilities
+--namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <account>`
+prints [what the server supports](#what-a-server-supports) instead, one `key: word` line
+for each of the eight keys in a fixed order; `--json` prints the answer. `worker-resources
+--namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <account>`
+lists one page of the caller's own account, or searches it with `--query <text>`, and
+prints a line a resource instead: the id, a tab and the title, each control character
+and Unicode line or paragraph separator of either as a space. Standard error then says `more: --cursor <cursor>` when
+another page follows, "This list may not be everything." when none follows and the page
+is not complete, and "No resource matches." for an empty page; `--json` prints the
+answer. The ids are what `--resource` takes. `worker-disconnect --namespace
 <ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
 word instead, one more when sources that read through the account keep stored copies,
-and also exits 1 for `pending`, so a script runs it again. `loom knowledge source live
+and also exits 1 for `pending`, so a script runs it again. `worker-connect --namespace
+<ns>` reads one page of `knowledge.source.worker_accounts`, with the paging flags
+`worker-accounts` takes, and calls nothing else: a connection is started in the browser
+that will finish it, where the start sets its cookie. It prints a line for each profile
+of the page whose `authorization` is `person`: the worker id, the profile digest,
+`connected` or `not connected`, and the `connect_url`, joined to the server URL when
+the answer's address is relative, tab-separated. Standard error says "No profile on
+this page lets a person connect their own account." for a page with none, and `more:
+--after-json <cursor>` when another page follows. `loom knowledge source live
 --name <source> --resource <id>` calls `knowledge.source.live` and prints the document in
 words: its status, title and link, an empty line and the text; `--json` prints the
 answer. It writes nothing to disk.
@@ -973,7 +1269,9 @@ The Postgres tables hold collection approvals, worker accounts, their enrollment
 challenges and team reader links. Each row holds scoped identity, provenance, opaque
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
 upstream endpoint. Issuing a challenge removes its connection's consumed and expired
-ones. Account revocation keeps its generation fence until erasure.
+ones. Account revocation keeps its generation fence until erasure. A restore relies on
+that: an account row stays, active or revoked, until an erasure deletes it, so after a
+ClickHouse restore a registration whose account row is absent is one to remove again.
 
 A member ends their own accounts on one profile of a collection with
 `knowledge.source.worker_disconnect`, which names the worker and the profile digest and
@@ -1041,9 +1339,11 @@ follows that ownership:
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 
-An account row is the only record of where a person's upstream token is, so both
-erasures ask the worker to delete the token before they delete the row
-(`mcp_worker_credentials.revoke_accounts`). The accounts are read 200 at a time in
+An account row is the only record of where a person's upstream token is, and it is
+committed before the worker is sent the code, so both erasures ask the worker to delete
+the token before they delete the row (`mcp_worker_credentials.revoke_accounts`). The row
+of a link in flight, with its deadline set, is paged, asked about and deleted like any
+other. The accounts are read 200 at a time in
 connection order, a namespace erasure's by organization and namespace and an owner's by
 organization and subject under the owner's cutoff, so an account written at or after the
 cutoff is neither asked about nor deleted. An account its owner disconnects while an
@@ -1066,7 +1366,8 @@ attempts budget still ends; a pass that deleted none counts, so a worker that ne
 confirms ends the erasure abandoned. A process whose routes file is configured and not
 loaded fails the same way and asks nobody. The step runs only under the Postgres
 authority, and a restore replay never runs it: a worker's secret mount is not a restored
-store.
+store. After a Postgres restore `loom reconcile` deletes a deleted owner's accounts,
+challenges and reader links again without asking a worker.
 
 Three kinds of account are skipped, and the delete that follows removes their rows: an
 account on a profile no person authorizes, whose record is the operator's; an account
@@ -1104,6 +1405,36 @@ record the worker kept, or routes that do not name the worker or the profile or 
 profile no person's authorization) the token may stay in the worker's mount and Loom
 writes one audit row, `worker_account.orphaned`, with the worker's and the connection's
 ids; the operator deletes that token record.
+
+The row of the link is removed last: once the worker answered `deleted`, or once the
+audit row is written, and never before either, because until then it is the record of
+where the token is. Where the worker left no token (it answered `denied` or
+`overloaded`, or was sent nothing) only the row is removed. The removal waits for
+Postgres one second of its own, counted after the asking. A row the link activated is
+not removed: it is the account the cleanup revoked, and stays disconnected.
+
+A link that did not complete within its deadline is undone by the
+`worker_account_link_sweep` worker, which is always on under the Postgres authority.
+Every 60 seconds it reads up to 32 rows, of any organization, whose deadline has passed,
+oldest first, and runs the finish's cleanup for each: `authorize_revoke` at generation
+1, up to three asks within 3 seconds, and the row deleted on `deleted`. On any other
+outcome it writes `worker_account.orphaned` with the row's organization, namespace and
+actor and the worker's and the connection's ids, then deletes the row; a row whose audit
+row was not written stays for the next pass. So a row a finish could not remove (its
+removal failed, or its audit row was not written) is removed by a pass. The pass links
+no account: a link needs the caller's standing, read from the caller's own token.
+
+The deadline is 120 seconds. A link lands at most about 70 seconds after its row is
+written (30 seconds of hand-over retries, one worker call and one link attempt of 29
+seconds) and its cleanup ends about 5 seconds later, so a pass meets no finish that
+still runs, and the consume refuses a link that comes later than the deadline. A pass
+with no row past its deadline reads once and succeeds. With such a row, a process whose
+routes file is configured and not loaded asks nobody, writes nothing and fails the pass
+with the retryable error an erasure raises; a deployment with no routes file has no
+worker to ask, so the audit row is written and the row deleted. The cleanup is at least
+once: two supervisors that overlap, or a pass after a finish that wrote its audit row
+and did not remove its row, ask the worker again, which changes nothing there, and can
+write a second `worker_account.orphaned` row for one connection.
 
 ## Stored copies and refresh
 
@@ -1350,11 +1681,11 @@ in `copies`:
 `knowledge.source.list` and `inspect` answer `paused` to every reader of the namespace.
 To the registration's owner and a namespace administrator, in a request that declares
 session protection, the `worker` block also answers the source's `status`,
-`last_synced_at` and `requested_at` (`null` to anyone else, `""` when nothing is
-recorded yet), and `inspect` answers the selected resource ids (`worker.resources`) to
-the owner alone. The state is the registration's own: registering resets the sync state
-row of its name before the row goes active, so nothing a removed source of that name
-recorded is answered for it.
+`last_synced_at`, `requested_at` and `hinted_at` ([change notices](#change-notices))
+(`null` to anyone else, `""` when nothing is recorded yet), and `inspect` answers the
+selected resource ids (`worker.resources`) to the owner alone. The state is the
+registration's own: registering resets the sync state row of its name before the row
+goes active, so nothing a removed source of that name recorded is answered for it.
 
 During a rolling upgrade a replica one release behind honours a stored pause on every
 read path. Asked to pause or resume a worker source of either kind, or to refresh a

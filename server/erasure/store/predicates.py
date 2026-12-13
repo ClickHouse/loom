@@ -16,11 +16,19 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import USER
+from server.memory.domain.curator import REPORT_SOURCE_PREFIX
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
+
+
+def session_pred(column: str) -> str:
+    """One session's rows of a table that keys the session by `column`
+    (`scopes.SESSION_TABLES`)."""
+    return f"{NS_EQ} AND {column} = {{sid:String}}"
 
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
@@ -270,6 +278,16 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# A code call the user made: its row is filed under the user id the request named, or
+# stamped with the principal of the token that made it (`actor`, as a usage label's is).
+CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
+# What a census counts of them: the calls stamped up to the second the erasure was
+# recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
+# who keeps making code calls writes more behind it, and those must not fail the census.
+CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
+# The same for a code hook's events, by when the server stored each one: an event's `ts` is
+# the hook's clock, and a hook posts events it judged before the erasure after it.
+HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"
 # A stewardship row that names the user: as the steward (an account's subject, stored
 # lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
 # (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
@@ -309,8 +327,16 @@ PAYLOAD_UID = (
 SUPPORTED_LEARNINGS = (
     "(SELECT candidate_id FROM loom.learnings_supporters WHERE org = {org:String})"
 )
-# Bot-rule candidates nobody supports that still hold their rule, counted org-wide.
+# Candidates that still hold their text and lost what they rest on, counted org-wide: a
+# bot rule nobody supports, and a curator's draft that answers a missing-knowledge report
+# the org no longer holds. The reports are read without FINAL: any held version means
+# the report exists.
 ORPHAN_LEARNINGS = (
-    "source_kind = 'assistant_turn' AND proposed_value != '' AND candidate_id NOT IN "
-    + SUPPORTED_LEARNINGS
+    "proposed_value != '' AND ("
+    f"(source_kind = 'assistant_turn' AND candidate_id NOT IN {SUPPORTED_LEARNINGS})"
+    f" OR (source_kind = '{CURATOR_DRAFT_KIND}'"
+    f" AND startsWith(source_resource_id, '{REPORT_SOURCE_PREFIX}')"
+    " AND (namespace, source_resource_id) NOT IN ("
+    f"SELECT namespace, concat('{REPORT_SOURCE_PREFIX}', report_id)"
+    " FROM loom.knowledge_reports WHERE org = {org:String})))"
 )

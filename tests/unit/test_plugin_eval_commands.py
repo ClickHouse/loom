@@ -13,6 +13,9 @@ files on disk:
 - `--case <glob>` keeps a case whose whole name the glob matches;
 - `--tag <tags...>` keeps a case that carries any of the given tags.
 
+A skill's cases are those that carry its tag: the cases its directory groups, and a
+case of another skill that grades its text too.
+
 Each case also names a scaffold script in its `case.yaml`, which a run executes
 only with `--scaffold`
 (https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation):
@@ -116,16 +119,22 @@ def test_documented_eval_command_selects_exactly_one_skills_cases(page: str) -> 
     for argv in commands:
         shown = " ".join(argv[3:])
         selected = _selected(argv, cases)
-        skills = sorted({case.skill for case in selected})
+        shared = sorted(frozenset.intersection(*(c.tags for c in selected))) if selected else []
         if not selected:
             problems.append(f"`{shown}` selects no case")
-        elif len(skills) > 1:
-            problems.append(f"`{shown}` selects cases of {skills}")
+        elif not shared:
+            problems.append(f"`{shown}` selects cases of {sorted({c.skill for c in selected})}")
         else:
-            missed = sorted(c.name for c in cases if c.skill == skills[0] and c not in selected)
+            missed = sorted(c.name for c in cases if shared[0] in c.tags and c not in selected)
             if missed:
-                problems.append(f"`{shown}` leaves out {missed} of {skills[0]}")
+                problems.append(f"`{shown}` leaves out {missed} of {shared[0]}")
     assert not problems, f"{page}: " + "; ".join(problems)
+
+
+def test_every_case_carries_its_directorys_tag() -> None:
+    """A case without its own skill's tag is left out of that skill's command."""
+    untagged = sorted(f"{c.skill}/{c.name}" for c in _cases() if c.skill not in c.tags)
+    assert not untagged, f"cases without their directory's tag: {untagged}"
 
 
 @pytest.mark.parametrize("page", PAGES)

@@ -250,7 +250,7 @@ def test_the_bucket_follows_the_org_tier_under_two_replicas(
     one = _share(limiter, "late")
     settings_override(replica_count=2)
     assert _write(limiter, "late").allowed
-    assert _share(limiter, "late") == Limit(one.capacity / 2, one.rate / 2)
+    assert _share(limiter, "late") == Limit(one.capacity, one.rate / 2)
 
 
 def test_the_shared_table_holds_the_share(

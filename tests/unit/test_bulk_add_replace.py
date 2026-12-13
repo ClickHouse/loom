@@ -23,6 +23,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.source_claims_fake import FakeLeases, from_another_request
 
 pytestmark = pytest.mark.overtaken_check
 
@@ -46,7 +47,9 @@ class _Store:
     a source is its document, live or a tombstone, a write retires a source's older
     chunk versions only when asked, and under the Postgres authority a write over a
     version that is no longer the head is refused. A delete made on another replica
-    reaches a read of the documents only when that read is sequentially consistent."""
+    reaches a read of the documents only when that read is sequentially consistent.
+    Source claims are taken in memory (`claims`) and exclude no other writer, as an
+    older build's write takes none."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.postgres = postgres
@@ -66,7 +69,9 @@ class _Store:
         monkeypatch.setattr(pg, "enabled", lambda: postgres)
         monkeypatch.setattr(kh, "get_embedder", lambda: self.embedder)
         monkeypatch.setattr(codes_state, "refuse_width", no_width_check)
+        self.claims = FakeLeases.install(monkeypatch, heads=False)
         monkeypatch.setattr(documents_repo, "get_many_by_uris", self.get_many_by_uris)
+        monkeypatch.setattr(documents_repo, "document_heads", self.document_heads)
         monkeypatch.setattr(documents_repo, "insert_many", self.insert_many)
         monkeypatch.setattr(documents_repo, "live_versions", self.document_versions)
         monkeypatch.setattr(knowledge_repo, "insert_chunks", self.insert_chunks)
@@ -80,12 +85,25 @@ class _Store:
         found = [rows[u] for u in uris if u in rows]
         return [d for d in found if include_superseded or d.superseded_at is None]
 
+    async def document_heads(
+        self, org: str, namespace: str, uris: list[str], *, deleted: bool = False
+    ) -> dict[str, documents_repo.DocumentHead]:
+        found = await _Store.get_many_by_uris(
+            self, org, namespace, uris, include_superseded=deleted
+        )
+        return {
+            d.source_uri: documents_repo.DocumentHead(
+                d.version, d.content_sha256, d.user_id, d.revision, d.superseded_at is not None
+            )
+            for d in found
+        }
+
     async def insert_many(
         self,
         rows: list[Any],
         *,
+        admission: Any,
         over: Any,
-        sources_added: int,
         retire_older: Any = frozenset(),
         built_from: Any = (),
         chunked: bool = False,
@@ -325,7 +343,8 @@ def test_a_load_another_load_overtook_retires_its_own_chunks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when two loads of one address leave two versions live in the order where
-    the later one retires before the earlier one's chunks are in."""
+    the later one retires before the earlier one's chunks are in: the later one an older
+    build's, which takes no claim."""
     store = _Store(monkeypatch)
     insert_chunks = store.insert_chunks
     overtaken = False
@@ -337,7 +356,7 @@ def test_a_load_another_load_overtook_retires_its_own_chunks(
             later = KnowledgeBulkAddInput(
                 org="o", namespace="n", entries=[_entry(content="later text")], replace=True
             )
-            await kh.handle_knowledge_bulk_add(later)
+            await from_another_request(kh.handle_knowledge_bulk_add(later))
         return await insert_chunks(rows)
 
     monkeypatch.setattr(knowledge_repo, "insert_chunks", overtaken_insert)

@@ -140,6 +140,8 @@ def test_get_routes_still_answer_json(client, path: str, statuses: tuple[int, ..
         "/copy-rules",
         "/admin/review_queue",
         "/settings?tab=tokens",
+        # where a source worker profile's authorization server sends the browser back
+        "/worker-connect/callback?state=s&code=c",
     ],
 )
 def test_page_paths_serve_the_dashboard(client, path: str) -> None:
@@ -151,6 +153,28 @@ def test_page_paths_serve_the_dashboard(client, path: str) -> None:
     assert "nonce-" in csp
     # No window of another origin keeps a handle on the dashboard to navigate it.
     assert r.headers["cross-origin-opener-policy"] == "same-origin"
+
+
+@pytest.mark.parametrize(
+    ("path", "policy"),
+    [
+        ("/worker-connect/callback?state=s&code=c", "no-referrer"),
+        ("/worker-connect/callback", "no-referrer"),
+        ("/worker-connect/callback/", "no-referrer"),
+        ("/worker-connect", "no-referrer"),
+        ("/", "same-origin"),
+        ("/memories", "same-origin"),
+        ("/settings?tab=tokens", "same-origin"),
+    ],
+)
+def test_only_the_worker_connect_page_sends_no_referrer(client, path: str, policy: str) -> None:
+    """The address an authorization server sends the browser back to holds a code until the
+    page's script takes it out, so no request that page causes carries the address. Fails
+    when that page answers the default policy or two policies, or when another page stops
+    answering `same-origin`."""
+    r = client.get(path, follow_redirects=False)
+    assert r.status_code == 200 and _PAGE_MARK in r.text
+    assert r.headers.get_list("referrer-policy") == [policy]
 
 
 _NAV = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}

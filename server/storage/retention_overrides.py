@@ -22,6 +22,11 @@ clause reads the stamps instead (`_fixed_ttl`): the same size for any number of
 namespaces, with a hold list of hashed namespaces and orgs whose retention was
 lengthened and whose rows still carry the shorter stamp.
 
+`loom.memory_usage_events` takes one global window and no namespace's: its readers sum
+credits across namespaces under one bound (`server/memory/store/usage.py::USAGE_WINDOW`),
+so its clause is `ts + INTERVAL N DAY DELETE` whatever the overrides, and it carries no
+stamps.
+
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
 time stops serving them (`server/memory/app/past_time.py::aged_out`). The
@@ -59,13 +64,15 @@ class RetentionTarget:
     usually a column name (`ts`, `created_at`, `ingested_at`), but
     for loom.memory it's `coalesce(expires_at, created_at)` so caller
     expires_at wins over the operator backstop. `retention_days` and
-    `warm_days` read the table's two global settings.
+    `warm_days` read the table's two global settings. `per_namespace` False keeps a
+    namespace's and an org's retention and warm days off the table, with no stamps.
     """
 
     table: str
     ttl_column_expr: str
     retention_days: Callable[[Any], int]
     warm_days: Callable[[Any], int]
+    per_namespace: bool = True
 
 
 # Tables this module manages; each reads its retention_<t>_days and
@@ -137,7 +144,19 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_documents_days,
         lambda s: s.tiering_documents_warm_days,
     ),
+    # Keyed on ts, which the table is partitioned by, so its parts expire whole
+    # (ttl_only_drop_parts). Never on credited_at: a compensation's ts is later.
+    RetentionTarget(
+        "loom.memory_usage_events",
+        "ts",
+        lambda s: s.retention_memory_usage_events_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
 )
+
+# Tables whose one window covers every namespace.
+_GLOBAL_ONLY = frozenset(t.table for t in TARGETS if not t.per_namespace)
 
 
 # Tables a namespace's warm_days never moves: no history and no index graph (their
@@ -433,6 +452,8 @@ def compute_alters(
             overrides = [{**o, "retention_days": 0} for o in ovr_all]
         if target.table in _NO_WARM_TIER:
             overrides = [{**o, "warm_days": 0} for o in ovr_all]
+        if not target.per_namespace:
+            overrides = []
         if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only
             # ClickHouse's copy (or only its vectors, leaving live memories search no
@@ -472,7 +493,7 @@ def compute_alters(
                 {
                     "retention_global": r_days,
                     "tiering_global": t_days,
-                    "overrides": len(ovr_all),
+                    "overrides": len(overrides),
                 },
             )
         )
@@ -486,11 +507,13 @@ _CH_ONLY_RETENTION = (*_PG_HELD, "loom.chunks")
 
 def namespace_retention_applies(table: str) -> bool:
     """Whether a namespace's `retention_days` reaches `table`'s TTL. Mirrors
-    `compute_alters`: never on audit_log, and not on memory, its history, its vectors,
-    documents or chunks under the Postgres authority."""
+    `compute_alters`: never on audit_log or a table with one global window, and not on
+    memory, its history, its vectors, documents or chunks under the Postgres authority."""
     from server.core import pg
 
-    return table != "loom.audit_log" and not (table in _CH_ONLY_RETENTION and pg.enabled())
+    if table == "loom.audit_log" or table in _GLOBAL_ONLY:
+        return False
+    return not (table in _CH_ONLY_RETENTION and pg.enabled())
 
 
 def _shortens(settings_obj: Any, before: tuple[int, int], after: tuple[int, int]) -> bool:
@@ -539,7 +562,7 @@ def stamp_targets(table: str, warm_tables: frozenset[str]) -> frozenset[str]:
     out = set()
     if namespace_retention_applies(table):
         out.add(RETENTION)
-    if table in warm_tables and table not in _NO_WARM_TIER:
+    if table in warm_tables and table not in (*_NO_WARM_TIER, *_GLOBAL_ONLY):
         out.add(WARM)
     return frozenset(out)
 

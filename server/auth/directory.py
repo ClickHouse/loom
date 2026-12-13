@@ -86,8 +86,8 @@ class NamespaceDirectory(Protocol):
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None
     ) -> list[str]:
-        """`namespaces` in order, narrowed to `kinds` (a comma list; the
-        memory fan-out's by default)."""
+        """`namespaces` in order, without the soft-deleted ones, narrowed to `kinds` (a
+        comma list; the memory fan-out's by default)."""
         ...
 
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:

@@ -53,6 +53,7 @@ from typing import Any
 import httpx
 
 from server.clients import _http
+from server.core import request_work
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
@@ -76,10 +77,12 @@ def _timeout() -> httpx.Timeout:
 async def _post(url: str, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
     """A reranker call on the model client, not followed elsewhere: its hook refuses a
     host off the gateway, sends the identity headers only to the gateway's hosts, and
-    reads a gateway's refusal of the call's identity (`server.clients._http`)."""
-    return await _http.get_model_client().post(
-        url, json=body, headers=headers, timeout=_timeout(), follow_redirects=False
-    )
+    reads a gateway's refusal of the call's identity (`server.clients._http`). Its time is
+    the request's provider wait."""
+    with request_work.provider_wait():
+        return await _http.get_model_client().post(
+            url, json=body, headers=headers, timeout=_timeout(), follow_redirects=False
+        )
 
 
 _BUILTIN_COHERE_DEFAULT_MODEL = "rerank-english-v3.0"

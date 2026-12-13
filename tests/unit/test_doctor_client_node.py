@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     launcher's fixed directories are switched off in `_checks`."""
     monkeypatch.setattr(dc, "GUI_PATH", str(tmp_path / "gui-path"))
     monkeypatch.setattr(dc, "DARWIN", True)
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
     _settings(tmp_path, {})
     return tmp_path
 
@@ -106,6 +109,12 @@ def test_a_node_only_on_the_shell_path_warns_for_claude_code(home: Path) -> None
     assert grade == dc.WARN
     assert line.startswith(f"Loom hook runtime ready: {node} (v24.0.0), but only with this shell")
     assert "set PATH in the `env` block of ~/.claude/settings.json" in line
+    # With CLAUDE_CONFIG_DIR, the settings.json Claude Code reads is in that folder.
+    cfg = home / ".claude"
+    line = _checks(home, PATH=str(node.parent), CLAUDE_CONFIG_DIR=str(cfg))[
+        "client:claude-code:node"
+    ][1]
+    assert f"set PATH in the `env` block of {cfg / 'settings.json'}" in line
 
 
 def test_off_macos_a_shell_path_node_passes_with_no_gui_run(
@@ -142,6 +151,24 @@ def test_an_old_node_on_the_gui_path_warns_for_claude_code(home: Path) -> None:
     grade, line = _checks(home, PATH=str(node.parent))["client:claude-code:node"]
     assert grade == dc.WARN
     assert "finds no Node.js 18+ as `node`" in line
+
+
+def test_a_path_in_the_project_settings_counts_in_that_project(home: Path) -> None:
+    _install(home, ".claude", "1.2.7")
+    node = _node(home / "project-node", "v24.0.0")
+    project = home / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"PATH": str(node.parent)}})
+    )
+    base = {"HOME": str(home), "PATH": "/nowhere", "LOOM_NODE_SYSTEM_DIRS": ""}
+    there = {n: (g, d) for n, g, d in dc.node_checks(home, base, project)}
+    assert there["client:claude-code:node"] == (
+        dc.PASS,
+        f"Loom hook runtime ready: {node} (v24.0.0)",
+    )
+    elsewhere = {n: g for n, g, _ in dc.node_checks(home, base, home / "other")}
+    assert elsewhere["client:claude-code:node"] == dc.FAIL
 
 
 def test_a_path_in_claude_settings_counts_for_claude_code_only(home: Path) -> None:
@@ -217,8 +244,8 @@ def test_settings_env_keeps_only_strings(home: Path) -> None:
     (home / ".claude" / "settings.json").write_text(
         json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": None, "LOOM_NODE": "/x", "N": 0}})
     )
-    assert dc._claude_settings_env(home) == {"LOOM_NODE": "/x"}
-    assert dc.hook_override_check(home, {}) == []
+    assert dc._claude_settings_env(home, None) == {"LOOM_NODE": "/x"}
+    assert dc.hook_override_check(home, {}, None) == []
 
 
 def test_a_cache_left_after_uninstalling_or_disabling_gets_no_line(home: Path) -> None:

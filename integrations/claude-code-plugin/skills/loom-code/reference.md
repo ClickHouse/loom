@@ -3,11 +3,18 @@
 The complete substitution table, result-reading rules and the verification gate. `SKILL.md` carries the short form; open this file only when a row below is what you need.
 
 
-> When this plugin is installed, the `loom-code-shunt` PreToolUse hook enforces
-> the substitutions below mechanically: a whole-file `Read` (> 350 lines), a
-> tree-wide `Grep`, or a bulk `cat`/`rg` inside an indexed repo is denied with a
-> reason naming the op to call. Targeted reads (`offset`/`limit`, a single file)
-> and your own modified files always pass. `LOOM_CODE_SHUNT=off` disables it.
+> When this plugin is installed, the `loom-code-shunt` PreToolUse hook answers
+> two kinds of call from the index inside an indexed repo by default: a whole-file read
+> of a file over 800 lines (`Read`, or `cat`, `bat`, `less`, `more`, `nl` or `tac` in
+> the shell) is refused with the file's declarations, and a one-file grep for a symbol
+> (`Grep`, or `grep` in the shell) with its definition, once per symbol per session.
+> It answers only for files unchanged since the indexed commit: files your checkout
+> changed, targeted reads (`head`, `tail`, `sed -n` slices), tree-wide greps, shell
+> commands of several parts and anything the index does not answer in full run. The
+> refusal is the result, not an error; the identical call again runs. With
+> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
+> declarations in its span, at most twice per file per session.
+> `LOOM_CODE_SHUNT=off` or `git config loom.codeShunt off` turns it off.
 
 Ops below are named by their dotted name. A listed one is the MCP tool
 `loom_<op>` with dots as underscores (`code.symbol` → `loom_code_symbol`);
@@ -15,9 +22,9 @@ one your tool list does not show (`code.test_gate`, `code.trace`,
 `code.verify`, `code.history`) runs through `loom_op {op, arguments}`.
 
 The index answers for the indexed commit (`as_of`): merged code. Your own
-uncommitted edits are not in it — read or grep those files, and hand the
-diff to `code.impact` / `code.test_gate`, which compute its reach against
-the indexed graph.
+edits and commits since then are not in it — read or grep those files, and
+hand the diff to `code.impact` / `code.test_gate`, which compute its reach
+against the indexed graph.
 
 ## About to reach for a default? Substitute.
 
@@ -52,9 +59,11 @@ that needs no thought. Catch these:
 - `abstain: true` is an answer — the index says "nothing relevant", and its
   precision on that call is measured. Do not retry with synonyms more than
   once; fall back to grep instead.
-- `as_of` on every response names the branch/commit the index reflects. A
-  "not found" for a symbol you *just wrote* is expected staleness, not a
-  tool failure — the index trails the working tree by up to a few minutes.
+- The index holds merged commits, never uncommitted or unpushed work; `as_of`
+  on every response names the branch/commit it reflects. The code hook answers
+  only for files unchanged since `as_of`. A "not found" for a
+  symbol you *just wrote* is expected, not a tool failure: read your own
+  changes locally.
 - Caller/impact counts are floors, not totals: dynamic dispatch through
   function pointers is invisible to any static tier.
 - An empty `code.impact` / `code.outline` names why in `verdict` (`code.verify`

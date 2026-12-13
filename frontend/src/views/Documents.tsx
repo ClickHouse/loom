@@ -1951,6 +1951,9 @@ export function Documents() {
             {...placeOf(stewardOf)}
             target={{ kind: "document", uri: stewardOf.source_uri }}
             onClose={() => setStewardOf(null)}
+            // The row's own document, in the place shown: a navigation by address alone
+            // leaves a collection for the header's namespace, which does not hold it.
+            onOpenDocument={() => void onOpen(stewardOf)}
           />
         </Suspense>
       )}

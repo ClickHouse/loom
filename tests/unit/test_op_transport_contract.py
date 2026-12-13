@@ -84,12 +84,20 @@ _BODIES: dict[str, dict[str, Any]] = {
     "run.revision_runs": {"key": "k"},
     # A version is decimal text, and the two name different versions.
     "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
+    # A search names something to search by: words, a phrase, a time window or a thread.
+    "conversation.search": {"query": "q"},
+    # A get names a thread or a search hit's ref: one of the two.
+    "conversation.get": {"thread_id": "t"},
+    # A delete names a session by its id or a ref, and confirms the id.
+    "conversation.delete": {"thread_id": "t", "confirm_thread_id": "t"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
+    # A commit is 40 lower-case hex characters.
+    "code.changed_paths": {"base_commit": "a" * 40},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
-    # A content hash is 64 lower-case hex characters.
-    "knowledge.suites.submit_results": {"content_sha256": "a" * 64},
-    "knowledge.suites.results": {"content_sha256": "a" * 64},
+    # A content hash is 64 lower-case hex characters, and a result names one target.
+    "knowledge.suites.submit_results": {"memory_key": "k", "content_sha256": "a" * 64},
+    "knowledge.suites.results": {"memory_key": "k", "content_sha256": "a" * 64},
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
@@ -111,6 +119,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
+    # An import batch id is the one `loom ingest-transcript` prints.
+    "conversation.undo_import": {"batch_id": "imp_0123456789abcdef"},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
     "conflicts.bulk_accept": {
@@ -134,6 +144,17 @@ _BODIES: dict[str, dict[str, Any]] = {
         "profile_digest": "a" * 64,
         "connection_id": "00000000-0000-4000-8000-000000000004",
         "connection_generation": "1",
+    },
+    # A capability read and a listing name the caller's own account on a profile.
+    "knowledge.source.worker_capabilities": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+    },
+    "knowledge.source.worker_resources": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
     },
     # A worker source has a registry name and names its exact resources.
     "knowledge.source.worker_preview": {

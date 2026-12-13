@@ -39,7 +39,6 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -47,6 +46,7 @@ from typing import NamedTuple
 
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import copy_freshness, search
@@ -112,24 +112,19 @@ class Plan(NamedTuple):
         return Plan((), self.skipped | dict.fromkeys(self.indexed, vi.SKIP_FAILED))
 
 
-# The namespaces whose index this process does not read, each until a time of its
-# monotonic clock.
-_skip_until: dict[tuple[str, str], float] = {}
+# The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
+_skips: TtlCache[tuple[str, str], bool] = TtlCache(
+    vi.INDEX_SKIP_SECONDS, name="knowledge.index_skips", maxsize=10_000
+)
 
 
 def reset_skips() -> None:
     """Tests only."""
-    _skip_until.clear()
+    _skips.clear()
 
 
 def _skipped(org: str, namespace: str) -> bool:
-    until = _skip_until.get((org, namespace))
-    if until is None:
-        return False
-    if until > time.monotonic():
-        return True
-    del _skip_until[(org, namespace)]
-    return False
+    return (org, namespace) in _skips
 
 
 def _request_refusal(q: search.HybridSearchQuery) -> str:
@@ -286,7 +281,7 @@ async def page(
         )
         hits = None
     if hits is None:
-        until = time.monotonic() + vi.INDEX_SKIP_SECONDS
-        _skip_until.update(dict.fromkeys(((q.org, ns) for ns in namespaces), until))
+        for ns in namespaces:
+            _skips.put((q.org, ns), True)
         return None
     return hits[: int(q.top_k)]

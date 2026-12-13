@@ -47,6 +47,7 @@ class Totals:
     def __init__(self, orgs: dict[str, list[list[dict[str, Any]]]]) -> None:
         self.orgs = orgs
         self.reads: list[dict[str, Any]] = []
+        self.slice_rows: list[int] = []
         self.fail_reads = 0
 
     @staticmethod
@@ -63,6 +64,7 @@ class Totals:
         return next((org for org in sorted(self.orgs) if org > after), None)
 
     async def usage_slice_end(self, org: str, after: Any, *, rows: int) -> Any:
+        self.slice_rows.append(rows)
         i = self._index(org, after)
         return None if i == len(self.orgs[org]) - 1 else self._end(self.orgs[org][i])
 
@@ -231,6 +233,17 @@ async def test_an_org_spans_ticks(monkeypatch: pytest.MonkeyPatch, counters: Cou
     assert json.loads(cursor) == head
     assert len({(r["since"], r["before"]) for r in totals.reads}) == 1
     assert [r["after"] for r in totals.reads] == [None, ("a", MID), ("b", MID2)]
+
+
+async def test_each_step_reads_a_slice_of_usage_reconcile_slice_rows(
+    monkeypatch: pytest.MonkeyPatch, counters: Counters
+) -> None:
+    monkeypatch.setattr(settings, "usage_reconcile_slice_rows", 2)
+    # Three rows, as the store cuts them two to a slice.
+    slices = [[_row(MID, ns="a"), _row(MID2, ns="a")], [_row(MID, ns="b")]]
+    totals = _install(monkeypatch, Totals({"o": slices}))
+    await _tick("")
+    assert totals.slice_rows == [2, 2]
 
 
 async def test_an_interrupted_first_step_starts_the_walk_again(

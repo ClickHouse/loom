@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import inspect
 import json
 import socket
 import uuid
@@ -677,10 +678,18 @@ async def test_stage_calls_real_commit_interface_with_due_fresh_targets(monkeypa
         rows=block.rows, audits=block.audits, seqs=[("org", "ns", 1)], targets=[7]
     )
     commit = AsyncMock(return_value=committed)
+    real = inspect.signature(pg_memory.commit_versions)
     monkeypatch.setattr(pg_memory, "commit_versions", commit)
     conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[0, 1]))
     await gate._stage(conn, object(), block)
-    assert commit.await_args.kwargs == {"targets": 7, "publisher_lease": False}
+    assert commit.await_args.kwargs == {
+        "writer": gate.SUBJECT,
+        "rules": {("org", "ns"): ""},
+        "targets": 7,
+        "publisher_lease": False,
+    }
+    # The mock takes any call: the commit's own signature refuses one it cannot take.
+    real.bind(*commit.await_args.args, **commit.await_args.kwargs)
     assert block.seqs == [("org", "ns", 1)]
     assert [call.args[1] for call in debt.await_args_list] == [0, 1]
     absent.assert_awaited_once()

@@ -102,13 +102,14 @@ def test_the_probe_exports_one_unlabelled_point_per_total(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(otel_probes, "_probe_client", _Client)
     monkeypatch.setattr(settings, "otel_trust_surge_agents", 5)
+    monkeypatch.setattr(settings, "otel_trust_surge_window_s", 120)
     assert otel_probes._probe_agent_trusts() == {
         "agent_trust_agents": [(7.0, {})],
         "agent_trusts_at_cap": [(1.0, {})],
         "agent_trusts": [(3.0, {})],
         "agent_trusts_surging": [(1.0, {})],
     }
-    assert sent == [{"surge": 5, "window": 600}]
+    assert sent == [{"surge": 5, "window": 120}]
 
 
 def test_the_gauges_are_registered_only_with_a_probe() -> None:

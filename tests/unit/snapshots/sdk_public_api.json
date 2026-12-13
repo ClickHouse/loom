@@ -167,6 +167,7 @@
       "methods": {
         "list": [
           "event_type",
+          "actor",
           "since",
           "limit",
           "cursor"
@@ -338,6 +339,10 @@
               "body",
               "options"
             ],
+            "changed_paths": [
+              "body",
+              "options"
+            ],
             "context_pack": [
               "body",
               "options"
@@ -366,6 +371,10 @@
               "body",
               "options"
             ],
+            "diagram": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -391,6 +400,10 @@
               "options"
             ],
             "history": [
+              "body",
+              "options"
+            ],
+            "hook_events": [
               "body",
               "options"
             ],
@@ -447,6 +460,18 @@
               "options"
             ],
             "repo_add_branch": [
+              "body",
+              "options"
+            ],
+            "repo_group_delete": [
+              "body",
+              "options"
+            ],
+            "repo_group_list": [
+              "body",
+              "options"
+            ],
+            "repo_group_set": [
               "body",
               "options"
             ],
@@ -680,6 +705,10 @@
               "body",
               "options"
             ],
+            "undo_import": [
+              "body",
+              "options"
+            ],
             "unsave_message": [
               "body",
               "options"
@@ -905,6 +934,10 @@
             "query": [
               "body",
               "options"
+            ],
+            "sql_access": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1124,6 +1157,10 @@
               "body",
               "options"
             ],
+            "source_exclude": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
@@ -1180,6 +1217,14 @@
               "body",
               "options"
             ],
+            "source_worker_assign_preview": [
+              "body",
+              "options"
+            ],
+            "source_worker_capabilities": [
+              "body",
+              "options"
+            ],
             "source_worker_claim": [
               "body",
               "options"
@@ -1213,6 +1258,10 @@
               "options"
             ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_resources": [
               "body",
               "options"
             ],
@@ -1311,6 +1360,10 @@
               "options"
             ],
             "apply": [
+              "body",
+              "options"
+            ],
+            "apply_everywhere": [
               "body",
               "options"
             ],
@@ -1479,6 +1532,14 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "instructions_plan": [
+              "body",
+              "options"
+            ],
+            "instructions_sync": [
               "body",
               "options"
             ],
@@ -2682,6 +2743,7 @@
           "only_sections",
           "include_decisions",
           "namespace_scope",
+          "reviewed_only",
           "user_id",
           "session_id",
           "run_id",
@@ -3047,7 +3109,10 @@
           "limit",
           "sort_by",
           "include_sources",
-          "min_co_occur"
+          "min_co_occur",
+          "as_of",
+          "include_source_status",
+          "provenance"
         ],
         "path": [
           "entity_a",
@@ -3061,7 +3126,8 @@
         ],
         "related": [
           "entity",
-          "top_k"
+          "top_k",
+          "as_of"
         ],
         "traverse": [
           "seed_entity",
@@ -3272,7 +3338,8 @@
           "destination",
           "reason",
           "approver",
-          "approved_sha256"
+          "approved_sha256",
+          "value"
         ]
       }
     },
@@ -4084,7 +4151,8 @@
           "duration_ms",
           "metadata",
           "reflection",
-          "retain"
+          "retain",
+          "used_versions"
         ],
         "get": [
           "run_id"

@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
 
@@ -61,24 +62,16 @@ def caller(control_plane_url: str, token: str, org: str) -> Call:
 
 @contextlib.asynccontextmanager
 async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
-    """This process's ClickHouse client, connected as a server's is, and its Postgres
-    pool closed afterwards. Skips when the server under test is of another storage
+    """`_in_process.stores`. Skips when the server under test is of another storage
     authority than this process, which would read and write another store."""
     from server.core import pg
-    from server.core.ch import get_client
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
         health = (await c.get("/v1/health")).json()
     if (health.get("storage_authority") == "postgres") != pg.enabled():
         pytest.skip("the pytest process and the server differ in LOOM_STORAGE_AUTHORITY")
-    ch = get_client()
-    await ch.connect()
-    try:
+    async with _in_process.stores() as ch:
         yield ch
-    finally:
-        await ch.disconnect()
-        if pg.enabled():
-            await pg.close_pool()
 
 
 async def written(call: Call, namespace: str, values: dict[str, str]) -> dict[str, str]:

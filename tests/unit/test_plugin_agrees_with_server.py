@@ -1,12 +1,14 @@
 """The coding-agent plugin's own defaults and its skills' receipt, conflict and
 problem-report text, against the server they talk to.
 
-The plugin holds two of the server's constants on its side, to save a request
+The plugin holds three of the server's constants on its side, to save a request
 the server would refuse or store empty; its `loom-memory` skill tells an agent
 how to read a `memory.set` receipt and how to report a fact that is not its to
-change; and its `loom-memory` and `loom-mentor` skills say who settles a
-conflict and through which call. The server is the reference for each: a test
-reads the plugin's file and the server's model, setting or MCP routing.
+change; its `loom-memory` and `loom-mentor` skills say who settles a
+conflict and through which call; its prompt-recall hook keeps the server's
+label legend by the label words it knows; and its README repeats the docs'
+paragraph on undecided memories. The server is the reference for each: a test
+reads the plugin's file and the server's model, setting, MCP routing or page.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from pathlib import Path
 from typing import get_args
 
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.knowledge.api.models_reports import KnowledgeReportSearch
+from server.memory.api.models_bulk import _Message
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
 from server.operations.base import Role
@@ -55,10 +59,16 @@ _READ_FIELDS = {
     "doc_id": KnowledgeGetOutput,
     "revision": KnowledgeGetOutput,
 }
+# The fields of a search's result that a report of missing knowledge sends in `search`.
+_SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_risk")
 # In backticks: a word, a dotted op name, and a `field: "value"` pair.
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
 _FIELD_VALUE = re.compile(r'([a-z_]+): "([^"]*)"')
+# Where the paragraph on why a memory no longer appears at session start opens and
+# closes: the same text on the extraction page and in the plugin README.
+WHY_UNDECIDED_START = "A memory a coding session stored"
+WHY_UNDECIDED_END = "`memory.list undecided_only` lists them."
 
 
 def test_the_plugin_skip_list_is_the_servers_default() -> None:
@@ -89,6 +99,17 @@ def test_the_plugin_budget_bounds_are_the_ops() -> None:
     assert bounds == {"min": ge, "max": le}
     # An unset variable is sent as the fallback, which nothing clamps.
     assert ge <= fallback <= le
+
+
+def test_the_plugin_msg_id_bound_is_the_servers() -> None:
+    """Fails when the capture body keeps a longer `msg_id` than `memory.set_from_messages`
+    takes on a message: the server refuses the whole capture, and every later window of the
+    session carries the same id."""
+    source = (PLUGIN / "lib" / "session-memory.mjs").read_text(encoding="utf-8")
+    constant = re.search(r"const MSG_ID_MAX = (\d+);", source)
+    assert constant, "lib/session-memory.mjs no longer defines MSG_ID_MAX"
+    limits = _Message.model_fields["msg_id"].metadata
+    assert int(constant.group(1)) == next(m.max_length for m in limits if hasattr(m, "max_length"))
 
 
 def _receipt_passages() -> dict[str, str]:
@@ -133,6 +154,41 @@ def test_the_memory_skill_names_only_receipt_fields_and_statuses() -> None:
             assert name in MemorySetOutput.model_fields, f"{where}: `{field.group(0)}`"
             if name == "status" and value:
                 assert value in RECEIPT_STATUSES, f"{where}: `{field.group(0)}`"
+
+
+def test_the_memory_skill_reads_a_review_required_receipt() -> None:
+    """Fails when the memory skill has no bullet of its own for a write the review rule
+    stored as a proposal, or names another advisory code than the one the server puts
+    in `advisories`: an agent then reads the write as saved, or writes it again under
+    another key. Fails too when the bullet names another op than the one the server's
+    refusal over an accepted fact names, an op `loom_op` does not reach, or when a copy
+    of the skill lacks the bullet."""
+    from server.memory.domain import review_policy
+    from server.transport import mcp_op
+
+    code = review_policy.SET_ADVISORY.split(":", 1)[0]
+    skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    found = re.search(r"^- `status: proposed`.*?(?=^- )", skill, re.DOTALL | re.MULTILINE)
+    assert found, "the memory skill has no bullet for a `status: proposed` receipt"
+    bullet = " ".join(found.group(0).split())
+    tokens = re.findall(r"`([^`]+)`", bullet)
+    assert "advisories" in tokens and "advisories" in MemorySetOutput.model_fields
+    # Every bare word in backticks is a receipt field, the tool, or the advisory's code.
+    words = {t for t in tokens if _WORD.fullmatch(t)}
+    codes = words - set(MemorySetOutput.model_fields) - {mcp_op.LOOM_OP_TOOL_NAME}
+    assert codes == {code}, f"the skill reads {sorted(codes)}; the server sends `{code}`"
+    ops = {t for t in tokens if _OP_NAME.fullmatch(t)}
+    assert len(ops) == 1, f"the bullet names one op, not {sorted(ops)}"
+    (op,) = ops
+    assert f"`{op}`" in review_policy.SET_OVER_FACT, f"the server's refusal does not name {op}"
+    assert mcp_op.reachable(OPERATIONS_BY_NAME[op], "coding"), f"loom_op does not route {op}"
+    copies = {
+        "the Codex plugin": ROOT / "integrations/codex-plugin/skills/loom-memory/SKILL.md",
+        "the standalone skill": ROOT / "skills" / "loom-memory" / "SKILL.md",
+        "the served skill": SERVED_SKILLS / "loom-memory" / "SKILL.md",
+    }
+    for where, path in copies.items():
+        assert bullet in " ".join(path.read_text(encoding="utf-8").split()), where
 
 
 def _conflict_clause(reference: str) -> str:
@@ -220,6 +276,8 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
         | {role.name.lower() for role in Role}
         | set(mcp_op.TOOLS_BY_NAME)
         | {mcp_op.LOOM_OP_TOOL_NAME}
+        # The fields of the search a report with no target names.
+        | set(KnowledgeReportSearch.model_fields)
     )
     for path in (SKILL / "reference.md", INSTRUCTIONS_PAGE):
         where, text = path.name, _section(path, REPORT_TITLE)
@@ -248,8 +306,13 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
             "suggested_correction",
             *_READ_FIELDS,
             "report_id",
+            # What a report of missing knowledge takes from the search's result.
+            "search",
+            *_SEARCH_VERDICT,
         }
         assert not needed - set(tokens), f"{where} does not name {sorted(needed - set(tokens))}"
+        assert set(_SEARCH_VERDICT) <= set(KnowledgeReportSearch.model_fields)
+        assert "search.query" in get_args(KnowledgeReportSearch.model_fields["op"].annotation)
         for name, model in _READ_FIELDS.items():
             assert name in model.model_fields, f"{where}: {model.__name__} has no `{name}`"
         assert "report_id" in answered, f"{where}: {REPORT_OP} answers no `report_id`"
@@ -301,3 +364,58 @@ def test_the_team_rule_sentence_agrees_with_the_member_rule() -> None:
     assert "not open to you" in sentences[0] and "`writer`" in sentences[0]
     assert REPORT_OP not in CODE_MEMBER_WRITE_OPS
     assert OPERATIONS_BY_NAME[REPORT_OP].required_role >= Role.WRITER
+
+
+def _why_undecided(path: Path) -> str:
+    """The paragraph on why a memory no longer appears at session start, in `path`, on
+    one line."""
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    start = text.find(WHY_UNDECIDED_START)
+    end = text.find(WHY_UNDECIDED_END, start)
+    assert start >= 0 and end >= 0, f"{path.relative_to(ROOT)}: no paragraph on undecided memories"
+    return text[start : end + len(WHY_UNDECIDED_END)]
+
+
+def test_why_undecided_paragraph_is_one_text() -> None:
+    """Fails when the paragraph that tells people why a memory no longer appears at
+    session start reads differently on the extraction page and in the plugin README: a
+    way to decide a memory added to one copy only."""
+    page = _why_undecided(ROOT / "docs" / "features" / "memory" / "extraction.md")
+
+    assert _why_undecided(PLUGIN / "README.md") == page
+
+
+def test_session_answer_only_where_a_capture_runs() -> None:
+    """Fails when a skill copy for a client with no capture (installed without a plugin,
+    or served over MCP) tells the agent a user's answer in the session decides an idea,
+    or a plugin copy leaves the answer out: only a capture adopts it."""
+    captured = ("claude-code-plugin", "codex-plugin")
+    for skill in ("loom-memory", "loom-status"):
+        for plugin in captured:
+            text = " ".join((ROOT / "integrations" / plugin / "skills" / skill / "SKILL.md")
+                            .read_text(encoding="utf-8").split())  # fmt: skip
+            assert "The user decides it by saying so" in text, f"{plugin} {skill}"
+            assert "capture adopts, or by pinning it." in text, f"{plugin} {skill}"
+    for path in (
+        ROOT / "skills" / "loom-memory" / "SKILL.md",
+        ROOT / "skills" / "loom-status" / "SKILL.md",
+        SERVED_SKILLS / "loom-memory" / "SKILL.md",
+    ):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "The user decides it by pinning it." in text, path
+        assert "capture adopts" not in text, path
+
+
+def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
+    """Fails when a sentence of the label legend the server prints names no label word
+    that the prompt-recall hook knows (`EXPLAINED_WORDS`): the hook keeps a part with no
+    such word whatever lines it kept, so the recall would explain a label it does not
+    show."""
+    from server.memory.domain import served_label
+
+    source = (PLUGIN / "lib" / "prompt-recall.mjs").read_text(encoding="utf-8")
+    words = re.search(r"const EXPLAINED_WORDS = /(.+)/g;", source)
+    assert words, "lib/prompt-recall.mjs no longer defines EXPLAINED_WORDS"
+    sentences = [part.sentence for part in served_label.LEGEND_PARTS]
+
+    assert [s for s in sentences if not re.search(words.group(1), s)] == []

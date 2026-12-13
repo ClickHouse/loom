@@ -10,6 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMode, hostEnv } from "./host-env.mjs";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { waitedScripts } from "../hooks/loom-record.mjs";
 import {
   digest,
@@ -780,6 +782,23 @@ test("a session's start adds the option to the session's shell once, and creates
   assert.deepEqual(await startSession(box, { CLAUDE_ENV_FILE: envFile }, { session_id: next }), quiet);
   assert.deepEqual(loomLines(envFile), [envLine(box.report), envLine(nextReport)]);
   assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: added(nextReport) });
+});
+
+test("a session that starts off the record still gets the option, for when it goes back on", {
+  skip: WINDOWS,
+}, async (t) => {
+  const box = sandbox(t);
+  writeDurable(durablePath("sessions", SESSION, { env: { HOME: box.home } }), {
+    ...newRecord({ session_id: SESSION }, 1, "claude-code"),
+    off: true,
+    ever_off: true,
+    spans: [[1, null]],
+  });
+  const envFile = path.join(box.tmp, "session-env.sh");
+  const r = await startSession(box, { CLAUDE_ENV_FILE: envFile });
+  assert.match(r.stdout, /still off the record/);
+  assert.deepEqual(loomLines(envFile), [envLine(box.report)]);
+  assert.equal(fs.existsSync(box.report), true);
 });
 
 test("a session's start adds no option without pytest's configuration, with the switch off or under another client", {

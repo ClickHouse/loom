@@ -75,10 +75,13 @@ export const OP_MIN_ROLE = {
   "knowledge.source.rotate": ADMIN,
   "knowledge.source.remove": WRITER,
   "knowledge.source.sync_now": WRITER,
+  // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
+  "code.repo.set_documents": ADMIN,
   // The Library's gaps tile lists other people's questions.
   "knowledge.gaps.list": ADMIN,
-  // Proposal acceptance requires an authenticated human administrator.
-  "memory.proposal_decide": ADMIN,
+  // A writer decides the session memories it wrote in a namespace that is its own; an
+  // administrator decides the rest, and acceptance needs a human one.
+  "memory.proposal_decide": WRITER,
   // The Review queue badge counts the skill drafts that wait only for a role that decides
   // on them, and the queue's Skills tab lists them for the same role.
   "skill.decide": ADMIN,
@@ -118,6 +121,7 @@ export type RowOp = Extract<
   | "knowledge.source.rotate"
   | "knowledge.source.remove"
   | "knowledge.source.sync_now"
+  | "code.repo.set_documents"
 >;
 
 /** The fields of a `code.repos` row that `canCallOn` reads. */

@@ -21,6 +21,7 @@ export const VIEW_LOADERS = {
   tasks: () => import("./Tasks"),
   setup: () => import("./Setup"),
   "connected-accounts": () => import("./ConnectedAccounts"),
+  "worker-connect": () => import("./WorkerConnectCallback"),
   "admin:review_queue": () => import("./admin/ReviewQueue"),
   "admin:health": () => import("./admin/Health"),
   "admin:guardrails": () => import("./admin/Blacklist"),

@@ -165,7 +165,7 @@ EXEMPT_WRITERS = {
     "server/router/orgs.py": {
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
-        ("update", "UPDATE", "loom_router.org_directory"): 3,
+        ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
@@ -185,6 +185,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
+    # Session-local external data and the embedded adapter's guarded data insert.
+    "server/core/chdb.py": {
+        ("AsyncChdbClient._command_with", "INSERT INTO", "{table}"): 1,
+        ("AsyncChdbClient._fenced_insert", "INSERT INTO", "{table}"): 1,
+    },
     "server/core/leases.py": {
         ("", "INSERT INTO", "{LOCK_TABLE}"): 2,
         ("", "ALTER TABLE", "{LOCK_TABLE}"): 5,
@@ -201,7 +206,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/vector_index_ddl.py": {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
-    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 6},
+    "server/core/vectors/index/state.py": {
+        ("sql", "INSERT INTO", "{t}"): 5,
+        ("write_layered_sql", "INSERT INTO", "{t}"): 1,
+    },
+    # Each namespace's Postgres write stamp, only ever raised.
+    "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -251,8 +261,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/store/provider_cache.py": {
         ("invalidate_staged_cache", "TRUNCATE TABLE", "loom.{names.target}"): 1
     },
+    # A provider rebuild's private copies, by journaled UUID after a publish and by the
+    # job's id in name and comment when a failed change is discarded.
     "server/insights/store/provider_cleanup.py": {
-        ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1
+        ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
+        ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
     },
     "server/insights/store/provider_participants.py": {("", "ALTER TABLE", "{TABLE}"): 1},
     "server/insights/store/provider_prefix.py": {
@@ -268,7 +281,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("create_snapshot", "CREATE TABLE", "loom.{names.snapshot}"): 1,
         ("complete_snapshot", "ALTER TABLE", "loom.{names.snapshot}"): 1,
         ("discard_snapshot", "DROP TABLE", "loom.{names.snapshot}"): 1,
-        ("snapshot_query_running", "CREATE TABLE", "loom.{names.snapshot}"): 1,
+        ("create_snapshot", "INSERT INTO", "loom.{names.snapshot}"): 1,
     },
     "server/insights/store/provider_target.py": {
         ("ensure_target", "CREATE TABLE", "loom.{names.target}"): 1,
@@ -311,19 +324,24 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/restore.py": {("unretire", "DELETE FROM", "{SUPERSESSIONS_TABLE}"): 1},
     # The stopped owner and namespace lease scope deletion to knowledge sources; an
-    # erased owner's worker rows go the same way.
+    # erased owner's worker rows go the same way, and so do, in a restore, the worker
+    # rows bound to accounts that are gone.
     "server/knowledge/store/sources.py": {
         ("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1,
         ("erase_worker_owner", "DELETE FROM", "{TABLE}"): 1,
+        ("erase_worker_accounts", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/memory/app/reembed.py": {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,
     },
+    # The link table, or the event refs table the same sweep and drop are given.
     "server/memory/store/code_links.py": {
-        ("_purge_tombstones", "DELETE FROM", "{TABLE}"): 1,
-        ("_drop_unlinkable", "DELETE FROM", "{TABLE}"): 1,
+        ("_purge_tombstones", "DELETE FROM", "{table}"): 1,
+        ("_drop_unlinkable", "DELETE FROM", "{table}"): 1,
     },
+    # A row-link table's links, written again with their row's sort key.
+    "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},
@@ -375,6 +393,10 @@ MIGRATION_WRITERS = {
     # The owner claim's columns.
     "schemas/router_migrations/007_org_owner_claim.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 4,
+    },
+    # When an org was suspended.
+    "schemas/router_migrations/008_org_suspension.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 1,
     },
 }
 

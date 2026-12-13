@@ -75,9 +75,10 @@ async def has_shared_document(org: str, namespace: str) -> bool:
 async def document_heads(
     org: str, namespace: str, source_uris: list[str]
 ) -> dict[str, DocumentHead]:
-    """Each live document's row version, stored `content_sha256` and user, read where
-    its last write is and without its title or text; a source with no live document is
-    absent, and so is a copy of an assigned source nobody verified within the bound."""
+    """Each live document's row version, stored `content_sha256`, user and revision,
+    read where its last write is and without its title or text; a source with no live
+    document is absent, and so is a copy of an assigned source nobody verified within
+    the bound."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
@@ -234,6 +235,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 list(request.namespaces),
                 include_superseded=input.include_superseded,
                 tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+                tags_none=input.tags_none,
                 dated=date_range(input.since, input.until),
                 uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
                 order=input.order,

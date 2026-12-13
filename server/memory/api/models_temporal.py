@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.past_time import Coverage
-from server.memory.api.models_common import MemoryType, _Identity
+from server.memory.api.models_common import IdentityName, MemoryType, _Identity
 from server.memory.domain.past_time import ChangeKind, StartBasis
 from server.operations.base import MCP_HIDDEN
 
@@ -23,7 +23,7 @@ class MemoryDigestsInput(_Identity):
     session id lists that one."""
 
     # One session's digests; "*" or "-" = every session.
-    session_id: str = "*"
+    session_id: IdentityName = "*"
     # At most this many digests, oldest session first; `truncated` says more exist.
     limit: int = Field(default=200, ge=1, le=2000)
 
@@ -210,6 +210,10 @@ class _MemoryHistoryRow(BaseModel):
     # State a version can change with the value unchanged: a reader tells
     # such a version from the one before it by these.
     status: str = "active"
+    # The stored reason of a rejected version: `memory.reject`'s, or a proposal's
+    # (`proposal rejected` when its reviewer gave none). Null for a version that is not
+    # rejected or stores none, and for one whose text is not returned (redacted, `withheld`).
+    rejection_reason: str | None = None
     conflict_with: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     verified_at: datetime | None = None
@@ -224,7 +228,8 @@ class _MemoryHistoryRow(BaseModel):
     withheld: Literal["refused"] | None = None
     # When the revision's content starts to hold in the world, and where that time
     # came from: the stated start, else the time its text anchors to, else the key's
-    # first write.
+    # first write, each stand-in only when it is before the revision's end. Null when
+    # none is: it held from an unknown time until its end.
     valid_from: datetime | None = None
     valid_basis: StartBasis | None = None
     # When the content stops holding, when the revision states it.
@@ -358,20 +363,22 @@ class MemoryTimelineInput(_Identity):
     temporal order — newest first, with optional since/until windows. Serves
     the temporal-reasoning case vector search can't.
 
-    Sort key is coalesce(valid_at, created_at): operator-dated events position
-    by valid_at, undated events by insertion time. At least one of `entity` /
-    `tags` / `memory_key_prefix` must be set to scope the scan.
+    Each event's time is its valid_at, else when it was written, except that an
+    undated fact that ended before it was written takes its valid_to. At least one of
+    `entity` / `tags` / `memory_key_prefix` must be set to scope the scan.
     """
 
-    # Only memories tagged with this entity (matched lowercased); empty = no filter.
+    # Only memories tagged with this entity, in any spelling a stored node can have for it
+    # (`repo` for `repos`); empty = no filter.
     entity: str = ""
     # Only memories carrying at least one of these tags; empty = no filter.
     tags: list[str] = Field(default_factory=list)
     # Only memories whose key starts with this; empty = no filter.
     memory_key_prefix: str = ""
-    # Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded.
+    # Inclusive lower bound on each event's time (`valid_at`, else when it was written; an
+    # undated fact that ended before it was written, its `valid_to`); `None` = unbounded.
     since: datetime | None = None
-    # Inclusive upper bound on `coalesce(valid_at, created_at)`; `None` = unbounded.
+    # Inclusive upper bound on the same time; `None` = unbounded.
     until: datetime | None = None
     # At most this many events; `total_matching` counts them all.
     top_k: int = Field(default=50, ge=1, le=500)
@@ -425,7 +432,7 @@ class MemoryOutcomeInput(BaseModel):
     # The row's key, used when `memory_id` is empty; resolved under `agent`/`user_id`.
     memory_key: str = ""
     agent: str = "*"
-    user_id: str = "-"
+    user_id: IdentityName = "-"
     # `positive` adds evidence, `negative` records harm (and counts toward the
     # auto-quarantine threshold), `used` adds search-side reinforcement.
     outcome: Literal["positive", "negative", "used"]
@@ -487,18 +494,25 @@ class MemoryRecallInput(_Identity):
     the messages `memory.set_from_messages` extracted from — by text and by
     time. This is the read for what the extractor did not keep as a fact:
     the exact wording, the date a statement was made, a detail that became
-    no memory. `memory.search` ranks facts; this returns turns.
+    no memory. `memory.search` ranks facts; this returns turns: the user and
+    assistant messages, never a kept document or other evidence row.
 
     At least one of `query` (with a non-stop-word token), `since`/`until`,
     or `thread` is required so the read is scoped. `match="all"` requires
     every query token in a turn (precise); `"any"` admits a turn carrying
-    any of them (broad, ranked by how many it carries). `order="auto"` is
-    relevance when there is a query and newest-first otherwise. Newest-first
-    pages by `cursor`; relevance pages by `offset`. `total_matched` and
-    `has_more` say whether another page exists.
+    any of them (broad). Relevance is BM25 over the kept turns.
+    `order="auto"` is relevance when there is a query and newest-first
+    otherwise. Newest-first pages by `cursor`; relevance pages by `offset`.
+    A turn several extraction windows kept is one turn. In a namespace that
+    is not the caller's own and does not record conversations, only the
+    caller's own sessions are read, and only turns inside the namespace's
+    retention window. `total_matched` and `has_more` say whether another
+    page exists.
     """
 
-    # Text to match in turns: lowercased tokens of 2+ characters, stop words dropped,
+    # `*` or `-` reads every agent the caller may read; any other value, that agent's turns.
+    agent: str
+    # Text to match in turns: lowercased tokens of 3+ characters, stop words dropped,
     # at most 32 kept; empty reads by time window or thread alone.
     query: str = Field(default="", max_length=2000)
     # Inclusive lower bound on the turn's observed time; `None` = unbounded.
@@ -508,11 +522,11 @@ class MemoryRecallInput(_Identity):
     # Restrict to one conversation (the session_id the turns were ingested
     # under). Distinct from the identity `session_id`, which read scope binds.
     thread: str = Field(default="", max_length=200)
-    # Only turns of this speaker role; empty returns turns of every role.
+    # Only turns of this speaker (user or assistant); empty returns both.
     role: Literal["", "user", "assistant"] = ""
     # `all`: a turn must carry every query token; `any`: at least one of them.
     match: Literal["all", "any"] = "all"
-    # `recent` = newest first, `relevance` = most matched tokens first,
+    # `recent` = newest first, `relevance` = best BM25 score first,
     # `auto` = relevance with a query, else recent.
     order: Literal["auto", "recent", "relevance"] = "auto"
     # At most this many turns per page.
@@ -543,7 +557,7 @@ class MemoryRecallOutput(BaseModel):
     # The matching turns of this page, each with content cut to `max_chars`.
     turns: list[_RecallTurn]
     # Turns matching the filter in the whole namespace scope, not just this
-    # page: "showing 20 of 124".
+    # page, each counted once: "showing 20 of 124".
     total_matched: int = 0
     # Number of turns in this page.
     returned: int = 0

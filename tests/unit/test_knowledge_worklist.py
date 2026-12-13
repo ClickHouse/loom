@@ -242,6 +242,7 @@ def test_a_count_that_cannot_be_read_makes_the_kind_unavailable(
         noted = degradations.current()
     assert [(c.kind.kind, c.total) for c in found.kinds] == [
         ("conflict", 0),
+        ("evidence_changed", 0),
         ("stale_verification", 0),
         ("proposal", 0),
     ]

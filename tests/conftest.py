@@ -10,11 +10,15 @@ unit suite shadows the `.env` loader and the token seeding here
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from tests import _shards
 
@@ -76,12 +80,28 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(skip)
 
 
+@pytest_asyncio.fixture(scope="session")
+async def _shared_loop() -> asyncio.AbstractEventLoop:
+    """The event loop the tests share: pyproject.toml runs every async test and fixture
+    on the session's loop unless it asks for a loop of its own."""
+    return asyncio.get_running_loop()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _platform_seams_wired() -> None:
     """The platform seams hold their domain pieces, as in every server process."""
     from server.wiring import wire
 
     wire()
+
+
+@pytest.fixture(autouse=True)
+def _heap_unfrozen() -> Iterator[None]:
+    """The server's startup freezes the heap (`boot.freeze_startup_heap`), and a test that
+    runs it in this process would leave every later test on a frozen heap: each test ends
+    with nothing frozen."""
+    yield
+    gc.unfreeze()
 
 
 @pytest.fixture(scope="session", autouse=True)

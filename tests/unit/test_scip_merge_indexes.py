@@ -765,7 +765,7 @@ _DOCUMENT_PATH_PAYLOADS = {
 def test_document_path_is_what_the_protobuf_parser_reads(how: str) -> None:
     payload = _DOCUMENT_PATH_PAYLOADS[how]
     doc = _scip_pb2().Document.FromString(payload)
-    assert _MOD._converter._document_path(payload) == doc.relative_path
+    assert _MOD._converter._document_path_bytes(payload) == doc.relative_path.encode()
 
 
 _REPEATED_METADATA = {

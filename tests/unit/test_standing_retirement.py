@@ -415,7 +415,7 @@ async def test_an_unverified_write_does_not_retire_a_verified_row_of_its_class(
     _one_refusal(emitted, "same_key_newest_wins", "o1", "n1")
 
 
-async def _refines(monkeypatch, new_class: str, **kw: Any) -> list[str]:
+async def _refines(monkeypatch, new_class: str, *, peers: Any = None, **kw: Any) -> list[str]:
     from server.memory import store
     from server.memory.app.conflicts import apply_refines
 
@@ -436,7 +436,7 @@ async def _refines(monkeypatch, new_class: str, **kw: Any) -> list[str]:
         namespace="ns",
         new_memory_id="n1",
         new_memory_key="user_city",
-        refined_peers=[_peer("o1"), _peer("o2")],
+        refined_peers=peers or [_peer("o1"), _peer("o2")],
         ch=object(),
         refused=refused,
         **kw,
@@ -459,6 +459,30 @@ async def test_a_templated_substitution_from_a_lower_source_retires_only_its_equ
         "newest_wins_contradiction",
     )
     assert [e["memory_id"] for e in subject["kept"]] == ["o1"]
+
+
+async def test_a_writers_decision_retires_its_own_rows_whatever_their_standing(
+    monkeypatch, emitted, flagged
+) -> None:
+    from dataclasses import replace
+
+    from tests.unit.test_auto_resolution import _lock
+
+    attested = _held("external", content_sha256=_SHA, verified_by="human:ann", verified_sha256=_SHA)
+    current = {"o1": _held("asserted"), "o2": attested, "o3": _held("asserted")}
+    wrote = _fake_supersede(monkeypatch, {"o1", "o2", "o3", "o4"}, current=current)
+    _lock(monkeypatch, "o3")
+
+    async def unread(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a decision reads no successor's standing")
+
+    monkeypatch.setattr(row_standing, "behind", unread)
+    peers = [_peer("o1"), _peer("o2"), _peer("o3"), replace(_peer("o4"), pinned=True)]
+    refused = await _refines(monkeypatch, "extracted", peers=peers, by_decision=True)
+    # The asserted and the attested row retire behind an extracted keep; the locked and
+    # the pinned one stay live, and nothing is recorded as outranked.
+    assert wrote == ["o1", "o2"] and refused == [] and flagged == []
+    assert _refusals(emitted) == []
 
 
 def test_a_refused_substitution_answers_conflict_with_the_rows_left_live() -> None:

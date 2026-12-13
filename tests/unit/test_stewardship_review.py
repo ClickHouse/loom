@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     OverloadedError,
@@ -35,11 +35,13 @@ from server.memory.domain import trust
 from server.memory.store import MemoryRow, build_memory_version_row
 from server.memory.store import stewardship as store
 from server.operations.base import Role
+from tests.unit import test_stewardship_documents as documents
 from tests.unit.principals import acting_as, principal
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import _row, past_expiry
 from tests.unit.test_stewardship_assign import ANA, BO, NS, ORG, Postgres, _get, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
+from tests.unit.test_stewardship_documents import library as library  # the documents
 
 KEY = "glossary/sla"
 TEXT = "An SLA is the response time we promise a customer."
@@ -70,7 +72,12 @@ class _Memory:
     async def get_by_key(self, identity: Any, key: str, **kw: Any) -> MemoryRow | None:
         assert kw.get("strong") and kw.get("fresh")
         shared = (identity.user_id, identity.session_id) == ("-", "-")
-        return self.row if self.row is not None and shared and key == self.row.memory_key else None
+        if self.row is None or not shared or key != self.row.memory_key:
+            return None
+        # As the store's keyed read: a row past its expiry is hidden from a read that
+        # asks for none.
+        hidden = not kw.get("include_expired", True) and past_expiry(self.row)
+        return None if hidden else self.row
 
     async def live_revisions(self, org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         if self.row is None:
@@ -89,8 +96,9 @@ class _Memory:
         ]
 
     async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
-        # The verify handler's fence reads the head's versions before it inserts over them.
-        if "PREWHERE" not in sql or self.row is None:
+        # The verify handler's fence reads the head's versions before it inserts over them;
+        # the refusal policy read, which uses PREWHERE too, lists nothing.
+        if "PREWHERE" not in sql or "loom.memory_refusals" in sql or self.row is None:
             return []
         return [build_memory_version_row(self.row)]
 
@@ -197,6 +205,29 @@ async def test_a_review_of_an_older_hash_is_refused_with_the_current_hash(
     assert (await _review(memory.sha)).state == "current"
 
 
+@pytest.mark.usefixtures("as_ana")
+@pytest.mark.parametrize("result", ["confirmed", "correction_requested"])
+async def test_a_review_that_would_write_to_a_memory_past_its_expiry_is_refused(
+    world: _World, memory: _Memory, result: str
+) -> None:
+    """A memory past its expiry takes no attestation and no revoke: a confirm of it, and
+    another result on one that holds a live attestation, answer the refusal of an item
+    that cannot be reviewed, and no review row follows."""
+    await _assign()
+    if result != "confirmed":
+        await _review(memory.sha)  # the attestation the result would remove
+    assert memory.row is not None
+    memory.row = memory.row.model_copy(
+        update={"expires_at": naive_utc_now() - timedelta(seconds=1)}
+    )
+    before = (list(memory.log), list(_reviews(world)), memory.verification)
+    with pytest.raises(ValidationError) as refused:
+        await _review(memory.sha, result)
+    assert refused.value.message == f"{KEY} is unavailable for review"
+    assert (memory.log, _reviews(world), memory.verification) == before
+    assert before[0] == (["assign"] if result == "confirmed" else ["assign", "attest", "review"])
+
+
 async def test_a_service_account_cannot_review(world: _World, memory: _Memory) -> None:
     """A review says a person read the text: a service account that can write the
     namespace and a call with no principal both answer 403 and write nothing."""
@@ -280,8 +311,8 @@ async def test_a_failed_review_insert_leaves_the_attestation_for_the_retry(
     world: _World, memory: _Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The review row fails after the attestation landed: the item still reads as not
-    reviewed, and the retry finds the attestation in place, writes the memory no second
-    time and appends the review."""
+    reviewed, and the retry attests again, dated now as every confirm is, and appends
+    the review."""
     await _assign()
     recorded = store.insert_event
 
@@ -294,7 +325,7 @@ async def test_a_failed_review_insert_leaves_the_attestation_for_the_retry(
     assert memory.log == ["assign", "attest"] and _reviews(world) == []
     monkeypatch.setattr(store, "insert_event", recorded)
     assert (await _review(memory.sha)).state == "current"
-    assert memory.log == ["assign", "attest", "review"]
+    assert memory.log == ["assign", "attest", "attest", "review"]
 
 
 @pytest.mark.usefixtures("as_ana")
@@ -324,6 +355,7 @@ async def test_a_recorded_review_answers_without_another_read(
         "result": "confirmed",
         "target_version": row["target_version"],
         "target_version_text": str(row["target_version"]),
+        "target_revision": None,
     }
     assert item.next_review_at == as_aware_utc(row["at"] + timedelta(days=90))
     # The read this call no longer makes: the next reader is asked to retry.
@@ -453,6 +485,7 @@ async def test_a_later_review_wins_over_a_faster_clock(world: _World, memory: _M
             result="confirmed",
             sha256=memory.sha,
             target_version=100,
+            target_revision=-1,
             actor=f"human:{BO}",
         )
     )
@@ -589,3 +622,78 @@ async def test_mine_lists_the_local_single_users_items(monkeypatch: pytest.Monke
         assert await app._caller_spellings(ORG) == frozenset({"you"})
         serve(monkeypatch, bind_host="0.0.0.0")
         assert await app._caller_spellings(ORG) == frozenset()
+
+
+@pytest.mark.usefixtures("as_ana")
+async def test_a_document_review_stores_the_revision_it_read(
+    world: _World, library: documents._Library
+) -> None:
+    """A document's review row holds the revision of the row that held the text, beside
+    its row version, and the wire serves it on `last_review` and on each row of the
+    history. It fails when the review stores the row version, or nothing, in its place."""
+    sha = library.write(revision=4)
+    await documents._assign()
+    item = await documents._review(sha)
+    (row,) = _reviews(world)
+    assert (row["target_version"], row["target_revision"]) == (2, 4)
+    assert item.last_review is not None and item.last_review.target_revision == 4
+    read = await documents._get()
+    assert [r.target_revision for r in read.reviews] == [4]
+    (listed,) = await documents._listed()
+    assert listed.last_review is not None and listed.last_review.target_revision == 4
+
+
+@pytest.mark.usefixtures("as_ana")
+async def test_a_memory_review_stores_no_revision(world: _World, memory: _Memory) -> None:
+    """A memory has no revision: its review row stores -1, the wire serves null, and no
+    read of the item carries the flag. It fails when a memory's version is stored as a
+    revision, which a confirm's own attestation write would then outdate."""
+    await _assign()
+    item = await _review(memory.sha)
+    (row,) = _reviews(world)
+    assert row["target_revision"] == -1
+    assert item.last_review is not None and item.last_review.target_revision is None
+    assert item.rewritten_since_review is False
+    read = await _get()
+    assert read.item is not None and read.item.rewritten_since_review is False
+    assert [r.target_revision for r in read.reviews] == [None]
+
+
+@pytest.mark.usefixtures("as_ana")
+async def test_a_review_just_recorded_answers_not_rewritten(
+    world: _World, library: documents._Library
+) -> None:
+    """The review handler answers from the head whose revision it stored, so the item
+    of a review just recorded never says the text was stored again since it. A later
+    write of the same words says so on every read and changes neither the state nor
+    the next date; the next review clears it; an edit that carries the revision (a tag
+    edit) leaves it clear."""
+    sha = library.write(revision=1)
+    await documents._assign()
+    first = await documents._review(sha)
+    assert first.rewritten_since_review is False and first.state == "current"
+
+    respaced = documents.TEXT.replace("\n", "\n\n")
+    assert library.write(content=respaced, revision=2) == sha
+    read = await documents._get()
+    assert read.item is not None and read.item.rewritten_since_review is True
+    assert (read.item.state, read.item.next_review_at) == ("current", first.next_review_at)
+    assert [r.of_current_content for r in read.reviews] == [True]
+    (listed,) = await documents._listed()
+    assert listed == read.item
+
+    again = await documents._review(sha, "needs_evidence")
+    assert again.rewritten_since_review is False
+    assert again.last_review is not None and again.last_review.target_revision == 2
+    assert (await documents._get()).item == again
+    assert library.write(content=respaced, revision=2, tags=["policy"]) == sha
+    kept = (await documents._get()).item
+    assert kept is not None and kept.rewritten_since_review is False
+
+    # An item whose stewardship ended has no state and carries no flag.
+    library.write(content=documents.TEXT, revision=3)
+    flagged = (await documents._get()).item
+    assert flagged is not None and flagged.rewritten_since_review is True
+    ended = await documents._assign(steward="", review_every_days=0)
+    assert ended.item is not None and ended.item.state is None
+    assert ended.item.rewritten_since_review is False

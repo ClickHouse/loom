@@ -56,6 +56,17 @@ export function shouldRecall(prompt, asksMemory) {
   return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 
+// A prompt that asks about past sessions ("why did we drop Redis", "last time the deploy
+// failed", "have we tried pnpm"): its recall also asks for past-session turns. "why did I"
+// is no cue: "why did I get this error" asks about the present. Nor is "the last time",
+// a noun ("store the last time the user logged in"). The server drops these words from a
+// cue's query (HISTORY_CUE_WORDS, server/knowledge/domain/session_refs.py), and its unit
+// test reads them from this pattern.
+export const HISTORY_CUE_RE =
+  /\bwhy did we\b|\bwhat did (?:we|i) (?:decide|agree|settle|conclude)(?: on)? about\b|(?<!\bthe )\blast time\b|\bin (?:a|an|the|our) (?:previous|earlier|past|prior|last) (?:session|conversation|chat)\b|\bhave (?:we|i) (?:ever )?(?:seen|tried|discussed)\b/i;
+// The same pattern for every cue in a text, to remove them all.
+const EVERY_HISTORY_CUE_RE = new RegExp(HISTORY_CUE_RE.source, "gi");
+
 const MEMORY_QUERY_RES = [
   /\b(?:did|have) (?:we|i) (?:decide|choose|say|save)\b|\bcite (?:the )?saved (?:decision|memory|preference)\b|^(?:remember|recall (?:our|my)|save (?:this|that) (?:fact|decision))\b/i,
   /^(?:recall|retrieve|find|show(?: me)?) (?:(?:the|my|our) )?(?:saved|recorded) (?:decisions?|memor(?:y|ies)|preferences?|conventions?|lessons?)\b/i,
@@ -66,6 +77,19 @@ export function memoryRequested(prompt) {
   const query = searchQuery(prompt);
   return MEMORY_QUERY_RES.some((pattern) => pattern.test(query));
 }
+
+/** Whether the prompt's request asks about past sessions (HISTORY_CUE_RE). */
+export function historyCue(prompt) {
+  return HISTORY_CUE_RE.test(searchQuery(prompt));
+}
+
+/** The search text of a prompt that asks about past sessions: its request without the
+ *  cue phrases, which say when, not what. "" when no word is left. */
+export function historyQuery(prompt) {
+  const rest = searchQuery(prompt).replace(EVERY_HISTORY_CUE_RE, " ").replace(/\s+/g, " ").trim();
+  return /[\p{L}\p{N}]/u.test(rest) ? rest : "";
+}
+
 const NAME = "`?([A-Za-z_]\\w*(?:(?:::|\\.)[A-Za-z_]\\w*)*)`?";
 const END_NAME = "(?=\\s|[?,;]|:(?!:)|\\.(?:\\s|$)|$)";
 const DEFINITION_RES = [
@@ -425,12 +449,21 @@ export function accept(res, minConfidence = null, picked = false) {
 // assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
 // paths, and its ranking applies no kind prior to such a query for that
 // reason. So does the `other` a picked answer puts first (`isPlace`). A unit
-// of any other file is that file's content and counts whatever its kind: a
-// line window of a file the index reads as text, a notebook's cells, a
-// component's template, a schema, a shell script, configuration.
+// of any other file but the C#, PHP, Kotlin and Swift source below is that
+// file's content and counts whatever its kind: a line window of a file the
+// index reads as text, a notebook's cells, a component's template, a schema,
+// a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// C#, PHP, Kotlin and Swift source: the `file_header` (leading comments,
+// imports and usings, a package or namespace line) is no place, and every
+// other unit is. These languages' lanes write a `function` per bodied member
+// and no `class_skeleton`, so the lines between members (a class's head, its
+// fields, constants and properties) are `other`, as top-level code is. A file
+// indexed as text (by a server without the lane, or before it and not re-read
+// since) is line windows, all `other`, with no header.
+const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift)$/i;
 // The hook's own reading of a test path: a test, tests, __tests__, spec, specs
 // or test data (`test-data`, `testdata`, `test_data`) directory, or a
 // test-named file in any language. The index's ranking demotes test
@@ -578,7 +611,8 @@ function namesFile(text, path) {
  *  not made in (`NOT_SOURCE_RES`) only when `text` names it. In source the
  *  hook holds to definitions a place is a definition, whatever names the
  *  file: not a file's preamble and, unless the query asks for tests, not its
- *  module-level code.
+ *  module-level code. In C#, PHP, Kotlin and Swift source a place is any unit
+ *  but the file's preamble (`LANE_SOURCE_RE`).
  *
  *  `firstPick` says the unit is the first result of a picked answer. There
  *  `other` is a place as a definition is: module-level code, the lines of a
@@ -597,7 +631,9 @@ function isPlace(unit, asks, text, firstPick) {
     if (asks.tests) return true;
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
-  if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+  if (DEFINITION_KINDS.has(unit.kind)) return true;
+  if (LANE_SOURCE_RE.test(path)) return unit.kind !== "file_header";
+  if (!DEFINITION_SOURCE_RE.test(path)) return true;
   return (asks.tests || firstPick) && unit.kind === "other";
 }
 

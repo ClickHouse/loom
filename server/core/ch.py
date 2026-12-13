@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import logging
 import math
 import re
@@ -29,10 +30,14 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work
+from server.core import diagnostics, request_work, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
+    MEMORY_LIMIT_EXCEEDED_CODE,
     QUANTIZED_SETTING,
+    TIMEOUT_EXCEEDED_CODE,
+    TOO_MANY_BYTES_CODE,
+    TOO_MANY_ROWS_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
@@ -351,14 +356,13 @@ def reader_user_error() -> str:
     return _reader_user_error
 
 
-# Caps a caller-shaped read hit: TOO_MANY_ROWS, TOO_MANY_BYTES, TIMEOUT_EXCEEDED.
-_CALLER_CAP_CODES = (158, 307, 159)
-_MEMORY_LIMIT_EXCEEDED = 241
+# Caps a caller-shaped read hit.
+_CALLER_CAP_CODES = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, TIMEOUT_EXCEEDED_CODE)
 
 
 def _is_caller_cap(e: BaseException) -> bool:
     code = error_code(e)
-    if code == _MEMORY_LIMIT_EXCEEDED:
+    if code == MEMORY_LIMIT_EXCEEDED_CODE:
         # Only the per-query limit is this request's breadth; the server total
         # or the user's limit is the server or the shared user running short.
         text = str(e)
@@ -1102,6 +1106,37 @@ def _as_utc_instant(value: Any) -> Any:
     return value
 
 
+class QueryVector(list[float]):
+    """A query embedding whose parameter text the client builds once, on its first bind.
+    Never mutate one: the statements after that bind would send the old text."""
+
+    @functools.cached_property
+    def param_text(self) -> str:
+        return "[" + ", ".join(map(str, self)) + "]"
+
+
+class _ParamText:
+    """A parameter's finished text. The driver sends `str()` of a type it does not know; a
+    `str` it would escape character by character."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
+    """`params` as the driver gets them: each QueryVector as its text."""
+    if not params:
+        return {}
+    return {
+        k: _ParamText(v.param_text) if isinstance(v, QueryVector) else v for k, v in params.items()
+    }
+
+
 def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
     on the request, with a log line when one is due."""
@@ -1136,6 +1171,15 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
         ) from None
 
 
+# A JSON string stays a string. With these on (ClickHouse's default) text parsed into the
+# JSON type, by an insert into a JSON column or by a cast, keeps a string that reads as a
+# date or a time as Date or DateTime64, and renders it in another spelling.
+JSON_STRINGS_AS_WRITTEN = {
+    "input_format_try_infer_dates": 0,
+    "input_format_try_infer_datetimes": 0,
+}
+
+
 async def _make_driver(
     configuration: dict[str, Any], *, connector_limit: int, coordination: bool = False
 ) -> AsyncClient:
@@ -1149,6 +1193,7 @@ async def _make_driver(
         # Vector scans can otherwise bypass the filesystem cache in Cloud.
         "enable_filesystem_cache": 1,
         "session_timezone": "UTC",
+        **JSON_STRINGS_AS_WRITTEN,
         **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
     }
     if settings.storage == "chdb":
@@ -1717,7 +1762,7 @@ class CHClient:
         async def _q(text: str) -> Any:
             res = await self._statement_client().query(
                 text,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(text, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1779,7 +1824,7 @@ class CHClient:
         async def _q() -> bytes:
             return await self._statement_client().raw_query(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1811,7 +1856,7 @@ class CHClient:
             gen, client = int(self._generation), self.client
             stream = await client.raw_stream(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1847,22 +1892,28 @@ class CHClient:
         gets a deduplication token from its text and parameters, so the
         driver's retry after a peer close cannot land it twice. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
-        `external_data` instead of oversized HTTP parameter fields."""
+        `external_data` instead of oversized HTTP parameter fields. Each attempt of an
+        INSERT starts only before the request's write deadline (`write_deadline`)."""
         cls = statement_class(sql)
+        inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
-        if cls == "write" and _leading_keyword(sql) == "INSERT":
+        if inserts:
+            # Refused before the schema guard and the pool slot; each attempt checks again.
+            write_deadline.check("a ClickHouse insert")
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )
             extra = dedup_settings(token, extra)
 
         async def _q() -> None:
+            if inserts:
+                write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
             res = await self._statement_client().command(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, extra, cls=cls),
                 **payload,
             )
@@ -1891,9 +1942,13 @@ class CHClient:
         loses a column's values, not its rows.
 
         `required_columns` must occur in every row and every INSERT attempt;
-        they are never projected away when cached or live schema is behind."""
+        they are never projected away when cached or live schema is behind. Each attempt
+        starts only before the request's write deadline (`write_deadline`)."""
         if not rows:
             return
+        # Refused before the reads and the bookkeeping it makes for the rows; each attempt
+        # checks again.
+        write_deadline.check("a ClickHouse insert")
         required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement
@@ -2051,6 +2106,8 @@ class CHClient:
         async def _q() -> None:
             from server.core import retention_stamps
 
+            # Every attempt, a retry's included: a plain insert has no start fence.
+            write_deadline.check("a ClickHouse insert")
             # No attempt starts with stamps older than a writer may keep them.
             retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one

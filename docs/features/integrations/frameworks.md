@@ -224,9 +224,23 @@ acknowledging an unsent extraction. The native framework owns its overflow archi
 
 ## Haystack
 
-`LoomDocumentStore` implements Haystack 3.5's `DocumentStore` protocol, and
-`LoomRetriever` is a native retrieval component over Loom knowledge search. Install
-`pip install 'clickhouse-loom[haystack]==1.4.1'` (`haystack-ai>=3.5,<3.6`).
+Needs a running Loom server whose indexing and search providers are configured.
+Those providers may cost money.
+
+`LoomDocumentStore` implements the document-store protocol, and `LoomRetriever`
+is a retrieval component over Loom knowledge search. Install with
+`pip install "clickhouse-loom[haystack]"`. The `haystack` extra requires
+`haystack-ai>=3.5,<4`. Adapter tests install that extra's lower bound and the
+newest release the range allows, so the next run installs a Haystack 3.x release
+after one is published. Haystack 4 stays outside the range until the adapter has
+been run against it. See
+[framework adapters](../../development/testing.md#framework-adapters).
+
+`count_documents` and `filter_documents` list every document in the store and
+download each one. Retrieval asks `knowledge.search` for 100 chunks, the wire
+maximum (`MAX_SEARCH_TOP_K` in `server/knowledge/domain/documents.py`), then
+returns distinct documents. Repeated chunks can leave fewer than `top_k`
+documents.
 
 ```python
 from haystack import Document, Pipeline
@@ -265,11 +279,11 @@ deletions can partially finish when a request fails. Concurrent writes can retur
 conflict from Loom; duplicate checks are not a transaction across writers.
 
 The retriever accepts `top_k` from 1 to 100 and `search_mode` of `hybrid` (default),
-`semantic` or `lexical`. It searches only this store in this namespace, then hydrates
-full documents and removes repeated chunk hits. Results are ranked by their first
-matching chunk among at most 100 candidates; repeated chunks or concurrent deletions
-can leave fewer than `top_k` documents. Use Haystack's native `FilterRetriever` over
-the same store when filtering all documents instead of ranking a query.
+`semantic` or `lexical`. It searches only this store in this namespace. The search
+always requests 100 chunks, then hydrates full documents and removes repeated chunk
+hits, keeping each document's first hit. Repeated chunks or concurrent deletions can
+leave fewer than `top_k` documents. Use Haystack's native `FilterRetriever` over the
+same store when filtering all documents instead of ranking a query.
 
 Haystack's trusted-module policy also applies to serialized pipelines. Loading a
 pipeline containing this adapter requires the application to trust the installed

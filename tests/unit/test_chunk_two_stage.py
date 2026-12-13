@@ -29,7 +29,7 @@ def test_stage_one_is_the_shape_the_codes_first_read_serves(
     from server.memory.app.retrieval.chunks import _chunk_candidates_sql
 
     monkeypatch.setattr(quantized_setting, "_quantized_codes_supported", True)
-    sql = _chunk_candidates_sql("AND c.agent = {agent:String}")
+    sql = _chunk_candidates_sql(60, "AND c.agent = {agent:String}")
     assert "FROM loom.memory_chunks AS c\n" in sql or "FROM loom.memory_chunks AS c " in sql
     assert " FINAL" not in sql
     assert "JOIN" not in sql
@@ -261,7 +261,7 @@ def test_stage_one_inherits_the_multiplier_and_carries_no_thread_pin(
     from server.settings import settings
 
     monkeypatch.setattr(quantized_setting, "_quantized_codes_supported", True)
-    sql = _chunk_candidates_sql("")
+    sql = _chunk_candidates_sql(60, "")
     multiplier = float(settings.vector_search_quantized_fetch_multiplier)
     assert f"vector_search_index_fetch_multiplier = {multiplier}" in sql
     assert "max_threads" not in sql

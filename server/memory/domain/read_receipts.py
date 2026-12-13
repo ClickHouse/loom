@@ -216,3 +216,15 @@ class ComparedRuns(NamedTuple):
     top: dict[str, tuple[tuple[str, int], ...]]
     other: dict[str, int]
     differing: tuple[str, ...]
+
+
+class RunsCost(NamedTuple):
+    """The agent execution cost of the runs of one side of two compared groups of an
+    item's pairs (`served` 1 or 2, as `ComparedRuns` numbers them): `runs` of the side's
+    runs have a known cost, `turns` is their recorded turns and `cost` what those turns
+    cost in USD. The side's other runs have no known cost."""
+
+    served: int
+    runs: int
+    turns: int
+    cost: float

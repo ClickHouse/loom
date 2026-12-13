@@ -102,11 +102,18 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules, profile = _split(plugin)
     assert profile == _split(full)[1]
     rules = rules.strip()
-    # 320 for the two sentences, and the clause that says what a listed skill is for.
-    assert len(rules) <= 320 + len(mcp_primer._PLUGIN_SKILLS_CLAUSE) and "\n" not in rules
+    # 320 for the two sentences, the clause that says what a listed skill is for, the
+    # sentence on a switch no hook answered, and the clause that says how to reach a note
+    # kept for this task or branch.
+    clauses = (
+        len(mcp_primer._PLUGIN_SKILLS_CLAUSE)
+        + len(mcp_primer._PLUGIN_SWITCH_SENTENCE)
+        + len(mcp_primer._PLUGIN_SCOPED_CLAUSE)
+    )
+    assert len(rules) <= 320 + clauses and "\n" not in rules
     for part in (
         "Loom's code tools search and read unchanged indexed code and tests",
-        "`loom_search` recalls saved memory",
+        "`loom_search` recalls saved memory (`include_scoped: true` for notes kept for this",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
         '`loom_op` with `op="skill.get"` loads a listed skill that fits the task',
@@ -135,6 +142,25 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     assert text.endswith(
         " No default namespace: pass `namespace` (`code-a`, `mem-b`) on memory and tracker calls."
     )
+
+
+def test_plugin_primer_says_an_unconfirmed_switch_did_not_apply() -> None:
+    """A `loom:` switch is applied by the plugin's prompt hook, which answers it in the
+    session. Fails when the agent on a memory plane of a plugin connection is not told
+    that a switch with no such answer did not take effect and why (Codex runs a hook only
+    once it is trusted; a plugin older than the switches answers none), or when the code
+    plane, which holds no memory, is told it."""
+    sentence = mcp_primer._PLUGIN_SWITCH_SENTENCE.strip()
+    for profile, said in (("plugin", True), ("plugin-memory", True), ("plugin-code", False)):
+        text = asyncio.run(
+            mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+        )
+        assert (sentence in _split(text)[0]) is said, (profile, text)
+    assert "did not take effect" in sentence
+    assert "(`/hooks`)" in sentence and "the plugin is too old" in sentence
+    # The cue is text, not a line: under Codex an answer follows the hook's lead ("Reply
+    # with this line, word for word, …: Loom: back on the record; nothing changed…").
+    assert 'text starting "Loom:" or "Loom could not"' in sentence
 
 
 @pytest.mark.parametrize(
@@ -538,3 +564,18 @@ def test_startup_resolves_toolset_like_the_listing(
     monkeypatch.setattr(settings, "mcp_toolset", configured)
     expected = asyncio.run(mcp_primer._initialize_instructions(object(), configured))
     assert asyncio.run(mcp_primer._initialize_instructions(object(), requested)) == expected
+
+
+@pytest.mark.parametrize(("toolset", "save"), [("core", True), ("readonly", False)])
+def test_primer_names_loom_for_durable_facts(toolset: str, save: bool) -> None:
+    """Rule 6 names Loom as the home of durable facts, offers saving only where
+    memory.set is reachable, and an empty search is answered from the
+    conversation rather than from another memory."""
+    rules = mcp_primer._loom_rules(toolset, None)
+    assert (
+        "**6. Durable facts.** Loom holds the durable facts that teammates "
+        "and the user's other tools share"
+    ) in rules
+    assert ("share; save them here." in rules) is save
+    assert "say so and answer from this conversation" in rules
+    assert "native memory" not in rules.lower()

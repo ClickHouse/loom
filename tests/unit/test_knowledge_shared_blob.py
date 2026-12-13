@@ -14,6 +14,7 @@ import pytest
 from server.knowledge.api.models_knowledge import KnowledgeAddInput
 from server.knowledge.app import writes as kh
 from server.knowledge.store import documents as documents_repo
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 class _Store:

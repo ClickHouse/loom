@@ -3,10 +3,11 @@
  *
  * Not memory: a code namespace is one repo@branch, read-only, machine-built,
  * pinned to a commit, with a health pipeline behind it. So it gets a section
- * of its own instead of a slot in the namespace picker. Repos list → one repo
- * with four tabs: Health (watermarks, lag, workers, CI breadcrumb), Explore
- * (search/symbol/callers — the same ops agents call), PR packs (precomputed
- * per-PR context), Access (who can read it, how tokens get the claim).
+ * of its own instead of a slot in the namespace picker. Repos list, with the
+ * org's repository groups and trackers below it → one repo with four tabs:
+ * Health (watermarks, lag, workers, CI breadcrumb), Explore (search/symbol/
+ * callers — the same ops agents call), PR packs (precomputed per-PR context),
+ * Access (who can read it, how tokens get the claim).
  */
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -28,7 +29,8 @@ import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
-import { fmtInt, relativeTime, listTime, parseChTime } from "../lib/format";
+import { fmtInt, relativeTime, listTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
@@ -92,7 +94,7 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
-import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
@@ -103,6 +105,7 @@ import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
+import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
 import {
   Alert,
   Chip,
@@ -423,6 +426,11 @@ function RepositoriesHome({
   const actions = useJoinActions(onChanged);
   const phone = useMedia(PHONE_QUERY);
   const [requesting, setRequesting] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
+  // The one join dialog, opened from a card's branch or a repository group's member.
+  const requestJoin = useCallback(
+    (repo: CodeRepoSummary, role: RepoRole = "viewer") => setRequesting({ repo, role }),
+    [],
+  );
   const [reindexing, setReindexing] = useState<CodeRepoSummary | null>(null);
   const [adding, setAdding] = useState(false);
   const { problem: sandbox, recheck: recheckSandbox } = useSandboxProblem();
@@ -582,7 +590,7 @@ function RepositoriesHome({
     () => ({
       onOpen: (b) => handlers.current.onOpen(b.namespace),
       onJoin: (b) => void handlers.current.actions.join(b),
-      onRequest: (b, role) => setRequesting({ repo: b, role: role ?? "viewer" }),
+      onRequest: requestJoin,
       onCancel: (b) => void handlers.current.actions.cancel(b),
       onLeave: (b) => void handlers.current.actions.leave(b),
       onJoinAll: (bs) => void handlers.current.actions.joinAll(bs),
@@ -595,10 +603,11 @@ function RepositoriesHome({
       onSetAccess: (g, classification, join_policy, opening) =>
         void handlers.current.setAccess(g, classification, join_policy, opening),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
+      onDocumentsChanged: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
-    [canAdd, tracker.sources, tracker.selfService],
+    [canAdd, tracker.sources, tracker.selfService, requestJoin],
   );
   const cardRecord = useMemo<RecordActionProps>(
     () => ({
@@ -766,6 +775,10 @@ function RepositoriesHome({
       {loaded && cards.length > 0 && visible.length === 0 && (
         <ListState kind="filtered" things="repositories or branches" filter={listQuery} onClear={() => setQuery("")} />
       )}
+
+      {/* A group's members are code namespaces the caller reads or may request, all of them
+          listed here: with none listed, no group can be shown either. */}
+      {loaded && repos.length > 0 && <RepoGroupsPanel org={org} repos={repos} onRequest={requestJoin} />}
 
       {(tracker.status.kind === "ready" || tracker.status.kind === "loading") && loaded && (
         <TrackersPanel
@@ -1276,8 +1289,15 @@ export function AddRepositoryDialog({
       const skipped = out.skipped?.length
         ? `; ${out.skipped.length} branch${out.skipped.length === 1 ? "" : "es"} refused: ${out.skipped.map((x) => x.branch).join(", ")}`
         : "";
+      // A name taken back keeps the restriction and a closed rule it had, whatever was asked.
+      const kept =
+        out.join_policy === "closed"
+          ? "; restricted and closed to joins, as its namespace was"
+          : out.classification === "restricted" && rule !== "restricted"
+            ? "; restricted, as its namespace was"
+            : "";
       toast(
-        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${skipped}`,
+        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`,
         "ok",
       );
       onOpenChange(false);

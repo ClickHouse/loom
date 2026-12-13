@@ -289,7 +289,8 @@ reason is stated.
 
 The stage is kept on the row, not the record: `context.pack` lists a proposed decision as `→ proposed: <outcome>`, and
 `decision.precedents` and `decision.chain` answer its `stage`, read from the tag on the row that holds the record (a
-decision whose outcome is recorded reads as decided).
+decision whose outcome is recorded reads as decided). A user's profile leaves a proposed decision out until it is
+recorded as decided or its outcome is recorded ([structured profiles](./memory/working-memory-and-profiles.md#structured-profiles)).
 
 `decision.outcome` drops the stage, since an outcome records that the decision was acted on: the statement then reads
 `Decided … Realized: …`. Recording the decision again with `stage: "decided"` drops it too. `decision.record` ignores a
@@ -738,6 +739,7 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 ## Related
 
 - [Runs](runs.md): the run ledger decisions credit through.
+- [Plans and handoffs with Loom](plans-and-handoffs.md): tasks beside the working-memory note and session briefs.
 - [Namespaces and sharing](namespaces-and-sharing.md): owner namespaces and grants.
 - [Tokens and grants](../guides/tokens-and-grants.md): service-account subjects for `posters`.
 - [Headless bots](../guides/headless-bots.md).

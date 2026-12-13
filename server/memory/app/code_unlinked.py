@@ -14,6 +14,8 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
+from server.code.app import memory_links as code
+from server.code.app.anchor_reads import Cursor
 from server.code.domain.anchor import mentions
 from server.code.domain.index.repos import configured_repos, derived_once
 from server.memory.app import code_link_pass as link_pass
@@ -58,8 +60,8 @@ class _Pass:
     @classmethod
     async def read(cls) -> _Pass:
         return cls(
-            await link_pass.Cursor[list[Any] | None]("queue", None).read(),
-            await link_pass.Cursor[dict[str, Any]]("backfill", {}).read(),
+            await Cursor[list[Any] | None]("queue", None, namespace=code.MEMORY_CURSOR_NS).read(),
+            await Cursor[dict[str, Any]]("backfill", {}, namespace=code.MEMORY_CURSOR_NS).read(),
         )
 
     def has_read(self, org: str, memory: dict[str, Any]) -> bool:

@@ -661,9 +661,7 @@ async def _publish_owed(group: list[_Entry], *, ch: _CHClient) -> None:
         try:
             await _retire(retiring, ch=ch)
         except Exception as e:  # noqa: BLE001 — the rows stand; the retirement stays owed
-            await _each_alone(
-                retiring, e, lambda entry: _retire([entry], ch=ch), stage="retirement"
-            )
+            await _each_alone(retiring, e, lambda entry: _retire([entry], ch=ch), "retirement")
     records = [
         (e.committed, pg_publish.OwedRecord(row, seq, pg_memory.COMMIT_TOKEN))
         for e in group

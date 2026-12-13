@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
+from server.memory.domain.capture_review import CAPTURE_SQL, NOT_DECIDED_REASONS
 
 
 def _pending(
@@ -32,9 +33,14 @@ def _pending(
     tags: list[str],
     keys: list[str],
     scope: ReadFilters,
+    captures_of: str | None = None,
+    visible_to: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The WHERE of the pending proposals inside `scope`, narrowed by prefix, tags and
-    keys, with its parameters."""
+    keys, with its parameters. `captures_of` keeps only captures (session memories
+    waiting for review): '' every capture, an actor the captures that actor wrote; None
+    (the default) every proposal. `visible_to` hides the captures another actor wrote,
+    which wait for their own writer's review: None (the default) hides none."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -51,6 +57,14 @@ def _pending(
     if keys:
         where.append("memory_key IN {keys:Array(String)}")
         params["keys"] = list(keys)
+    if captures_of is not None:
+        where.append(CAPTURE_SQL)
+    if captures_of:
+        where.append("actor = {me:String}")
+        params["me"] = captures_of
+    if visible_to is not None:
+        where.append(f"(NOT {CAPTURE_SQL} OR actor = {{viewer:String}})")
+        params["viewer"] = visible_to
     where.extend(scope_where(scope, params))
     return " AND ".join(where), params
 
@@ -64,10 +78,21 @@ async def count_pending(
     tags: list[str],
     keys: list[str],
     scope: ReadFilters,
+    captures_of: str | None = None,
+    visible_to: str | None = None,
 ) -> int:
     """Every pending proposal that matches, past any cap, with no column read beyond the
-    filter's."""
-    where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    filter's. `captures_of` and `visible_to` as `_pending`."""
+    where, params = _pending(
+        org,
+        namespace,
+        prefix=prefix,
+        tags=tags,
+        keys=keys,
+        scope=scope,
+        captures_of=captures_of,
+        visible_to=visible_to,
+    )
     rows = await ch.query_all(
         f"""
         SELECT count() AS n
@@ -77,6 +102,95 @@ async def count_pending(
         params=params,
     )
     return int((rows[0] if rows else {}).get("n") or 0)
+
+
+async def count_captures(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    *,
+    prefix: str,
+    tags: list[str],
+    keys: list[str],
+    scope: ReadFilters,
+    captures_of: str,
+    expiring_before: int,
+) -> tuple[int, int]:
+    """(waiting, expiring) over the captures a `mine` listing holds (`captures_of` as
+    `_pending`): every one that matches, and those last written before the epoch second
+    `expiring_before` (`capture_review.expiring_before`), which the expiry rule drops
+    within 3 days. One statement; `status = 'proposed'` lets the status index prune."""
+    where, params = _pending(
+        org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope, captures_of=captures_of
+    )
+    params["expiring_before"] = int(expiring_before)
+    rows = await ch.query_all(
+        f"""
+        SELECT count() AS waiting,
+               countIf(updated_at < toDateTime({{expiring_before:UInt32}})) AS expiring
+        FROM loom.memory FINAL
+        WHERE {where}
+        """,
+        params=params,
+    )
+    row = rows[0] if rows else {}
+    return int(row.get("waiting") or 0), int(row.get("expiring") or 0)
+
+
+async def count_deleted_captures(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    captures_of: str,
+    since: int,
+) -> int:
+    """The captures a `mine` listing covers (`captures_of` as `_pending`, any status)
+    that were deleted at or after the epoch second `since`. A tombstone keeps any status,
+    so no status index prunes: it reads the namespace's rows, or one actor's."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "since": int(since)}
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "tombstoned_at >= toDateTime({since:UInt32})",
+        CAPTURE_SQL,
+    ]
+    if captures_of:
+        where.append("actor = {me:String}")
+        params["me"] = captures_of
+    where.extend(scope_where(scope, params))
+    rows = await ch.query_all(
+        f"""
+        SELECT count() AS n
+        FROM loom.memory FINAL
+        WHERE {" AND ".join(where)}
+        """,
+        params=params,
+    )
+    return int((rows[0] if rows else {}).get("n") or 0)
+
+
+async def capture_queue(
+    ch: _CHClient, org: str, namespace: str, actor: str, *, limit: int
+) -> tuple[list[dict[str, Any]], int]:
+    """The oldest-written `limit` captures `actor` keeps waiting in the namespace, oldest
+    first, and how many it keeps waiting in all: each with its key, stored hash and `at`
+    (`updated_at` in epoch seconds). The window count runs before the LIMIT, so the total
+    counts every one. Under FINAL: the expiry rule decides on each row's newest version."""
+    rows = await ch.query_all(
+        f"""
+        SELECT memory_key, content_sha256, toUnixTimestamp(updated_at) AS at,
+               count() OVER () AS total
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND actor = {{actor:String}}
+          AND status = 'proposed' AND tombstoned_at IS NULL AND {CAPTURE_SQL}
+        ORDER BY updated_at, memory_id
+        LIMIT {{n:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "actor": actor, "n": int(limit)},
+    )
+    return rows, int(rows[0]["total"]) if rows else 0
 
 
 async def locate_pending(
@@ -91,6 +205,8 @@ async def locate_pending(
     cap: int,
     oldest_first: bool = False,
     after: tuple[datetime, str] | None = None,
+    captures_of: str | None = None,
+    visible_to: str | None = None,
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
     the oldest `cap`, oldest first; with `after`, the `created_at` and the id of a located
@@ -99,8 +215,19 @@ async def locate_pending(
     when a row is written again, so a row keeps its place between two reads. Each comes
     without its text: the key, the id (`mid`), the version, the stored hash, agent,
     `user_id`, `session_id`, actor, type, sensitivity, tags, `created`, `conflict_with`,
-    the namespace in its lineage (`copied_from`), `source_trace` and `source_class`."""
-    where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    the namespace in its lineage (`copied_from`), `source_trace`, `source_class` and
+    `updated` (`updated_at` in epoch seconds, a capture's expiry clock). `captures_of`
+    and `visible_to` as `_pending`."""
+    where, params = _pending(
+        org,
+        namespace,
+        prefix=prefix,
+        tags=tags,
+        keys=keys,
+        scope=scope,
+        captures_of=captures_of,
+        visible_to=visible_to,
+    )
     params["cap"] = int(cap)
     direction, past = ("ASC", ">") if oldest_first else ("DESC", "<")
     if after is not None:
@@ -111,7 +238,8 @@ async def locate_pending(
         SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent,
                user_id, session_id, actor, memory_type, sensitivity, tags,
                toString(created_at) AS created, conflict_with,
-               cross_promoted_from_namespace AS copied_from, source_trace, source_class
+               cross_promoted_from_namespace AS copied_from, source_trace, source_class,
+               toUnixTimestamp(updated_at) AS updated
         FROM loom.memory FINAL
         WHERE {where}
         ORDER BY created_at {direction}, memory_id {direction}
@@ -218,15 +346,23 @@ async def fetch_previews(
 
 
 async def same_text(
-    ch: _CHClient, org: str, namespace: str, hashes: list[str], scope: ReadFilters
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    hashes: list[str],
+    scope: ReadFilters,
+    visible_to: str | None = None,
 ) -> dict[str, tuple[int, list[str]]]:
     """For each content hash of `hashes` that more than one key holds among the pending
     proposals inside `scope`: how many keys hold it, and the first six of them in key
     order. Equal text is an equal stored hash: no value is read. The prefix, tags and
-    keys a listing was narrowed by do not narrow it. A `high` row is neither counted
-    nor named, and two pending rows of one key are one key. The hashes are bound a slice
-    at a time, each hash in one slice, which answers its whole group; none, no statement."""
-    where, params = _pending(org, namespace, prefix="", tags=[], keys=[], scope=scope)
+    keys a listing was narrowed by do not narrow it, the captures `visible_to` hides
+    (`_pending`) do. A `high` row is neither counted nor named, and two pending rows of
+    one key are one key. The hashes are bound a slice at a time, each hash in one slice,
+    which answers its whole group; none, no statement."""
+    where, params = _pending(
+        org, namespace, prefix="", tags=[], keys=[], scope=scope, visible_to=visible_to
+    )
     params["hashes"] = list(hashes)
     rows = await query_all_sliced(
         ch,
@@ -249,3 +385,59 @@ async def same_text(
     return {
         hash_text(r["hash"]): (int(r["n"]), [str(key) for key in r["first_keys"]]) for r in rows
     }
+
+
+# The hashes of a batch whose newest row, under some identity of the namespace, is a
+# proposal its writer saw rejected in review. Without FINAL: each identity's newest
+# version decides (argMax by version), and the inner read keeps only the identities
+# that hold such a rejected version, which the bloom index on content_sha256 and the
+# status skip index narrow to a few granules. A decided version keeps its row's writer
+# in `actor`, so the inner filter on it drops no identity the outer test would keep.
+_REJECTED_BY_SQL = """
+    SELECT DISTINCT head_sha
+    FROM (
+        SELECT argMax(content_sha256, version) AS head_sha,
+               argMax(status, version) AS head_status,
+               argMax(rejection_reason, version) AS head_reason,
+               argMax(actor, version) AS head_actor,
+               argMax(tombstoned_at IS NULL, version) AS head_live
+        FROM loom.memory
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND content_sha256 IN {shas:Array(String)}
+                AND status = 'rejected' AND actor = {actor:String}
+          )
+        GROUP BY agent, user_id, session_id, memory_key
+    )
+    WHERE head_status = 'rejected' AND head_live AND head_actor = {actor:String}
+      AND head_reason NOT IN {undecided:Array(String)}
+      AND head_sha IN {shas:Array(String)}
+    LIMIT {n:UInt32}
+"""
+
+
+async def rejected_by(
+    ch: _CHClient, org: str, namespace: str, actor: str, shas: list[str]
+) -> set[str]:
+    """The hashes of `shas` whose newest row, under an identity of the namespace, is a
+    proposal `actor` wrote and saw rejected for a reason other than the expiry rule's
+    (`capture_review.NOT_DECIDED_REASONS`). A row rejected and then reopened, deleted or
+    kept is not counted. The actor '' is the single user of a server without sign-in,
+    who sends no token. No hash, no statement."""
+    if not shas:
+        return set()
+    rows = await ch.query_all(
+        _REJECTED_BY_SQL,
+        params={
+            "org": org,
+            "ns": namespace,
+            "actor": actor,
+            "shas": list(shas),
+            "undecided": list(NOT_DECIDED_REASONS),
+            "n": len(shas),
+        },
+    )
+    return {hash_text(r["head_sha"]) for r in rows}

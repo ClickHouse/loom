@@ -5,8 +5,9 @@ The table is not live memory and lives in ClickHouse under both storage authorit
 the read needs no published-reads barrier. The op is in neither read-scope list, so a
 token narrowed below the namespace is refused before the handler runs: a stored count
 has no user or session to narrow by. The op takes the viewer role and withholds by kind:
-the count of a worklist kind whose listing role is above the caller's role on the
-namespace is named in `not_shown` and answered nowhere else.
+below admin, the count of a worklist kind whose listing role is above the caller's role
+on the namespace, or that counts such a caller only its own, is named in `not_shown` and
+answered nowhere else.
 """
 
 from __future__ import annotations

@@ -25,13 +25,10 @@ _MERGE = _HARNESS / "scip_merge_indexes.py"
 _VALID = "src/café.ts"  # UTF-8: 63 61 66 c3 a9 2e 74 73
 _VALID_BYTES = b"src/caf\xc3\xa9.ts"
 _INVALID = b"src/caf\xe9.ts"  # c3 a9 replaced by the single byte e9: not UTF-8
-_KEY = "src/caf\ufffd.ts"  # what `replace` decoding makes of _INVALID
 
-# A project directory whose own name is not UTF-8: the harness names it as argv text
-# (a lone surrogate, from the surrogate escape Python decodes those bytes with), a
-# document path inside it as `replace`-decoded text. One key, `caf\ufffd`.
+# A project directory whose own name is not UTF-8: the harness names it as argv text,
+# a lone surrogate from the surrogate escape Python decodes those bytes with.
 _BAD_DIR = b"caf\xe9"
-_BAD_DIR_KEY = "caf\ufffd"
 _BAD_DIR_ARG = _BAD_DIR.decode("utf-8", "surrogateescape")
 # A second member directory that is also not UTF-8 and decodes with `replace` to the
 # same text as _BAD_DIR: the two are one ownership key under `replace`, two under
@@ -223,22 +220,6 @@ def test_the_reverse_change_has_no_row_to_retire(tmp_path: Path) -> None:
     assert [f["path"] for f in delta["files"]] == [_VALID]
 
 
-def test_two_undecodable_paths_keep_distinct_keys(tmp_path: Path) -> None:
-    """The key orders and pairs documents: `replace` keeps `src/…` and `lib/…` apart,
-    where "" put every undecodable path on one shared key."""
-    pb = _pb()
-    conv = _converter()
-    keys = []
-    for directory in (b"src/", b"lib/"):
-        mark = directory + b"paX.ts"
-        doc = pb.Document()
-        doc.relative_path = mark.decode()
-        payload = doc.SerializeToString().replace(mark, directory + b"pa\xff.ts")
-        keys.append(conv._document_path(payload))
-    assert keys == ["src/pa\ufffd.ts", "lib/pa\ufffd.ts"]
-    assert keys[0] != keys[1]
-
-
 def test_a_deleted_path_holding_a_newline_is_still_listed(tmp_path: Path) -> None:
     """git C-quotes a name holding a newline; a list that drops the quoted line loses
     the deletion, and the server keeps the rows of a file that vanished. The NUL list
@@ -299,7 +280,8 @@ def test_a_file_under_an_undecodable_project_is_dropped_with_it(
 ) -> None:
     """The module's directory reaches the script as argv text holding a lone surrogate,
     and the window's names under it are not UTF-8: no tier holds a row under them, so the
-    lists drop them and the module converts to nothing instead of failing the pass."""
+    lists drop them and the module converts to nothing instead of failing the pass. A run
+    over the whole module converts nothing either: every path under it is such a name."""
     changed = tmp_path / "changed.bin"
     changed.write_bytes(_BAD_DIR + b"/a.ts\0")
     deleted = tmp_path / "deleted.bin"
@@ -317,15 +299,16 @@ def test_a_file_under_an_undecodable_project_is_dropped_with_it(
     )
     assert delta["files"] == []
     assert delta["deleted_files"] == []
+    whole = _convert_bytes(tmp_path, _module_index(tmp_path, ["a.ts"]), b"--path-prefix", _BAD_DIR)
+    assert whole["files"] == [] and whole["deleted_files"] == [] and whole["skipped_files"] == []
 
 
 def test_merge_keeps_a_document_of_a_member_whose_directory_is_not_utf8(
     tmp_path: Path,
 ) -> None:
-    """The plan names the member as argv text (a surrogate escape), the merged document's
-    path as `replace`-decoded text; ownership compares the two. A member whose own name
-    is not UTF-8 owns its documents only after one decode — without it the merge is
-    empty and the converter cannot mark the member's document stale."""
+    """The plan names the member as argv text (a surrogate escape), and ownership reads a
+    document's raw path in the same spelling: a member whose own name is not UTF-8 owns
+    its documents, and the merge passes them on for the converter to decide on."""
     pb = _pb()
     index = pb.Index()
     index.metadata.project_root = "file:///repo"

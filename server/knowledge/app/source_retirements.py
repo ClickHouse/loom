@@ -385,10 +385,11 @@ async def _owed(
 
 
 async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
-    """Retire the copies at `uris`, each a live copy of the assigned source `item`
-    names, ASSIGNED_PAGE at most: one commit and one audit row, which names the source,
-    the count and `item.reason`, never a document. The caller holds the source's turn
-    lease."""
+    """Retire the copies at `uris`, each a live copy of the source `item` names,
+    ASSIGNED_PAGE at most: one commit and one audit row, which names the source, the
+    count and `item.reason`, never a document. The caller holds the source's turn
+    lease, or retires what the source's exclusion list names, where the next claim
+    retires a copy an upload in flight writes back."""
     try:
         await writes.handle_knowledge_bulk_delete(
             KnowledgeBulkDeleteInput(org=item.org, namespace=item.namespace, source_uris=uris)

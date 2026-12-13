@@ -57,12 +57,13 @@ async def sync(cell: str) -> int:
                 seq = 0
                 continue
         changes = answer["changes"]
-        rows = [org_replica.stored(c["row"]) for c in changes if c["row"] is not None]
+        found = [c["row"] for c in changes if c["row"] is not None]
+        rows = [org_replica.stored(r) for r in found]
         local = await org_replica.local_rows([r["org"] for r in rows])
-        for row in rows:
-            mine = local.get(row["org"])
-            if mine is not None and mine["version"] > row["version"]:
-                await _carry(mine)
+        for theirs in found:
+            mine = local.get(theirs["org"])
+            if mine is not None and mine["version"] > theirs["version"]:
+                await _carry(mine, theirs)
         last = int(answer["cursor"])
         if last != seq or generation != stored_generation:
             await org_replica.apply(cell, current, last, rows)
@@ -76,10 +77,15 @@ async def sync(cell: str) -> int:
     return applied
 
 
-async def _carry(row: dict[str, Any]) -> None:
-    """Post back a row a directory restore rewound. A refusal (no placement in the restored
-    directory, which `loom doctor` names, or a directory row as new) leaves the directory's
-    row; an unreachable router fails the pass before the page is applied."""
+async def _carry(row: dict[str, Any], theirs: dict[str, Any]) -> None:
+    """Post back a row a directory restore rewound, over the directory's row `theirs`. A
+    refusal (no placement in the restored directory, which `loom doctor` names, or a
+    directory row as new) leaves the directory's row; an unreachable router fails the pass
+    before the page is applied. The state goes only to a router that answers
+    `suspended_at`: one of the build before suspension refuses it, and holds no state but
+    active."""
+    if "suspended_at" not in theirs:
+        row = {k: v for k, v in row.items() if k != "state"}
     try:
         await ask("org carry", "POST", "/carry", json=row)
     except (NotFoundError, PreconditionFailedError) as e:

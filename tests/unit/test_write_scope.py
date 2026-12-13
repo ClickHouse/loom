@@ -24,6 +24,7 @@ from server.identity.domain.read_scope import (
     resolve_read_filters,
     row_in_read_scope,
 )
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
 _V_ROW = SimpleNamespace(
     memory_id="00000000-0000-0000-0000-00000000000v",
@@ -38,6 +39,7 @@ _V_ROW = SimpleNamespace(
     lock_mode="",
     lock_until=None,
     status="active",
+    sensitivity="",
 )
 
 
@@ -400,12 +402,19 @@ def test_update_by_id_supersession_under_a_namespace_wide_token_reads_the_existi
     from server.memory.app.update import _revision_supersession
 
     existing = SimpleNamespace(
-        memory_id="m-bob", memory_key="seat", namespace="n", agent="a", user_id="bob"
+        memory_id="m-bob",
+        memory_key="seat",
+        namespace="n",
+        agent="a",
+        user_id="bob",
+        session_id="-",
+        memory_type="semantic",
+        pinned=False,
     )
     ch = _SqlCH()
     _run_as(
         _namespace_wide(),
-        lambda: _revision_supersession("o", existing, "aisle", ch, "newest_wins", []),
+        lambda: _revision_supersession("o", existing, "aisle", [], ch, "newest_wins", []),
     )
     assert _scoped_to(ch, "bob")
 
@@ -734,6 +743,7 @@ _V_PINNED_ROW = {
     "run_id": "-",
     "valid_at": None,
     "dist": 0.05,
+    "scope_tags": [],
 }
 
 
@@ -798,6 +808,7 @@ def _check_on_commit(
 
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
     return conflicts.check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         org="o",
         namespace="n",
         agent="bot",
@@ -833,11 +844,17 @@ def _bulk_verdicts(
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
     monkeypatch.setattr(conflicts, "_allowlisted_keys", no_allowlist)
     put = SimpleNamespace(
-        org="o", namespace="n", agent="bot", user_id=user_id, run_id="-", valid_at=None
+        org="o",
+        namespace="n",
+        agent="bot",
+        user_id=user_id,
+        session_id="-",
+        run_id="-",
+        valid_at=None,
     )
     metas = [
         (SimpleNamespace(memory_type=memory_type, memory_key=f"k{i}", valid_at=None), value)
-        + (None,) * 3
+        + ([], None, None)
         for i in range(facts)
     ]
     row = {"default_conflict_policy": "auto_reinforce", "duplicate_threshold": 0.9}
@@ -924,6 +941,7 @@ def _own_row(i: int) -> dict[str, Any]:
         "pinned": 0,
         "user_id": "U",
         "dist": 0.01,
+        "scope_tags": [],
     }
 
 
@@ -1024,6 +1042,7 @@ def test_a_fact_whose_peers_are_passed_in_runs_no_pinned_statement(monkeypatch) 
 
     def check() -> Any:
         return conflicts.check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="U",
             org="o",
             namespace="n",
@@ -1053,6 +1072,7 @@ def _peer_row(key: str, value: str, dist: float, **more: Any) -> dict[str, Any]:
         "pinned": 0,
         "user_id": "U",
         "dist": dist,
+        "scope_tags": [],
         **more,
     }
 

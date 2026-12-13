@@ -274,7 +274,7 @@ async def test_pipeline_records_key_collision(monkeypatch: pytest.MonkeyPatch) -
     from server.memory.app.pipeline import _step_bulk_write
     from server.memory.app.pipeline_state import WorkflowState
 
-    async def _bulk(bulk_input):
+    async def _bulk(bulk_input, **_kw: Any):
         class _Out:
             written: list = []
             skipped_blacklisted: list = []
@@ -395,7 +395,7 @@ async def test_schema_mode_records_stubbed_fields(monkeypatch: pytest.MonkeyPatc
 
     _stub_projections(monkeypatch)
 
-    async def _fake_bulk(bulk_input):
+    async def _fake_bulk(bulk_input, **_kw: Any):
         class _Out:
             written: list = []
             skipped_blacklisted: list = []

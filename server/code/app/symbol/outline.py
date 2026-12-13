@@ -37,7 +37,7 @@ AUTO_OUTLINE_MIN_LINES = 200
 
 # The container kinds that get that treatment: C++ class / struct plus the lane languages'
 # containers (TypeScript interface / enum / const object / vitest suite / module, Rust
-# trait / impl, Prisma model). Distinct from the callers' member fold set
+# trait / impl, Swift extension, Prisma model). Distinct from the callers' member fold set
 # (`dispatch._MEMBER_FOLD_KINDS`), which answers a different question.
 _OUTLINE_CONTAINER_KINDS = frozenset(
     {
@@ -50,6 +50,7 @@ _OUTLINE_CONTAINER_KINDS = frozenset(
         "module",
         "trait",
         "impl",
+        "type_extension",
         "model",
     }
 )

@@ -76,6 +76,22 @@ export interface CodeRepoSummary {
   /** The trackers this branch links, primary first ([] = none), on a row the caller
    *  maintains; null/absent for a reader. */
   bound_trackers?: string[] | null;
+  /** The repository's Markdown files as documents, the same on every branch row; absent on
+   *  a row the caller may not read and from a server without the option. */
+  documents?: CodeRepoDocuments | null;
+}
+
+/** The option (`code.repo.set_documents`) and what the last ingest pass that brought the
+ *  files over left: `count` documents at commit `head` ("" before the first such pass),
+ *  `left_out` selected files past the deployment's bound on one source's documents. */
+export interface CodeRepoDocuments {
+  enabled: boolean;
+  paths: string[];
+  link_template: string;
+  namespace: string;
+  count: number;
+  head: string;
+  left_out: number;
 }
 
 export interface CodeRepoAddResult {
@@ -216,6 +232,25 @@ export async function setCodeRepoSource(
   tracker_namespaces: string[],
 ): Promise<CodeRepoSetSourceResult> {
   return post<CodeRepoSetSourceResult>("/v1/code.repo.set_source", { org, namespace, tracker_namespaces });
+}
+
+/** The option as stored: the server trims the globs, and stores its default glob (every
+ *  `.md` file) when none is sent. */
+export interface CodeRepoSetDocumentsResult {
+  org: string;
+  namespace: string;
+  enabled: boolean;
+  paths: string[];
+  link_template: string;
+}
+/** A maintainer turns the repository's Markdown files into documents, or off, on its trunk
+ *  code namespace; the ingest pass brings the files over, or retires the documents it wrote. */
+export async function setCodeRepoDocuments(
+  org: string,
+  namespace: string,
+  option: { enabled: boolean; paths: string[]; link_template: string },
+): Promise<CodeRepoSetDocumentsResult> {
+  return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }
 
 /** A maintainer indexes another branch of a repository they maintain. */
@@ -376,6 +411,41 @@ export async function codeCallees(id: CodeId, name: string): Promise<CodeEdgesRe
     max_nodes: 100,
     include_lessons: false,
   });
+}
+
+export interface CodeDiagramNode {
+  id: string;
+  label: string;
+  path: string;
+  line: number;
+  symbol_id: string;
+  touched: boolean;
+}
+
+export interface CodeDiagram {
+  summary: string;
+  as_of: string;
+  tier: string;
+  epistemic: string;
+  causes: string[];
+  mermaid: string;
+  nodes: number;
+  edges: number;
+  truncated: boolean;
+  omitted_nodes: number;
+  omitted_edges: number;
+  node_index: CodeDiagramNode[];
+  cached: boolean;
+  trace_run_id: string;
+}
+
+// A definition's unit_id, or a name when the unit has no id (the code.symbol forms).
+export type CodeDiagramAsk = { kind: "calls"; symbol_id: string } | { kind: "calls"; name: string };
+
+// The dashboard sends no max_nodes, max_edges, depth or direction: the server's defaults are
+// the reviewer's view.
+export async function codeDiagram(id: CodeId, ask: CodeDiagramAsk, opts: RequestOpts = {}): Promise<CodeDiagram> {
+  return post<CodeDiagram>("/v1/code.diagram", { ...id, ...ask }, opts.signal);
 }
 
 export async function codeMap(

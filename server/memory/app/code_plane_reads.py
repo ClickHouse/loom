@@ -15,6 +15,7 @@ from server.code.domain.declaration import fingerprint_version
 from server.code.domain.extract import bounded_parse
 from server.core.hashing import hash_text
 from server.identity.domain.read_scope import ReadFilters
+from server.memory.domain import memory_stage
 from server.memory.domain.code_change import LOCATED, relocation, worst
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
@@ -155,7 +156,8 @@ async def lessons_for_symbol(
         lesson: dict[str, Any] = {
             "memory_key": str(row["memory_key"]),
             "namespace": str(row["namespace"]),
-            "excerpt": str(row["excerpt"]),
+            # A pinned idea's lesson prints the option alone.
+            "excerpt": memory_stage.decided_value(str(row["excerpt"])),
             "code_state": state,  # as recorded; `unchecked` below holds back the guidance
             "rev": str(a.get("anchored_commit") or "")[:12],
             "first_written": str(row.get("created_at") or "")[:10],

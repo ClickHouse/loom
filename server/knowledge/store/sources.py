@@ -49,7 +49,10 @@ from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
+    WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
+    WORKER_RESTORE_ROWS,
+    WORKER_UNVERIFIABLE,
     worker_owner_rows,
 )
 from server.knowledge.domain.source_crawl import Options
@@ -1083,7 +1086,8 @@ async def source_documents(
     the table's key does not cover."""
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, "
-        "JSONExtractString(metadata, 'source_revision') AS source_revision, ingested_at "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, ingested_at "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
@@ -1119,6 +1123,47 @@ async def copies_at(
         },
     )
     return {str(r["source_uri"]): bool(r["named"]) for r in rows}
+
+
+async def copies_named(
+    org: str,
+    namespace: str,
+    uris: list[str],
+    *,
+    tag: str = "",
+    prefix: str = "",
+    ch: _CHClient | None = None,
+) -> dict[str, tuple[str, str]]:
+    """{address: (title, the host's document id)} of the live documents the sync wrote
+    at `uris` that are one source's own: under `tag` for a source whose documents carry
+    its tag (`domain.home`), inside the key range `prefix` for an assigned source
+    (`assigned_prefix`). The id is '' for a copy whose metadata names none. Points of
+    the documents' sorting key inside `(org, namespace)`; no document's text is read."""
+    if not uris:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, title, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)} AND startsWith(source_uri, {prefix:String}) "
+        "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "prefix": prefix,
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(set(uris)),
+        },
+    )
+    return {
+        str(r["source_uri"]): (str(r.get("title") or ""), str(r.get("document_id") or ""))
+        for r in rows
+    }
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -1543,28 +1588,95 @@ __all__ = [
     "sources_in",
     "sources_with_gap_above",
     "trust_made",
-    "worker_history_exists",
     "worker_history_owners",
     "write_state",
 ]
 
+# A higher limit clears it; a listing cut short would keep or remove the wrong rows.
+_WORKER_RESTORE_BOUND = (
+    "more source worker accounts or registrations than "
+    "LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT reads"
+)
 
-async def worker_history_exists(*, ch: _CHClient | None = None) -> bool:
-    """Whether any raw registry row carries a worker marker, read without FINAL so an
-    older version a merge has not yet replaced counts too."""
+
+async def worker_restore_inventory(*, ch: _CHClient | None = None) -> list[tuple[str, str, int]]:
+    """Each `(org, connection_id)` the worker-marked rows other than assignments name
+    (`WORKER_RESTORE_ROWS`), with the number of its raw rows no worker account can vouch
+    for (`WORKER_UNVERIFIABLE`). Read without FINAL and with sequential consistency, so
+    a version a merge has not replaced and a row another replica wrote count; a larger
+    set than the registry scan bound refuses rather than truncates."""
+    maximum = settings.knowledge_connected_registry_scan_limit
     with sequential_reads():
-        row = await (ch or _default_client()).query_one(
-            f"SELECT 1 AS present FROM {TABLE} WHERE {WORKER_HISTORY} LIMIT 1"
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT org, connection_id, countIf({WORKER_UNVERIFIABLE}) AS unreadable "
+            f"FROM {TABLE} WHERE {WORKER_RESTORE_ROWS} "
+            "GROUP BY org, connection_id ORDER BY org, connection_id LIMIT {limit:UInt64}",
+            params={"limit": maximum + 1},
         )
-    return row is not None
+    if len(rows) > maximum:
+        raise RestoreRefused(_WORKER_RESTORE_BOUND)
+    return [(str(row["org"]), str(row["connection_id"]), int(row["unreadable"])) for row in rows]
+
+
+async def worker_account_sources(
+    org: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Each distinct registration, by namespace, name and id, among the org's raw worker
+    rows bound to `connections` (`WORKER_ACCOUNT_ROWS`): what a restore removes, and what
+    retirement needs to find its copies. Past the registry scan bound it refuses."""
+    maximum = settings.knowledge_connected_registry_scan_limit
+    found: dict[tuple[str, str, str], KnowledgeSource] = {}
+    with sequential_reads():
+        for part in ch_params.chunks(list(connections)):
+            rows = await (ch or _default_client()).query_all(
+                "SELECT namespace, name, toString(source_id) AS source_id "
+                f"FROM {TABLE} WHERE {WORKER_ACCOUNT_ROWS} "
+                "GROUP BY namespace, name, source_id ORDER BY namespace, name, source_id "
+                "LIMIT {limit:UInt64}",
+                params={"org": org, "connections": part, "limit": maximum + 1},
+            )
+            if len(rows) > maximum:
+                raise RestoreRefused(_WORKER_RESTORE_BOUND)
+            for row in rows:
+                # A registration whose versions name two accounts answers in two lists.
+                namespace, name, source_id = (
+                    str(row["namespace"]),
+                    str(row["name"]),
+                    str(row["source_id"]),
+                )
+                found[namespace, name, source_id] = KnowledgeSource(
+                    org=org,
+                    namespace=namespace,
+                    name=name,
+                    kind="mcp",
+                    source_id=source_id,
+                    access=MIRRORED_ACCESS,
+                    credential_mode="worker",
+                    active=False,
+                )
+    return list(found.values())
+
+
+async def erase_worker_accounts(
+    org: str, namespace: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> None:
+    """Delete every raw version, active or not, of the namespace's worker rows bound to
+    `connections` (`WORKER_ACCOUNT_ROWS`). The caller holds this namespace's source
+    lease."""
+    for part in ch_params.chunks(list(connections)):
+        await (ch or _default_client()).execute(
+            f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {WORKER_ACCOUNT_ROWS}",
+            params={"org": org, "ns": namespace, "connections": part},
+            settings={"lightweight_deletes_sync": 2},
+        )
 
 
 async def worker_history_owners(
     *, org: str | None = None, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """Every (org, owner_subject) that owns a worker-marked row in any namespace, read
-    without FINAL like `worker_history_exists`; a larger set than the registry scan
-    bound refuses rather than truncates."""
+    without FINAL, so an older version a merge has not yet replaced counts too; a larger
+    set than the registry scan bound refuses rather than truncates."""
     maximum = settings.knowledge_connected_registry_scan_limit
     where = WORKER_HISTORY
     params: dict[str, Any] = {"limit": maximum + 1}

@@ -1,7 +1,9 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
-// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER,
-// read-only and call no model; the types mirror their server models. The page's one write
-// is namespace.tune_apply (WRITER), sent from the tune card's dialog.
+// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER
+// and read-only, and the page never asks namespace.tune for the one draft that calls a
+// model; the types mirror their server models. Its writes are namespace.tune_apply
+// (WRITER), sent from the tune card's dialog, and namespace.register_ontology (ADMIN),
+// an ontology draft's Accept or Reject.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -144,6 +146,7 @@ export type TuneTarget =
   | "extraction_instructions.request"
   | "namespace.category"
   | "namespace.guide"
+  | "namespace.ontology"
   | "settings.knowledge_chunking"
   | "settings.document_extractors_json";
 
@@ -193,6 +196,9 @@ export interface TuneProposal {
   apply: TuneApply;
   /** Further writes the change needs, in order after `apply`. */
   apply_also?: TuneApply[];
+  /** For an ontology draft, the write that declines it: the name registered as tombstoned,
+   *  which no later draft proposes again; absent or null for other drafts. */
+  reject?: TuneApply | null;
   /** The deterministic before/after a chunking draft rests on; null for other drafts. */
   preview?: { before: ChunkStats; after: ChunkStats } | null;
   limits: string;
@@ -272,6 +278,12 @@ export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promi
     { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
     opts.signal,
   );
+}
+
+/** An ontology draft's own write, its `apply` (accepted) or its `reject` (tombstoned), sent
+ *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op. */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean }> {
+  return post("/v1/namespace.register_ontology", write.args);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
@@ -354,13 +366,33 @@ export interface WorklistItem {
   /** `human:<subject>` or `process:<subject>`; empty when nobody verified the row. */
   verified_by: string;
   verified_at: string | null;
+  /** What the kind found on the row: `source_changed` or `source_gone` for changed
+   *  evidence, empty for every other kind, absent from a server a release behind. */
+  state?: string;
+  /** The steward named for the row's key, the account that should act and what keeps the
+   *  steward from acting: empty for none, null when the stewards could not be read, absent
+   *  from a server a release behind. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
+  /** The distinct runs the key was served to over the window; null unless the answer's
+   *  `runs_evidence` is `recorded`, as the four below are. */
+  runs?: number | null;
+  /** The newest of those runs whose run rows were looked for. */
+  runs_examined?: number | null;
+  /** The examined runs stored in this namespace, which the three grades sum to. */
+  runs_readable?: number | null;
+  grades?: { pass: number; fail: number; ungraded: number } | null;
+  /** True when fewer runs were examined than the key was served to. */
+  runs_sampled?: boolean | null;
 }
 
 /** One waiting thing that is not a memory row. It carries no count and no value or text of
  *  the thing it names. */
 export interface WorklistEntry {
   kind: string;
-  /** What waits: `memory`, `document`, or a target added later. */
+  /** What waits: `memory`, `document`, `definition`, `skill`, `report`, `correction`, or a
+   *  target added later. */
   target_kind: string;
   target_key: string;
   /** `-` when the target has no agent. */
@@ -373,6 +405,10 @@ export interface WorklistEntry {
   /** The short name a list shows. */
   label: string;
   waiting_since: string;
+  /** As on an item, for a target that is a memory or a document; empty for any other. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
 }
 
 /** A kind that was not read for the caller. It has no total: nothing here says whether
@@ -405,6 +441,18 @@ export interface NamespaceWorklist {
    *  the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
+  /** Every served read the namespace recorded in the window, of any key. A server a
+   *  release behind sends none of the fields below. */
+  served_total?: number | null;
+  /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
+   *  `unavailable`. */
+  runs_evidence?: string | null;
+  /** What a grade on an item says and which runs were graded. */
+  graded_covers?: string;
+  /** The namespace's fallback steward and what keeps it from acting: empty for none, null
+   *  when the stewards could not be read. */
+  fallback_steward?: string | null;
+  fallback_problem?: string | null;
 }
 
 /** The op's defaults: served reads over 30 days, 10 rows of each kind. */
@@ -457,7 +505,7 @@ export interface NamespaceFindingsHistory {
   codes: StoredFindingCode[];
   /** The stored days of the window, newest first; a day with no stored count is absent. */
   days: StoredFindingDay[];
-  /** The stored keys of worklist kinds the caller's role may not list: named, with no count. */
+  /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
   not_shown: string[];
 }
 

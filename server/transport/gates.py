@@ -32,13 +32,14 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   The handler therefore reads and writes where the call was
   authorized. A refused default (a member's namespace, or the registry unread)
   sets none and is kept for the request, so the handler refuses too.
-- `authorize`: the refusal of `@me` and of a mirror's name first, then the cell's
-  complete person and acted-for check (`authz.check_acted_for`), then the tenancy
-  check (`tenancy.ensure_held`), first-contact provisioning, the
-  role + namespace gate (`authorize_op`, raising PermissionError /
-  IdentityIncompleteError; a scoped token in its own org gets a refused default's own
-  refusal instead, and where the deployment sets no default, its code call that names
-  no namespace is told which code namespaces it reads).
+- `authorize`: the refusal of `@me` and of a mirror's name first, then the call's
+  write deadline (`server.core.write_deadline`), the cell's complete person and
+  acted-for check (`authz.check_acted_for`) and the tenancy check
+  (`tenancy.ensure_held`), in that order in `tenancy.acted_for_and_held`, then
+  first-contact provisioning, the role + namespace gate (`authorize_op`, raising
+  PermissionError / IdentityIncompleteError; a scoped token in its own org gets a
+  refused default's own refusal instead, and where the deployment sets no default, its
+  code call that names no namespace is told which code namespaces it reads).
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
 - `policy`: the history policy gate on the authorized identity (raises
@@ -75,7 +76,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open
+from server.core import fail_open, request_work
 from server.core.errors import IdentityIncompleteError
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
@@ -130,7 +131,9 @@ class Target:
     an op that skips the namespace check or names none). `named_namespace`:
     the namespace the request itself names — the rate limiter's namespace
     tier keys on it, so a call that names none never draws a plane's shared
-    bucket. `register_namespace`: the namespace a first write registers."""
+    bucket. `register_namespace`: the namespace the call acts in, named or the
+    plane's default, authorized or not (the reserved-name refusal, the policy
+    gate and the ledger read it; a first write registers `namespace`)."""
 
     org: str | None
     namespace: str | None
@@ -505,30 +508,32 @@ def _note_admitted(target: Target) -> None:
 
 
 async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, transport: str) -> None:
-    """What an admitted call leaves, once `authorize` and the namespace rate tier pass:
-    one `namespace.restricted_access` audit row when the target is restricted, then the
-    first-write registration of the namespace the request names (best-effort, so an
-    unauthorized or rate-limited write registers nothing; it reads `register_namespace`,
-    which is set even for an op that skips the namespace check). Nothing with auth off."""
+    """What an admitted call leaves, once `authorize` and the namespace rate tier pass: one
+    `namespace.restricted_access` audit row when the target is restricted, then the
+    first-write registration of the namespace `authorize` checked (best-effort, so an
+    unauthorized or rate-limited write registers nothing; an op that skips the namespace
+    check registers nothing here, its handler authorizes what it names). Nothing with auth
+    off. Both are waits the op's budget does not price (`request_work.gate_wait`)."""
     if auth is None:
         return
     from server.identity.app.namespace_autoregister import maybe_autoregister
     from server.identity.app.restricted_access import note_restricted_access
 
-    await note_restricted_access(
-        auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
-    )
-    await maybe_autoregister(op, org=target.org, namespace=target.register_namespace, auth=auth)
+    with request_work.gate_wait():
+        await note_restricted_access(
+            auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
+        )
+        await maybe_autoregister(op, org=target.org, namespace=target.namespace, auth=auth)
 
 
 async def policy(
     op: Operation, target: Target, input_obj: Any, raw_args: dict[str, Any], *, request_id: str
 ) -> None:
-    """The history policy gate, after authorization and before the handler,
-    on the identity the handler reads: the authorized org, the namespace the
-    request names, and the validated input's agent / user / session. Raises
-    PolicyForbiddenError when an enforcing rule denies; a no-op with
-    `LOOM_POLICY_MODE=off` or no rule."""
+    """The history policy gate, after authorization and before the handler, on the identity
+    the handler reads: the authorized org, the namespace the request names, and the
+    validated input's agent / user / session. Raises PolicyForbiddenError when an enforcing
+    rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the
+    op's budget does not price (`request_work.gate_wait`)."""
     from server.identity.app.policy_gate import gate
 
     identity = {
@@ -536,7 +541,8 @@ async def policy(
         "namespace": target.register_namespace or "-",
         **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
     }
-    await gate(op, identity, raw_args, request_id=request_id)
+    with request_work.gate_wait():
+        await gate(op, identity, raw_args, request_id=request_id)
 
 
 def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
@@ -792,7 +798,9 @@ async def idempotency_check(
     call to the target's org) and the op, the validated input's hash — `unset` names
     fields the transport filled for the caller — and what the replay cache holds for them.
     Under the ClickHouse authority the cache fails open (a failed read is a miss); under
-    Postgres, `loom.idempotency` fails closed (503)."""
+    Postgres, `loom.idempotency` fails closed (503). The claim and the read are a wait the
+    op's budget does not price (`request_work.gate_wait`): whether a call sends a key is the
+    client's choice."""
     from server.core import idempotency, pg
 
     idempotency.unbind()
@@ -806,10 +814,11 @@ async def idempotency_check(
         operation=op.name,
     )
     body_hash = idempotency.request_hash(input_obj, unset=unset)
-    if pg.enabled():
-        cached = await idempotency.check_owned(scope, op.name, body_hash)
-    else:
-        cached = await idempotency.check(scope.key, body_hash)
+    with request_work.gate_wait():
+        if pg.enabled():
+            cached = await idempotency.check_owned(scope, op.name, body_hash)
+        else:
+            cached = await idempotency.check(scope.key, body_hash)
     return Replay(
         scope=scope,
         body_hash=body_hash,

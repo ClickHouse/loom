@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import httpx
 import pytest
 
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from tests.integration._authority_reports import (
     ANSWER_WITHIN_S,
     REPORTS,
@@ -201,9 +202,9 @@ async def pg_conn(pg_authority: str) -> AsyncIterator[Any]:
 @pytest.fixture
 async def process_ch(pg_authority: str) -> AsyncIterator[None]:
     """This process's ClickHouse client, connected as a server's is, for a test that commits
-    here: the commit reads the namespace's required regression suites through it, and
-    refuses new content with 503 when that read fails. After `pg_authority`, so a test
-    that skips never connects it."""
+    here: the commit reads the namespace's review rule and its required regression
+    suites through it, and refuses with 503 when a read it needs fails. After
+    `pg_authority`, so a test that skips never connects it."""
     from server.core.ch import get_client
 
     ch = get_client()
@@ -2127,7 +2128,9 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
     )
     try:
         with pytest.raises(pg_memory.IdempotencyFenced) as e:
-            await pg_memory.commit_versions([row], [{}], idempotency=(org, key, 1))
+            await pg_memory.commit_versions(
+                [row], [{}], writer="human:test", rules={}, idempotency=(org, key, 1)
+            )
     finally:
         await pg.close_pool()
     assert e.value.status_code == 503 and e.value.code == "IDEMPOTENT_TAKEN_OVER"
@@ -2154,7 +2157,9 @@ async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Co
     from server.memory.store.pg_publish import audit_row_for
 
     audits = [audit_row_for(row, request_id="", writer="")]
-    return await pg_memory.commit_versions([row], audits, admission=admission)
+    return await pg_memory.commit_versions(
+        [row], audits, writer="human:test", rules={}, admission=admission
+    )
 
 
 class Holding(NamedTuple):
@@ -2356,7 +2361,9 @@ async def test_a_delivery_pass_releases_an_erased_namespaces_claims_and_publishe
     for ns in (erased, erased, kept):
         row = _copy(head, org, ns)
         audits = [audit_row_for(row, request_id="", writer="")]
-        await pg_memory.commit_versions([row], audits, publisher_lease=False)
+        await pg_memory.commit_versions(
+            [row], audits, writer="human:test", rules={}, publisher_lease=False
+        )
     await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, erased))
     held_back = await pg_memory.claim_due(10, scope=(org, erased), refused=[])
     published = await pg_memory.claim_due(10, scope=(org, kept), refused=[])
@@ -2396,6 +2403,11 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
     other = unique_org("pgauth-other")
     erased_row, other_row = _copy(head, org, ns), _copy(head, other, ns)
     held_back, landing = await _commit(erased_row), await _commit(other_row)
+    delivery = (
+        "SELECT lease_until, lease_until <= now() AS ended, held FROM loom.memory_deliveries "
+        "WHERE (org, namespace, seq) = ($1, $2, $3)"
+    )
+    committed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
     await refusals.lock_postgres(pg_conn, [], erasure=("user_id", org, "u"))
     client = get_client()
     done = await asyncio.gather(
@@ -2404,19 +2416,20 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
         return_exceptions=True,
     )
     assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None, done
+    # A flush answers its writers before it hands over the commits it left.
+    await pg_batch.drain(timeout_s=5)
     sent = ch_client.query(
         "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND memory_id = {id:UUID}",
         parameters={"o": other, "id": other_row["memory_id"]},
         settings=_SEQUENTIAL,
     ).result_rows[0][0]
     assert sent == 1
-    handed_over = await holding.watcher.fetchrow(
-        "SELECT bool_and(lease_until <= now()) AS ended, bool_or(held) AS held "
-        "FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND NOT settled",
-        org,
-        ns,
-    )
-    assert (handed_over["ended"], handed_over["held"]) == (True, False)
+    handed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
+    # A delivery that published every target is deleted.
+    assert handed is not None, "the erased commit was published"
+    # The hand-over moves the lease's end earlier; a lease that ran out keeps its own.
+    assert handed["lease_until"] < committed["lease_until"], "the lease was not handed over"
+    assert (handed["ended"], handed["held"]) == (True, False)
 
 
 @pytest.mark.parametrize("scope", ["namespace", "user"])
@@ -2975,7 +2988,9 @@ async def test_the_sweep_labels_its_key_whatever_other_key_holds_its_id(
     ch = get_client()
     await ch.connect()
     try:
-        await pg_memory.commit_versions([copy], [audit_row_for(copy, request_id="", writer="")])
+        await pg_memory.commit_versions(
+            [copy], [audit_row_for(copy, request_id="", writer="")], writer="human:test", rules={}
+        )
         result = await sensitivity_sweep.apply([candidate], ch=ch)
         heads = await pg_memory.heads_by_keys([key, copy_key])
     finally:
@@ -3026,7 +3041,9 @@ async def test_a_relabel_refused_for_a_head_written_since_its_read_fences_nothin
     async def written_first(rows: Any, read: Any, **kw: Any) -> int:
         relabel.append(int(rows[0]["version"]))
         newer = {**await _head_row(pg_conn, org, ns), "version": relabel[0] - 1}
-        await pg_memory.commit_versions([newer], [audit_row_for(newer, request_id="", writer="")])
+        await pg_memory.commit_versions(
+            [newer], [audit_row_for(newer, request_id="", writer="")], writer="human:test", rules={}
+        )
         return await insert(rows, read, **kw)
 
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", written_first)
@@ -3441,7 +3458,7 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
     row["version"] = int(row["version"]) + 1
     try:
         with pytest.raises(pg_memory.MemoryErased):
-            await pg_memory.commit_versions([row], [{}])
+            await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
     finally:
         await pg.close_pool()
     assert (
@@ -3452,6 +3469,7 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
     )
 
 
+@pytest.mark.usefixtures("pg_authority")
 @pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
 async def test_an_erasure_saga_skips_the_pre_copy_step(
     call: Any, org: str, ch_client: Any, scope_type: str
@@ -3605,8 +3623,8 @@ async def test_a_redaction_refuses_a_lock_on_a_profile_key_rebuilt_without_it(
         "lock_reason": "audit",
     }
     try:
-        await pg_memory.commit_versions([profile], [{}])
-        await pg_memory.commit_versions([rebuilt], [{}])
+        await pg_memory.commit_versions([profile], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions([rebuilt], [{}], writer="human:test", rules={})
         with pytest.raises(HTTPException) as refused:
             await pg_memory.redact(
                 (org, ns, "a", "-", "-", "k"),
@@ -3758,6 +3776,7 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
     assert "4711" not in str((await _head_row(pg_conn, org, ns)).get("value"))
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -4094,7 +4113,9 @@ async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
     first = (await call("memory.set", _set(ns, "k", "the badge number is 99"))).json()
     copy = {**await _head_row(pg_conn, org, ns), "agent": "b", "version": rows.next_version()}
     try:
-        await pg_memory.commit_versions([copy], [audit_row_for(copy, request_id="", writer="")])
+        await pg_memory.commit_versions(
+            [copy], [audit_row_for(copy, request_id="", writer="")], writer="human:test", rules={}
+        )
     finally:
         await pg.close_pool()
     gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "k"})
@@ -4145,7 +4166,9 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
 ) -> None:
     """The same id under two keys (a namespace restored into itself under another agent),
     the first written again: the copy's document, its version lifted above that write,
-    is judged by its own key's revision and stays live."""
+    is judged by its own key's revision and stays live, with the head's content hash or
+    with none. One that carries the rewrite's hash, which the copy's head does not hold,
+    is not."""
     from server.core import pg
     from server.memory.store import pg_memory, rows
     from server.memory.store.pg_publish import audit_row_for
@@ -4155,14 +4178,19 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
     head = await _head_row(pg_conn, org, ns)
     copy = {**head, "agent": "b", "version": rows.next_version()}
     try:
-        await pg_memory.commit_versions([copy], [audit_row_for(copy, request_id="", writer="")])
+        await pg_memory.commit_versions(
+            [copy], [audit_row_for(copy, request_id="", writer="")], writer="human:test", rules={}
+        )
         rewritten = (await call("memory.set", _set(ns, "k", "the badge was reissued"))).json()
         lifted = int(rewritten["version"]) + 1
         doc = (ns, "b", "-", "-", "k", str(head["memory_type"]), lifted)
-        live = await pg_memory.live_versions(org, [doc])
+        unhashed, hashed = (*doc, ""), (*doc, str(head["content_sha256"]))
+        other = (*doc, str(rewritten["content_sha256"]))
+        live = await pg_memory.live_versions(org, [unhashed, hashed, other])
     finally:
         await pg.close_pool()
-    assert live == {doc}
+    assert other[7] != hashed[7] and len(other[7]) == 64
+    assert live == {unhashed, hashed}
 
 
 async def test_a_delete_not_yet_in_clickhouse_is_restored(
@@ -4180,7 +4208,9 @@ async def test_a_delete_not_yet_in_clickhouse_is_restored(
         head, version=rows.next_version(), tombstoned_at=datetime.now(UTC)
     )
     try:
-        await pg_memory.commit_versions([tombstone], [{}])  # committed, not published
+        await pg_memory.commit_versions(
+            [tombstone], [{}], writer="human:test", rules={}
+        )  # committed, not published
     finally:
         await pg.close_pool()
     # Held, so the delivery worker cannot publish the tombstone before the restore runs.
@@ -4222,8 +4252,10 @@ async def test_an_export_shows_the_authoritys_heads_before_clickhouse_has_them(
         version=rows.next_version(),
     )
     try:
-        await pg_memory.commit_versions([tombstone], [{}])  # committed, not published
-        await pg_memory.commit_versions([added], [{}])
+        await pg_memory.commit_versions(
+            [tombstone], [{}], writer="human:test", rules={}
+        )  # committed, not published
+        await pg_memory.commit_versions([added], [{}], writer="human:test", rules={})
     finally:
         await pg.close_pool()
     # Held, so the delivery worker cannot publish them before the export reads.
@@ -4289,7 +4321,7 @@ async def test_a_users_export_shows_only_visible_heads_before_its_limit(
         head, namespace=unlisted, memory_id=uuid.uuid4(), version=rows.next_version()
     )
     try:
-        await pg_memory.commit_versions([in_collection], [{}])
+        await pg_memory.commit_versions([in_collection], [{}], writer="human:test", rules={})
         got = await export_memory_heads(
             org,
             "user_id",
@@ -4308,6 +4340,7 @@ async def test_a_users_export_shows_only_visible_heads_before_its_limit(
     assert [m["namespace"] for m in every] == sorted([hidden, shown_ns, unlisted])
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -4338,6 +4371,7 @@ async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
     assert float(head["confidence"]) == float(read.confidence)
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_status_flip_read_before_a_lock_answers_contended(
     call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4425,6 +4459,62 @@ async def test_the_entity_pass_follows_the_text_it_read(
         assert head["lock_mode"] == "no_delete" and int(head["version"]) > int(read["version"])
     else:
         assert written["memory"] == 0 and "vault" not in (head.get("entities") or [])
+
+
+@pytest.mark.parametrize(
+    ("tagged", "kept"), [(["vault"], ["vault"]), ([PARSE_FAILED_SENTINEL], [])]
+)
+async def test_a_set_of_the_same_text_carries_the_heads_entities_but_not_a_parse_failure(
+    call: Any, pg_conn: Any, org: str, tagged: list[str], kept: list[str]
+) -> None:
+    """A set that repeats the head's text with no entities takes the head's, read from the
+    authority's head, so the entity pass does not send the same text to its model again. It
+    does not carry the parse-failure mark, which leaves the row to the entity pass to try
+    again, and a set of other text takes none."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import entities
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "a fact to tag"))).status_code == 200
+    read = await _head_row(pg_conn, org, ns, "k")
+    ch = get_client()
+    await ch.connect()
+    try:
+        written = await entities.apply_entities_batch([_entity_item(org, ns, read, tagged)])
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    assert written["memory"] == 1
+    first = await _head_row(pg_conn, org, ns, "k")
+    assert first["entities"] == tagged
+
+    again = await call("memory.set", _set(ns, "k", "a fact to tag", tags=["kept"]))
+    assert again.status_code == 200, again.text
+    head = await _head_row(pg_conn, org, ns, "k")
+    assert int(head["version"]) > int(first["version"]) and "kept" in head["tags"]
+    assert head["content_sha256"] == first["content_sha256"]
+    assert head["entities"] == kept
+
+    assert (await call("memory.set", _set(ns, "k", "another fact"))).status_code == 200
+    assert (await _head_row(pg_conn, org, ns, "k"))["entities"] == []
+
+
+async def test_a_high_set_of_a_high_rows_text_keeps_its_entities(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A 'high' set of a 'high' row's text that sends no entities keeps them, read from the
+    authority's head."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    high = {"sensitivity": "high"}
+    first = await call("memory.set", _set(ns, "k", "the vault code", entities=["Vault"], **high))
+    assert first.status_code == 200, first.text
+
+    again = await call("memory.set", _set(ns, "k", "the vault code", tags=["kept"], **high))
+    assert again.status_code == 200, again.text
+    head = await _head_row(pg_conn, org, ns, "k")
+    assert int(head["version"]) == again.json()["version"] and "kept" in head["tags"]
+    assert (head["sensitivity"], head["entities"]) == ("high", ["vault"])
 
 
 async def test_the_entity_pass_lands_the_keys_that_did_not_move(
@@ -4713,7 +4803,9 @@ async def test_an_erasure_takes_an_in_flight_requests_claim(
     row["value"], row["content_sha256"] = json.dumps(value), sha256_value(value)
     try:
         with pytest.raises(pg_memory.IdempotencyFenced):
-            await pg_memory.commit_versions([row], [{}], idempotency=(org, key, 1))
+            await pg_memory.commit_versions(
+                [row], [{}], writer="human:test", rules={}, idempotency=(org, key, 1)
+            )
     finally:
         await pg.close_pool()
 
@@ -4887,7 +4979,9 @@ async def test_a_retry_that_retakes_an_erased_claim_never_lets_the_old_request_c
             key,
         )
         with pytest.raises(pg_memory.IdempotencyFenced):
-            await pg_memory.commit_versions([row], [{}], idempotency=(org, key, 1))
+            await pg_memory.commit_versions(
+                [row], [{}], writer="human:test", rules={}, idempotency=(org, key, 1)
+            )
     finally:
         await pg.close_pool()
     assert (
@@ -5608,7 +5702,11 @@ async def test_a_restores_failed_search_document_is_left_to_the_worker(
     )
     try:
         await pg_memory.commit_versions(
-            [retired], [audit_row_for(retired, request_id="", writer="")], publisher_lease=False
+            [retired],
+            [audit_row_for(retired, request_id="", writer="")],
+            writer="human:test",
+            rules={},
+            publisher_lease=False,
         )
     finally:
         await pg.close_pool()
@@ -5681,6 +5779,8 @@ async def _late_revision(call: Any, pg_conn: Any, org: str, ns: str) -> dict[str
     await pg_memory.commit_versions(
         [late],
         [audit_row_for(late, request_id="", writer="")],
+        writer="human:test",
+        rules={},
         targets=pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW,
         publisher_lease=False,
     )
@@ -5751,7 +5851,11 @@ async def test_the_orphan_scan_leaves_a_late_revision_to_the_delivery_that_owes_
             pin = rows.version_over(int(served["version"]))
             served = {**served, "pinned": 1, "version": pin}
             await pg_memory.commit_versions(
-                [served], [audit_row_for(served, request_id="", writer="")], publisher_lease=False
+                [served],
+                [audit_row_for(served, request_id="", writer="")],
+                writer="human:test",
+                rules={},
+                publisher_lease=False,
             )
             owes.append(0)
         claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
@@ -6990,7 +7094,7 @@ async def test_redacting_an_older_version_leaves_a_live_head_of_the_same_text(
     head = await _head_row(pg_conn, org, ns)
     head["version"], head["pinned"] = int(head["version"]) + 10**9, False
     try:
-        await pg_memory.commit_versions([head], [{}])
+        await pg_memory.commit_versions([head], [{}], writer="human:test", rules={})
     finally:
         await pg.close_pool()
     assert "Berlin" in str((await _head_row(pg_conn, org, ns))["value"])
@@ -8118,7 +8222,9 @@ async def test_a_finding_never_cites_a_row_the_authority_moved_past(
 
     newer = {**await _head_row(pg_conn, org, ns), "version": rows.next_version()}
     try:
-        await pg_memory.commit_versions([newer], [audit_row_for(newer, request_id="", writer="")])
+        await pg_memory.commit_versions(
+            [newer], [audit_row_for(newer, request_id="", writer="")], writer="human:test", rules={}
+        )
     finally:
         await pg.close_pool()
     # Parked by hand, as `pg_memory.record_failure` parks one: no barrier waits for it

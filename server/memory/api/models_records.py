@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.core.past_time import Coverage
+from server.memory.api.models_common import IdentityName
 
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
 
@@ -166,8 +167,8 @@ class MemoryRecordWriteInput(BaseModel):
     # The memory row this record cites; stored on the record and on its conflict rows.
     memory_id: str | None = None
     agent: str = ""
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
     # Field name → value and state; names outside the schema or missing required ones are 400.
     fields: dict[str, RecordFieldInput]
     # When the fact became true in the world; closes the superseded record's `valid_to`.

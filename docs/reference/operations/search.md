@@ -20,6 +20,7 @@ Search every plane of the caller's Loom content in one call.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `query` | `str` | required | The question, searched in every plane at once. |
+| `phrase` | `str \| None` | `None` | An exact phrase every conversation hit must hold, such as an error string; the conversation section then lists the turns holding it, newest first, and a leading home fact withholds none of them. |
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs; profile and conversations ignore it. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (the home fact that leads, rows placed by something other than rank), each group in rank order; empty = rank order. |
@@ -30,6 +31,8 @@ Search every plane of the caller's Loom content in one call.
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
 | `live` | `bool` | `False` | Search the asker's connected sources without storing their results; off by default. |
+| `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
+| `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
 | `page` | `str` | `''` | A `memory.next_page` handle from an earlier answer, to read the memory leg's next page; empty = the first page. |
 
 | Output field | Type | Meaning |

@@ -45,6 +45,7 @@ from server.memory.domain.redaction_lineage import (
     is_content_hash,
     later_copies,
 )
+from server.memory.domain.review_policy import Rules
 from server.memory.domain.search_types import RowKey
 from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
@@ -297,6 +298,14 @@ class AdmissionContendedError(LoomServerError):
 
     def __init__(self, message: str = "") -> None:
         super().__init__(message, retry_after_s=1)
+
+
+class ContendedBeforeCommitError(AdmissionContendedError):
+    """503 — a write that stored no version: a `memory.set` that gave up before its
+    commit, at its rounds or its verdict deadline, or a revision (`memory.update`,
+    `memory.update_by_id`) refused because the head it read, or under Postgres a policy
+    its guard ran at, changed before its write. An op that wrote nothing before it can
+    mark the error retryable."""
 
 
 class MemoryErased(NotFoundError):
@@ -824,6 +833,20 @@ async def _refuse_stale_rows(
             raise PeerErased()
 
 
+async def _held_refusal(conn: Any, stored: list[dict[str, Any]]) -> LoomServerError | None:
+    """What the refused-value check answers `stored`, returned and not raised: an
+    unfinished erasure's 503 or a refused value's 422. The commit raises it once it has
+    admitted the rows over their locked heads, so a writer the review rule turns away
+    is told that, and nothing of what the namespace refuses."""
+    from server.memory.store import refusals
+
+    try:
+        await refusals.check_postgres(conn, stored)
+    except LoomServerError as refusal:
+        return refusal
+    return None
+
+
 def _links(row: Mapping[str, Any]) -> list[UUID]:
     """The memories a verdict linked the row to: its canonical and its conflicts."""
     ids = [str(row.get("duplicate_of") or ""), *(str(i) for i in row.get("conflict_with") or [])]
@@ -896,6 +919,32 @@ def _version_delivery_targets(
     ]
 
 
+async def _advance(
+    conn: Any,
+    scopes: list[tuple[str, str]],
+    per_scope: dict[tuple[str, str], int],
+    admission: Admission | None,
+) -> dict[tuple[str, str], int]:
+    """Advance each namespace's generation by its rows of the batch, which locks it, and
+    return the new ones. Refuses a copy whose source moved (HeadMoved) and a commit
+    whose captured generation moved over rows its gap check does not clear
+    (AdmissionMoved)."""
+    bumped = await conn.fetch(
+        _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
+    )
+    last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
+    await _refuse_moved_sources(conn, scopes, admission)
+    if admission is not None:
+        moved = {
+            s: last[s] - per_scope[s]
+            for s in scopes
+            if s in admission.generations and last[s] - per_scope[s] != admission.generations[s]
+        }
+        if moved and not await _gap_cleared(conn, admission, moved):
+            raise AdmissionMoved(moved)
+    return last
+
+
 def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[IdentityKey]:
     """The written keys and the admission's guard heads, each head locked once."""
     if admission is None or not admission.head_keys:
@@ -907,6 +956,8 @@ async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
     *,
+    writer: str,
+    rules: Rules,
     targets: int | Sequence[int] = MEMORY_ROW | AUDIT_ROW,
     admission: Admission | None = None,
     request_id: str = "",
@@ -923,7 +974,10 @@ async def commit_versions(
     LOOM_PG_REQUEST_LEASE_SECONDS under `COMMIT_TOKEN`; with `publisher_lease` False
     nobody does, and the delivery worker may claim them at once. Raises AdmissionMoved when
     a generation the admission captured has moved; the admission's `recheck` raises
-    whatever refusal the head at commit calls for."""
+    whatever refusal the head at commit calls for. `writer` and `rules`: who the request
+    writes as and the review rules read for the rows' namespaces before this call, which
+    the admission judges under each head's lock (`review_policy.enforce_policy`). What
+    the refused-value check answers is raised after the admission (`_held_refusal`)."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -948,26 +1002,18 @@ async def commit_versions(
         # Before _BUMP, so the namespace's commits do not queue behind these reads; the
         # refusal locks taken above order them (storage-authority.md, "The write path").
         await _refuse_stale_rows(conn, stored, admission)
-        await refusals.check_postgres(conn, stored)
-        bumped = await conn.fetch(
-            _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
-        )
-        last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
-        await _refuse_moved_sources(conn, scopes, admission)
-        if admission is not None:
-            moved = {
-                s: last[s] - per_scope[s]
-                for s in scopes
-                if s in admission.generations and last[s] - per_scope[s] != admission.generations[s]
-            }
-            if moved and not await _gap_cleared(conn, admission, moved):
-                raise AdmissionMoved(moved)
+        refused = await _held_refusal(conn, stored)
+        # A commit that holds a refusal takes no generation: it stores nothing.
+        last = await _advance(conn, scopes, per_scope, admission) if refused is None else {}
         # Each written key's head, locked: checked against what the write read, and a row
         # not embedded over one that was owes its vectors' retirement (`_replaces_vectors`).
         recheck = admission.recheck if admission is not None else None
         locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(check_keys))
         current = {identity_key(h): decode_row(h["row"]) for h in locked}
-        admit(stored, current, suite=required)
+        admit(stored, current, writer=writer, rules=rules, suite=required)
+        if refused is not None:
+            # After the admission, as `checked_write` orders them: the review rule first.
+            raise refused
         for k in check_keys:
             head = current.get(k)
             if recheck is not None:
@@ -2434,6 +2480,7 @@ def _scrubbed(row: MemoryRow, journal: Mapping[str, Any]) -> MemoryRow:
             "value_text": REDACTED_VALUE,
             "value_json": "{}",
             "evidence": "",
+            "rejection_reason": "",
             "entities": [],
             "concepts": [],
             "redacted_at": datetime.fromisoformat(journal["redacted_at"]),
@@ -2534,26 +2581,30 @@ async def chunk_heads(
 
 
 async def live_versions(
-    org: str, ids: Sequence[tuple[str, str, str, str, str, str, int]]
-) -> set[tuple[str, str, str, str, str, str, int]]:
-    """Of these (namespace, agent, user_id, session_id, memory_key, memory_type, version)
-    of search documents, the ones whose key has a live head of that type ('': any)
-    showing the document's content: the revision a document was built from is the newest
-    at or below its version (a writer lifts a document's version above a delete's), and
-    a change of tags, confidence or expiry writes a revision with the same content. A
-    version of 0 (a leg that did not read it) matches no revision: refused."""
+    org: str, ids: Sequence[tuple[str, str, str, str, str, str, int, str]]
+) -> set[tuple[str, str, str, str, str, str, int, str]]:
+    """Of these (namespace, agent, user_id, session_id, memory_key, memory_type, version,
+    content_sha256) of search documents, the ones whose key has a live head of that type
+    ('': any) showing the document's content: the revision a document was built from is
+    the newest at or below its version (a writer lifts a document's version above a
+    delete's), and a change of tags, confidence or expiry writes a revision with the same
+    content. A document that carries its row's content hash ('': none read) is also
+    refused unless the head holds that hash: the document of a commit a failover lost
+    sits above a revision the journal still holds. A version of 0 (a leg that did not
+    read it) matches no revision: refused."""
     if not ids:
         return set()
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
-        "h.version FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
-        "$7::text[], $8::bigint[]) "
-        "AS h(namespace, agent, user_id, session_id, memory_key, memory_type, version) "
+        "h.version, h.content_sha256 FROM unnest($2::text[], $3::text[], $4::text[], "
+        "$5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) AS h(namespace, agent, "
+        "user_id, session_id, memory_key, memory_type, version, content_sha256) "
         "JOIN loom.memory_current c ON c.org = $1 AND c.namespace = h.namespace "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
         "AND c.memory_key = h.memory_key"
         f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
         "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
+        "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256) "
         "WHERE c.content_sha256 = (SELECT r.content_sha256 "
         "  FROM loom.memory_revisions r WHERE r.org = c.org AND r.memory_id = c.memory_id "
         "  AND r.namespace = c.namespace AND r.user_id = c.user_id "
@@ -2564,6 +2615,7 @@ async def live_versions(
         org,
         *[[i[k] for i in ids] for k in range(6)],
         [int(i[6]) for i in ids],
+        [i[7] for i in ids],
     )
     return {
         (
@@ -2574,6 +2626,7 @@ async def live_versions(
             r["memory_key"],
             r["memory_type"],
             int(r["version"]),
+            r["content_sha256"],
         )
         for r in rows
     }
@@ -2752,14 +2805,20 @@ async def unpublished_keepers(
     return [dict(r) for r in rows]
 
 
-async def live_keys(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
-    """Which of `keys` have a live head in `namespace`, in any identity."""
+async def live_keys(
+    org: str, namespace: str, keys: Sequence[str], *, deleted: bool = False
+) -> set[str]:
+    """Which of `keys` have a live head in `namespace`, in any identity; with `deleted`,
+    a head of any kind, a deleted one too. Each key is one probe that ends at its first
+    such head, so a key every identity of the namespace holds reads one of them."""
     wanted = [k for k in keys if not pg.unstorable(k)]  # no head holds one Postgres cannot store
     if not wanted or pg.unstorable((org, namespace)):
         return set()
+    live = "" if deleted else " AND c.row->>'tombstoned_at' IS NULL"
     rows = await pg.fetch(
-        "SELECT DISTINCT memory_key FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-        "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL",
+        "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
+        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
+        f"AND c.memory_key = w.memory_key{live})",
         org,
         namespace,
         wanted,
@@ -2806,6 +2865,28 @@ async def live_key_heads(
         *args,
     )
     return [_counted(r) for r in rows]
+
+
+async def live_sibling_heads(
+    org: str, namespace: str, bases: Sequence[str], suffix: str
+) -> list[dict[str, Any]]:
+    """The heads in `namespace`, of every identity, whose key is a base key of `bases`
+    followed by a match of `suffix` (a regular expression anchored at the end): each
+    one's key, id and status, without its row, for `fact_ids_by_keys`."""
+    wanted = sorted({b for b in bases if not pg.unstorable(b)})
+    if not wanted or pg.unstorable((org, namespace)):
+        return []  # no head holds what Postgres cannot store
+    rows = await pg.fetch(
+        "SELECT memory_key, memory_id::text AS memory_id,"
+        " coalesce(row->>'status', 'active') AS status FROM loom.memory_current"
+        " WHERE org = $1 AND namespace = $2 AND row->>'tombstoned_at' IS NULL"
+        " AND memory_key ~ $3 AND regexp_replace(memory_key, $3, '') = ANY($4::text[])",
+        org,
+        namespace,
+        suffix,
+        wanted,
+    )
+    return [dict(r) for r in rows]
 
 
 async def newest_live_ids(
@@ -2930,15 +3011,20 @@ def _redacted_in(*, journal: bool, scrubbed_too: bool = False) -> str:
     text (`$9`, `redaction_lineage.later_copies`), and the user's profile versions folded
     from the memory: the rows `redaction._REDACTED_ROWS` chooses, in the heads or in the
     journal (`journal`). The named version takes the latest call's time and reason; a copy
-    or a profile version already redacted keeps its first, and is left out unless
-    `scrubbed_too` (a retry waits out its publishers all the same)."""
+    or a profile version already scrubbed keeps its first, and is left out unless
+    `scrubbed_too` (a retry waits out its publishers all the same). One redacted with its
+    rejection reason left, as a build one release behind leaves it, is not scrubbed yet
+    (`redaction._UNSCRUBBED`)."""
     f = _JOURNAL_FIELDS if journal else _HEAD_FIELDS
     p = _PROFILE_JOURNAL_FIELDS if journal else _HEAD_FIELDS
     key = (
         f"user_id = $3 AND {f['agent']} = $5 AND {f['session_id']} = $6 AND {f['memory_key']} = $7"
     )
-    unscrubbed = "" if scrubbed_too else f" AND {f['redacted_at']} IS NULL"
-    profile_unscrubbed = "" if scrubbed_too else f" AND {p['redacted_at']} IS NULL"
+    reason_left = "row->>'rejection_reason' <> ''"
+    unscrubbed = "" if scrubbed_too else f" AND ({f['redacted_at']} IS NULL OR {reason_left})"
+    profile_unscrubbed = (
+        "" if scrubbed_too else f" AND ({p['redacted_at']} IS NULL OR {reason_left})"
+    )
     return (
         f"org = $1 AND namespace = $2 AND (({key} AND memory_id = $4::uuid AND (version = $8 "
         f"OR (version = ANY($9::bigint[]){unscrubbed}))) "
@@ -2954,6 +3040,7 @@ _SCRUB_VALUES = {
     "value": f"'{REDACTED_VALUE}'",
     "value_json": "'{}'",
     "evidence": "''",
+    "rejection_reason": "''",
     "entities": "'[]'::jsonb",
     "concepts": "'[]'::jsonb",
 }
@@ -3078,6 +3165,42 @@ async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Vers
         memory_key,
     )
     return [Version(int(r["version"]), r["content_sha256"]) for r in rows]
+
+
+async def held_revisions(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    versions: Sequence[tuple[str, str, str, str, int]],
+) -> set[tuple[str, int]]:
+    """Of these (memory_id, agent, user_id, session_id, version) of `memory_key`, read
+    from ClickHouse's history, the (memory_id, version) the journal holds under that
+    identity: a commit a failover lost is a version ClickHouse alone holds. An id that is
+    no UUID and a name Postgres cannot store name no revision."""
+    wanted: list[tuple[UUID, str, str, str, int]] = []
+    for memory_id, agent, user_id, session_id, version in versions:
+        try:
+            mid = UUID(memory_id)
+        except ValueError:
+            continue
+        if not pg.unstorable((agent, user_id, session_id)):
+            wanted.append((mid, agent, user_id, session_id, int(version)))
+    if not wanted or pg.unstorable((org, namespace, memory_key)):
+        return set()
+    rows = await pg.fetch(
+        "SELECT r.memory_id::text AS memory_id, r.version FROM loom.memory_revisions r "
+        "JOIN unnest($4::uuid[], $5::text[], $6::text[], $7::text[], $8::bigint[]) "
+        "AS w(memory_id, agent, user_id, session_id, version) "
+        "ON r.memory_id = w.memory_id AND r.version = w.version AND r.user_id = w.user_id "
+        # The id may sit under another key too (a namespace restored into itself).
+        f"AND {_meta('agent', 'r')} = w.agent AND {_meta('session_id', 'r')} = w.session_id "
+        f"WHERE r.org = $1 AND r.namespace = $2 AND {_meta('memory_key', 'r')} = $3",
+        org,
+        namespace,
+        memory_key,
+        *[[w[k] for w in wanted] for k in range(5)],
+    )
+    return {(str(r["memory_id"]), int(r["version"])) for r in rows}
 
 
 async def revisions_since(

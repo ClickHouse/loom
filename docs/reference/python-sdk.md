@@ -196,6 +196,11 @@ process.
   `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
   Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
+  `context.pack(query, reviewed_only=True)` builds the pack from the memory rows a person
+  other than their writer verified; the last line of its `rendered` and its `section_meta`
+  name the sections left out
+  ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+  It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
@@ -311,7 +316,16 @@ What an agent framework holds between turns:
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
   is recorded under the run too), and on exit credits the keys a
-  non-abstained `memory.ask` cited as the run's `memories_used`. A run id that is not a
+  non-abstained `memory.ask` cited as the run's `memories_used`. The scope keeps the
+  version of each key where it knows one: the one the answer named for a cited key
+  (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
+  key or a hit (a mapping with `memory_key` and `version`). The first version recorded
+  for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
+  sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
+  no version, and leaves the field out when no key has one.
+  `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
+  list for a run closed by hand: one entry for each key, 0 for unknown
+  ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
   header value (a character outside printable ASCII) is not sent as the header, and a
   call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used
@@ -350,7 +364,11 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
   and archives it.
 - `loom.integrations.haystack.LoomDocumentStore(org, namespace, ...)` stores native
   Haystack documents in Loom knowledge; `LoomRetriever(store)` is a retrieval
-  component. Install the `[haystack]` extra.
+  component. Install with `pip install "clickhouse-loom[haystack]"`. Needs a running
+  Loom server with indexing and search providers configured; those providers may
+  cost money. The range, and the fact that `count_documents` and `filter_documents`
+  read the whole store while retrieval is capped at 100 chunk candidates, are in
+  [Haystack](../features/integrations/frameworks.md#haystack).
 - `loom.integrations.dspy.LoomKnowledgeRetriever(agent)` and
   `LoomMemoryRetriever(agent, user_id=...)` are DSPy retrievers over
   `knowledge.search` and `memory.search`: calling one returns a `dspy.Prediction`
@@ -457,7 +475,7 @@ whose body has neither, or one the SDK raised itself:
 | `AuthInvalid`          | `AUTH_INVALID`; status 401                                                      |                                                                                                                                              |
 | `AuthInsufficient`     | `AUTH_INSUFFICIENT`; status 403                                                 |                                                                                                                                              |
 | `NotFound`             | `RESOURCE_NOT_FOUND`; status 404                                                |                                                                                                                                              |
-| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code                     | `.current_sha256`: a write retries without re-reading; `memory.verify` and a definition approval read again first                            |
+| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code                     | `.current_sha256`: a write retries with it; empty for a `high` row, read by key; `memory.verify` and a definition approval read again first  |
 | `IdempotentConflict`   | `IDEMPOTENT_CONFLICT`                                                           |                                                                                                                                              |
 | `WrongCell`            | `WRONG_CELL`                                                                    | subclass of `PreconditionFailed`; `.org` and `.cell` (the org's cell, or ''): look its host up with the router's `GET /cells/lookup`         |
 | `BackendUnavailable`   | `BACKEND_UNAVAILABLE`, any 5xx, and `NETWORK` (no response)                     | `cannot reach <base_url>: …`, `no response from <base_url>: …` (a write that broke off, a timeout), or `response from <base_url> cut off: …` |

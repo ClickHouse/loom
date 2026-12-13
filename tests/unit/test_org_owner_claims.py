@@ -121,7 +121,7 @@ class _Directory:
             assert body["owner_claim_version"] == row["owner_claim_version"] + 1
             row["owner_claim_sha256"] = bytes.fromhex(body["owner_claim_sha256"])
             row["owner_claim_version"] = body["owner_claim_version"]
-            row["owner_claim_expires_at"] = self.now + timedelta(hours=1)
+            row["owner_claim_expires_at"] = self.now + timedelta(seconds=body["owner_claim_ttl_s"])
             row["claimed_at"] = None
         if "display_name" in body:
             row["display_name"] = body["display_name"]
@@ -318,6 +318,17 @@ async def test_an_org_with_no_claim_gets_one_only_by_reissue(directory: _Directo
     assert reissued.owner_claim and reissued.owner_claim_version == 1
     found = await directory.claimable("acme")
     assert found is not None and found.admits(reissued.owner_claim)
+
+
+async def test_a_created_or_reissued_claim_lives_org_owner_claim_ttl_hours(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "org_owner_claim_ttl_hours", 5)
+    row, _ = await org_claims.create("acme", "Acme", "admin", "admin")
+    assert row["owner_claim_expires_at"] == (directory.now + timedelta(hours=5)).isoformat()
+    monkeypatch.setattr(settings, "org_owner_claim_ttl_hours", 7)
+    row, _ = await org_claims.reissue("acme", row["version"], "admin")
+    assert row["owner_claim_expires_at"] == (directory.now + timedelta(hours=7)).isoformat()
 
 
 async def test_an_update_makes_exactly_one_change(directory: _Directory) -> None:
@@ -1440,9 +1451,11 @@ def test_without_mail_a_sign_up_answers_503(signup: Any, monkeypatch: pytest.Mon
 def test_on_the_first_cell_a_sign_up_needs_both_default_limits(
     directory: _Directory, signup: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cell holds every org it signs up to the default limits, so both must be set;
-    turning one to 0 at runtime closes the link send and the verified POST at once."""
+    """A cell runs under the Postgres authority and holds every org it signs up to the
+    default limits, so both must be set; turning one to 0 at runtime closes the link send
+    and the verified POST at once."""
     _counted, sent, _created = signup
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     client = _client()
     r = client.post("/v1/auth/org-signup", json={"org": "acme", "email": "ann@x.com"})
     assert r.status_code == 202
@@ -1544,6 +1557,10 @@ def test_the_domain_limit_skips_shared_mail_domains(
     for n in range(3):
         token = org_signup.link_token(f"g-{n}", f"g-{n}", f"p{n}@gmail.com")
         assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
+    # A domain the list names, in any case and spacing, is passed over too.
+    monkeypatch.setattr(settings, "self_signup_shared_email_domains", "gmail.com, Corp.com")
+    token = org_signup.link_token("c-3", "c-3", "p3@corp.com")
+    assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
 
 
 def test_under_sso_a_verified_link_for_an_email_with_an_account_creates_no_org(
@@ -1700,6 +1717,8 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
                 "created_at": now,
                 "updated_at": now,
                 "version": 1,
+                "state": "active",
+                "suspended_at": None,
             }
         )
         return rows[name]
@@ -1757,13 +1776,9 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
     monkeypatch.setattr(attempts.Attempts, "blocked", no_failed)
     monkeypatch.setattr(settings, "self_signup_new_org", True)
     monkeypatch.setattr(settings, "smtp_url", "")
-    # Every org it signs up is held to the default limits: both must be set.
-    monkeypatch.setattr(settings, "org_default_max_memories", 1000)
+    # No memories or documents limit holds here, so none needs to be set.
+    monkeypatch.setattr(settings, "org_default_max_memories", 0)
     monkeypatch.setattr(settings, "org_default_max_documents", 0)
-    signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
-    assert signup.status_code == 503
-    assert signup.json()["detail"]["code"] == "ORG_SIGNUP_NEEDS_QUOTA"
-    monkeypatch.setattr(settings, "org_default_max_documents", 100)
     signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
     assert signup.json()["detail"]["code"] == "MAIL_UNAVAILABLE"  # served, not 404
     # A verified link's page carries the claim in a form posting to this host's landing.

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 import json
 import re
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
 
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import guidance_for_row
+from server.operations import read_projection
 from server.transport import mcp_call, mcp_outcome, mcp_tools
 from server.transport.lean_results import (
     DIAGNOSTIC_KEYS,
@@ -130,18 +136,26 @@ PAYLOAD = {
         "embedding_model": "text-embedding-3-large",
     },
     "profile": {"results": []},
+    # as the fan-out serves conversation.search's answer
     "conversations": {
-        "hits": [
+        "results": [
             {
+                "ref": "session:4ab6#3",
                 "thread_id": "4ab6",
                 "msg_id": "8a46",
-                "role": "user",
+                "said": "user",
+                "ts": datetime(2026, 7, 14, 11, 7, 12, tzinfo=UTC),
+                "title": "",
+                "by": "",
                 "content_excerpt": "which location u r on?",
-                "ts": "2026-07-14T11:07:12",
-                "namespace": "alice",
+                "namespace": "",
+                "source": "conversation",
+                "match": "lexical",
             }
         ],
-        "results": [],
+        "namespaces_skipped": [],
+        "lexical_truncated": False,
+        "empty_note": "",
     },
 }
 
@@ -171,7 +185,7 @@ def test_lean_keeps_the_answer_and_drops_the_ranking() -> None:
     assert out["memory"]["retrieval_confidence"] == 0.597
     assert out["memory"]["next_page"].startswith("page/")
     assert out["memory"]["abstain"] is False
-    assert out["conversations"]["hits"][0]["content_excerpt"] == "which location u r on?"
+    assert out["conversations"]["results"][0]["content_excerpt"] == "which location u r on?"
 
 
 def test_lean_cuts_the_payload_by_more_than_half() -> None:
@@ -246,6 +260,46 @@ def test_both_return_sites_go_through_the_trim() -> None:
     )
 
 
+def test_a_by_name_search_that_found_nothing_carries_no_request_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `memory.search` or `knowledge.search` result carries the call's request
+    id. MCP serves the two by name on the assistant toolset alone, which reads an op's
+    output as HTTP returns it and files no report, so the id would reach no client that
+    can name it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, post_rows
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+
+    def served(op_name: str, result: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        op = OPERATIONS_BY_NAME[op_name]
+        arguments = {"org": "acme", "namespace": "team", "query": "freeze"}
+        target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+        call = mcp_call._AdmittedCall(
+            1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
+        )
+        reply = asyncio.run(mcp_outcome._success_response(call, result, 0, (None, None), None))
+        answer = reply["result"]
+        return json.loads(answer["content"][0]["text"]), answer["structuredContent"]
+
+    hit = {"memory_key": "k", "content_excerpt": "text", "rank_score": 0.9}
+    usable = {"results": [hit], "abstain": False, "retrieval_risk": "low", "embedding_model": "m"}
+    for op_name, result in (
+        ("memory.search", {**usable, "results": []}),
+        ("memory.search", {**usable, "abstain": True, "retrieval_risk": "abstain"}),
+        ("memory.search", {**usable, "retrieval_risk": "high"}),
+        ("memory.search", {**usable, "degraded": ["rerank: input_order_kept (ReadTimeout)"]}),
+        ("knowledge.search", {"results": [], "embedding_model": "m"}),
+    ):
+        text, structured = served(op_name, result)
+        assert "request_id" not in text and "request_id" not in structured, (op_name, result)
+        assert text == structured
+
+
 def test_a_definition_never_carries_the_compiler_tiers_placeholder_signature() -> None:
     from server.code.domain.units import readable_signature, unit_from_symbol
 
@@ -288,6 +342,10 @@ def test_loom_search_hits_drop_the_metadata_the_model_never_acts_on() -> None:
         assert gone not in hit, gone
     for k in ("bodies_returned", "bodies_elided", "tokens_returned"):
         assert k not in out["memory"], k
+    # A past-session turn keeps its ref, drops the ranking's fields and keeps its minute.
+    (turn,) = out["conversations"]["results"]
+    assert turn["ref"] == "session:4ab6#3" and turn["ts"] == "2026-07-14 11:07"
+    assert not {"source", "match", "msg_id"} & set(turn)
     # A foreign row keeps its namespace; a dated row drops created_at.
     p = copy.deepcopy(PAYLOAD)
     p["memory"]["results"][0]["namespace"] = "core-tracker"
@@ -555,3 +613,35 @@ def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> N
         arguments = {"query": "q", **fields}
         coerce_search_arguments(arguments)
         assert arguments["namespace_scope"] == scope, fields
+
+
+def test_stage_kept_only_when_undecided() -> None:
+    decided = {"memory_key": "a", "said_by": "user", "stage": "decided", "value": "x"}
+    undecided = {"memory_key": "b", "said_by": "assistant", "stage": "undecided", "value": "y"}
+    assert lean(decided) == {"memory_key": "a", "value": "x"}
+    assert lean(undecided) == undecided
+    # a payload with `stage` and no `said_by` is some other object's stage
+    other = {"name": "build", "stage": "decided"}
+    assert lean(other) == other
+
+
+def test_a_projected_list_entry_sends_no_stage_for_a_decided_row() -> None:
+    """Fails when a memory.list entry projected by `fields` keeps the `stage` of a decided
+    row on MCP: the entry carries `said_by` beside it, unnamed, so both are dropped."""
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+
+    entry = _MemoryListEntry(
+        memory_key="ci_cache",
+        memory_type="preference",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        tags=["source:claude-code", "source_role:user"],
+        value="Pin exact versions",
+    )
+    entry._projection = read_projection.resolve(
+        _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+    )
+    payload = MemoryListOutput(entries=[entry], truncated=False).model_dump(mode="json")
+    assert payload["entries"][0]["stage"] == "decided"
+    assert lean(payload)["entries"] == [{"memory_key": "ci_cache", "value": "Pin exact versions"}]

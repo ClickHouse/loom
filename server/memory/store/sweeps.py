@@ -13,7 +13,13 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.repair_walk import Key, KeySlice, key_of
 from server.memory.store.key_slices import slice_where
-from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
+from server.memory.store.rows import (
+    IDENTITY_COLUMNS,
+    MemoryRow,
+    _hydrate,
+    identity_key,
+    next_version,
+)
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
 
 _NOT_TTL_MANAGED = (
@@ -31,6 +37,16 @@ _NOT_LOCKED_AGAINST_EXPIRY = (
     " AND (lock_mode = 'read_only'"
     " OR (lock_mode = 'no_delete' AND on_expire NOT IN ('demote', 'anonymize'))))"
 )
+
+# loom.memory's sort key: what FINAL collapses on, and what a keyed read names
+# so the primary index prunes it.
+_MEMORY_KEY = ", ".join(IDENTITY_COLUMNS)
+
+# The keys a subquery may hand the primary index. ClickHouse prepares such a set
+# for the index at a cost that grows faster than the set (9.3 s and 859 MiB for
+# 200,000 keys); past this many it filters by the set unpruned.
+# not a setting: follows the cost of ClickHouse's index set, not a deployment's load
+_INDEX_SET_MAX_KEYS = 10_000
 
 
 async def find_expired_candidates(
@@ -66,35 +82,69 @@ async def find_expired_candidates(
         extra += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
     extra += org_registry.ch_refused_sql("org", refused, params)
-    # Ask whether anything has expired before reading the sixty-column
-    # projection under FINAL. The probe is narrow (two
-    # columns) and not FINAL: a live version that qualifies is a physical
+    due = f"""tombstoned_at IS NULL
+          AND expires_at IS NOT NULL
+          AND expires_at <= now(){extra}"""
+    # Ask whether anything has expired before any read under FINAL. The probe
+    # is narrow and not FINAL: a live version that qualifies is a physical
     # row, so an empty probe means an empty sweep; a superseded version that
-    # still qualifies only costs the full read that follows.
+    # still qualifies only costs the reads that follow.
     probe = await ch.query_all(
         f"""
         SELECT 1
         FROM loom.memory
-        WHERE tombstoned_at IS NULL
-          AND expires_at IS NOT NULL
-          AND expires_at <= now(){extra}
+        WHERE {due}
         LIMIT 1
         """,
         params={k: v for k, v in params.items() if k != "lim"},
     )
     if not probe:
         return []
+    # The batch is read by key. Under FINAL the WHERE applies after the merge,
+    # and ClickHouse reads the projection's other columns for the kept rows
+    # alone only by lazy materialization, which it skips while the table
+    # carries a patch part (a retention restamp writes one on loom.memory): a
+    # statement that filters the projection then reads every stored value of
+    # the table for one batch. This one names the batch's keys first, each
+    # level restricted by the full sort key of the one inside it, so the
+    # primary index prunes a FINAL read to the granules of its keys:
+    #   holders  no FINAL, the probe's columns over the table: the keys that
+    #            hold a qualifying physical row. Every due head is one (see
+    #            the probe), and so is a version a pass superseded that waits
+    #            for its merge.
+    #   heads    FINAL, narrow columns: of the holders' heads the ones still
+    #            due, oldest expiry first, at most the batch. A superseded
+    #            version is dropped here, before the LIMIT, so however many
+    #            wait for a merge they take no slot from a due row. Past
+    #            _INDEX_SET_MAX_KEYS holders (the batch, when that is larger)
+    #            this read is not pruned: it takes the narrow columns of the
+    #            table.
+    #   rows     FINAL over the batch's keys: the projection.
     rows = await ch.query_all(
         _MEMORY_FINAL_PROJECTION
         + f"""
-        WHERE tombstoned_at IS NULL
-          AND expires_at IS NOT NULL
-          AND expires_at <= now(){extra}
+        WHERE ({_MEMORY_KEY}) IN (
+            SELECT {_MEMORY_KEY}
+            FROM loom.memory FINAL
+            WHERE ({_MEMORY_KEY}) IN (
+                SELECT {_MEMORY_KEY}
+                FROM loom.memory
+                WHERE {due}
+            )
+              AND {due}
+            ORDER BY expires_at ASC
+            LIMIT {{lim:UInt32}}
+        )
+          AND {due}
         ORDER BY expires_at ASC
         LIMIT {{lim:UInt32}}
         {_SEQUENTIAL}
         """,
         params=params,
+        # The batch's own keys always prune the read of its rows.
+        settings={
+            "use_index_for_in_with_subqueries_max_values": max(int(batch_size), _INDEX_SET_MAX_KEYS)
+        },
     )
     return [_hydrate(r) for r in rows]
 
@@ -289,6 +339,28 @@ _EMBEDDING_MIRROR_COLUMNS = f"""m.org, m.namespace, m.agent, m.user_id, m.sessio
                m.content_sha256, m.created_at"""
 
 
+class ReindexPosition(NamedTuple):
+    """Where a memory.reindex page ended, in its order: created_at (epoch seconds), then
+    the identity tuple."""
+
+    at: int
+    agent: str
+    user: str
+    session: str
+    key: str
+
+    @classmethod
+    def of(cls, row: dict[str, Any]) -> ReindexPosition:
+        """The position of a row `find_memories_to_reindex` returned."""
+        return cls(
+            int(row["created_at_s"]),
+            str(row["agent"]),
+            str(row["user_id"]),
+            str(row["session_id"]),
+            str(row["memory_key"]),
+        )
+
+
 async def find_memories_to_reindex(
     org: str,
     namespace: str,
@@ -296,36 +368,52 @@ async def find_memories_to_reindex(
     embedding_model: str,
     force: bool,
     limit: int,
+    after: ReindexPosition | None = None,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """memory.reindex's input: the namespace's live memories, newest first,
-    as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`). Without `force`,
-    only keys with no live embedding row under `embedding_model` (the model
-    is part of the embeddings sort key, so an old-model row coexists with the
-    new one). The rows memory.set never embeds are never returned: a
-    'high'-sensitivity row stays out of every search leg by having no
-    embedding row, and episodic/profile rows are unsearchable."""
+) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
+    """memory.reindex's input: the namespace's live memories, newest first, below
+    `after`, as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`) with the epoch
+    seconds of their position (`created_at_s`, `ReindexPosition.of`), and the position
+    of the last one when the page is full (None once the oldest was read). Without
+    `force`, only memories (by the whole identity: one key is often written per user)
+    with no vector under `embedding_model`: no live embedding row of the model (the
+    model is part of the embeddings sort key, so an old-model row coexists with the new
+    one), or only a stub, waiting or marked failed. The rows memory.set never embeds
+    are never returned: a 'high'-sensitivity row stays out of every search leg by having
+    no embedding row, and episodic/profile rows are unsearchable. One statement reads the
+    page whole: under `ORDER BY ... LIMIT` ClickHouse reads `m.value` only for the rows the
+    limit keeps (lazy materialization, on by default for limits up to 10,000), `FINAL` too."""
     ch = ch or _default_client()
     missing_only = (
         ""
         if force
         else """
-          AND m.memory_key NOT IN (
-              SELECT memory_key FROM loom.memory_embeddings FINAL
+          AND (m.agent, m.user_id, m.session_id, m.memory_key) NOT IN (
+              SELECT agent, user_id, session_id, memory_key FROM loom.memory_embeddings FINAL
               WHERE org = {org:String} AND namespace = {ns:String}
                 AND embedding_model = {model:String}
                 AND tombstoned_at IS NULL
+                AND embedding_dim > 0
           )"""
+    )
+    below = (
+        ""
+        if after is None
+        else """
+          AND (toUnixTimestamp(m.created_at), m.agent, m.user_id, m.session_id, m.memory_key)
+              < ({at:Int64}, {agent:String}, {user:String}, {session:String}, {key:String})"""
     )
     rows = await ch.query_all(
         f"""
-        SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
+        SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version,
+               toUnixTimestamp(m.created_at) AS created_at_s
         FROM loom.memory AS m FINAL
         WHERE m.org = {{org:String}} AND m.namespace = {{ns:String}}
           AND m.tombstoned_at IS NULL
           AND m.sensitivity != 'high'
-          AND m.memory_type NOT IN {{unsearchable:Array(String)}}{missing_only}
-        ORDER BY m.created_at DESC
+          AND m.memory_type NOT IN {{unsearchable:Array(String)}}{missing_only}{below}
+        ORDER BY m.created_at DESC, m.agent DESC, m.user_id DESC, m.session_id DESC,
+                 m.memory_key DESC
         LIMIT {{lim:UInt32}}
         """,
         params={
@@ -334,10 +422,12 @@ async def find_memories_to_reindex(
             "model": embedding_model,
             "lim": int(limit),
             "unsearchable": sorted(NON_SEARCHABLE_TYPES),
+            **(after._asdict() if after else {}),
         },
     )
     if not rows:
-        return []
+        return [], None
+    position = ReindexPosition.of(rows[-1]) if len(rows) >= limit else None
     # Each row is written one above the newest of its memory row and its key's rows of
     # this model (an embedding-only re-emit or a stub tombstone can sit above the
     # memory row), not at a version drawn after the embed call: a 'high' write that
@@ -375,7 +465,7 @@ async def find_memories_to_reindex(
             "version": max(int(r["version"]), ev.get(k, 0)) + 1,
         }
         for r, k in zip(rows, keys, strict=True)
-    ]
+    ], position
 
 
 def in_flight_cutoff(version: int) -> int:

@@ -101,11 +101,13 @@ def test_new_served_content_under_a_required_key_is_held() -> None:
     head = _row(value=_OLD)
     new = _next(head, value=_NEW)
     with pytest.raises(ChecksRequiredError) as refused:
-        admit([new], _heads(head), suite=_answer(new, state="missing"))
+        admit(
+            [new], _heads(head), writer="human:test", rules={}, suite=_answer(new, state="missing")
+        )
     assert [h.memory_key for h in refused.value.held] == ["deploy_window"]
     assert refused.value.held[0].content_sha256 == sha256_value(_NEW)
     assert refused.value.status_code == 409 and refused.value.code == "CHECKS_REQUIRED"
-    admit([new], _heads(head), suite=_answer(new, state="satisfied"))
+    admit([new], _heads(head), writer="human:test", rules={}, suite=_answer(new, state="satisfied"))
 
 
 @pytest.mark.parametrize("over", [{"pinned": 1}, {"tags": ["reviewed"]}, {"status": "conflicted"}])
@@ -114,14 +116,14 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
     or refused on an answer that names no pair: none writes new served text."""
     head = _row(value=_OLD)
     same = _next(head, **over)
-    admit([same], _heads(head), suite=_answer(same, state="failed"))
-    admit([same], _heads(head), suite=SuiteAnswer())
+    admit([same], _heads(head), writer="human:test", rules={}, suite=_answer(same, state="failed"))
+    admit([same], _heads(head), writer="human:test", rules={}, suite=SuiteAnswer())
 
 
 def test_an_answered_uncovered_key_is_written() -> None:
     head = _row(value=_OLD)
     new = _next(head, value=_NEW)
-    admit([new], _heads(head), suite=_answer(new, state=None))
+    admit([new], _heads(head), writer="human:test", rules={}, suite=_answer(new, state=None))
 
 
 def test_a_candidate_the_read_did_not_answer_refuses() -> None:
@@ -130,10 +132,10 @@ def test_a_candidate_the_read_did_not_answer_refuses() -> None:
     head = _row(value=_OLD)
     new = _next(head, value=_NEW)
     with pytest.raises(BackendUnavailableError, match="could not be read; nothing was written"):
-        admit([new], _heads(head), suite=SuiteAnswer())
+        admit([new], _heads(head), writer="human:test", rules={}, suite=SuiteAnswer())
     first = store.build_memory_version_row(_row(memory_key="fresh", value=_NEW))
     with pytest.raises(BackendUnavailableError):
-        admit([first], {}, suite=SuiteAnswer())
+        admit([first], {}, writer="human:test", rules={}, suite=SuiteAnswer())
 
 
 @pytest.mark.suite_gate
@@ -229,7 +231,7 @@ def test_a_tombstone_a_rejection_and_a_proposal_are_never_held() -> None:
     for row in (tombstone, rejected, redacted, proposal):
         assert gate.pairs([row]) == []
         heads = {} if row is proposal else _heads(head)
-        admit([row], heads, suite=SuiteAnswer())
+        admit([row], heads, writer="human:test", rules={}, suite=SuiteAnswer())
 
 
 @pytest.mark.parametrize("status", ["duplicate", "superseded"])
@@ -239,11 +241,13 @@ def test_a_row_made_served_from_a_status_that_is_not_served_is_checked(status: s
     head = _row(value=_OLD, status=status)
     served_again = _next(head, status="active")
     with pytest.raises(ChecksRequiredError):
-        admit([served_again], _heads(head), suite=_answer(served_again))
+        admit(
+            [served_again], _heads(head), writer="human:test", rules={}, suite=_answer(served_again)
+        )
     gone = _row(value=_OLD, tombstoned_at=datetime.now(UTC).replace(tzinfo=None))
     restored = _next(gone, tombstoned_at=None)
     with pytest.raises(ChecksRequiredError):
-        admit([restored], _heads(gone), suite=_answer(restored))
+        admit([restored], _heads(gone), writer="human:test", rules={}, suite=_answer(restored))
 
 
 def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
@@ -257,11 +261,17 @@ def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
         value=_NEW,
         tombstoned_at=datetime.now(UTC).replace(tzinfo=None),
     )
-    admit([older, newer], _heads(head), suite=_answer(older))
+    admit([older, newer], _heads(head), writer="human:test", rules={}, suite=_answer(older))
     assert gate.pairs(gate.newest([older, newer])) == []
     served_last = store.build_memory_version_row(head, version=head.version + 3, value=_NEW)
     with pytest.raises(ChecksRequiredError) as refused:
-        admit([newer, served_last, older], _heads(head), suite=_answer(served_last))
+        admit(
+            [newer, served_last, older],
+            _heads(head),
+            writer="human:test",
+            rules={},
+            suite=_answer(served_last),
+        )
     assert len(refused.value.held) == 1
 
 
@@ -277,8 +287,8 @@ def test_the_hash_is_the_served_one_for_a_value_with_a_null_field() -> None:
     by_column = ("o", "ns", "deploy_window", "f" * 64)
     wrong = SuiteAnswer(frozenset({by_column}), {by_column: Check(_SUITE, _REVISION, "satisfied")})
     with pytest.raises(BackendUnavailableError):
-        admit([new], _heads(head), suite=wrong)
-    admit([new], _heads(head), suite=_answer(new, state="satisfied"))
+        admit([new], _heads(head), writer="human:test", rules={}, suite=wrong)
+    admit([new], _heads(head), writer="human:test", rules={}, suite=_answer(new, state="satisfied"))
     # A head read as a MemoryRow hashes its value the same way.
     assert gate.served_hash(_row(value=value)) == served
 
@@ -289,7 +299,7 @@ def test_the_suite_check_runs_after_the_review_permit() -> None:
     head = _row(status="proposed", requires_review=True, value=_OLD)
     activated = _next(head, status="active", value=_NEW)
     with pytest.raises(PermissionError, match="independent human administrator"):
-        admit([activated], _heads(head), suite=_answer(activated))
+        admit([activated], _heads(head), writer="human:test", rules={}, suite=_answer(activated))
 
 
 # ---------------------------------------------------------------- where it is read
@@ -325,7 +335,8 @@ def test_both_commit_functions_read_before_their_commit_section_and_pass_the_ans
     (target,) = assigned.targets
     (admission,) = calls(held, "admit")
     passed = {k.arg: ast.unparse(k.value) for k in admission.keywords}
-    assert passed == {"suite": ast.unparse(target)}
+    assert set(passed) == {"writer", "rules", "suite"}
+    assert passed["suite"] == ast.unparse(target)
 
 
 @pytest.mark.suite_gate

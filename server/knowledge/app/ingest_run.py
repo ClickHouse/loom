@@ -13,10 +13,8 @@ it is:
    embed the rest in one batch;
 3. **publish**: decide the revision (and check the expected one), record the
    new chunk version (`doc_version`) on the job and insert its chunks, each
-   naming that revision; then, under the source's claim (which other ingests
-   of the source, a dataset approval, a metadata edit of an ingested document,
-   a restore, a move and a delete's retirement of a deleted source's leftovers take;
-   every other write does not), check a cancel and refuse the
+   naming that revision; then, under the source's claim (which every write of the
+   source takes, `source_claims`), check a cancel and refuse the
    publish when the source changed since the revision was decided, write the
    document row (the switch: revision, format, artifact, parser, coverage) and
    retire the chunks and the dataset snapshots of earlier versions. A table of
@@ -45,7 +43,6 @@ import contextvars
 import hashlib
 import json
 import logging
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -56,14 +53,16 @@ from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
     BackendUnavailableError,
+    ChecksRequiredError,
     EmbedTimeoutError,
     QuotaExceededError,
     ValidationError,
 )
+from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseLost
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import chunk_writes, datasets, ingest_jobs
+from server.knowledge.app import chunk_writes, datasets, document_gate, ingest_jobs, source_claims
 from server.knowledge.app.extractors import (
     ExtractionFailed,
     ExtractorUnavailable,
@@ -71,6 +70,7 @@ from server.knowledge.app.extractors import (
     extract,
 )
 from server.knowledge.domain.chunking import chunk_context, embedding_text
+from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.extract.artifact import Artifact
 from server.knowledge.domain.extract.structural import StructuralChunk, chunk_artifact
 from server.knowledge.domain.ingest_states import OPEN_STATES
@@ -99,7 +99,6 @@ _RUN_TOKEN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
 # server up to `rmt_carry._TRANSIT_S` later, run for a claimed statement's server-side limit, and
 # commit within `rmt_carry._RELEASE_MARGIN_S`. The rerun reads its outcome from the stored rows.
 JOB_LEASE_S = 120.0  # not a setting: renewed while the job runs; it bounds a dead holder
-_SOURCE_CLAIM_S = 60.0  # not a setting: bounds one publish's few statements
 # The first retry waits this long, doubling per attempt.
 _RETRY_BASE_S = 5  # not a setting: knowledge_ingest_max_attempts bounds the retries
 # The longest wait between attempts, far inside the job row's 30-day TTL.
@@ -156,21 +155,8 @@ class Parsed:
     artifact_sha256: str
     chunks: list[StructuralChunk]
     original_size: int  # the stored original's bytes, for the document row
-
-
-def claim_source(
-    org: str, namespace: str, source_uri: str, *, wait_s: float = 10
-) -> AbstractAsyncContextManager[bool]:
-    """The source's claim, which an ingest's publish, a dataset approval, a metadata
-    edit of an ingested document, a restore, a move and a delete's retirement of a deleted
-    source's leftovers take (text writes do not, and a live document's delete only to
-    retire chunks a write stored after its first retirement):
-    `async with` it yields whether it is held, waiting up to `wait_s` for another holder."""
-    from server.core import leases
-
-    return leases.holding(
-        f"knowledge-source:{org}:{namespace}:{source_uri}", ttl_s=_SOURCE_CLAIM_S, wait_s=wait_s
-    )
+    # What the required regression suites said of the extracted text (`_admitted`).
+    admission: DocumentAdmission
 
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
@@ -336,6 +322,7 @@ async def _parse(job: dict[str, Any]) -> Parsed:
             f"{artifact.coverage.extracted} of {artifact.coverage.total} {artifact.coverage.unit}"
             " extracted; ingest with allow_partial to publish it anyway",
         )
+    admission = await _admitted(job, artifact)
     size = settings.knowledge_chunk_size
     chunks = chunk_artifact(artifact, size=size, stride=min(settings.knowledge_chunk_stride, size))
     if not chunks:
@@ -350,7 +337,23 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     sha = await blobs.put(
         job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
     )
-    return Parsed(artifact, sha, chunks, len(data))
+    return Parsed(artifact, sha, chunks, len(data), admission)
+
+
+async def _admitted(job: dict[str, Any], artifact: Artifact) -> DocumentAdmission:
+    """The admission of the text the job would publish, read once the text exists and
+    before it is chunked, its artifact stored or anything embedded.
+    JobFailed("checks_required"), with the refusal's sentence, when a required
+    regression suite holds it: the op answered its job before the text existed, so the
+    job's status carries the refusal. The sentence stored is the narrowed one, with no
+    state of the suite: the status op serves it to every reader of the job."""
+    digest = sha256_document_text(f"{job['title']}\n{render_text(artifact)}")
+    try:
+        return await document_gate.require(job["org"], job["namespace"], job["source_uri"], digest)
+    except ChecksRequiredError as e:
+        raise JobFailed(
+            "checks_required", ChecksRequiredError(e.held, narrowed=True).message
+        ) from e
 
 
 async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[float]], int]:
@@ -401,15 +404,16 @@ async def _check_unchanged(
     """Under the source's claim: JobFailed("revision_conflict") when the source is no
     longer as it was when this publish decided its revision; a retry when one of its
     datasets was approved since the publish read them (`datasets.check_unchanged`)."""
-    latest = await documents_repo.get_one(
-        job["org"], job["namespace"], job["source_uri"], include_superseded=True
-    )
-    # Any row written since the revision was decided (a text write or a live delete, which
-    # take no claim, or a metadata edit or restore that took it first) changes the latest
-    # version, so this publish's revision, which its chunks record, is stale. Its version
+    uri = job["source_uri"]
+    # Read with sequential consistency: a write that released the claim just before this
+    # publish took it may have landed on another replica.
+    heads = await source_claims.heads_under_claim(job["org"], job["namespace"], {uri: prior})
+    # Any row written since the revision was decided (any write that took the claim
+    # first, or one of an older build, which takes none) changes the latest version, so
+    # this publish's revision, which its chunks record, is stale. Its version
     # is past the one it read (`_publish`): with the source unchanged its row outranks
     # every earlier one in FINAL.
-    if documents_repo.version_of(latest) != documents_repo.version_of(prior):
+    if uri in heads.moved:
         raise JobFailed("revision_conflict", "the source changed while it was published")
     await datasets.check_unchanged(job, datasets_read)
 
@@ -520,7 +524,7 @@ async def _publish(
     # deadline cutting it off) may leave the row to land later.
     in_flight = published = False
     try:
-        async with claim_source(org, ns, uri) as held:
+        async with source_claims.claim_source(org, ns, uri) as held:
             if not held:
                 raise BackendUnavailableError(
                     "another write of this source holds it", operation="knowledge.ingest"
@@ -534,7 +538,7 @@ async def _publish(
             await _current(job)  # an erased job writes no document row
             in_flight = True
             try:
-                await _insert_document(row, prior)
+                await _insert_document(row, prior, parsed.admission)
             except OlderNotRetired:  # the row is in: the publish stands
                 in_flight, published = False, True
                 raise
@@ -593,7 +597,9 @@ def _may_have_landed(e: Exception) -> bool:
     return True
 
 
-async def _insert_document(row: DocumentInsertRow, prior: DocumentRow | None) -> None:
+async def _insert_document(
+    row: DocumentInsertRow, prior: DocumentRow | None, admission: DocumentAdmission
+) -> None:
     """The document row, then the older versions' chunks retired (`retire_older`).
     OlderNotRetired when only the retirement failed, the row in; JobFailed when a write
     of the source committed since `prior` was read, or the source is new and its org at
@@ -601,8 +607,8 @@ async def _insert_document(row: DocumentInsertRow, prior: DocumentRow | None) ->
     try:
         await documents_repo.insert_one(
             row,
+            admission=admission,
             over=documents_repo.version_of(prior),
-            sources_added=documents_repo.new_source(prior),
             retire_older=True,
             chunked=True,
         )

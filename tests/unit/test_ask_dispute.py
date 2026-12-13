@@ -178,6 +178,23 @@ async def test_alternatives_are_stated_with_their_scope(namespace: dict[str, Any
     assert "; definition/a applies to no declared scope)" in user
 
 
+async def test_alternatives_by_period_are_stated_with_their_days(namespace: dict[str, Any]) -> None:
+    """Fails when the mark of two definitions told apart by their periods names no
+    period, or prints a note as part of what a definition applies to."""
+    ended = {"effective_to": "2024-12-31", "note": "Replaced by the longer window."}
+    since = {"team": "Growth", "effective_from": "2025-01-01"}
+    _put(namespace, (A, {**THIRTY, "applies_to": ended}), (B, {**NINETY, "applies_to": since}))
+    [hit] = await _attach(_definition(A, {**THIRTY, "applies_to": ended}))
+    assert _dispute(hit).state == "alternatives"
+    _, user = await _prompt(QUESTION, hit)
+    mark = (
+        "ALTERNATIVE to definition/a, applies to team=Growth, effective_from=2025-01-01; "
+        "definition/a applies to effective_to=2024-12-31"
+    )
+    assert _OTHER_LINE.format(mark=mark, nonce=_nonce(user)) in user
+    assert "note=" not in user
+
+
 async def test_an_allowed_pair_is_marked_both_apply(namespace: dict[str, Any]) -> None:
     """Fails when a pair an admin recorded as both applying reads as a dispute, or when
     its window gets the latest-word note."""

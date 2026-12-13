@@ -227,36 +227,42 @@ def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
     ]
 
 
-def test_filter_reads_and_prints_names_that_are_not_utf8(tmp_path: Path) -> None:
-    """Window lists carry raw git names; a member path is printed back byte for byte."""
+def test_filter_drops_names_that_are_not_utf8_and_prints_members_verbatim(
+    tmp_path: Path,
+) -> None:
+    """A window name that is not UTF-8 is dropped with the converter's warning: no tier
+    holds a row under one, so it selects no member. A member path is printed back byte
+    for byte, one whose name is not UTF-8 too."""
     changed = tmp_path / "changed.txt"
-    changed.write_bytes(b"packages/caf\xe9/src/a.ts\0packages/lib/caf\xe9.md\0")
     # A UTF-8 locale other than C gives stdout the strict error handler;
     # pin it so the test does not depend on the host's locale.
     env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
     env.pop("PYTHONUTF8", None)
-    out = subprocess.run(
-        [
-            sys.executable,
-            os.fsencode(_SCRIPT),
-            b"filter",
-            b"--changed-file-list",
-            os.fsencode(changed),
-            b"--",
-            b"packages/caf\xe9",
-            b"packages/lib",
-        ],
-        env=env,
-        check=True,
-        capture_output=True,
-    )
-    # NUL-terminated: a member name may hold any byte but NUL, a newline included.
-    assert out.stdout == b"packages/caf\xe9\0"
-    changed.write_bytes(b"caf\xe9.md\0package.json\0")
-    for cmd in (b"has-config", b"has-shared"):
+
+    def run(cmd: bytes, *members: bytes) -> subprocess.CompletedProcess[bytes]:
         argv = [sys.executable, os.fsencode(_SCRIPT), cmd, b"--changed-file-list"]
-        rc = subprocess.run([*argv, os.fsencode(changed)], env=env, capture_output=True)
+        return subprocess.run([*argv, os.fsencode(changed), *members], env=env, capture_output=True)
+
+    changed.write_bytes(b"packages/caf\xe9/src/a.ts\0packages/lib/caf\xe9.md\0")
+    out = run(b"filter", b"--", b"packages/caf\xe9", b"packages/lib")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == b""
+    assert out.stderr.count(b"warning: skipping a path that is not UTF-8") == 2
+    changed.write_bytes(b"caf\xe9.md\0package.json\0")
+    # NUL-terminated: a member name may hold any byte but NUL, a newline included.
+    out = run(b"filter", b"--", b"packages/caf\xe9", b"packages/lib")
+    assert out.stdout == b"packages/caf\xe9\0packages/lib\0"
+    for cmd in (b"has-config", b"has-shared"):
+        rc = run(cmd)
         assert rc.returncode == 0, rc.stderr
+
+
+def test_a_member_named_with_a_byte_that_is_not_utf8_owns_no_valid_name() -> None:
+    """`packages/caf\ufffd` is a valid directory, and `replace` decoding spells the member
+    `packages/caf<0xe9>` the same way: a change under the first selects the first only."""
+    odd = os.fsdecode(b"packages/caf\xe9")
+    twin = "packages/caf\ufffd"
+    assert select_projects_for_delta([odd, twin], [f"{twin}/src/a.ts"]) == [twin]
 
 
 def _closure_tree(root: Path) -> list[str]:

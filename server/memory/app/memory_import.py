@@ -20,6 +20,7 @@ from server.memory.api.models_bulk import (
     PINNED,
     REFUSED,
     REJECTED,
+    REVIEW_REQUIRED,
     UNCHECKED,
     MemoryBulkSetInput,
     _BulkSetEntry,
@@ -55,6 +56,7 @@ _CHECK_OF: dict[str, Reason] = {
     LOCKED: "locked",
     REJECTED: "pinned_peer",
     CHECKS_REQUIRED: "checks_required",
+    REVIEW_REQUIRED: "review_required",
 }
 # The reason of a written entry whose verdict is not a plain write.
 _STORED_AS: dict[str, Reason] = {
@@ -158,19 +160,25 @@ async def _write(
         # A re-run must not reinforce the same rows again, so no run reinforces any.
         reinforce=False,
     )
+    proposed = set(bulk.proposed)
     for i, result in zip(pending, bulk.written, strict=True):
         key = keys[i]
-        answers[key] = _entry_outcome(key, result, bulk.identity_duplicates.get(key))
+        answers[key] = _entry_outcome(
+            key, result, bulk.identity_duplicates.get(key), proposed=key in proposed
+        )
     return answers
 
 
-def _entry_outcome(key: str, result: _BulkSetResult, held_by: str | None) -> _Answer:
+def _entry_outcome(
+    key: str, result: _BulkSetResult, held_by: str | None, *, proposed: bool = False
+) -> _Answer:
     """The answer of an entry the bulk write answered. A result with no version that no
     check refused, no merge took and no other key holds is the skip gate's or identity
-    dedup's answer for this key: the key holds the text already."""
+    dedup's answer for this key: the key holds the text already. `proposed`: the entry
+    is stored as a proposal, whatever its verdict."""
     verdict = result.conflict_verdict
     if result.version:
-        return _Answer("written", _STORED_AS.get(verdict, ""))
+        return _Answer("written", "proposed" if proposed else _STORED_AS.get(verdict, ""))
     if verdict in REFUSED:
         return _Answer("refused", _CHECK_OF[verdict])
     if verdict == "merge":

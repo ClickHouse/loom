@@ -29,6 +29,7 @@ from server.identity.api.models import (
     _MineEntry,
 )
 from server.identity.app import namespace as _registry
+from server.identity.app import namespace_kinds
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
@@ -832,8 +833,11 @@ async def handle_namespace_list_mine(
 
         auth = current_auth()
         if auth is not None:
+            # A soft-deleted namespace a sign-in names for its take-back is no membership,
+            # as its grant row is none: the picker never offers it.
+            skip = seen | await namespace_kinds.deleted(input.org)
             jwt_only = await live_claims(
-                auth, input.org, [ns for ns in named_claims(auth, input.org) if ns not in seen]
+                auth, input.org, [ns for ns in named_claims(auth, input.org) if ns not in skip]
             )
             # Claim-only namespaces have no grant row to JOIN through, so look up
             # kind/visibility directly — otherwise a code namespace named in a

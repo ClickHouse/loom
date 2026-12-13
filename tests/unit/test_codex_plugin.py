@@ -336,3 +336,17 @@ def test_skills_find_the_codex_plugin_root_under_the_loom_marketplace() -> None:
     assert globs, "no skill locates the plugin under Codex"
     for path, glob in globs:
         assert glob.startswith(".codex/plugins/cache/loom/loom/*/"), f"{path}: {glob}"
+
+
+def test_loom_switch_skill_is_user_only() -> None:
+    """No model invokes the switch skill on its own, under either host: Claude
+    Code reads `disable-model-invocation`, Codex reads `agents/openai.yaml`.
+    A switch is the person's, never the agent's."""
+    for root in (CLAUDE, CODEX):
+        skill = root / "skills" / "loom-switch"
+        text = (skill / "SKILL.md").read_text()
+        front = text.split("\n---\n", 1)[0]
+        assert re.search(r"^disable-model-invocation: true$", front, re.MULTILINE), root.name
+        assert (skill / "agents" / "openai.yaml").read_text() == (
+            "policy:\n  allow_implicit_invocation: false\n"
+        ), root.name

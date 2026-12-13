@@ -42,8 +42,8 @@ class CodeReposInput(_CodeIdentity):
     # how they matched (`matched_via`).
     repos: list[str] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
-    # unknown name is a 422); unset, every field. `namespace` and `tier_health` are always
-    # returned. Every list operation is projectable.
+    # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups` and
+    # `default_branch` are always returned. Every list operation is projectable.
     fields: list[str] | None = None
 
     @field_validator("repos")
@@ -89,6 +89,11 @@ class CodeRepoSummary(ProjectedRow):
     # host. Empty on a row the caller may not read.
     repo_key: str = ""
     branch: str
+    # The repository's default branch as its remote names it (the mirror's HEAD); '' when
+    # this host keeps no mirror of it, and on a row the caller may not read. The same on
+    # every branch row of one repository. The code hook falls back to this branch's index
+    # for a checkout branch that has none of its own.
+    default_branch: str = ""
     git_head: str = ""
     clone_head: str = ""
     clone_fetched_at: str = ""  # The mirror's last fetch
@@ -130,6 +135,9 @@ class CodeRepoSummary(ProjectedRow):
     # for an entry the operator indexed. `embedding` is the index built but the vector
     # leg still filling; `ready` is only written at LOOM_CODE_READY_EMBED_COVERAGE.
     my_role: str = ""
+    # The repository groups holding this namespace (code.repo_group.list), in name order;
+    # [] on a row the caller may not read.
+    groups: list[str] = Field(default_factory=list)
     source: str = "config"
     stage: str = ""
     stage_detail: str = ""
@@ -196,10 +204,12 @@ class CodeRepoAddInput(BaseModel):
     # Blank asks the remote for its symbolic default branch.
     branch: str = ""
     # `open`: any org member joins at once; `approval`: a maintainer approves each
-    # request. A `restricted` repository is always registered as `approval`.
+    # request. A `restricted` repository is registered as `approval`, or `closed` when
+    # its name is taken back from a closed one.
     join_policy: Literal["open", "approval"] = "open"
     # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace).
+    # names the namespace). A name taken back from a soft-deleted restricted row stays
+    # `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "", description="Token for a private HTTPS remote; stored encrypted, never returned."
@@ -457,7 +467,8 @@ class CodeRepoAddOutput(BaseModel):
     provider: str = "git"
     # The branch the new index follows.
     branch: str
-    # The join policy as registered (`approval` for a restricted repository).
+    # The join policy as registered (`approval` for a restricted repository, `closed` for
+    # a branch of a closed one or a name taken back from a closed one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str

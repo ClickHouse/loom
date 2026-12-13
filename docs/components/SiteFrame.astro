@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Container } from "@clickhouse/click-ui/Container";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
-import { publisher, repositoryUrl, software, website } from "../lib/site-identity.mjs";
+import { application, publisher, repositoryUrl, software, website } from "../lib/site-identity.mjs";
 import loomLogo from "../public/loom.svg?raw";
 import { documentationLink, documentationOverview } from "./documentation-link";
 import { frameCopy } from "./site-frame-copy";
@@ -41,11 +41,11 @@ const page = {
   inLanguage: locale,
   isPartOf: { "@id": website["@id"] },
   publisher: { "@id": publisher["@id"] },
-  about: { "@id": software["@id"] },
+  about: { "@id": application["@id"] },
 };
 const structuredData = {
   "@context": "https://schema.org",
-  "@graph": path === "/" ? [website, publisher, software, page] : [page],
+  "@graph": path === "/" ? [website, publisher, application, software, page] : [page],
 };
 // Search engines verify this public site's ownership from its homepage.
 const searchVerification = {

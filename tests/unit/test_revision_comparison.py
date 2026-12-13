@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pydantic import BaseModel
@@ -20,7 +21,7 @@ from pydantic import ValidationError as ModelError
 
 import server.core.ch as ch_core
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
-from server.memory.domain.read_receipts import DOCUMENT, MEMORY, ComparedRuns
+from server.memory.domain.read_receipts import DOCUMENT, MEMORY, ComparedRuns, RunsCost
 from server.memory.store import receipt_reads
 from server.tasks.api.models_revision import (
     RunCompareRevisionsInput,
@@ -62,10 +63,12 @@ def _compared(
     read: tuple[str, ...] = (TEAM,),
     kind: str = MEMORY,
     task_set: dict[str, list[str]] | None = None,
+    turns: list[str] | None = None,
 ) -> rc.Comparison:
     """The answer for version 1 against version 2 of `KEY` in `TEAM`. `served` holds
     one (run label, version) for each receipt, `runs` the run rows stored, `read` the
-    namespaces whose run rows are read."""
+    namespaces whose run rows are read. With `turns`, the rows of the turn ledger, the
+    cost read runs too, a run row that has not ended lasting until `CALL`."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     values = ", ".join(
         f"('{now}', 'o', '{TEAM}', '{kind}', '{KEY}', {version}, '{label}')"
@@ -75,23 +78,48 @@ def _compared(
         "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version, run_id)"
         f" VALUES {values}"
     )
-    ch = LocalCH(ddl("read_receipts"), ddl("agent_runs"), receipts, *runs)
-    rows = asyncio.run(
-        receipt_reads.run_comparison(
-            ch,
-            "o",
-            TEAM,
-            kind,
-            KEY,
-            since=now - timedelta(hours=1),
-            until=now + timedelta(seconds=1),
-            groups=[[(1, "")], [(2, "")]],
-            run_namespaces=list(read),
-            task_set={**ANY, **(task_set or {})},
-            listed=rc.VALUES_LISTED,
-        )
+    ledger = [] if turns is None else [ddl("agent_turn_usage"), *turns]
+    ch = LocalCH(ddl("read_receipts"), ddl("agent_runs"), receipts, *runs, *ledger)
+    item: tuple[Any, ...] = (ch, "o", TEAM, kind, KEY)
+    asked: dict[str, Any] = {
+        "since": now - timedelta(hours=1),
+        "until": now + timedelta(seconds=1),
+        "groups": [[(1, "")], [(2, "")]],
+        "run_namespaces": list(read),
+        "task_set": {**ANY, **(task_set or {})},
+    }
+    rows = asyncio.run(receipt_reads.run_comparison(*item, **asked, listed=rc.VALUES_LISTED))
+    costs = [] if turns is None else asyncio.run(receipt_reads.runs_cost(*item, **asked, now=CALL))
+    return rc.comparison(kind, ((1,), (2,)), rows, (0, 0), costs=costs)
+
+
+# The cost tests' clock: a run's window and a turn's time are minutes after `DAY`, and
+# the call is made at `CALL`.
+DAY = datetime(2026, 5, 20, 8, 0, 0)
+CALL = DAY + timedelta(days=1)
+
+
+def _at(minutes: float) -> str:
+    return (DAY + timedelta(minutes=minutes)).isoformat(sep=" ", timespec="milliseconds")
+
+
+def _session_run(run_id: str, session: str, start: float, end: float | None, **columns: Any) -> str:
+    """One run row of `session` open from `start` to `end`, in minutes after `DAY`; a
+    run with no `end` has not ended."""
+    ended = {} if end is None else {"completed_at": _at(end)}
+    return _run(run_id, session_id=session, started_at=_at(start), **ended, **columns)
+
+
+def _turn(
+    session: str, at: float, cost: str = "0.25", *, priced: bool = True, namespace: str = TEAM
+) -> str:
+    """One turn of `session`, `at` minutes after `DAY`."""
+    return (
+        "INSERT INTO loom.agent_turn_usage"
+        " (org, namespace, agent, session_id, message_id, model, cost_usd, priced, turn_at)"
+        f" VALUES ('o', '{namespace}', 'a', '{session}', 'm-{at}', 'm', {cost}, {int(priced)},"
+        f" '{_at(at)}')"
     )
-    return rc.comparison(kind, ((1,), (2,)), rows, (0, 0))
 
 
 def _counted(served: int, **counts: Any) -> ComparedRuns:
@@ -142,7 +170,8 @@ def test_ungraded_runs_are_counted_and_take_no_share() -> None:
     assert baseline.pass_share == 0.5
     assert (compared.runs, compared.grades) == (2, {"pass": 0, "fail": 0, "ungraded": 2})
     assert compared.pass_share is None and compared.pass_share_interval is None
-    assert answer.statement.endswith("Compared, version 2: 2 runs, none graded, so no pass share.")
+    # The sentences of the cost follow the sides'.
+    assert " Compared, version 2: 2 runs, none graded, so no pass share. " in answer.statement
 
 
 def test_the_interval_is_wilson() -> None:
@@ -229,11 +258,11 @@ def test_differs_names_the_fields_whose_values_differ() -> None:
     one_sided = _compared([("a", 1), ("b", 1)], runs)
 
     assert answer.differs == ("environment",)
-    assert answer.statement.endswith("The two sides differ in environment.")
+    assert " The two sides differ in environment. " in answer.statement
     assert one_sided.differs == () and "differ" not in one_sided.statement
     both = _compared([("a", 1), ("e", 2)], runs)
     assert both.differs == ("environment", "model")
-    assert both.statement.endswith("The two sides differ in environment and model.")
+    assert " The two sides differ in environment and model. " in both.statement
 
 
 @needs_clickhouse
@@ -360,6 +389,239 @@ def test_a_run_row_written_twice_counts_once() -> None:
     assert (answer.baseline.runs, answer.baseline.grades["pass"]) == (1, 1)
 
 
+# ------------------------------------------------------------------ the cost
+
+
+def _cost(side: rc.Side) -> tuple[float | None, int, int, int]:
+    """The side's amount, turns, runs with a known cost and runs with none."""
+    cost = side.cost
+    return cost.agent_execution_usd, cost.turns, cost.runs_with_cost, cost.runs_cost_unknown
+
+
+@needs_clickhouse
+def test_a_run_with_no_session_or_an_unpriced_turn_has_unknown_cost() -> None:
+    """Also a run that has not ended and a run with no recorded turn. Fails when any of
+    the four carries a cost, or the one run beside them loses its own."""
+    answer = _compared(
+        [(label, 1) for label in ("none", "blank", "unpriced", "open", "silent", "known")],
+        [
+            _session_run("none", "-", 0, 10),
+            _session_run("blank", " ", 0, 10),
+            _session_run("unpriced", "s-unpriced", 0, 10),
+            _session_run("open", "s-open", 0, None),
+            _session_run("silent", "s-silent", 0, 10),
+            _session_run("known", "s-known", 0, 10),
+        ],
+        turns=[
+            _turn("-", 5),
+            _turn(" ", 5),
+            _turn("s-unpriced", 4),
+            _turn("s-unpriced", 5, "0", priced=False),
+            _turn("s-open", 5),
+            _turn("s-silent", 11),
+            _turn("s-known", 0, "0.5"),
+            _turn("s-known", 10, "0.75"),
+        ],
+    )
+
+    assert answer.baseline.runs == 6
+    assert _cost(answer.baseline) == (1.25, 2, 1, 5)
+    assert _cost(answer.compared) == (None, 0, 0, 0)
+
+
+@needs_clickhouse
+def test_no_turn_is_counted_under_two_runs() -> None:
+    """Fails when two runs of one session with overlapping windows both carry cost, when
+    two that only touch do, or when two runs in sequence lose theirs."""
+    answer = _compared(
+        [("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 2), ("f", 2), ("g", 2), ("h", 2)],
+        [
+            # Overlapping, and a third that touches the second at one instant.
+            _session_run("a", "s-shared", 0, 10),
+            _session_run("b", "s-shared", 5, 15),
+            _session_run("c", "s-shared", 15, 20),
+            # One run inside another.
+            _session_run("d", "s-nested", 0, 30),
+            _session_run("e", "s-nested", 10, 12),
+            # In sequence, a millisecond apart.
+            _session_run("f", "s-sequence", 0, 10),
+            _session_run("g", "s-sequence", 10.00002, 20),
+            _session_run("h", "s-sequence", 30, 40),
+        ],
+        turns=[
+            _turn("s-shared", 7),
+            _turn("s-shared", 17),
+            _turn("s-nested", 11),
+            _turn("s-sequence", 10, "1"),
+            _turn("s-sequence", 15, "2"),
+            _turn("s-sequence", 25, "4"),
+            _turn("s-sequence", 35, "8"),
+        ],
+    )
+
+    assert _cost(answer.baseline) == (None, 0, 0, 4)
+    # Each turn of the sequence is under the one run whose window holds it, and the turn
+    # between two runs is under none.
+    assert _cost(answer.compared) == (11.0, 3, 3, 1)
+
+
+@needs_clickhouse
+def test_a_run_outside_the_task_set_in_the_same_window_makes_the_cost_unknown() -> None:
+    """Also a run served both revisions, an unfinished row of the same session and a row
+    of a label two namespaces hold. Fails when a side's run that shares its window with
+    any of them carries a cost."""
+    answer = _compared(
+        [
+            ("a", 1),
+            ("outside", 1),
+            ("b", 1),
+            ("both", 1),
+            ("both", 2),
+            ("c", 2),
+            ("open", 2),
+            ("d", 2),
+            ("twice", 2),
+            ("e", 2),
+        ],
+        [
+            _session_run("a", "s-outside", 0, 10, model="m-large"),
+            _session_run("outside", "s-outside", 5, 15, model="m-small"),
+            _session_run("b", "s-both", 0, 10, model="m-large"),
+            _session_run("both", "s-both", 2, 4, model="m-large"),
+            # The unfinished row began before this run and lasts until the call.
+            _session_run("open", "s-open", 0, None, model="m-small"),
+            _session_run("c", "s-open", 60, 70, model="m-large"),
+            _session_run("d", "s-twice", 0, 10, model="m-large"),
+            _session_run("twice", "s-twice", 10, 20, model="m-large"),
+            _session_run("twice", "s-elsewhere", 10, 20, namespace=HOME, model="m-large"),
+            # A session of the same name in another namespace is another session.
+            _session_run("e", "s-outside", 0, 10, namespace=HOME, model="m-large"),
+        ],
+        read=(TEAM, HOME),
+        task_set={"model": ["m-large"]},
+        turns=[
+            _turn("s-outside", 3),
+            _turn("s-outside", 3, namespace=HOME),
+            _turn("s-both", 8),
+            _turn("s-open", 65),
+            _turn("s-twice", 5),
+        ],
+    )
+
+    assert (answer.baseline.runs, answer.compared.runs) == (2, 3)
+    assert (answer.served_both, answer.outside_task_set) == (1, 2)
+    assert answer.compared.runs_ambiguous == 1
+    assert _cost(answer.baseline) == (None, 0, 0, 2)
+    # `e` alone keeps its cost: its session shares a name, not a namespace, with `a`'s.
+    assert _cost(answer.compared) == (0.25, 1, 1, 2)
+
+
+def test_unknown_cost_is_null_never_zero() -> None:
+    """Fails when `agent_execution_usd` is 0 with `runs_with_cost` 0, or a known cost of
+    nothing is printed as unknown."""
+    rows = [_counted(1, runs=3), _counted(2, runs=2)]
+    unknown = rc.comparison(MEMORY, ((1,), (2,)), rows, (0, 0))
+    for side in (unknown.baseline, unknown.compared):
+        assert side.cost.agent_execution_usd is None
+        assert (side.cost.turns, side.cost.runs_with_cost) == (0, 0)
+
+    free = rc.comparison(
+        MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(1, runs=2, turns=5, cost=0.0)]
+    )
+    assert _cost(free.baseline) == (0.0, 5, 2, 1)
+    assert _cost(free.compared) == (None, 0, 0, 2)
+    # No run on a side: an object with a null amount, not a null object.
+    empty = rc.comparison(MEMORY, ((1,), (2,)), [], (0, 0))
+    assert _cost(empty.baseline) == (None, 0, 0, 0)
+
+
+def test_the_cost_counts_sum_to_the_sides_runs() -> None:
+    """Fails when `runs_with_cost` and `runs_cost_unknown` do not sum to `runs`, also
+    when the cost read counted a run the comparison read did not."""
+    rows = [_counted(1, runs=12), _counted(2, runs=4)]
+    for known in (
+        [],
+        [RunsCost(1, 9, 41, 1.2500004)],
+        [RunsCost(1, 12, 50, 3), RunsCost(2, 5, 9, 1)],
+    ):
+        answer = rc.comparison(MEMORY, ((1,), (2,)), rows, (0, 0), costs=known)
+        for side in (answer.baseline, answer.compared):
+            assert side.cost.runs_with_cost + side.cost.runs_cost_unknown == side.runs
+            assert side.cost.runs_with_cost >= 0 and side.cost.runs_cost_unknown >= 0
+    partial = rc.comparison(
+        MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(1, 9, 41, 1.2500004)]
+    )
+    assert _cost(partial.baseline) == (1.25, 41, 9, 3)
+    # More runs of known cost than the side counts: a run entered between the reads.
+    entered = rc.comparison(MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(2, 5, 9, 1)])
+    assert _cost(entered.compared) == (None, 0, 0, 4)
+
+
+# ------------------------------------------------------------------ the suites
+
+
+def _group(suite: str, revision: int, sha256: str, sets: int = 1, **counts: int) -> dict[str, Any]:
+    """One group of result sets as `newest_counts` returns it."""
+    row = {"passed": 0, "failed": 0, "unavailable": 0, **counts}
+    return {
+        "memory_key": KEY,
+        "suite": suite,
+        "content_sha256": sha256,
+        "suite_revision": revision,
+        "sets": sets,
+        **row,
+    }
+
+
+def test_a_revision_with_no_recorded_hash_has_no_suite_sets() -> None:
+    """Fails when a group stored under an empty hash, or under any hash, shows on the
+    side of a revision whose hash the record does not hold."""
+    hashed = rc.NamedRevision((3, 5), ((3, ""), (5, "a" * 64)))
+    hashless = rc.NamedRevision((7,), ((7, ""),))
+    assert (rc.stored_hash(hashed), rc.stored_hash(hashless)) == ("a" * 64, "")
+
+    found = rc.suite_sets(
+        [_group("metrics", 2, "a" * 64, passed=4), _group("metrics", 2, "", failed=1)],
+        (rc.stored_hash(hashed), rc.stored_hash(hashless)),
+    )
+
+    assert found.listed == (rc.SuiteSets("metrics", 2, rc.SuiteCounts(1, 4, 0, 0), None),)
+    assert rc.suite_sets([_group("metrics", 2, "", failed=1)], ("", "")) == rc.Suites((), False, 0)
+
+
+def test_suites_pair_each_suite_revision_with_both_sides_and_stop_at_fifty() -> None:
+    """Fails when a suite revision is listed once a side, the order is not suite name
+    then newest revision, a group of another content is listed, or more than 50 are."""
+    a, b = "a" * 64, "b" * 64
+    found = rc.suite_sets(
+        [
+            _group("metrics", 1, b, sets=2, failed=1, passed=2),
+            _group("metrics", 3, a, sets=3, passed=3),
+            _group("billing", 2, b, unavailable=1),
+            _group("metrics", 3, b, passed=2, failed=1),
+            _group("billing", 9, "c" * 64, passed=5),
+        ],
+        (a, b),
+    )
+
+    assert found == rc.Suites(
+        (
+            rc.SuiteSets("billing", 2, None, rc.SuiteCounts(1, 0, 0, 1)),
+            rc.SuiteSets("metrics", 3, rc.SuiteCounts(3, 3, 0, 0), rc.SuiteCounts(1, 2, 1, 0)),
+            rc.SuiteSets("metrics", 1, None, rc.SuiteCounts(2, 2, 1, 0)),
+        ),
+        False,
+        2,
+    )
+
+    many = rc.suite_sets([_group("metrics", n, a) for n in range(1, 53)], (a, b))
+    assert len(many.listed) == rc.SUITES_LISTED == 50
+    assert (many.truncated, many.suites) == (True, 1)
+    assert [entry.revision for entry in many.listed[:2]] == [52, 51]
+    exact = rc.suite_sets([_group("metrics", n, a) for n in range(1, 51)], (a, b))
+    assert (len(exact.listed), exact.truncated) == (50, False)
+
+
 # ------------------------------------------------------------------ the sentences
 
 
@@ -399,6 +661,9 @@ def test_the_statement_says_each_count_and_names_no_winner() -> None:
         " Compared: 3 MCP sessions read it under the session's own run, which holds no"
         " grade."
         " The two sides differ in agent, model and consumer."
+        " Baseline: the agent execution cost of its 12 runs is unknown."
+        " Compared: the agent execution cost of its 4 runs is unknown."
+        f" {_COST_ONLY}"
         " The oldest served versions in this window were cut from the read; a run served"
         " only those is in no side."
     )
@@ -414,6 +679,8 @@ def test_the_statement_says_each_count_and_names_no_winner() -> None:
         " Compared, version 7: no readable run in the task set."
         " 1 run was served both revisions and is in neither side."
         " 1 readable run is outside the task set."
+        " Baseline: the agent execution cost of its 1 run is unknown."
+        f" {_COST_ONLY}"
     )
     said = " ".join([answer.statement, one.statement, rc.NOTE]).lower()
     for word in _VERDICT_WORDS:
@@ -432,6 +699,59 @@ def test_the_statement_says_each_count_and_names_no_winner() -> None:
 
 
 _VERDICT_WORDS = ("winner", "better", "worse", "lift", "improv", "regress", "verdict", "significan")
+_COST_ONLY = (
+    "Cost is agent execution only: capture, extraction, curation, embedding, indexing and"
+    " serving are not included, and no shared preparation work is attributed to a revision."
+)
+
+
+def test_the_statement_says_the_cost_and_what_it_leaves_out() -> None:
+    """Fails when a cost sentence differs from the pinned text, a side with no run or
+    an answer with no run says a cost, or a suite sentence appears with `suites` null."""
+    rows = [_counted(1, runs=12), _counted(2, runs=12)]
+    known = [RunsCost(1, runs=9, turns=41, cost=1.25)]
+
+    def said(**given: Any) -> str:
+        answer = rc.comparison(MEMORY, ((3,), (7,)), given.pop("rows", rows), (0, 0), **given)
+        # The sentences of the grades come first and are pinned by the test above.
+        return answer.statement.split(" so no pass share. ")[-1]
+
+    assert said(costs=known) == (
+        "Baseline: agent execution cost 1.25 USD over 41 turns of 9 runs; the cost of 3"
+        " runs is unknown."
+        " Compared: the agent execution cost of its 12 runs is unknown."
+        f" {_COST_ONLY}"
+    )
+    whole = [RunsCost(1, runs=12, turns=1, cost=0.000001), RunsCost(2, runs=1, turns=7, cost=3.0)]
+    assert said(costs=whole, rows=[_counted(1, runs=12), _counted(2, runs=2)]) == (
+        "Baseline: agent execution cost 0.000001 USD over 1 turn of 12 runs."
+        " Compared: agent execution cost 3 USD over 7 turns of 1 run; the cost of 1 run is"
+        " unknown."
+        f" {_COST_ONLY}"
+    )
+    # A side with no run says no cost, and an answer with no run says nothing of cost.
+    assert said(rows=[_counted(1, runs=12)]).startswith(
+        "Compared, version 7: no readable run in the task set."
+        " Baseline: the agent execution cost of its 12 runs is unknown."
+        f" {_COST_ONLY}"
+    )
+    assert "ost" not in said(rows=[_counted(3, labels=2)])
+
+    assert "suite" not in said(costs=known)
+    two = rc.Suites((), False, 2)
+    assert said(costs=known, suites=two).endswith(
+        f" {_COST_ONLY} 2 regression suites hold result sets for at least one of the two contents."
+    )
+    assert said(suites=rc.Suites((), False, 1), rows=[]).endswith(
+        " 1 regression suite holds result sets for at least one of the two contents."
+    )
+    assert said(suites=rc.Suites((), False, 0), rows=[]).endswith(
+        " No regression suite holds a result set for either content's stored hash."
+    )
+    # A suite is named for what it is; no other word says one side did better.
+    text = said(costs=known, suites=two).lower().replace("regression suite", "")
+    for word in _VERDICT_WORDS:
+        assert word not in text, word
 
 
 def _field_names(model: type[BaseModel], seen: set[type[BaseModel]]) -> set[str]:
@@ -474,7 +794,12 @@ def env():
     from server.tasks.app import revision_compare as h
 
     fake = _FakeCH()
-    with patch.object(h, "get_client", return_value=fake), patch.object(h, "_now", lambda: NOW):
+    # The caller of these tests is no administrator: the result sets answer None.
+    with (
+        patch.object(h, "get_client", return_value=fake),
+        patch.object(h, "_now", lambda: NOW),
+        patch.object(h, "sets_for_contents", AsyncMock(return_value=None)),
+    ):
         yield fake, h
 
 
@@ -537,7 +862,7 @@ def _call(h: Any, **fields: Any) -> RunCompareRevisionsOutput:
     return asyncio.run(h.handle_run_compare_revisions(RunCompareRevisionsInput(**body)))
 
 
-def test_the_three_reads_bind_the_item_the_two_revisions_and_the_task_set(env) -> None:
+def test_the_four_reads_bind_the_item_the_two_revisions_and_the_task_set(env) -> None:
     fake, h = env
     fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10), _pair(V3, H1, at=5)])
     fake.all.append([_revision(1, session_runs=2), _revision(2)])
@@ -548,11 +873,33 @@ def test_the_three_reads_bind_the_item_the_two_revisions_and_the_task_set(env) -
             _set(3, labels=4, model_differs=1),
         ]
     )
+    fake.all.append([{"served": 2, "runs": 1, "turns": 6, "cost": Decimal("0.4200004")}])
 
     out = _call(h, task_set={"model": ["m-large", ""]}, run_namespaces=["team"])
 
-    assert [kind for kind, _, _ in fake.calls] == ["all", "all", "all"]
-    (_, _, pairs), (_, _, counts), (_, sql, read) = fake.calls
+    assert [kind for kind, _, _ in fake.calls] == ["all", "all", "all", "all"]
+    (_, _, pairs), (_, _, counts), (_, sql, read), (_, cost_sql, cost) = fake.calls
+    # The cost read is the comparison read's, over the same run rows, joined to the
+    # turns of their sessions; a row that has not ended lasts until the call.
+    assert {name: value for name, value in cost.items() if name in read} == {
+        name: value for name, value in read.items() if name != "listed"
+    }
+    assert (cost["now"], cost["anonymous"]) == (NOW, ["", "-"])
+    assert "FROM loom.agent_turn_usage FINAL" in cost_sql
+    assert "FROM loom.agent_runs FINAL" in cost_sql
+    assert out.baseline is not None and out.compared is not None
+    assert out.baseline.cost.model_dump() == {
+        "agent_execution_usd": None,
+        "turns": 0,
+        "runs_with_cost": 0,
+        "runs_cost_unknown": 1,
+    }
+    assert out.compared.cost.model_dump() == {
+        "agent_execution_usd": 0.42,
+        "turns": 6,
+        "runs_with_cost": 1,
+        "runs_cost_unknown": 0,
+    }
     assert pairs["lim"] == PAIR_CAP + 1
     # The baseline's content was served at two versions: both pairs are its group.
     assert counts["pairs"] == [(V1, H1), (V3, H1), (V2, H2)]
@@ -596,10 +943,203 @@ def test_an_execution_in_the_run_ledger_and_a_procedure_ledger_counts_once(env) 
     out = _call(h)
 
     assert out.baseline is not None and out.baseline.runs == 1
-    assert len(fake.calls) == 3
+    assert len(fake.calls) == 4
     for _, sql, _ in fake.calls:
         assert "procedure_runs" not in sql
         assert "FROM loom.read_receipts" in sql
+
+
+def test_a_failed_cost_read_fails_the_call(env) -> None:
+    """The cost statement refused after the three reads before it answered. Fails on
+    any answer, and on one that prints the sides' cost as unknown in particular."""
+    fake, h = env
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_revision(1), _revision(2)])
+    fake.all.append([_set(1), _set(2)])
+    answered = fake.query_all
+
+    async def refusing(sql, params=None):
+        if "loom.agent_turn_usage" in sql:
+            raise BackendUnavailableError("ClickHouse refused the read; retry")
+        return await answered(sql, params)
+
+    fake.query_all = refusing
+
+    with pytest.raises(BackendUnavailableError) as refused:
+        _call(h)
+
+    assert refused.value.status_code == 503
+    assert len(fake.calls) == 3
+    # No result set is read for an answer that will not be given.
+    h.sets_for_contents.assert_not_awaited()
+
+
+def test_a_failed_read_of_the_result_sets_fails_the_call(env) -> None:
+    """Fails on any answer, and on one that says nothing of suites in particular."""
+    fake, h = env
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_revision(1, runs=0), _revision(2, runs=0)])
+    h.sets_for_contents.side_effect = BackendUnavailableError("ClickHouse refused the read; retry")
+
+    with pytest.raises(BackendUnavailableError) as refused:
+        _call(h)
+
+    assert refused.value.status_code == 503
+
+
+def test_sides_with_no_run_read_no_turn(env) -> None:
+    """Fails when the cost statement runs for a comparison whose labels are all in no
+    side: served both revisions, or with no readable row."""
+    fake, h = env
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_revision(1), _revision(2)])
+    fake.all.append([_set(1, runs=0, elsewhere=1, ungraded=0), _set(3, runs=0, ungraded=0)])
+
+    out = _call(h)
+
+    assert len(fake.calls) == 3
+    assert out.baseline is not None and out.compared is not None
+    for side in (out.baseline, out.compared):
+        assert side.cost.model_dump() == {
+            "agent_execution_usd": None,
+            "turns": 0,
+            "runs_with_cost": 0,
+            "runs_cost_unknown": 0,
+        }
+    assert "ost" not in out.statement
+
+
+def test_the_components_left_out_are_named(env) -> None:
+    """Fails when `cost_not_included` or `shared_preparation` differs from the values
+    below, on a found and on a not-found answer, or when the wire declares either one
+    optional: a client would then fill it in for an answer that lacks it."""
+    fake, h = env
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_revision(1), _revision(2)])
+    fake.all.append([_set(1), _set(2)])
+    found = _call(h)
+    fake.all.append([_pair(V1, H1, at=10)])
+    missing = _call(h)
+
+    assert (found.found, missing.found) == (True, False)
+    for out in (found, missing):
+        assert out.cost_not_included == [
+            "capture",
+            "extraction",
+            "curation",
+            "embedding",
+            "indexing",
+            "serving",
+        ]
+        assert out.shared_preparation == "not attributed"
+    # Two answers never share one list.
+    assert found.cost_not_included is not missing.cost_not_included
+    required = set(RunCompareRevisionsOutput.model_json_schema()["required"])
+    assert {"cost_not_included", "shared_preparation"} <= required
+
+
+def test_suites_are_answered_for_a_memory_to_an_administrator_alone(env) -> None:
+    """Fails when the handler reads result sets for a document or a skill or for an
+    answer that is not found, puts a hash on the wire, or says a word of suites where
+    the read answered None."""
+    fake, h = env
+
+    def comparing(**fields: Any) -> RunCompareRevisionsOutput:
+        fake.all.append([_pair(V2, H2, at=20), _pair(V1, "", at=10)])
+        fake.all.append([_revision(1, runs=0), _revision(2, runs=0)])
+        return _call(h, **fields)
+
+    viewer = comparing()
+    h.sets_for_contents.assert_awaited_once_with("o", "n", KEY, {H2}, ch=fake)
+    assert (viewer.suites, viewer.suites_note, viewer.suites_truncated) == (None, "", False)
+    assert "suite" not in viewer.statement
+
+    h.sets_for_contents.return_value = [
+        _group("metrics", 4, H2, sets=2, passed=3, failed=1),
+        _group("metrics", 4, H1, passed=4),
+    ]
+    admin = comparing()
+    assert admin.suites is not None
+    # The baseline's hash is not in the record, so no set shows on its side.
+    assert [entry.model_dump() for entry in admin.suites] == [
+        {
+            "suite": "metrics",
+            "revision": 4,
+            "baseline": None,
+            "compared": {"sets": 2, "passed": 3, "failed": 1, "unavailable": 0},
+        }
+    ]
+    assert (admin.suites_note, admin.suites_truncated) == (rc.SUITES_NOTE, False)
+    assert admin.statement.endswith(
+        " 1 regression suite holds result sets for at least one of the two contents."
+    )
+    assert H1 not in admin.model_dump_json() and H2 not in admin.model_dump_json()
+
+    h.sets_for_contents.return_value = []
+    none = comparing()
+    assert (none.suites, none.suites_note) == ([], rc.SUITES_NOTE)
+    assert none.statement.endswith(
+        " No regression suite holds a result set for either content's stored hash."
+    )
+
+    h.sets_for_contents.reset_mock()
+    for kind in ("document", "skill"):
+        other = comparing(kind=kind)
+        assert (other.found, other.suites, other.suites_note) == (True, None, "")
+    fake.all.append([_pair(V1, H1, at=10)])
+    missing = _call(h)
+    assert (missing.found, missing.suites, missing.suites_note) == (False, None, "")
+    h.sets_for_contents.assert_not_awaited()
+
+
+def test_result_sets_are_read_for_an_administrator_and_by_the_stored_hashes() -> None:
+    """`sets_for_contents`. Fails when a caller below administrator is answered
+    anything but None or a statement runs for one, or a group of another content is
+    returned."""
+    from server.knowledge.app import suite_results as sr
+    from server.operations.base import Role
+
+    groups = [_group("metrics", 4, H1), _group("metrics", 4, "c" * 64), _group("billing", 1, H2)]
+    reads = AsyncMock(return_value=groups)
+    gate = AsyncMock(return_value=False)
+    with (
+        patch.object(sr.authz, "row_in_scope", gate),
+        patch.object(sr.repo, "newest_counts", reads),
+    ):
+        assert asyncio.run(sr.sets_for_contents("o", "n", KEY, {H1, H2})) is None
+        gate.assert_awaited_once_with("o", "n", Role.ADMIN)
+        reads.assert_not_awaited()
+
+        gate.return_value = True
+        found = asyncio.run(sr.sets_for_contents("o", "n", KEY, {H1, H2}))
+        reads.assert_awaited_once_with("o", "n", [KEY], target_kind="memory", ch=None)
+        assert found == [groups[0], groups[2]]
+        # A record that stored neither hash matches no set, and reads none.
+        assert asyncio.run(sr.sets_for_contents("o", "n", KEY, set())) == []
+        assert reads.await_count == 1
+
+
+def test_a_role_that_could_not_be_verified_reads_no_set_and_marks_the_request() -> None:
+    """`sets_for_contents`. Fails when an administrator whose role could not be verified
+    is answered without the result sets and the request is left looking like a caller's
+    refusal: the answer has the form a lower role gets."""
+    from server.auth import authz, fail_closed
+    from server.core import request_work
+    from server.knowledge.app import suite_results as sr
+
+    reads = AsyncMock(return_value=[_group("metrics", 4, H1)])
+
+    async def unverified() -> bool:
+        request_work.begin()
+        assert await sr.sets_for_contents("o", "n", KEY, {H1}) is None
+        return fail_closed.answered_unverified()
+
+    with (
+        patch.object(authz, "row_reach", AsyncMock(return_value=None)),
+        patch.object(sr.repo, "newest_counts", reads),
+    ):
+        assert asyncio.run(unverified()) is True
+    reads.assert_not_awaited()
 
 
 @pytest.mark.parametrize("failing", [1, 2, 3], ids=["the_pairs", "the_counts", "the_runs"])
@@ -749,6 +1289,7 @@ def test_every_read_runs_under_the_caller_shaped_ceilings_and_says_what_narrows_
         (True, "a shorter window"),
         (True, "a shorter window"),
         (True, "fewer run namespaces or a shorter window"),
+        (True, "a shorter window or a narrower task set"),
     ]
 
     over = RuntimeError(
@@ -857,5 +1398,6 @@ def test_the_op_is_viewer_read_only_experimental_unlisted_and_refused_to_narrowe
     assert not listed_under_all(op) and op.name not in _MCP_HIDDEN_OPS
     # An item's receipts count reads other users made: a narrowed token is refused.
     assert not honours_read_scope(op.name)
-    assert op.name in NOT_IN_DASHBOARD
+    # The Compare button of the dashboard's Served revisions section reads it.
+    assert op.name not in NOT_IN_DASHBOARD
     assert op.budget_p99_ms == 800

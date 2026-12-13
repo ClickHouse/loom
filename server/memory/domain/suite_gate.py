@@ -12,8 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core.hashing import served_row_value, sha256_value
-from server.memory.domain.proposal_review import row_field, row_identity
+from server.memory.domain.proposal_review import row_field, row_identity, served_sha256
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # (org, namespace, memory_key, content hash): one content of one key.
@@ -101,7 +100,7 @@ def served(row: Any) -> bool:
 def served_hash(row: Any) -> str:
     """The hash of the value the row serves, the one result sets are recorded under:
     never the stored `content_sha256` column."""
-    return sha256_value(served_row_value(row) if isinstance(row, Mapping) else row.value)
+    return served_sha256(row)
 
 
 def newest(rows: Sequence[Any]) -> list[Any]:

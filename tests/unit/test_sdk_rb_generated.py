@@ -37,7 +37,7 @@ def test_generated_table_covers_every_operation() -> None:
     for op in ALL_OPERATIONS:
         group, method = sdk_rb_gen.split_op(op.name)
         assert f'"{op.name}" => OpSpec.new("{op.name}", "{group}", "{method}",' in text, op.name
-    assert f"OP_COUNT = {len(ALL_OPERATIONS)}" in text
+    assert text.count(" => OpSpec.new(") == len(ALL_OPERATIONS)
 
 
 def test_ruby_method_names_follow_the_python_sdk_and_skip_object_methods() -> None:

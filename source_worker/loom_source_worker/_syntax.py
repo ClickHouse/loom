@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 
 import httpx
@@ -25,18 +26,34 @@ def visible_ascii(value: str, maximum: int) -> bool:
     return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
 
 
-def https_origin(value: str) -> bool:
-    """Whether value is written exactly as an `https://host[:port]` origin."""
+def _origin(value: str, scheme: str) -> httpx.URL | None:
+    """`value` as a URL when it is written exactly as a `scheme://host[:port]` origin."""
     if not visible_ascii(value, 2048) or any(char in value for char in "%\\?#@"):
-        return False
+        return None
     try:
         url = httpx.URL(value)
     except httpx.InvalidURL:
-        return False
-    return (
-        url.scheme == "https"
+        return None
+    written = (
+        url.scheme == scheme
         and bool(url.host)
         and (url.port is None or 1 <= url.port <= 65_535)
         and url.raw_path == b"/"
         and str(url).removesuffix("/") == value
     )
+    return url if written else None
+
+
+def https_origin(value: str) -> bool:
+    """Whether value is written exactly as an `https://host[:port]` origin."""
+    return _origin(value, "https") is not None
+
+
+def loopback_http_origin(value: str) -> bool:
+    """Whether value is written exactly as an `http://address[:port]` origin whose
+    address is a loopback literal: plain text that never leaves this machine."""
+    url = _origin(value, "http")
+    try:
+        return url is not None and ipaddress.ip_address(url.host).is_loopback
+    except ValueError:
+        return False

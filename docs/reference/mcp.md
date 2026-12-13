@@ -114,6 +114,11 @@ An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
 It marks tools the listing carries and adds none: on the listing of code tools
 alone, a named tool outside the code tools is not listed.
 
+The entries of `loom_code_read` and `loom_op` set `_meta["anthropic/maxResultSizeChars"]`
+to 100,000, on every listing that carries them: a client that saves a long text
+result to a file and hands the model its path (Claude Code past 50,000 characters)
+shows a long reply of these tools inline.
+
 Compact coding connections list grep's main inputs for reading enclosing
 definitions. Use `mode: "files"` to list matching paths. Where `loom_op` is
 listed, use it with `{"op": "help", "query": "code.grep"}` to find controls for
@@ -427,6 +432,15 @@ own listed schema, its lenient options (an out-of-range `top_k` or an unknown
 result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
+
+`reviewed_only: true` keeps only the memory rows a person other than their writer
+verified. The answer's text counts the memory hits as verified by another person and
+names what was not searched,
+`Not searched (reviewed_only): knowledge, profile, conversations, tracker`
+([reviewed rows only](../features/unified-search.md#reviewed-rows-only)). The
+`loom_context_pack` tool takes the same argument, and the last line of its text names
+the sections left out
+([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
 
 The text prints the other definitions of a disputed definition under it, each as an
 item with its own writer and a lead that prefers none, and the first such item names

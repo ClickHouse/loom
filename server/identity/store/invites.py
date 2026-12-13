@@ -13,7 +13,6 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.identity.domain.invites import Invite
@@ -62,8 +61,8 @@ async def open_on(
     keyset = ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "now": now, "limit": limit}
     if after is not None:
-        keyset = "AND (toUnixTimestamp64Milli(created_at), invite_id) < ({at:Int64}, {id:String}) "
-        params["at"] = round(as_aware_utc(after[0]).timestamp() * 1000)
+        keyset = "AND (created_at, invite_id) < ({at:DateTime64(3, 'UTC')}, {id:String}) "
+        params["at"] = after[0]
         params["id"] = after[1]
     with own_write_reads():
         rows: list[dict[str, Any]] = await (ch or _default_client()).query_all(

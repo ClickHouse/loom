@@ -49,6 +49,8 @@ from server.knowledge.app import record_writes, report_refs
 from server.knowledge.app.report_refs import Inspected, RefRead
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
+from server.memory.app.provenance import acting_actor
+from server.memory.domain.provenance import CURATOR_ACTOR
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -180,12 +182,22 @@ def _erasure(monkeypatch: pytest.MonkeyPatch, running: bool) -> list[set[str] | 
     return asked
 
 
-def _as(monkeypatch: pytest.MonkeyPatch, subject: str | None, role: Role = Role.WRITER) -> None:
+def _as(
+    monkeypatch: pytest.MonkeyPatch,
+    subject: str | None,
+    role: Role = Role.WRITER,
+    *,
+    service_account: bool = False,
+) -> None:
     auth = (
         None
         if subject is None
         else AuthInfo(
-            subject=subject, org=ORG, namespaces=(NS,), roles=(role,), is_service_account=False
+            subject=subject,
+            org=ORG,
+            namespaces=(NS,),
+            roles=(role,),
+            is_service_account=service_account,
         )
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
@@ -421,6 +433,35 @@ def test_a_blank_opener_is_refused(store: _Store, monkeypatch: pytest.MonkeyPatc
     assert store.inserts == [] and store.reads == []
 
 
+def test_a_token_spelled_as_a_pipeline_actor_is_no_opener(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The curator's job opens a correction as its own actor.
+    job = corrections_app.Caller(CURATOR_ACTOR, "", True)
+    body = KnowledgeCorrectionsOpenInput(org=ORG, namespace=NS, inputs=["report:r1", MEMORY])
+    cid = asyncio.run(corrections_app.open_correction(body, job)).correction.correction_id
+    assert store.rows[cid]["opened_by"] == "process:curator"
+    written = len(store.inserts)
+    # A service account named `curator` is spelled as that actor and is not the job.
+    _as(monkeypatch, "curator", service_account=True)
+    assert acting_actor() == CURATOR_ACTOR
+    assert asyncio.run(corrections_app.token_caller(ORG, NS, reads=False)).opener == ""
+    with pytest.raises(ValidationError) as refused:
+        _open()
+    assert refused.value.to_detail()["reason"] == "signed_out"
+    assert _get(cid).model_dump() == {"found": False, "correction": None}
+    assert _list().items == [] and store.listings == []
+    with pytest.raises(NotFoundError):
+        _cancel(cid)
+    assert len(store.inserts) == written
+    # An admin so named reads it as any admin does, and is still no opener.
+    _as(monkeypatch, "curator", Role.ADMIN, service_account=True)
+    assert asyncio.run(corrections_app.token_caller(ORG, NS, reads=True)) == (
+        corrections_app.Caller("", "curator", True)
+    )
+    assert _get(cid).found
+
+
 def test_an_erasure_that_reaches_the_row_stores_nothing(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -627,11 +668,16 @@ def test_cancel_is_offered_to_the_opener_and_an_admin_while_open(
 def test_a_cancel_writes_the_next_version_inside_the_fence(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A second between the open and the cancel gives the cancel a later stored time, and
+    # the clock's sub-millisecond start shows that the stored time is cut to the millisecond.
+    clock = [datetime(2030, 1, 1, 12, 0, 0, microsecond=123456)]
+    monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     opened = _open().correction
     first = dict(store.rows[opened.correction_id])
     asked = _erasure(monkeypatch, False)
     _as(monkeypatch, "erin", Role.ADMIN)
+    clock[0] += timedelta(seconds=1)
     out = _cancel(opened.correction_id, "  The host stopped.\n").correction
     second = store.inserts[-1]
     assert {k for k in second if second[k] != first[k]} == {
@@ -652,7 +698,7 @@ def test_a_cancel_writes_the_next_version_inside_the_fence(
         "human:erin",
         "asserted",
     )
-    assert second["updated_at"].microsecond % 1000 == 0
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     assert (out.version, out.state, out.reason, out.decided_by) == (
         2,
         "cancelled",
@@ -867,11 +913,16 @@ def _conflict(call: Any) -> dict[str, Any]:
 def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # As in the cancel's test: the stage comes a second after the open, so its version
+    # shows a later time to the millisecond the row keeps.
+    clock = [datetime(2030, 1, 1, 12, 0, 0, microsecond=123456)]
+    monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     cid = _open(inputs=[RUN], limits={"max_usd": 5}).correction.correction_id
     first = dict(store.rows[cid])
     asked = _erasure(monkeypatch, False)
     store.missing.add(MEMORY)
+    clock[0] += timedelta(seconds=1)
     out = _stage(
         cid,
         "read:1",
@@ -891,6 +942,7 @@ def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
         "cost_usd",
         "updated_at",
     }
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     (kept,) = json.loads(second["stages"])
     assert kept == {
         "stage": "read:1",
