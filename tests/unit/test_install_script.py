@@ -1342,11 +1342,10 @@ def test_a_claude_plugin_from_before_is_left_as_it_is(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT=port)
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
-    # loom@loom goes only once the install succeeds: a refused one leaves it.
     assert (
-        "`claude plugin marketplace update loom && claude plugin install clickhouse-loom@loom "
-        f'--config "server_url=http://localhost:{port}/mcp?toolset=coding&schema_profile=plugin" '
-        "&& claude plugin uninstall loom@loom`\n" in result.stdout
+        "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
+        f'--config "server_url=http://localhost:{port}/mcp?toolset=coding&schema_profile=plugin"'
+        in result.stdout
     )
     assert "both load" in result.stdout
     assert "Connected:" not in result.stdout
@@ -1390,7 +1389,9 @@ def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "loom@loom is installed already" in result.stdout
-    assert "managed settings" not in result.stdout
+    assert "keeps clickhouse-loom@loom off, ask whoever sets the managed settings" in result.stdout
+    # The command closes before the caution, so a copied command takes no period.
+    assert 'schema_profile=plugin"`. If your organization' in result.stdout
 
 
 @pytest.mark.parametrize(

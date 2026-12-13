@@ -374,11 +374,11 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
         dc.WARN,
         f"the installed plugin at {install} starts its hooks through an older wiring this "
         "check does not judge. Fix: `claude plugin marketplace update loom && "
-        'claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>" '
-        "&& claude plugin uninstall loom@loom`.",
+        "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.',
     )
-    # The managed settings keep clickhouse-loom@loom off: the install is
-    # refused, so whoever sets them comes first.
+    # The managed settings keep clickhouse-loom@loom off: moving first would
+    # leave no plugin, so whoever sets them comes first.
     remote = home / ".claude" / "remote-settings.json"
     remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
     line = _checks(home)["client:claude-code:node"][1]
@@ -392,8 +392,9 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
     assert _checks(home)["client:claude-code:node"] == (
         dc.WARN,
         f"the installed plugin at {launcher.parent.parent} is not on disk. Fix: "
-        "`claude plugin marketplace update loom && claude plugin install clickhouse-loom@loom "
-        '--config "server_url=<endpoint>" && claude plugin uninstall loom@loom`.',
+        "`claude plugin marketplace update loom && claude plugin uninstall loom@loom && "
+        "claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.',
     )
     # The managed settings keep clickhouse-loom@loom off: whoever sets them first.
     remote = home / ".claude" / "remote-settings.json"
