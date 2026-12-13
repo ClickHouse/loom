@@ -158,7 +158,8 @@ async def within_cache_life(check: Callable[[], bool]) -> bool:
     return True
 
 
-# The note in `degraded` of a search whose term leg was not done within its wait.
+# The note in `degraded` of a search that answered without its term leg: the leg was
+# past its wait, or past its work bound, which the server notes alike.
 TERM_LEG_NOT_JOINED = "memory.search: term_definitions_withheld (TimeoutError)"
 
 

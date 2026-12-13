@@ -2240,7 +2240,7 @@ class Factory:
 
     async def review_plan(self) -> None:
         """While the plan awaits review a reader is served the published definition as
-        before. A search answered `term_leg` `timed_out` did not wait for its definitions,
+        before. A search answered `term_leg` `timed_out` served no governed definition,
         so it is sent again within the visibility wait. Only an administrator accepts the
         plan, and only its opener and an administrator read it: the two writers' accepts
         are refused, and the reporter is answered as for a correction that does not exist."""

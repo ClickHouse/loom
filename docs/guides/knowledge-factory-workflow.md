@@ -482,7 +482,7 @@ explains when a definition is governed and how a query matches its term.
    awaits review the reporter's search still returns the reported revision as governed
    with `term_leg` `complete`, `memory.get` serves that revision, and the definition's
    entry in the definitions list equals the one read before the correction was opened.
-   A search answered `term_leg` `timed_out` did not wait for its definitions, and the
+   A search answered `term_leg` `timed_out` served no governed definition, and the
    example sends it again within the visibility wait.
 5. A proposal is served only once it is accepted. The curator cannot read the
    reporter's namespace. The personal request it writes as a team proposal is listed,
