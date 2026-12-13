@@ -817,7 +817,7 @@ def both(monkeypatch: pytest.MonkeyPatch, server: _Server) -> _Stores:
     stores.keeper = server
     for name in ("begin", "end", "note_writes", "snapshot"):
 
-        def call(*args: Any, store: str = gp.KEEPER, _name: str = name, **kw: Any) -> Any:
+        def call(*args: Any, store: str, _name: str = name, **kw: Any) -> Any:
             return getattr(stores.of(store), _name)(*args, **kw)
 
         monkeypatch.setattr(gp, name, call)
@@ -1008,22 +1008,28 @@ async def test_an_uncertain_begin_in_one_store_adds_no_write_and_both_are_ended(
 
 
 @pytest.mark.asyncio
-async def test_a_begin_that_raised_in_one_store_is_a_write_and_the_other_is_ended(
-    both: _Stores, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("slot_read_fails", [False, True])
+async def test_a_keepermap_begin_that_records_nothing_is_a_write_and_postgres_is_ended(
+    both: _Stores, monkeypatch: pytest.MonkeyPatch, slot_read_fails: bool
 ) -> None:
+    # Only the KeeperMap's begin can record nothing: every slot held answers None, and a
+    # failed slot read raises a plain error. Postgres's wraps any error in BeginUncertain.
     real = gp.begin
 
-    async def begin(*args: Any, store: str = gp.KEEPER, **kw: Any) -> str | None:
+    async def begin(*args: Any, store: str, **kw: Any) -> str | None:
         if store == gp.POSTGRES:
-            raise ConnectionError("Postgres unreachable")
-        return await real(*args, store=store, **kw)
+            return await real(*args, store=store, **kw)
+        if slot_read_fails:
+            raise ConnectionError("slot read failed")
+        return None
 
     monkeypatch.setattr(gp, "begin", begin)
     await gwm.track("o", "n", None)
-    assert both.keeper.log == ["write"] and len(both.keeper.busy) == 1
+    assert both.postgres.log == ["write"] and len(both.postgres.busy) == 1
+    assert both.keeper.log == ["write"] and both.keeper.busy == {}
     await gwm.drain(timeout_s=2.0)
-    assert both.keeper.busy == {} and "end" in both.keeper.log
-    assert both.postgres.log.count("write") == 2, "a write at the begin and at the end"
+    assert both.postgres.busy == {} and "end" in both.postgres.log
+    assert both.keeper.log.count("write") == 2, "a write at the begin and at the end"
 
 
 @pytest.mark.asyncio

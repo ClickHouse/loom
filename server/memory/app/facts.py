@@ -391,12 +391,15 @@ async def _supported_rows(
 
 
 def _settling(marks: LastWrite) -> bool:
-    """Whether a graph read reads with sequential consistency: either store's last graph
-    write is inside the replication window of that store's own clock. A write that
-    counts at the read (`write_now`) is a write at its start."""
+    """Whether a graph read reads with sequential consistency: a write that counts at the
+    read (`write_now`) settles it exactly when the window is open, and either store's
+    last graph write settles it inside the replication window of that store's clock."""
     window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-    keeper = marks.started if marks.write_now else marks.keeper_written
-    return _within(keeper, marks.started, window) or _within(marks.pg_written, marks.pg_now, window)
+    return (
+        (marks.write_now and window > timedelta(0))
+        or _within(marks.keeper_written, marks.started, window)
+        or _within(marks.pg_written, marks.pg_now, window)
+    )
 
 
 def _within(written: datetime | None, now: datetime | None, window: timedelta) -> bool:
