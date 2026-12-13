@@ -81,7 +81,8 @@ async with Agent("acme", "support", "review-bot") as agent:
 code op is callable by name or through `loom_op`:
 `loom_op {"op": "code.index_status", "arguments": {"namespace": "code-myrepo"}}`. These
 are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
-`code.hook_events`, `code.agent_use`, `code.agent_sessions`, `code.refresh`,
+`code.hook_events`, `code.agent_use`, `code.agent_sessions`, `code.session_timeline`,
+`code.refresh`,
 `code.reindex`, `code.calibrate`, `code.context_packs`, `code.coverage.watch`,
 `code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
 `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
@@ -97,17 +98,18 @@ adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-termi
 
 ## Find
 
-| Op               | Use it when                                                                                                                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.grep`      | you hold an exact string. Literal by default, `regex=true` for RE2; `mode` = `matches`, `files`, `presence` (across `namespaces` or a `repo_group`) or `message` (a printed message → the statement that prints it) |
-| `code.symbol`    | you hold a name: definitions with signature and span; `uses=true` adds every line that mentions it, `near_paths` ranks several definitions by the files you are in                                                  |
-| `code.search`    | you have a question in words. Hybrid symbol + lexical + vector retrieval; put an identifier you hold in `pattern=`                                                                                                  |
-| `code.ask`       | you want a synthesized answer with citations (served from the shared answer cache while the entry is valid; see [`code.ask`](../../reference/operations/code.md#codeask))                                           |
-| `code.files`     | you want files by name, glob or basename stem                                                                                                                                                                       |
-| `code.enclosing` | you have `path:line` locations (up to 200) and want the enclosing function of each                                                                                                                                  |
-| `code.outline`   | you would otherwise read a whole file to see what is in it                                                                                                                                                          |
-| `code.map`       | you want an orientation map of the repository's modules                                                                                                                                                             |
-| `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
+| Op                        | Use it when                                                                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.grep`               | you hold an exact string. Literal by default, `regex=true` for RE2; `mode` = `matches`, `files`, `presence` (across `namespaces` or a `repo_group`) or `message` (a printed message → the statement that prints it) |
+| `code.symbol`             | you hold a name: definitions with signature and span; `uses=true` adds every line that mentions it, `near_paths` ranks several definitions by the files you are in                                                  |
+| `code.search`             | you have a question in words. Hybrid symbol + lexical + vector retrieval; put an identifier you hold in `pattern=`                                                                                                  |
+| `code.ask`                | you want a synthesized answer with citations (served from the shared answer cache while the entry is valid; see [`code.ask`](../../reference/operations/code.md#codeask))                                           |
+| `code.files`              | you want files by name, glob or basename stem                                                                                                                                                                       |
+| `code.enclosing`          | you have `path:line` locations (up to 200) and want the enclosing function of each                                                                                                                                  |
+| `code.outline`            | you would otherwise read a whole file to see what is in it                                                                                                                                                          |
+| `code.read` with `prefix` | you want a directory read whole within a token budget, or sized first with `count_only=true`                                                                                                                        |
+| `code.map`                | you want an orientation map of the repository's modules                                                                                                                                                             |
+| `code.trace`              | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
@@ -474,6 +476,59 @@ windows at the returned revision. File-wide lessons, decisions, constraints
 and pins remain eligible. A retained decision, constraint or pin with an
 unverified link is marked `unresolved`. Set `include_lessons=false`
 when the session already has the relevant notes.
+
+With `prefix`, `code.read` returns `bundle`: every indexed file under that path prefix
+(`""` or `.` is the whole repository) as one reply within `token_budget` estimated tokens.
+It reads `prefix` as `code.diagram` does: a backslash as `/`, leading `./` and `/` dropped.
+When the scope fits, every file is `full`, its whole text. Otherwise each kept file is
+an `outline`, one `<start>-<end> <kind> <name><signature>` line per declaration,
+followed by the bodies of its most-called functions, each after a
+`--- body <start>-<end> <name> (fan-in <n>)` line. Fan-in is the number of live call
+sites the index records for the function. A file whose whole text costs no more than its
+outline and bodies is sent whole, and so is a file without an outline (Markdown,
+configuration, an empty `__init__.py`) while it fits the room left, smallest first.
+Files that do not fit are listed in `left_out` with their estimated tokens, and
+`left_out_count` counts all of them. Each block carries its
+indexed `blob`, and `local_note` says that files that differ locally from `as_of` must
+be read locally. The summary line says what was left out and names the next calls: a
+`code.read` of the first outlined or left-out file by path that a range read serves (one
+with indexed chunks, whose source the server holds), and the `prefix` of the child
+directory with the most tokens left out for the budget. A bundle reads only as many
+declaration rows as its budget could carry outline lines, those of hand-written files
+first and those of generated files from the rows left, each in path order; when a scope
+has more, the summary names the file the rows stop at, and the files read after it have
+no outline: every later file, or, when the rows stop in a generated file, the generated
+files after it.
+
+The default budget is 16,000 tokens; HTTP takes up to 64,000. Over MCP the budget is
+capped at 20,000 and filled to 85 %, never past 12,000, so the reply stays under the
+48,000 characters past which an MCP client may save a result to a file; the summary says
+when a request was clamped. Estimates use characters per token by file kind, measured
+against o200k_base, and `tokenizer` says that other tokenizers count differently.
+
+`count_only=true` returns `counts` instead: the scope's estimated tokens in total and
+per child directory, most first (up to 200), and `fits`, whether every file whole fits
+the effective budget (`token_budget` × 0.85 over MCP, at most 12,000) by its size
+estimate. A bundle reads every indexed file whole, an empty one included, except a
+notebook, a generated file the index declares without its text, a file larger than
+`code_ingest_max_file_bytes` or 8 MB (whichever is smaller), and a row without a blob
+id: each of those comes back as its outline when it has declarations, else is left out
+as `unreadable`; while the scope holds any of them, `fits` is false. A bundle then
+reads each file whole when the server holds its source, though a file whose JSON-escaped
+text runs longer than the estimate (tabs, quotes, non-ASCII) can still come back as an
+outline, the least-called file first, with its most-called bodies. A budget without room
+for a bundle's own fields (its summary at its longest for the scope's file count and
+longest path, `as_of`, room for left-out rows) is refused with a 422 that names the
+least and the largest `token_budget` with room for them, or, when no budget of the
+transport has room, says to read a narrower prefix; `fits` is false at any budget the
+bundle refuses. A scope of more than 2,000 files answers with
+its counts and an empty bundle (and `fits` false): read a child directory. Vendored and
+excluded paths are never indexed, so no bundle holds them; a generated file, whose
+declarations the index holds without its text, comes back as its outline, never with
+bodies or whole, and over budget only when the other files leave room for it.
+Expected-output fixtures are counted in the summary and left out. A bundle carries no
+lessons. On a server without a mirror of the repository, a bundle holds outlines only
+and says so.
 
 A caller with a clock of its own passes `deadline_ms` to `code.grep` or `code.search`
 (clamped to 200–60000; 0 means none, and unset takes `LOOM_CODE_SEARCH_DEADLINE_MS`):
@@ -1169,6 +1224,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                            |
 | `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use)) |
 | `code.agent_sessions`   | viewer | the coding-agent sessions you may see, latest first and paged: everyone's on repositories you maintain, your own elsewhere ([agent-use.md](agent-use.md#sessions), [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions))              |
+| `code.session_timeline` | viewer | one coding-agent session's code calls and hook decisions in order, by session or run id, with an optional compare ([agent-use.md](agent-use.md#one-sessions-timeline), [`code.session_timeline`](../../reference/operations/code.md#codesession_timeline))      |
 | `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                          |
 | `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                           |
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                    |
@@ -1216,6 +1272,9 @@ Code retrieval returns selected context without an implicit token cap. `code.sym
 `code.review_brief` default `token_budget` to `0` (unlimited). A positive value opts
 into a cap. Symbol lookups return complete retained bodies, including large containers;
 explicitly capped container lookups can return a skeleton and member outline.
+
+A `code.read` scope bundle (`prefix`) always has a budget: 16,000 tokens by default, at
+most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.

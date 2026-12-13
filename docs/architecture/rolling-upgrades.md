@@ -4315,7 +4315,8 @@ full stop covers it.
      0 each retry of an N-1 insert stores the chunk's postings again: rows of one key,
      which a merge makes one. `version_id` is a materialized column no writer names, so
      N-1's supersession rows carry it. N-1 deletes no posting. The chunks its
-     `delete_versions` removes and the scope of an erasure it runs keep their postings,
+     `delete_versions` and its retired-version purge remove and the scope of an erasure
+     it runs keep their postings,
      the words of the text and their counts; its saga and its census do not know the
      table, so the saga still records `completed` (rule 14), and
      `loom erasure-re-verify` does not reach the table. N-1's search reads no posting.
@@ -4331,7 +4332,9 @@ full stop covers it.
      once when a process below migration 204 has sent a heartbeat since the namespace's
      last check (`instances.read_below`, which counts stopped processes too): the
      check reads the versions whose postings are stored and whose chunks are gone or
-     stamped, and deletes their postings once a second read 120 s later agrees. An
+     stamped, and deletes their postings once a second read 120 s later agrees. N's
+     retired-version purge deletes the postings of its versions after their chunks and
+     before their supersession rows; N-1's purge leaves them to that check. An
      erasure N runs over their namespace or their writer removes them as well. N
      deletes a chunk row only once a count finds no term row of its chunk, in
      a delete that names every row of that chunk, and N-1 deletes neither kind, so that
@@ -4347,6 +4350,7 @@ full stop covers it.
      filling the table, N-1 deletes nothing from it, and the `terms` rows stay unread.
      `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
      `tests/unit/test_chunk_terms_writes.py` the order of N's deletes,
+     `tests/unit/test_retired_purge_postings.py` N's purge,
      `tests/integration/test_chunk_terms_worker_ch.py` the check after a delete that
      removed no posting, and the mixed-version gate does not check this rule.
 
@@ -4771,6 +4775,66 @@ full stop covers it.
      `memory_embeddings` and their text indexes, which no release reads.
      `tests/unit/test_erasure_term_aggregates.py` checks N's steps, and the mixed-version
      gate does not check this rule.
+
+245. **User-correction offers come from N only** (no migration): N-1 serves none of
+     `memory.user_corrections.dismiss`, `.accept`, `.decline` and `.undecline` (unknown op,
+     404), names `offers_only` on `memory.user_corrections.list` and `correction_weeks` on
+     `memory.health` in `ignored_args`, answers no `offers` and no `user_corrections` rate,
+     and marks no hit, line or file-context row as contradicted by the user. A plugin that
+     reaches N-1 therefore shows no offer and no trailer; it shows the counting notice and
+     declares captures only where `memory.user_corrections.list` answers with `counting`,
+     which a build without the op does not. N-1's worklist names `user_contradicted` in
+     `unknown_kinds`. The `accept` and `decline` rows N writes, and the `dismissed` flag a
+     dismissal or an undecline sets, use the columns and kinds of migration
+     `216_memory_user_corrections.sql`; N-1's reads filter on `kind` and `dismissed`, so it
+     counts neither, and a correction N dismissed stays out of N-1's totals. A memory an
+     accept wrote is an ordinary pinned row; a `me` row carries `scope:person` and
+     `person:` tags, which N-1 serves on every line (rule 224), so until the rollout ends
+     a teammate's session served by N-1 can be given another person's accepted
+     correction. N-1 reads the `X-Loom-Run-Id` header of the plugin's file-context
+     lookups as a ledger label, as it does for every request, never as a read filter.
+     `tests/unit/test_user_corrections_ops.py` and
+     `tests/unit/test_user_contradicted_mark.py` check N's side, and the mixed-version gate
+     does not check this rule ([user corrections](../features/memory/user-corrections.md)).
+246. **The entity graph's marks in Postgres** (`loom.graph_inflight` and
+     `loom.graph_writes`, Postgres migration `034_graph_marks.sql`): under the Postgres
+     authority, N records each graph projection in flight and each graph write in both
+     `loom.graph_projections`, the KeeperMap N-1 reads and writes alone, and the two
+     Postgres tables, and a walk reads both before it serves or keeps a remembered walk.
+     So each build waits on the other's projections and a write on either retires the
+     other's remembered walks. Each stamp is compared only with its own store's clock: a
+     KeeperMap write with the ClickHouse server's clock at the walk's first read, a
+     Postgres write with the Postgres clock, and a remembered walk is served only while
+     the Postgres write generation is the one it was read at. What must count as a write
+     at the walk (a write of this process not recorded yet, a projection still in flight
+     after the wait, or one waited out before) is a flag, never a stamp. A failure in
+     either store is non-fatal, as before: a begin that recorded nothing in one store
+     counts as a write in both before the `memory.set` answers. Under the ClickHouse
+     authority N writes and reads the KeeperMap alone, as N-1 does. Under the Postgres
+     authority N+1 reads and writes the two Postgres tables alone; `loom.graph_projections`
+     stays, because the ClickHouse authority reads and writes it. A rollback needs no
+     step: the KeeperMap stays written throughout N.
+     `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
+     store alone and a projection in flight in each store alone, and
+     `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
+     one Postgres; the mixed-version gate does not check this rule.
+247. **Document writes record their sections and anchors** (`loom.document_parses` and
+     `loom.document_anchors`, migrations `219_document_parses.sql` and
+     `220_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
+     rows for each document it publishes or deletes, under the source's claim; N-1 writes
+     neither and reads neither. A document N-1 wrote last keeps the record of its last
+     N write, or none: its outline answers `anchors_current: false` (or no anchors) until
+     N writes it again, and a delete N-1 serves leaves its record and rows behind until N
+     writes the address. N's `knowledge.add`, `upsert` and `bulk_add` answers carry
+     `anchor_warnings`, its `knowledge.list` entries their count and its outline the
+     anchor fields, which N-1's lack. A list entry carries a count above 0 whatever
+     `fields` names, so no reader names the field, which N-1 refuses with a 422. N-1's
+     erasure has no step for the two tables, so an erasure it completes leaves their rows
+     in its scope: `loom erasure-re-verify --completed-since <rollout start> --resume`
+     deletes them (the versions written before the saga's census: a namespace's, and for
+     a user every such version of each key holding one of theirs, so a document written
+     since keeps its own) and counts them again. A rollback leaves both tables, which N-1
+     ignores.
 
 ## What checks them
 

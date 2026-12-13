@@ -2660,7 +2660,8 @@ further read ([the value per kind of document](memory/history-and-provenance.md#
 `not_syncing` means the source waits for a person, its last turn failed, or nothing
 verified the copy for more than a day; the hit's `next_step` is `recheck_source`. Before
 relying on such a copy, open the hit's `source_link` or pass `document_id` to the host's
-own read tool.
+own read tool. A knowledge item of `context.pack` and a knowledge entry of `memory.stack`
+carry the same value, read with the copies' documents and their sources' sync state.
 
 `loom_search` prints a knowledge hit as
 `- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
@@ -2810,8 +2811,8 @@ the query's words alone, and `text` that it read the chunks' text. A leg named i
 `tie_shortlisted_legs` returned the short list's nearest chunks of that score, which
 are the nearest of all of them only when the short list holds every one.
 
-A purge or a retention deletes chunks and leaves their postings until the postings
-worker removes them, and a search skips each one it ranks. A search that reads its
+A retention TTL that drops chunks leaves their postings until the postings worker
+removes them, and a search skips each one it ranks. A search that reads its
 last window of ranked postings before the page is full returns the page short and
 lists `knowledge: lexical_page_short` in `degraded`
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The note
@@ -2828,6 +2829,43 @@ embeds a chunk's stored context and text, and an older chunk's empty context wou
 the context its vector was written with (and a titled document with no text, which has
 nothing else to embed, fails the rebuild until it is rechunked).
 
+**The lexical index of a namespace.** Beside its chunks Loom stores each chunk's
+postings, the count of each of its words
+([postings](../architecture/clickhouse.md#postings)). A worker writes the postings that
+are missing and records whether a namespace's are `complete` or still `filling`; a
+namespace it has not looked at yet is `none`. The lexical leg ranks a namespace from
+its postings once they are `complete` and from chunk text until then. The scores are
+the same either way, so the state changes no result; the cost is not, since a ranking
+from text reads the text of every rankable chunk of the namespace. A search at a past
+time ranks from chunk text. The state is shown in three places:
+
+- `knowledge.inspect` returns it as
+  [`postings`](#inspecting-a-namespaces-documents), with the finding
+  `lexical_ranks_from_text` on a namespace above 100,000 rankable chunks that a search
+  ranks from chunk text.
+- `loom lexical-postings-status --org O` prints one line a namespace, the largest
+  first; `--namespace N` prints one.
+- The dashboard's document inspection shows one line, such as
+  `Lexical index: complete, checked 12m ago` or
+  `Lexical index: filling, 41% of 1,200,000 chunks`.
+
+```bash
+loom lexical-postings-status --org acme
+loom lexical-postings-reset --org acme --namespace handbook
+```
+
+`loom lexical-postings-reset --org O --namespace N` asks the worker to delete the
+namespace's postings and write them again, for a namespace whose postings stay
+`filling` or short of its chunks across checks. The command writes the request and
+deletes nothing, and is refused without `--namespace`. The worker marks the namespace
+`filling`, deletes its postings a minute or more later and writes them again from the
+stored chunks, 20,000 chunks a statement. A reset changes no chunk, vector or document,
+and search answers throughout with the same results: searches of the namespace rank
+from chunk text until the worker has refilled it and found it complete. Beyond those
+searches it costs one read of the text of every chunk of the namespace and one write
+of its postings. `loom lexical-stats-rebuild` is another command: it recomputes the
+document frequencies the ranking uses and writes no postings.
+
 ## Reading a document
 
 Search finds a passage; three other reads cover the rest of the work with a long text:
@@ -2837,7 +2875,8 @@ Search finds a passage; three other reads cover the rest of the work with a long
   returns `section_content`, the section's chunks in order, and `include_children`
   folds its subsections in. This is the reader's move with a long document: look at
   the outline, pick the section, read that. A document with no headings reports
-  `structured=false`.
+  `structured=false`. Each entry also names its section's key and address and the
+  [code anchors](#code-anchors) it declares.
 - **`knowledge.get`** returns the full stored text. `include_superseded=true` reads a
   deleted or replaced version. `content_sha256` is the hash the document's row stores
   for its title and text, the value `knowledge.dedup_list` groups by. An edit to
@@ -3038,6 +3077,133 @@ loom docs grep -i -C 2 'token validation' docs/
   folder, a range past the end, no match), 2 when the command could not run: a refusal of
   the server, a document that does not exist or that you cannot read, or a field or an
   operation the server does not support.
+
+## Code anchors
+
+A document says which code it describes with anchors. Each write records the document's
+sections and its anchors, resolved on the code index, and answers what it could not
+read or find in `anchor_warnings`. An anchor never refuses a write: the document is
+stored whatever its anchors say.
+
+An anchor is written in one of these forms:
+
+| Form        | Example                                   | Names                                                           |
+| ----------- | ----------------------------------------- | --------------------------------------------------------------- |
+| `#Name`     | `#charge_card`, `#Invoice.total`          | a definition of that name in any file of the repository         |
+| `path#Name` | `src/billing.py#charge_card`              | a definition of that name in that file; `Name()` reads the same |
+| `path`      | `src/billing.py`                          | a file                                                          |
+| glob        | `src/billing/**`, `**/*.test.ts`, `docs/` | the files it matches, as `code.search` reads a glob             |
+
+A leading `./` or `/` and surrounding quotes are removed; a trailing `/` reads as
+everything below the directory. A negation (`!`), a backslash, a `..` segment and a
+control character are refused.
+
+Anchors are declared in two places. The frontmatter declares anchors of the whole
+document, under any of the keys other tools already write, as a YAML list or one
+comma-separated string:
+
+```markdown
+---
+paths: [src/billing.py]
+globs: "src/billing/**"
+loom-repo: acme/billing
+---
+```
+
+An inline marker on a line of its own declares anchors of the section it sits in.
+Entries are separated by blanks, and an entry with a blank is quoted:
+
+```markdown
+## Refunds
+
+<!-- loom:covers src/billing/refund.py#refund "docs/refund policy.md" -->
+```
+
+A marker inside fenced code is text. Marker lines are not part of the text search
+reads. A `<!-- loom:… -->` line other than `loom:covers` draws a `bad_syntax` warning,
+except the markers Loom writes into an instruction file: `<!-- loom:learned -->`, a
+setup block's `<!-- loom:start … -->` and `<!-- loom:end -->`, and a memory's
+`<!-- loom:<id>.<hash> -->`. A frontmatter is never read as a heading: the section of a
+document's first heading starts after it.
+
+| Frontmatter key                                           | Value             | Effect                                                                                |
+| --------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------- |
+| `paths`, `globs`, `applyTo`, `fileMatchPattern`, `covers` | anchors           | Anchors of the whole document.                                                        |
+| `loom-repo`                                               | a repository      | The repository the anchors name code in, when nothing before it in the order applies. |
+| `loom-auto-anchors`, `loom-check`                         | `true` or `false` | Recorded with the document.                                                           |
+| `replaces`, `supersedes`                                  | addresses         | Recorded as the document's links.                                                     |
+
+A frontmatter over 8,192 bytes, or one the YAML loader refuses (a YAML alias or
+anchor, an explicit tag, a merge key, a key written twice, deep nesting), declares
+nothing and draws one `bad_syntax` warning.
+
+### The repository an anchor names code in
+
+The first of these that applies gives the document's repositories:
+
+1. The repository whose trunk code namespace the document's namespace is.
+2. Its `repo:<id>` tags, all of them.
+3. Its `loom-repo:` value: a repository id, a git remote URL, `host/owner/name`,
+   `owner/name` or a code namespace.
+
+A document scoped to more than eight repositories keeps the first eight. Anchors are
+resolved on the code index of the scope's repositories the writer reads, and taken at
+the commit the repository was last fetched at. Before a repository's first index its
+anchors wait unresolved (`not_indexed`); the document's next write after that index
+resolves them, even one that sends the same text. An anchor that more than one of those
+repositories holds tracks nothing (`ambiguous`). A repository the writer cannot read
+answers as one Loom does not know: the anchor stays unresolved with reason
+`repository_unknown`, and the warning reads the same for both, also when a reader of
+the repository wrote the same text before.
+
+### What a write answers
+
+`knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry answer
+`anchor_warnings`, a list of `{code, declared, channel, section, detail}`:
+
+| `code`                 | When                                                                               |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `bad_syntax`           | An entry, a marker or the frontmatter Loom cannot read; `detail` says why.         |
+| `no_repository_scope`  | The document declares anchors and no repository applies.                           |
+| `repository_unknown`   | A `repo:` tag or the `loom-repo:` value names no repository the writer reads.      |
+| `glob_matches_nothing` | A file or glob matches no file at the commit `detail` names.                       |
+| `symbol_unresolved`    | A name has no definition (`not_found@<commit>`) or several (`ambiguous@<commit>`). |
+| `limit_exceeded`       | A bound below was reached; `detail` names it.                                      |
+
+In a document of several repositories, `detail` is `repositories` for a file or glob
+none of them holds, and `ambiguous_repositories` for an anchor more than one of them
+holds: under `glob_matches_nothing` for a file or glob, under `symbol_unresolved` for a
+name.
+
+A document keeps at most 500 declared anchors and 8 globs without a literal directory
+(such as `**/*.ts`); an entry holds at most 1,024 characters and a glob 200. A write
+answers at most 100 warnings. `knowledge.list` counts each document's warnings in
+`anchor_warnings`. A count above 0 comes with the row whether `fields` names it or not; a
+row with no warnings carries the key only when `fields` is unset or names it.
+
+When recording the sections and anchors fails, the write is still stored and answers no
+warnings; its next write records them.
+
+### Anchors in the outline
+
+`knowledge.outline` answers, for each entry of `sections`, the section's `section_key`
+(kept across a heading rename, a move and a level change), its `address` (its title,
+or its heading path when another heading has the same title), `section_sha256` and its
+`anchors`. `document_anchors` holds the anchors of the whole document and of sections
+no entry lists, `anchor_warnings` the warnings of the last write, `scope_via` where the
+repository scope comes from (`trunk`, `tag`, `frontmatter` or `none`), and
+`repositories` the scope's repositories the caller reads. `anchors_current` is false
+while the record is behind the document's text.
+
+Each anchor carries its `declared` text, `channel`, `kind`, `section` and `state`:
+`fresh` (found at `anchored_commit`), `missing` (a file or glob that matches nothing,
+or a followed symbol whose definition is gone) or `unresolved`, with `reason`
+`not_found`, `ambiguous`, `not_indexed`, `no_repository_scope` or `repository_unknown`.
+`tracks` is true for a symbol, and for a file whose section cites names it defines;
+`coverage_only` says why another anchor only records what the section covers (`glob`
+or `file_no_names`). The repository, path, name, lines and commits go only to a caller
+who reads the repository (`code_details`); anyone else is served them empty, and a
+warning's commit likewise.
 
 ## Checking a quote
 
@@ -3324,6 +3490,28 @@ default 20) bounds the listed documents and every finding's samples.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.
+- **`postings`**: the state of the namespace's
+  [lexical index](#searching) (`none`, `filling` or `complete`), `chunk_rows` (the
+  chunk rows of its postings, one a chunk whose postings are stored, of the versions
+  not retired), `rankable_chunks` (the live chunks with text and a vector under the
+  server's model), `checked_at` with `filled_by_last_check` and
+  `orphans_found_by_last_check` (what the worker's last check wrote, and the versions
+  it found with postings and no chunk; null and zero before the first check, and while
+  a sweep under way or a reset has replaced the record of the last one), and
+  `reset_requested_at` while a requested reset waits for its delete. A namespace with
+  no chunk reads `none` with zero counts. A lexical search ranks the namespace from its
+  postings when the state is `complete` and `chunk_rows` is not below
+  `rankable_chunks`, and from chunk text otherwise; the two counts are the ones the
+  search compares. Above 100,000 rankable chunks, a namespace a search ranks from
+  chunk text gets the finding `lexical_ranks_from_text` (`system_state`, `info`) in
+  `findings`, its count the rankable chunks: each lexical search of the namespace
+  reads the text of every one. Its `detail` says which holds: the state is not
+  `complete`, or it is and the namespace holds fewer chunk rows than rankable chunks,
+  with both counts. It is listed only when it matches. The block is read at each call,
+  where a search keeps the state for 30 s and the two counts for as long as its corpus
+  statistics (`LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S`), so a search can follow the block by
+  that long. The block is null, and the check skipped, when its read failed or the
+  server has no embedding model.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
@@ -3742,10 +3930,12 @@ searches near rewritten documents then fall back to the scan.
   no gap once ClickHouse has merged their rows.
 - The worker runs hourly and in bounded passes
   ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
-  pass sends at most 16 delete statements to each table, each for one namespace. After
+  pass sends at most 16 delete statements to the chunks and to the retirement rows,
+  and twice as many to the postings, each for one namespace. After
   a pass that stopped at that bound or at its time budget, the next one starts
   `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` (300) later, so a backlog
-  leaves at up to 192 statements an hour. Its pass record on
+  leaves at up to 192 statements an hour to the chunks, 192 to the retirement rows and
+  384 to the postings. Its pass record on
   `/v1/admin/workers.status` counts the versions it read, purged and kept.
 
 ### Reloading a corpus

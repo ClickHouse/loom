@@ -273,6 +273,21 @@ def _stage_row(uri: str, proposed: int, total: int, confirmed: int, changed: int
     }
 
 
+# The namespace's postings as the store reads them: every rankable chunk has its
+# postings, and a check found them complete.
+POSTINGS = [
+    {
+        "namespace": "ns",
+        "state": "complete",
+        "chunk_rows": 9,
+        "rankable_chunks": 9,
+        "checked_at": T1,
+        "filled_by_last_check": 0,
+        "orphans_found_by_last_check": 0,
+        "reset_requested_at": None,
+    }
+]
+
 # docs/b.md: three decided rows and one proposed (pinned) row; two decided rows cite
 # documents that are not listed.
 DECISIONS = [
@@ -343,6 +358,9 @@ class Stubs:
         self.answers |= {"document_ingestions": INGESTIONS, "retirements": RETIREMENTS}
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
+        # The read behind the postings section.
+        self.answers["postings"] = POSTINGS
+        monkeypatch.setattr(ki.chunk_terms_store, "postings", self._stub("postings"))
         self.decisions: Any = DECISIONS
         self.audit: Any = _audit()
         self.scope = WHOLE_NAMESPACE
@@ -751,9 +769,12 @@ async def test_without_the_embedder_no_chunk_is_judged(stubs: Stubs) -> None:
     out = await ki.handle_knowledge_inspect(_inp())
     assert "embedder: RuntimeError" in out.skipped
     assert out.chunks.live is None and out.findings == []
-    assert out.coverage.rules_skipped == list(ki._CHECKS)
+    assert out.coverage.rules_skipped == [*ki._CHECKS, ki.TEXT_RANKING]
     assert out.listed and all(d.chunks is None for d in out.listed)
     assert "chunk_models" not in stubs.calls and "document_chunks" not in stubs.calls
+    # The rankable chunks are those of the server's model: without it none is counted.
+    assert out.postings is None and "postings" not in stubs.calls
+    assert "postings: not read without the server's embedding model" in out.skipped
 
 
 @pytest.mark.asyncio

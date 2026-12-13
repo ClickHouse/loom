@@ -321,6 +321,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.code_hook_events",
+        # Derived from document text; a user's go by whole key, versions and all.
+        "loom.document_parses",
+        "loom.document_anchors",
     }
 )
 

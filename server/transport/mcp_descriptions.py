@@ -1656,7 +1656,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`mode: 'presence'` checks `namespaces`. "
         "Check coverage. Use code.files for paths and local tools for uncommitted source."
     ),
-    "code.read": "Read indexed lines. Ranges take path:start-end or path + [[start,end]].",
+    "code.read": (
+        "Read indexed lines. Ranges take path:start-end or path + [[start,end]].\n\n"
+        "`prefix` reads a directory as one bundle within `token_budget`: whole files when "
+        "they fit, else every file's outline plus the most-called bodies; `count_only` "
+        "sizes it first."
+    ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
         "(`tests/queries/0_stateless/05138_*`), a basename stem "
@@ -1966,6 +1971,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.agent_sessions": (
         "The coding-agent sessions on the code index you may see, latest first and paged: "
         "everyone's on repositories you maintain, your own elsewhere, each with its counts."
+    ),
+    "code.session_timeline": (
+        "One coding-agent session's code calls and code hook decisions in order, paged, "
+        "with its calls that named no session beside them and an optional compare with a "
+        "second session."
     ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "

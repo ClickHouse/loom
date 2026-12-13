@@ -858,6 +858,9 @@ class _MemorySearchHit(BaseModel):
     # (memory_stage.said_by_of): "" for a row with neither (a direct write, or only
     # `source_role:unattributed` or tool turns).
     said_by: SaidBy = ""
+    # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
+    # shown to its author, or to everyone once two or more authors made one; "" for none.
+    contradicted_by_user: str = ""
     # decided | undecided | "" (memory_stage.row_stage): undecided is an idea put forward and
     # never decided, served but never as a standing rule; "" for a row outside coding
     # captures and decisions.

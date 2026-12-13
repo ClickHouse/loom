@@ -57,8 +57,10 @@ one of those conventions, update it: "Namespace guide" in `reference.md`.
   `status: duplicate`: leave both rows; a conflict: revise as `next` says.
 - `status: proposed` with `review_required` in `advisories`: the write
   waits for an admin's review and is not recalled until then; do not write
-  it under another key. A fact already there is changed by a correction
-  (`knowledge.corrections.open` via `loom_op`), which an admin accepts.
+  it under another key. A fact already there is changed by a knowledge
+  correction (`knowledge.corrections.open` via `loom_op`), which an admin
+  accepts. When the user corrects you, fix the work: Loom counts it as a
+  user correction and offers a pin once it repeats.
 - `abstain` and `below_threshold` are answers; `verified: false` or a stale
   `valid_at` means say so; a moved key answers with `canonical_key`.
 - `code_state: changed` means the code the memory is about changed after it

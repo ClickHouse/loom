@@ -124,16 +124,17 @@ asking; `--record-sessions` or `--no-record-sessions` answers it in a script, an
 neither and no terminal nothing is written, so it stays off. With `record_sessions`
 on, the hooks turn recording on once in a namespace that is yours alone
 ([`record_sessions`](claude-code.md#needs-attention-at-session-start)); `LOOM_RECORD_SESSIONS`
-outranks the file.
+outranks the file. `user_corrections: false` in the file, or `LOOM_USER_CORRECTIONS=off`,
+stops counting [user corrections](../memory/user-corrections.md) on this machine.
 
 ### Where things live
 
-| What        | Where                                                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                              |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                           |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                              |
+| What        | Where                                                                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                 |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                              |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                 |
 
 ## What differs from Claude Code
 
@@ -152,6 +153,7 @@ outranks the file.
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
 | no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
 | a hook's `systemMessage` is not shown                            | the session-start notice is the first line of the primer's needs-attention section, `Tell the user once: …`, for the agent to pass on ([needs attention at session start](claude-code.md#needs-attention-at-session-start))                                                                                                                                                |
+| out-of-date memories                                             | one out-of-date memory prints in the needs-attention section, under its question; where a due recording, `record_sessions`, lost-start-write or code-recording notice takes the section's first line, the memories stay in the primer with their label ([needs attention](claude-code.md#needs-attention-at-session-start))                                                |
 | Codex's own memories                                             | with `features.memories` on and rollout summaries in its memories folder, session start counts them and tells the user once how to switch them off; `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json` drops the line and keeps the notice for a new turn-on ([needs attention](claude-code.md#needs-attention-at-session-start))             |
 | no `capture_review` option                                       | [capture review](claude-code.md#capture-review) is turned on by `LOOM_CAPTURE_REVIEW=on`, by `capture_review` in `~/.loom/config.json`, or by saying "hold Loom memories" in a session; its notice is the section's `Tell the user once: …` line, then the agent's waiting line and, at most once a session, the line a reply ends with                                    |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |

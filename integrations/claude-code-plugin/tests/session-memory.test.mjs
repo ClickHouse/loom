@@ -23,6 +23,8 @@ import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs"
 import { hostEnv } from "./host-env.mjs";
 import { entryKey } from "../lib/capture-review.mjs";
 import { tokenId } from "../lib/loom-client.mjs";
+import { compose } from "../lib/attention.mjs";
+import { userCorrectionsAttention } from "../lib/user-corrections.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 const objs = [
@@ -1193,6 +1195,42 @@ test("the recalled stash survives a window and is removed at the end", async () 
     w.say("stash", 2);
     await w.fire("SessionEnd", "stash");
     assert.equal(fs.existsSync(recalledStashPath("stash", w.tmp)), false);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a capture counts user corrections, with the served keys, once the person was told in its scope", async () => {
+  const w = await windows();
+  try {
+    appendRecalledStash("told", ["deploy/window", "x".repeat(201), "build/tool"], w.tmp);
+    w.say("told", 2);
+    await w.fire("PreCompact", "told");
+    const [untold] = await w.sent("told");
+    assert.equal(untold.count_user_corrections, undefined, "not told yet: nothing declared");
+    assert.equal(untold.served_keys, undefined);
+    // The session start told the person, in this server, org and namespace.
+    const scopeKey = `${w.env.LOOM_BASE_URL}|o|coding`;
+    const { notices } = userCorrectionsAttention(
+      { counting: true, offers: [] },
+      { serverUrl: w.env.LOOM_BASE_URL, namespace: "coding" },
+    );
+    compose({ notices, scopeKey, tmp: w.tmp, durable: path.join(w.tmp, ".loom", "state") });
+    w.say("told", 2);
+    await w.fire("SessionEnd", "told");
+    const [, told] = await w.sent("told");
+    assert.equal(told.count_user_corrections, true);
+    assert.deepEqual(
+      told.served_keys,
+      ["deploy/window", "build/tool"],
+      "first served first; an over-long key left out",
+    );
+    // Read by the last window, then removed.
+    assert.equal(fs.existsSync(recalledStashPath("told", w.tmp)), false);
+    w.say("off", 2);
+    await w.fire("SessionEnd", "off", { vars: { LOOM_USER_CORRECTIONS: "off" } });
+    const [off] = await w.sent("off");
+    assert.equal(off.count_user_corrections, undefined, "the person turned it off");
   } finally {
     await w.close();
   }

@@ -1,7 +1,7 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
 // namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER
-// and read-only, and the page never asks namespace.tune for the one draft that calls a
-// model; the types mirror their server models. Its writes are namespace.tune_apply
+// and read-only; namespace.tune's one draft that calls a model, entity types, is asked for
+// only when an admin turns it on in the tune card. The types mirror their server models. Its writes are namespace.tune_apply
 // (WRITER), sent from the tune card's dialog, and namespace.register_ontology (ADMIN),
 // an ontology draft's Accept or Reject.
 import { post } from "../api";
@@ -269,13 +269,24 @@ export interface NamespaceTune {
 
 /** The inputs the tune card reads its drafts with. `applyTune` sends the same object, so the
  *  server computes again the drafts the person saw; the card has no control that changes
- *  them. */
+ *  them. Its entity type control changes only the ontology drafts, which apply never
+ *  computes: each is decided with its own write. */
 export const TUNE_INPUTS = { min_rows: 5, max_category_proposals: 5 } as const;
 
-export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceTune> {
+/** `draftEntityTypes` also drafts entity types: one model call, for an admin of the
+ *  namespace, under its spend cap. */
+export async function tuneNamespace(
+  scope: Scope,
+  opts: RequestOpts & { draftEntityTypes?: boolean } = {},
+): Promise<NamespaceTune> {
   return post<NamespaceTune>(
     "/v1/namespace.tune",
-    { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
+    {
+      org: scope.org,
+      namespace: scope.namespace,
+      ...TUNE_INPUTS,
+      ...(opts.draftEntityTypes ? { draft_entity_types: true } : {}),
+    },
     opts.signal,
   );
 }
@@ -649,6 +660,22 @@ export interface MemoryFindingRef {
   remedy: string;
 }
 
+/** A namespace's postings, the stored term counts of each chunk: how far the worker that
+ *  fills them is. `none`: the worker has not looked at the namespace yet. A search ranks
+ *  the namespace from them once they are complete, and from chunk text until then. */
+export interface PostingsState {
+  state: "none" | "filling" | "complete";
+  /** Chunk rows of the postings, one a chunk that holds postings, of the versions not retired. */
+  chunk_rows: number;
+  /** Chunks search ranks: live, with text and a vector under the server's embedding model. */
+  rankable_chunks: number;
+  checked_at: string | null;
+  filled_by_last_check: number;
+  orphans_found_by_last_check: number;
+  /** Set until the worker deletes the postings for a requested reset. */
+  reset_requested_at: string | null;
+}
+
 /** A section the server could not read is null (or empty) and named in `skipped`. */
 export interface KnowledgeInspection {
   org: string;
@@ -671,6 +698,8 @@ export interface KnowledgeInspection {
     unembedded: number | null;
     by_model: Array<{ model: string; live: number; embedded: number }>;
   };
+  /** Absent from a replica that does not report it during a rolling upgrade. */
+  postings?: PostingsState | null;
   /** `refs`: the exact field, citation format, command, op and tag the definition names. */
   decisions: { definition: string; refs?: string[]; all_documents: DocumentDecisions | null };
   listed: InspectDocument[];

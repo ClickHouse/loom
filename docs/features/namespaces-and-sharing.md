@@ -895,7 +895,9 @@ stored content hash cannot confirm it) and `proposal` (rows written with `propos
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
-definitions disagree ([below](#disputed-definitions-in-the-worklist)), the `report`
+definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
+`user_contradicted` kind the memories people said are wrong
+([below](#memories-contradicted-by-users-in-the-worklist)), the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -903,7 +905,8 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 ([below](#skill-drafts-in-the-worklist)), and the `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
-every answer keeps it: conflicts, disputed definitions, changed evidence, reports, stale
+every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
+changed evidence, reports, stale
 verifications, reviews, proposals, drafted answers, skill drafts, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
@@ -1066,6 +1069,24 @@ agree or each declares another team, product or period (`settle_op: memory.updat
 deleted or expires. An edit to either definition of a pair recorded as both applying
 lists the name again. A name held only by a definition labelled `high` is never compared,
 so it is never listed.
+
+#### Memories contradicted by users in the worklist
+
+The `user_contradicted` kind lists each memory that two or more people said is wrong in
+coding sessions that were served it ([user corrections](memory/user-corrections.md)),
+while its live row still holds the revision they contradicted and none of their
+corrections was dismissed. The newest correction comes first.
+
+Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the memory's
+key, `ref` its id, `agent` its agent, `state` `open`, `revision` null and
+`waiting_since` the first of the corrections. An entry carries no text of the memory or of
+the corrections, and no author.
+
+`total` is the memories listed. The kind is `capped`, and its total a floor, when the read
+reached its 2,000 rows (one per memory, revision and author). A memory leaves the kind
+when a writer revises it (`settle_op: memory.update_by_id`, `settle_role: writer`), when
+it is deleted, or when an admin dismisses the corrections with
+`memory.user_corrections.dismiss`.
 
 #### Changed evidence in the worklist
 
@@ -1478,7 +1499,8 @@ stops at 5,000,000 rows read: where one row in ten states a triple, the type sam
 section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
 extraction answers its writers with an `ontology_warnings` entry for each verb it uses
 that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
-entries; the tune card shows them with Accept and Reject.
+entries; the tune card's own read drafts them, shows each with Accept and Reject, and asks
+for entity type drafts when an admin presses its **Draft entity types**.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
   rows state, across at least `min_rows` distinct subject and object pairs, most rows

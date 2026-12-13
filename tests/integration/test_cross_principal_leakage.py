@@ -41,6 +41,7 @@ from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
     overrides_adopted_sync,
+    registry_change_adopted,
     wait_until,
 )
 from tests.integration._resources import (
@@ -205,6 +206,7 @@ _CODE_PLANE_UNPROBED = {
     # Seeded and probed by the agent-use tests below.
     "code.agent_use",
     "code.agent_sessions",
+    "code.session_timeline",
     "code.ask",
     "code.callers",
     "code.callees",
@@ -5050,6 +5052,175 @@ def test_loom_search_under_a_code_scope_serves_no_decision_to_a_non_reader(
     r = _loom_search_in_checkout(control_plane_url, tok, d)
     assert r.status_code == 200, r.text
     assert d.nonce not in r.text, f"{who} read the repository's decision"
+
+
+# ---- anchor_warnings and the outline: an unreadable repository answers as an unknown one ----
+
+
+def _anchored(frontmatter: str = "") -> str:
+    """A missing file and two symbols nothing defines, under one frontmatter block that
+    starts with `frontmatter`: a reader of the repository is told the commit each was
+    checked at."""
+    return (
+        f"---\n{frontmatter}paths: [src/gone.py]\n---\n# Guide\n\n"
+        "<!-- loom:covers src/billing.py#charge #nowhere -->\n"
+    )
+
+
+_ANCHORED = _anchored()
+_NO_REPO = "0a1b2c3d4e"  # a repository id no registry holds
+
+
+@dataclasses.dataclass
+class _AnchoredRepo:
+    org: str
+    code_ns: str
+    name: str  # owner/name
+    rid: str
+    head: str  # its indexed commit
+
+
+@pytest.fixture(scope="module")
+def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
+    """A repository of a fresh org that members join by approval, registered in
+    `loom.code_repos` at an indexed head with no file, once every server process has
+    read the registry again; its row is deleted afterwards."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.remote import repo_tag
+    from server.code.store.index import CodeRepo
+
+    tag = uuid.uuid4().hex[:8]
+    org, code_ns, name = unique_org("leak-anchors"), f"code-anchors-{tag}", f"acme/anchors-{tag}"
+    repo = _AnchoredRepo(org, code_ns, name, "", uuid.uuid4().hex + uuid.uuid4().hex[:8])
+    repo.rid = repo_tag(repo_registry.remote_for(name)).removeprefix("repo:")
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=name,
+            branch="main",
+            classification="standard",
+            join_policy="approval",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+        )
+        await CodeRepo().set_state(org, code_ns, "git_head", repo.head)
+
+    async def unregister() -> None:
+        from server.core.ch import get_client
+
+        await get_client().execute(
+            "DELETE FROM loom.code_repos WHERE org = {org:String}", params={"org": org}
+        )
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+    yield repo
+    _in_process.run(unregister)
+
+
+def _anchor_warnings(base: str, token: str, op: str, body: dict[str, Any]) -> list[Any]:
+    r = _post(base, token, op, {"content": _ANCHORED, "title": "Guide", **body})
+    assert r.status_code == 200, r.text[:300]
+    return r.json()["anchor_warnings"]
+
+
+def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_unknown_one(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """A writer who cannot read the repository is answered what a repository Loom does
+    not know draws, on `knowledge.add`, `upsert` and `bulk_add`: on a first write, over
+    the record a reader's write of the same text left, and over a new title. The outline
+    serves them no path, name, line or commit."""
+    r, base = anchored_repo, control_plane_url
+    ns, tag = f"docs-{uuid.uuid4().hex[:6]}", uuid.uuid4().hex[:6]
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["writer"], subject="reader"
+    )
+    writer = mint_test_token(org=r.org, namespaces=[ns], roles=["writer"], subject="writer")
+    at, tagged = {"org": r.org, "namespace": ns}, [f"repo:{r.rid}"]
+    read_uri = f"doc://read-{tag}"
+
+    # Positive control: the reader is told the commit each anchor was checked at.
+    shown = _anchor_warnings(
+        base, reader, "knowledge.add", {**at, "source_uri": read_uri, "tags": tagged}
+    )
+    assert {w["detail"] for w in shown} == {r.head, f"not_found@{r.head}"}, shown
+    known = _post(base, reader, "knowledge.outline", {**at, "source_uri": read_uri}).json()
+    assert known["repositories"] == [r.name] and r.head in json.dumps(known)
+
+    unknown = _anchor_warnings(
+        base,
+        writer,
+        "knowledge.add",
+        {**at, "source_uri": f"doc://unknown-{tag}", "tags": [f"repo:{_NO_REPO}"]},
+    )
+    assert unknown == [
+        {
+            "code": "repository_unknown",
+            "declared": f"repo:{_NO_REPO}",
+            "channel": "",
+            "section": "",
+            "detail": "tag",
+        }
+    ]
+    alike = [{**w, "declared": f"repo:{r.rid}"} for w in unknown]
+    over = {**at, "source_uri": read_uri, "tags": tagged}
+    assert _anchor_warnings(base, writer, "knowledge.upsert", over) == alike
+    outline = _post(base, writer, "knowledge.outline", {**at, "source_uri": read_uri})
+    assert outline.status_code == 200, outline.text[:300]
+    assert (
+        _anchor_warnings(base, writer, "knowledge.upsert", {**over, "title": "Billing guide"})
+        == alike
+    )
+    fresh = {**at, "source_uri": f"doc://fresh-{tag}", "tags": tagged}
+    assert _anchor_warnings(base, writer, "knowledge.add", fresh) == alike
+    bulk = _post(
+        base,
+        writer,
+        "knowledge.bulk_add",
+        {
+            **at,
+            "entries": [
+                {"source_uri": f"doc://bulk-r-{tag}", "content": _ANCHORED, "tags": tagged},
+                {
+                    "source_uri": f"doc://bulk-u-{tag}",
+                    "content": _ANCHORED,
+                    "tags": [f"repo:{_NO_REPO}"],
+                },
+            ],
+        },
+    )
+    assert bulk.status_code == 200, bulk.text[:300]
+    assert [o["anchor_warnings"] for o in bulk.json()["outcomes"]] == [alike, unknown]
+    by_name = {
+        ref: _anchor_warnings(
+            base,
+            writer,
+            "knowledge.add",
+            {
+                **at,
+                "source_uri": f"doc://named-{ref}-{tag}",
+                "content": _anchored(f"loom-repo: {ref}\n"),
+            },
+        )
+        for ref in (r.name, "acme/nothing")
+    }
+    assert [
+        {**w, "declared": w["declared"].replace(r.name, "acme/nothing")} for w in by_name[r.name]
+    ] == by_name["acme/nothing"]
+
+    # The outline of the reader's record: states and declarations, no code detail.
+    body = outline.json()
+    assert r.head not in json.dumps(body)
+    served = [a for e in body["sections"] for a in e["anchors"]] + body["document_anchors"]
+    assert len(served) == 3
+    for a in served:
+        assert (a["code_details"], a["repo_id"], a["path"], a["name"]) == (False, "", "", "")
+    assert body["repositories"] == []
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
@@ -9954,3 +10125,117 @@ def test_agent_use_shows_aggregates_and_only_own_sessions(
                 out = r.json()
                 assert out["empty_reason"] == "no_readable_repositories", out
                 assert out.get("rows", []) == [] and out.get("sessions", []) == []
+
+
+def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Alice's session timeline, by its id and by her run's, is read by Alice and by a
+    maintainer of the repository, each beside Alice's calls that named no session. Bob, a
+    writer of the same repository, gets for her session id and her run id the answer of a
+    session that does not exist; his own timeline's lane holds his call that named no
+    session and none of hers; a token of another org reads nothing."""
+    org = os.environ.get("LOOM_CODE_ORG") or pytest.skip("LOOM_CODE_ORG unset: no code repo")
+    ns = os.environ.get("LOOM_CODE_NAMESPACE") or pytest.skip("LOOM_CODE_NAMESPACE unset")
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="leak-code-admin")
+    listed = _post(control_plane_url, admin, "code.repos", {"org": org})
+    if listed.status_code != 200 or ns not in listed.text:
+        pytest.skip(f"the server lists no code namespace {ns!r}")
+    canary, tag = _canary(), uuid.uuid4().hex[:8]
+    alice = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"alice-{canary}")
+    maintainer = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "writer"], subject=f"leak-tl-admin-{tag}"
+    )
+    # Bob is new to each run, so his lane holds only this run's calls.
+    bob = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"leak-tl-bob-{tag}")
+    alice_session, bob_session = f"sess-{tag}", f"bob-{tag}"
+    started = int(time.time() * 1000) - 60_000
+    path = f"src/{canary}.py"
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(started, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(started + 1000)])
+
+    def refused_call(token: str, session: str) -> None:
+        # A code call pydantic refuses still leaves its trace row: a step of its session.
+        headers = {"Authorization": f"Bearer {token}"}
+        if session:
+            headers["X-Loom-Conversation-Id"] = session
+        body = {"org": org, "namespace": ns, "query": canary, "top_k": 0}
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            assert c.post("/v1/code.search", json=body, headers=headers).status_code == 422
+
+    refused_call(alice, alice_session)
+    refused_call(alice, "")
+    refused_call(bob, "")
+    # After the calls, so each session's span holds its person's calls that named none.
+    ended = int(time.time() * 1000)
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
+    run_id = f"run-{tag}"
+    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
+    r = _post(
+        control_plane_url,
+        alice,
+        "run.begin",
+        {**begun, "run_id": run_id, "session_id": alice_session},
+    )
+    assert r.status_code == 200, r.text
+
+    def timeline(token: str, **kw: Any) -> httpx.Response:
+        body = {"org": org, "since_hours": 1, **kw}
+        return _post(control_plane_url, token, "code.session_timeline", body)
+
+    def whole(token: str, steps: int, **kw: Any) -> dict[str, Any]:
+        """The timeline once its steps and its lane's call are written."""
+
+        def ready() -> dict[str, Any] | None:
+            r = timeline(token, **kw)
+            assert r.status_code == 200, r.text
+            out = dict(r.json())
+            return out if len(out["steps"]) == steps and out["unattributed"] else None
+
+        return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
+
+    own = whole(alice, 3, session_id=alice_session)
+    assert (own["own"], own["session_id"], len(own["unattributed"])) == (True, alice_session, 1)
+    assert [s["kind"] for s in own["steps"]] == ["local", "code_call", "local"]
+    assert own["steps"][0]["path"] == path
+    by_maintainer = whole(maintainer, 3, session_id=alice_session)
+    assert (by_maintainer["own"], by_maintainer["actor"]) == (False, own["actor"])
+    assert len(by_maintainer["unattributed"]) == 1
+    by_run = whole(maintainer, 3, run_id=run_id)
+    assert by_run["session_id"] == alice_session
+
+    mine = whole(bob, 2, session_id=bob_session)
+    assert mine["own"] is True and len(mine["unattributed"]) == 1
+    assert canary not in json.dumps(mine), f"Bob's timeline shows Alice's: {mine}"
+
+    def missing(token: str, **kw: Any) -> dict[str, Any]:
+        r = timeline(token, **kw)
+        assert r.status_code == 200, r.text
+        assert canary not in r.text, f"a hidden session's answer shows it: {r.text}"
+        return dict(r.json())
+
+    hidden = missing(bob, session_id=alice_session)
+    unknown = missing(bob, session_id=f"sess-{uuid.uuid4().hex[:8]}")
+    assert (hidden["empty_reason"], hidden["steps"], hidden["unattributed"]) == (
+        "no_such_session",
+        [],
+        [],
+    )
+    assert {**hidden, "session_id": ""} == {**unknown, "session_id": ""}
+    hidden_run = missing(bob, run_id=run_id)
+    assert hidden_run == missing(bob, run_id=f"run-{uuid.uuid4().hex[:8]}")
+    assert hidden_run["session_id"] == "" and alice_session not in json.dumps(hidden_run)
+    # Compared with hers, Bob's own timeline lists nothing of Alice's.
+    compared = missing(bob, session_id=bob_session, compare_with=alice_session)
+    assert compared["compare"] is None, compared
+
+    carol = mint_test_token(
+        org=unique_org("leak-timeline"), namespaces=["*"], roles=["admin"], subject="carol"
+    )
+    for body in ({"org": org, "session_id": alice_session}, {"session_id": alice_session}):
+        r = _post(control_plane_url, carol, "code.session_timeline", {"since_hours": 1, **body})
+        assert r.status_code in (200, 403), r.text
+        assert canary not in r.text
+        if r.status_code == 200:
+            assert r.json()["steps"] == [] and r.json()["unattributed"] == []

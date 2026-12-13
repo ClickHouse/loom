@@ -31,6 +31,9 @@ export interface MemoryHealth {
   /** Where the coding agents saved, over the sessions closed in the window; null with
    *  no counted session, and absent from a server that does not count them. */
   store_writes?: MemoryHealthStoreWrites | null;
+  /** The weekly user-correction rate; null when it could not be read (the fleet is behind,
+   *  or a read failed). A server without it sends no field. */
+  user_corrections?: UserCorrectionRate | null;
   /** What the answer left out, such as `memory.health: events_unread (…)` when the
    *  out-of-date memories could not be read. */
   degraded?: string[];
@@ -72,6 +75,24 @@ export interface EventCoverage {
   setting: string;
   /** The fix when no setting cures it, or "nothing to do". */
   action: string;
+}
+
+/** Mirrors `models_admin.py::UserCorrectionWeek`: one ISO week of user corrections. */
+export interface UserCorrectionWeek {
+  week: string;
+  start: string;
+  turns: number;
+  sessions: number;
+  corrections: number;
+  /** null when captures examined no user turn that week. */
+  per_100_turns: number | null;
+  per_session: number | null;
+}
+
+/** Mirrors `models_admin.py::UserCorrectionRate`; `weeks` oldest first. */
+export interface UserCorrectionRate {
+  counting: boolean;
+  weeks: UserCorrectionWeek[];
 }
 
 /** POST /v1/memory.health. The window is sent on every call, so the page never shows a
@@ -136,6 +157,43 @@ export async function getExtractionBatches(id: Scope, opts: RequestOpts = {}): P
     { org: id.org, namespace: id.namespace, agent: "*", limit: EXTRACTION_LIMIT },
     opts.signal,
   );
+}
+
+/** One user correction (`models_user_corrections.py::UserCorrectionEvent`, the fields read). */
+export interface UserCorrectionEvent {
+  event_id: string;
+  observed_at: string;
+  subject: string;
+  claim: string;
+  instruction: string;
+  memory_key: string;
+  dismissed: boolean;
+}
+
+/** `memory.user_corrections.list`'s answer (the fields read). */
+export interface UserCorrectionList {
+  counting: boolean;
+  shown: "own" | "all" | "totals";
+  events: UserCorrectionEvent[];
+}
+
+export const USER_CORRECTIONS_LIMIT = 50;
+
+/** POST /v1/memory.user_corrections.list: the caller's own corrections, newest first. */
+export async function listUserCorrections(id: Scope, opts: RequestOpts = {}): Promise<UserCorrectionList> {
+  return post(
+    "/v1/memory.user_corrections.list",
+    { org: id.org, namespace: id.namespace, scope: "mine", limit: USER_CORRECTIONS_LIMIT },
+    opts.signal,
+  );
+}
+
+/** POST /v1/memory.user_corrections.dismiss for one event of the caller's. */
+export async function dismissUserCorrection(
+  id: Scope,
+  eventId: string,
+): Promise<{ dismissed: number; reason: string }> {
+  return post("/v1/memory.user_corrections.dismiss", { org: id.org, namespace: id.namespace, event_id: eventId });
 }
 
 // ===== Repairs (namespace admin) =====

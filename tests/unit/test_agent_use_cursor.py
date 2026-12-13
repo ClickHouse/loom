@@ -1,5 +1,7 @@
-"""The keyset cursor of `code.agent_sessions`: what it carries back, what it is bound to,
-and each way a cursor is refused before it is read as a position."""
+"""The cursors of the agent-use reads that page: the keyset cursor of
+`code.agent_sessions` and the offset cursor of `code.session_timeline`, what each carries
+back, what it is bound to, and each way a cursor is refused before it is read as a
+position."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.code.domain import agent_use_cursor as cur
+from server.code.domain.session_timeline import STEP_CAP
 from server.core import cursor_envelope
 from server.core.errors import (
     CursorFiltersChangedError,
@@ -128,3 +131,61 @@ def test_a_cursor_that_names_no_position_is_refused(edit: dict[str, Any]) -> Non
     fields = _fields(cur.encode_keyset(POSITION, FILTERS))
     with pytest.raises(CursorInvalidError, match="does not name a position"):
         cur.decode_keyset(_raw({**fields, **edit}), FILTERS)
+
+
+TIMELINE_FILTERS = {
+    "org": "acme",
+    "session_id": "sess-1",
+    "run_id": "",
+    "client": "",
+    "since_hours": 720,
+    "compare_with": "",
+}
+STEP = cur.Offset(offset=200, until=datetime(2026, 12, 13, 8, 0, 5, tzinfo=UTC))
+
+
+def test_an_offset_cursor_reads_back_its_step_and_the_end_of_page_1s_window() -> None:
+    cursor = cur.encode_offset(STEP, TIMELINE_FILTERS)
+    assert cur.decode_offset(cursor, TIMELINE_FILTERS) == STEP
+    assert _fields(cursor) == {
+        "v": 1,
+        "o": 200,
+        "until": cur._ms(STEP.until),
+        "f": _fields(cursor)["f"],
+    }
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"session_id": "sess-2"},
+        {"run_id": "run-1"},
+        {"client": "codex"},
+        {"since_hours": 24},
+        {"compare_with": "sess-3"},
+        {"org": "other"},
+    ],
+)
+def test_an_offset_cursor_sent_with_other_filters_is_refused(changed: dict[str, Any]) -> None:
+    cursor = cur.encode_offset(STEP, TIMELINE_FILTERS)
+    with pytest.raises(CursorFiltersChangedError):
+        cur.decode_offset(cursor, {**TIMELINE_FILTERS, **changed})
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [{"o": -1}, {"o": STEP_CAP + 1}, {"o": "200"}, {"o": True}, {"o": 1.5}, {"o": None}],
+)
+def test_an_offset_cursor_that_names_no_step_is_refused(edit: dict[str, Any]) -> None:
+    fields = _fields(cur.encode_offset(STEP, TIMELINE_FILTERS))
+    with pytest.raises(CursorInvalidError, match="does not name a position"):
+        cur.decode_offset(_raw({**fields, **edit}), TIMELINE_FILTERS)
+
+
+def test_neither_cursor_is_read_as_the_other() -> None:
+    keyset = cur.encode_keyset(POSITION, TIMELINE_FILTERS)
+    with pytest.raises(CursorInvalidError, match="does not name a position"):
+        cur.decode_offset(keyset, TIMELINE_FILTERS)
+    offset = cur.encode_offset(STEP, FILTERS)
+    with pytest.raises(CursorInvalidError, match="does not name a position"):
+        cur.decode_keyset(offset, FILTERS)

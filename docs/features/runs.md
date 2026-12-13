@@ -1306,7 +1306,12 @@ address holds the namespace and the run id, and nothing the run recorded.
 
 The Runs page keeps the open run in its address: opening a run writes `run`, closing it
 removes it, and neither adds a history entry. A reload reopens the run, and so does Back
-from a document or the recall history opened from it. Switching namespace removes `run`.
+from a document, the recall history or a session's code lookups opened from it.
+Switching namespace removes `run`.
+
+A run that names its session has **Code lookups in this session** beside its session id,
+which opens [the session's timeline](code-index/agent-use.md#a-sessions-timeline) on the
+Repositories page from the run's start.
 
 An address that names an agent opens the page on that agent's runs, with the runs that
 have no memory activity shown. The page does not write its agent filter to the address:

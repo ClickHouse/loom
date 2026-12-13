@@ -383,6 +383,13 @@ async def active_session_runs(org: str, run_id: str) -> list[RunLedgerRow]:
         return await runs_store.active_runs_by_id(get_client(), org, run_id)
 
 
+async def run_sessions(org: str, run_id: str) -> list[runs_store.RunSession]:
+    """The sessions `run_id` ran in within `org`: one row per namespace it was begun in, at
+    most 16, in (namespace, session) order. Unchecked: the caller decides which of their
+    namespaces it may read."""
+    return await runs_store.run_sessions(get_client(), org, run_id)
+
+
 async def close_session_run(org: str, run_id: str, *, reason: str) -> bool:
     """Complete every active row of an implicit session run; False when none is."""
     closed = False
@@ -1671,6 +1678,14 @@ async def sessions_with_runs(org: str, namespace: str, session_ids: list[str]) -
     for a reader outside the ledger that names sessions. It authorizes nothing: the
     caller decides whether its reader may list the namespace's runs."""
     return await runs_store.sessions_with_runs(get_client(), org, namespace, session_ids)
+
+
+async def run_goals(org: str, namespace: str, run_ids: list[str]) -> dict[str, str]:
+    """The goals of the namespace's runs among `run_ids`, for a reader outside the ledger
+    that names its own sessions' runs. It authorizes nothing: the caller reads only runs
+    it may see."""
+    ids = sorted({r for r in run_ids if named(r)})
+    return await runs_store.run_goals(get_client(), org, namespace, ids)
 
 
 # ---------------------------------------------------------------- curator passes

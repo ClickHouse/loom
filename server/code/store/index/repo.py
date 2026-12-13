@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from server.code.store.index.agent_use import AgentUseMixin
 from server.code.store.index.answers import AnswersMixin
+from server.code.store.index.bundle import BundleReadsMixin
 from server.code.store.index.cards import CardsMixin
 from server.code.store.index.code_repos import CodeReposMixin
 from server.code.store.index.commit_cache import CommitCacheMixin
@@ -56,5 +57,6 @@ class CodeRepo(
     CrossrefMixin,
     DiagramReadsMixin,
     AgentUseMixin,
+    BundleReadsMixin,
 ):
     """Every loom.code_* read and write: `CodeRepo(ch).method(...)`."""

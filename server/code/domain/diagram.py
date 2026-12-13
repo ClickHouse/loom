@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 from server.code.domain.contracts import MATCH_IDL, MATCH_PACKAGE, MATCH_ROUTE, ContractEdge
+from server.code.domain.dir_scope import counted
 from server.code.domain.index.epistemic import (
     CAUSE_CONTRACT_MATCH,
     CAUSE_DEPLOYMENT_UNKNOWN,
@@ -37,7 +38,6 @@ from server.code.domain.mermaid import (
     node_ids,
 )
 from server.code.domain.units import reply_chars
-from server.core.relative_paths import without_dot_slashes
 
 # Diagram-local causes; `epistemic.CAUSES` stays the graph envelope's closed set.
 CAUSE_CALLS_ONLY = "calls_only"  # module: only bound call edges are drawn
@@ -197,20 +197,20 @@ def summary_for(graph: DiagramGraph) -> str:
     from the last, then the clauses, whole and from the last, so no count is shown in part,
     and then the head is cut. `advice` stays whole, since a cut path would name a prefix
     that matches nothing."""
-    nodes = _count(len(graph.nodes), *graph.noun)
+    nodes = counted(len(graph.nodes), *graph.noun)
     if graph.rest_noun:
         touched = sum(n.cls == "touched" for n in graph.nodes)
-        rest = _count(len(graph.nodes) - touched, *graph.rest_noun)
-        nodes = f"{_count(touched, *graph.noun)}, {rest}"
-    edges = _count(len(graph.edges), *graph.edge_noun)
+        rest = counted(len(graph.nodes) - touched, *graph.rest_noun)
+        nodes = f"{counted(touched, *graph.noun)}, {rest}"
+    edges = counted(len(graph.edges), *graph.edge_noun)
     head = f"{graph.title}: {nodes}, {edges}{graph.edge_note}"
     if thick := sum(e.style == "thick" for e in graph.edges):
         head += f" ({thick:,} at a changed call site, drawn thick)"
     clauses = list(graph.notes)
     if graph.fit_nodes or graph.fit_edges:
         clauses.append(
-            f"{_count(graph.fit_nodes, 'node', 'nodes')} and "
-            f"{_count(graph.fit_edges, 'edge', 'edges')} dropped to fit the reply size"
+            f"{counted(graph.fit_nodes, 'node', 'nodes')} and "
+            f"{counted(graph.fit_edges, 'edge', 'edges')} dropped to fit the reply size"
         )
     text = head + "".join(f"; {c}" for c in clauses) + "."
     advice = f" {graph.advice}" if clauses and graph.advice else ""
@@ -231,26 +231,6 @@ def _levers_sentence(levers: Sequence[str]) -> str:
 
 
 # ---- paths ----------------------------------------------------------------------------
-
-
-def normalize_prefix(prefix: str) -> str | None:
-    """`prefix` as the index stores paths: whitespace, leading `./` and `/` stripped, and
-    `.` the root (""); None when it is no repository-relative path (a NUL, a `..` segment,
-    or an empty segment other than one trailing `/`). It matches raw, as `code.files
-    path_prefix` does: `server/code` covers `server/code/**` and `server/code_x/**`."""
-    p = without_dot_slashes(prefix.strip().replace("\\", "/")).lstrip("/")
-    if p == ".":
-        return ""
-    parts = p.removesuffix("/").split("/")
-    if p and ("\0" in p or ".." in parts or "" in parts):
-        return None
-    return p
-
-
-def base_dir(prefix: str) -> str:
-    """The directory a prefix's children are named under: the prefix itself when it ends
-    in `/`, else everything up to and including its last `/`, else the root ("")."""
-    return prefix if prefix.endswith("/") else prefix[: prefix.rfind("/") + 1]
 
 
 def _cut(key: str, depth: int) -> str:
@@ -366,7 +346,7 @@ def module_graph(
     nodes = [
         MNode(
             key=f"d:{k}",
-            label=f"{f'{k}/' if k else base or '(root)'} ({_count(files, 'file', 'files')})",
+            label=f"{f'{k}/' if k else base or '(root)'} ({counted(files, 'file', 'files')})",
             path=f"{base}{k}/" if k else base,
             group=k.split("/")[0] if k.split("/")[0] in groups else "",
         )
@@ -393,9 +373,9 @@ def module_graph(
     if d < requested_depth:
         notes.append(f"depth lowered from {requested_depth} to fit {max_nodes} nodes")
     if capped_edges:
-        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap")
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap")
     if undrawn_ends:
-        notes.append(f"{_count(undrawn_ends, 'edge', 'edges')} to or from directories not drawn")
+        notes.append(f"{counted(undrawn_ends, 'edge', 'edges')} to or from directories not drawn")
     if edges_skipped:
         notes.append(f"{scope_files:,} files in scope, so no call edges were read")
     if edges_capped:
@@ -416,7 +396,7 @@ def module_graph(
     return DiagramGraph(
         nodes=nodes,
         edges=[
-            MEdge(src, dst, _count(sites, "call", "calls"), _style(conf))
+            MEdge(src, dst, counted(sites, "call", "calls"), _style(conf))
             for (src, dst), (sites, conf, _) in drawn
         ],
         subgraphs=[MSubgraph(g, f"{base}{g}/") for g in groups],
@@ -603,7 +583,7 @@ def calls_graph(
     if folded:
         notes.append(f"{folded:,} more not shown{_calls_levers(direction, depth, max_nodes)}")
     if capped_edges:
-        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap")
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap")
     if walk_cap:
         notes.append(f"walk truncated at {walk_cap:,} edges")
     return DiagramGraph(
@@ -759,10 +739,10 @@ def service_graph(
         )
     if capped_edges:
         lever = f" — raise max_edges (up to {MAX_EDGES_TOP})" if max_edges < MAX_EDGES_TOP else ""
-        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap{lever}")
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap{lever}")
     if folded:
         notes.append(
-            f"{_count(folded, 'repository', 'repositories')} not drawn — raise max_nodes "
+            f"{counted(folded, 'repository', 'repositories')} not drawn — raise max_nodes "
             f"to {len(members)}"
         )
     return DiagramGraph(
@@ -961,19 +941,19 @@ def _change_summary(
     if drawn_touched < touched_total:
         notes.append(f"{drawn_touched:,} of {touched_total:,} touched symbols drawn")
     if cut_files:
-        notes.append(f"{_count(cut_files, 'file', 'files')} cut from the diff")
+        notes.append(f"{counted(cut_files, 'file', 'files')} cut from the diff")
     if unplaced_runs:
-        notes.append(_count(unplaced_runs, "unplaced run", "unplaced runs"))
+        notes.append(counted(unplaced_runs, "unplaced run", "unplaced runs"))
     if drifted:
-        notes.append(f"{_count(drifted, 'file', 'files')} changed since the merge")
+        notes.append(f"{counted(drifted, 'file', 'files')} changed since the merge")
     if unindexed:
-        notes.append(f"{_count(unindexed, 'changed file', 'changed files')} not indexed")
+        notes.append(f"{counted(unindexed, 'changed file', 'changed files')} not indexed")
     if listed < unplaced_runs + drifted:
         notes.append(f"unplaced lists the first {listed:,}")
     if folded_near:
-        notes.append(f"{_count(folded_near, 'neighbour', 'neighbours')} folded")
+        notes.append(f"{counted(folded_near, 'neighbour', 'neighbours')} folded")
     if capped_edges:
-        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap")
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap")
     if walk_cap:
         notes.append(f"walk truncated at {walk_cap:,} edges")
     levers = []
@@ -1047,10 +1027,6 @@ def node_label(name: str, path: str, line: int) -> str:
     if over > 0:
         path = "…/" + path[over + 2 :]
     return f"{name} ({path}:{line})"
-
-
-def _count(n: int, one: str, many: str) -> str:
-    return f"{n:,} {one if n == 1 else many}"
 
 
 def _style(confidence: float) -> EdgeStyle:

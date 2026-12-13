@@ -1307,7 +1307,7 @@ async def test_the_budget_is_the_share_of_the_cap(monkeypatch: pytest.MonkeyPatc
         }
         # The curator's spend is that of the operation the cap gate reads.
         assert asked == [
-            {"org": ORG, "namespace": NS, "operation": gates.OPERATION, "read_uncapped": True}
+            {"org": ORG, "namespace": NS, "operation": gates.OPERATION, "for_status": True}
         ]
     assert (gates.OPERATION, curator_opinions.OPERATION) == ("worker.curator", "worker.curator")
     # A budget that cannot be read says so: zeros would read as nothing spent.

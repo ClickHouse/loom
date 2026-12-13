@@ -3,8 +3,8 @@
 A memory that names code holds links to that code, called anchors, and the
 `memory_code_links` worker follows each anchor as the code changes on trunk
 ([memories linked to code](../concepts/memory.md#memories-linked-to-code)). This page
-explains how the code plane follows anchors. Memories' code links are the only anchors,
-and the engine reads them through a subject, so another table of anchors can be
+explains how the code plane follows anchors. Memories' code links are the only anchors it
+follows, and the engine reads them through a subject, so another table of anchors can be
 followed by the same rules.
 
 A knowledge document is written by people, agents, document sources, ingests and Loom's
@@ -13,17 +13,157 @@ writes are kept in order, how a write stores only over the revision its writer r
 how each one says what it did. [Browsing documents](#browsing-documents) describes how a
 reader lists documents as folders, reads a range of a document's lines and greps them. A
 document's original can also hide text from its reader; [hidden text](#hidden-text)
-describes how the extractor marks it.
+describes how the extractor marks it. [Sections and section keys](#sections-and-section-keys)
+and [anchors](#anchors-channels-forms-repository-scope) describe how a write records the
+document's sections and the code its text says it describes.
 
-| Term     | Meaning                                                                                                                               |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Document | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                             |
-| Head     | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                  |
-| Claim    | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.          |
-| Guard    | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                      |
-| Outcome  | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`. |
-| Folder   | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                   |
-| Line     | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                      |
+| Term         | Meaning                                                                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Document     | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                             |
+| Head         | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                  |
+| Claim        | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.          |
+| Guard        | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                      |
+| Outcome      | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`. |
+| Folder       | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                   |
+| Line         | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                      |
+| Section key  | A section's identity inside its document, kept across a heading rename, a move and a level change.                                    |
+| Parse record | The document's `loom.document_parses` row: its sections, repository scope and anchor warnings, for one revision of its text.          |
+| Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                              |
+
+## Sections and section keys
+
+`server/knowledge/domain/section_split.py` splits a text on its headings as the chunker
+does (ATX, setext and HTML `<hN>`), with fenced code, HTML blocks and a YAML frontmatter
+opaque. A frontmatter is never a heading: its closing `---` would otherwise underline its
+last line as a setext heading, so the text above a document's first heading, frontmatter
+included, is its preamble, and its chunks carry no section path. The module uses the
+standard library only and stays valid Python 3.11, so it can be copied to run outside
+the server; `tests/fixtures/doc_sections/` pins its answers.
+
+Each section gets three hashes. The body hash reads the section's own text with marker
+lines dropped, NFC-normalized and every run of whitespace one space, so a re-wrap
+changes nothing. A heading whose own body is empty (a parent of subsections) takes the
+subtree hash of everything below it instead. The token hash reads the word tokens alone,
+so a formatting-only edit keeps it.
+
+`sections.keyed` gives each section of a new revision a key, carried from the previous
+parse record in this order:
+
+1. A heading with an explicit `{#id}` takes the key of the previous section with that id,
+   wherever it moved.
+2. A heading at the same path and ordinal takes that section's key, unless its body
+   moved to another heading, which then takes it: a renamed heading whose old name a new
+   heading took, or two swapped headings, keep each body's key.
+3. A section whose body hash exactly one previous section had takes its key, at any
+   depth: a promotion, a demotion, a removed title that re-nests every section. The
+   empty body's hash never carries.
+4. When the caller has the exact text the record was parsed from, a renamed or
+   re-levelled heading with an edited body takes the key of the previous section whose
+   words are the most alike (Jaccard at least 0.6, each the other's best, depths at most
+   one apart), within 64 unmatched sections and 8,000 words on each side.
+5. Any other section gets a key from its path and ordinal, with `~2`, `~3` when taken.
+
+The preamble's key is `^`, the document level's `''`. A section's address is how a
+person names it: its title when no other heading has it, else its heading path, with
+` [n]` for the n-th of same-named siblings.
+
+## Anchors: channels, forms, repository scope
+
+An anchor is declared through a channel: the frontmatter (`paths`, `globs`, `applyTo`,
+`fileMatchPattern`, `covers`; the document level) or an inline `<!-- loom:covers … -->`
+marker (the section it sits in). Its forms are a symbol (`#Name`, `path#Name`), a file
+and a glob, read by `server/knowledge/domain/anchor_grammar.py`; what it cannot read
+becomes a warning, never a refusal. An anchor's key hashes its section key, channel and
+text, so the same declaration in the same section is the same anchor across revisions.
+A `<!-- loom:… -->` line other than `loom:covers` draws `bad_syntax`, except the markers
+Loom writes into an instruction file (the learned section's start, a setup block's ends,
+a memory's marker): the repository documents mirror reads `AGENTS.md` and `CLAUDE.md`,
+and the writer cannot drop those markers without breaking the instruction sync.
+
+The repository scope is the first level that applies: the trunk the document's
+namespace is, then its `repo:` tags, then its `loom-repo:` value. A well-formed
+`loom-repo:` value keeps the frontmatter level even when no repository resolves from it,
+so its anchors are stored refused (`resolvable = 0`, `repository_unknown`) and the
+writer's warning is the one an unreadable repository draws.
+
+### Resolution
+
+Resolution reads the code index of the scope repositories the writer reads
+(`code_readers.CodeReaders`; on a deployment without authentication every caller reads
+every repository, and a worker's write reads its own trunk and, for a source's copy, its
+tagged repositories). A symbol resolves to its one definition, `path#Name` only in that
+file; none is `not_found`, several `ambiguous`. A file or glob that matches no live file
+is `missing`. An anchor of any form that more than one scope repository holds is
+`ambiguous` and placed in none (`repo_id` empty), with the warning detail
+`ambiguous_repositories`. Before a repository's first index its anchors are
+`not_indexed`. The record's rules digest (`AnchorRules`) covers the scope repositories
+that are indexed, so the next write after that index, even one of the same text,
+resolves every anchor that never resolved (`anchor_plan.to_resolve`), as a text write
+does. Rows are anchored at the fetched tip the index pass published
+(`repo_scope.AnchorTarget.tip`), else at the indexed head.
+
+When the scope names a repository the writer cannot read, an anchor found in none of
+the repositories they read is stored refused in the first such repository (in none when
+no such one is configured), since it may be there, rather than `not_found` or `missing`
+in one they read. A row another writer resolved in that repository is kept as it is,
+whatever the writer changes in its section: they cannot see whether it still holds.
+
+A row is placed in its repository's code namespace at `(path, qualified_name)`: a
+resolved symbol at its definition, an unresolved one at `(path, '*')`, a file at its
+path, and a glob at its literal directory prefix under a class key (`#subtree:`,
+`#ext:.ts`, `#basename:Makefile`, `#regex:`, `#all:`). `anchor_globs.buckets(path)`
+lists the points a glob covering a path can sit at, so only `#regex:` rows need their
+RE2 tested.
+
+### Plan and keep rule
+
+`anchoring.plan_revision` reads the previous record and the stored rows, parses,
+resolves what needs it and merges (`anchor_plan.plan`). A declaration in a section whose
+text hash did not change keeps its row untouched, whoever writes, unless resolution now
+decides something else about it; a renamed heading versions only the row's section path.
+A changed section's rows are anchored again at the head, a definition that moved
+tombstones its old place, and a removed declaration or section tombstones its rows with
+the cause. A followed symbol the changed section still cites whose definition is gone,
+or now ambiguous, keeps its place and its follow state and is checked at its own
+repository's commit: `missing`, or `unresolved` when ambiguous. Every new version lands
+past the one read, tombstones included, and carries the actor of the write or delete
+that wrote it.
+
+A metadata-only write in an unchanged scope plans nothing: when the record is current
+for the title and text (`content_sha256` hashes both) and holds the same parse version,
+`repo:` tags, scope and indexed repositories, and no refused repository is now readable
+by the writer, the write inserts no row and answers the record's warnings.
+
+The record stores the warnings its live rows draw, whoever resolved them. A writer who
+does not read every repository of the scope is answered the warnings an unknown
+repository would draw, on the fast path too, where the write then parses the text and
+reads the rows but still inserts nothing: a row in a repository they cannot read draws
+no warning, and, when the document has anchors, each reference to a repository they do
+not read draws one `repository_unknown`, alike for an unknown and an unreadable one, so
+a mistyped tag beside a good one is told. A reader's commits never reach them through a
+kept row or a current record. With several repositories, a writer who reads some is
+answered the warnings of the rows in those, and of the rows this write resolved and
+placed in no repository (an anchor more than one of their repositories holds); a row in
+no repository that a reader of more repositories resolved draws them no warning.
+
+### When it runs
+
+Every route that publishes or deletes a document calls `document_effects.after_publish`
+or `after_delete` inside its claim, right after its insert (a route's list:
+`tests/unit/test_document_effects_wiring.py`). A route of many documents hands them over
+at once: they are planned eight at a time and inserted in waves of 100, one insert per
+table a wave, anchors before parse records, since the record names the revision its
+anchors were written for. A failure is logged and counted
+(`loom.knowledge.anchoring{outcome}`), the write stands and answers no warnings, and the
+next write parses again; a nested claim is raised.
+
+`knowledge.outline` reads the record and the live rows of the repositories it names, and
+serves code details (repository, path, name, lines, commits) only to a caller who reads
+the repository's trunk code namespace (`anchor_views`). Anchors are served in the text
+order of their sections, then by channel and declaration, never in the store's key
+order, which would differ between an unreadable repository and none. Erasure deletes a
+namespace's rows with it, and a user's rows by whole key, so FINAL never serves an older
+version of a key whose newest one was the user's.
 
 ## Following code
 
@@ -449,6 +589,18 @@ text says, and no model reads it.
 
 ## Source entry points
 
+- `server/knowledge/domain/section_split.py`: `detect_sections`, `hashed_sections`,
+  `blank_markers`, `frontmatter_end`.
+- `server/knowledge/domain/sections.py`: `keyed`, `SectionLookup`, `resolve_address`.
+- `server/knowledge/domain/frontmatter.py`: `read_frontmatter`.
+- `server/knowledge/domain/anchor_grammar.py`: `parse_document`, `repository_scope`.
+- `server/knowledge/domain/anchor_plan.py`: `to_resolve`, `plan`.
+- `server/code/domain/anchor_globs.py`: `compile_glob`, `buckets`.
+- `server/knowledge/app/anchoring.py`: `plan_revision`, `resolve_anchors`, `write_plans`.
+- `server/knowledge/app/document_effects.py`: `after_publish`, `after_publish_many`,
+  `after_delete`.
+- `server/knowledge/app/anchor_views.py`: `read`, `outline`.
+- `server/knowledge/store/document_parses.py`, `server/knowledge/store/document_anchors.py`.
 - `server/code/app/anchor_follow.py`: `follow_to`, `follow`, `retry_unparsed`,
   `recheck_rows`, `catch_up`, `AnchorSubject`.
 - `server/code/app/anchor_reads.py`: `RepoReads`, `MirrorLimits`, `Cursor`.

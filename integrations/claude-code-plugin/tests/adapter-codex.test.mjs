@@ -7,7 +7,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, READ_CAPS, mcpTool, parse, reply } from "../lib/adapters/codex.mjs";
+import {
+  ALLOW_OUTPUT,
+  CLIENT,
+  READ_CAPS,
+  SHELL_PREFIX,
+  mcpTool,
+  parse,
+  reply,
+  sessionOf,
+} from "../lib/adapters/codex.mjs";
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { reply as claudeReply } from "../lib/adapters/claude-code.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
@@ -28,6 +37,7 @@ test("a Codex shell call is the policy's call, run in its workdir, with the turn
     kind: "shell",
     // The `bash -lc` wrapper is stripped.
     shell: { command: "cat a.cpp", cwd: src },
+    enforce: true,
   });
   const exec = parse(payload("codex", "exec-command", CWD));
   assert.deepEqual(
@@ -55,8 +65,8 @@ test("a Codex call of the Loom tool an answer names is a tool_call; another Loom
   ]) {
     const call = parse({ ...base, tool_name });
     assert.deepEqual(
-      [call.client, call.session_id, call.prompt_id, call.cwd, call.tool, call.kind, call.tool_call],
-      ["codex", "019a-cx01", "turn-7", CWD, mcpTool(op), "tool_call", { op }],
+      [call.client, call.session_id, call.prompt_id, call.cwd, call.tool, call.kind, call.tool_call, call.enforce],
+      ["codex", "019a-cx01", "turn-7", CWD, mcpTool(op), "tool_call", { op }, true],
       tool_name,
     );
   }
@@ -71,6 +81,8 @@ test("Codex reads Claude Code's output, with its own allow output", () => {
   assert.equal(CLIENT, "codex");
   assert.ok(CLIENT_IDS.includes(CLIENT));
   assert.equal(ALLOW_OUTPUT, ALLOW_BY_CLIENT[CLIENT]);
+  assert.equal(SHELL_PREFIX, "Bash");
+  assert.equal(sessionOf(payload("codex", "shell-argv", CWD)), "019a-cx01");
   assert.deepEqual(reply({ action: "allow", events: [] }), { stdout: ALLOW_OUTPUT, exitCode: 0 });
   const deny = { action: "deny", text: "no", events: [] };
   assert.deepEqual(reply(deny), claudeReply(deny));

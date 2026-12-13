@@ -56,7 +56,7 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "top_similarity",
         "page_offset",
         "page_fallback",
-        "path_prefix",  # the scope a code.grep ran under
+        "path_prefix",  # the scope a code.grep or a code.read bundle ran under
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
         "group_members",  # the members of a repository group a read ran on

@@ -19,6 +19,9 @@ from server.code.store.index.sql import _batched
 # Python predicate in server/code/domain/extract/registration.py.
 REGISTRAR_NAME_RE = r"^(REGISTER_[A-Z0-9_]+|register[A-Z]\w*)$"
 
+# not a setting: the ids one caller_counts statement binds; callers batch past it
+CALLER_COUNT_IDS_MAX = 800
+
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
 # namespace. Only the compiler tier writes edges to names the index does not define, so
 # only its targets are looked up: they come from the `by_from` projection for the
@@ -646,8 +649,8 @@ class EdgesMixin(CodeRepoBase):
         `{definition: {"call_sites": n, "registration": m}}` — `m` of the `n` sites are
         registration functions (the class is reached through a registry;
         `is_registration_caller`'s shape, as one regular expression the statement applies
-        to the caller's name). Reads the first 800 ids in one statement."""
-        ids = [s for s in definitions if s][:800]
+        to the caller's name). Reads the first CALLER_COUNT_IDS_MAX ids in one statement."""
+        ids = [s for s in definitions if s][:CALLER_COUNT_IDS_MAX]
         if not ids:
             return {}
         rows = await self._ch.query_all(

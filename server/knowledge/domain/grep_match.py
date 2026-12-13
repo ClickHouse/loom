@@ -26,7 +26,7 @@ LINE_CHARS_MAX = 500  # not a setting: a matching line longer than this is cut a
 LINE_BREAK = "pattern holds a line break; knowledge.grep matches one line at a time"
 CUT = "…"
 # The bytes lowered at a time when the needles are looked for regardless of ASCII case.
-_WINDOW = 1 << 20
+_WINDOW = 1 << 20  # not a setting: every value finds the same lines; it bounds the lowered copy
 
 
 @dataclass(frozen=True)

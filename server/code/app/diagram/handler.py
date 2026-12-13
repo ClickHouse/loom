@@ -47,10 +47,10 @@ from server.code.domain.diagram import (
     CALLS_DEPTH_TOP,
     MODULE_DEPTH,
     DiagramGraph,
-    normalize_prefix,
     summary_for,
     trim,
 )
+from server.code.domain.dir_scope import normalize_prefix
 from server.code.domain.index.graph_stamp import graph_stamp
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.mermaid import (

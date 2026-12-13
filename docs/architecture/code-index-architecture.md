@@ -1001,6 +1001,133 @@ statements.
   and a reply is stored only when the build noted no degradation and no member's stamp,
   read again after it, moved. Another replica draws the diagram again.
 
+## Scope bundles
+
+`code.read` with `prefix` (`server/code/app/read_bundle.py`) answers with every indexed
+file under a directory as one reply within a token budget. `server/code/domain/bundle.py`
+plans and fits it without I/O; `server/code/store/index/bundle.py` holds its statements.
+`server/code/domain/dir_scope.py` normalizes `prefix` for it and for the module diagram,
+so one spelling names the same scope in both ops.
+
+- **Reads.** The live files under the prefix in path order (`code_files FINAL`, at most
+  2,001 rows; a larger scope answers with its counts), the declarations of the files in
+  one statement per 200 paths, the live call sites of up to 4,000 units in batches of at
+  most 800 ids whose ids and definitions (`path:line`) each render within one form field
+  (`ch_params.FIELD_BYTES`), a unit's ids in one batch (`caller_counts`, four at a time),
+  and the source of the files the plan carries in one `git cat-file --batch`
+  (`gitrepo.read_blobs`), at most 8 MB a request. A bundle that fits whole by the
+  estimate reads call sites only when the exact pass demotes one of its files: fan-in
+  only ranks outlines and bodies.
+  The declarations stop at two rows (one per tier) for every outline line the effective
+  budget could carry, at 11 characters a line and 4 characters a token: 46,544 rows at
+  64,000 tokens. The read grows with the budget, not with the scope. The hand-written
+  files' declarations are read first, then those of the files declared without their
+  text from the rows left, each in path order, so a generated file never takes a
+  hand-written file's rows. The summary names the file the read stopped at; the files
+  read after it have no outline: every later file, or, when it stopped in a generated
+  file, the generated files after that one. Outlines and units are
+  built from the rows in a worker thread, as the plan and the exact pass are. A file
+  larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
+  read stops at the first blob past that cap, so the plan gives such a file its outline.
+  A notebook is not read either: its lines in the index are those of its code cells, not
+  of its bytes. Nor is a generated file the index declares without its text
+  (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the
+  40 characters the chunker keeps a run for. The bundle carries its outline only, in the
+  room the other files leave, and reads no fan-in for its units, which hand-written code
+  calls from everywhere.
+  Every other file with a blob id is read, whatever its chunks: an empty `__init__.py`
+  has none and no declarations, and an `x = 1` module is under 40 characters. A
+  hand-written file of short declarations between blank lines can have no chunk at 40
+  characters or more too, and comes back as its outline. Without a mirror, the bundle
+  holds outlines only.
+- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
+  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+  the effective budget is at most 12,000, so the reply stays under the 48,000 characters
+  past which an MCP client may save a result to a file.
+- **Cost model.** A whole file costs
+  `ceil(size_bytes × 1.08 / rate) + (len(path) + 120) // 4 + 1`, where `rate` is the
+  characters per token of the file's extension (`units.CHARS_PER_TOKEN`), 1.08 covers
+  JSON escaping and the last term the block's other fields. Count mode sums the same
+  formula per child directory in SQL, its extension table and constants passed as
+  parameters. A count's `fits` and the bundle's all-whole check reserve the same room for
+  the summary, the longest the summary of every file whole runs for the prefix (at least
+  450 characters), so they agree on the estimate. The room a bundle keeps for its own
+  fields is costed from what a count reads too: the longest summary a scope of that many
+  files and tokens can carry with its longest JSON-escaped path, each number at the
+  transport's largest budget, and the note a bundle built on that server records first
+  (`git_mirror: source_unread` without a mirror), which the count does not carry. So a
+  count's `fits` is false whenever a bundle at that budget on that server would be
+  refused. The statement also counts the files a bundle does not read whole (no blob id,
+  past the cap, a notebook, declared without its text); any one of them makes `fits`
+  false, as the bundle is then never every file whole. The count measures the longest
+  path in SQL from three RE2 classes over its code points (`bundle.ESCAPES_TO_TWO_RE`,
+  `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
+  pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
+  characters and a non-ASCII character 6, so a file that escapes past 1.08 can still come
+  back as an outline when `fits` is true.
+- **Plan.** When every readable file fits whole beside the outlines of the files the
+  bundle does not read whole, each readable file is `full` and each other file is its
+  outline (left out as `unreadable` without one). That check reserves the summary of
+  every file whole when every file is readable, else the longest summary the bundle can
+  write, and runs before fan-in is read. Otherwise fan-in is read and files are ranked
+  by the fan-in of their units: outlines are kept in
+  that order, then unit bodies by fan-in, then a file whose whole text costs no more than
+  its outline and bodies becomes `full`, and the bodies that still fit are added. Then
+  the readable files without an outline (no declarations, as in Markdown, configuration
+  or an empty `__init__.py`, or past the outline rows' cap) become `full` while they fit
+  the room left, smallest first: such a file is whole or left out. A file declared
+  without its text has no units and is planned last: its outline, in path order, while
+  it fits the room left, so a generated module takes no room from hand-written outlines
+  or bodies. A unit is an outermost function, method or fixture, so a nested body is
+  never paid twice. Its fan-in is the live call sites of every symbol id of its
+  definition, both tiers. The summary names as the next call only a file the range read
+  serves: one with chunks (the range read's
+  gate) whose blob was read when the plan asked for it, and none without a mirror. The
+  child directory it names has the most tokens left out for the budget; files left out
+  as unreadable do not count. It is always narrower than the scope: for a prefix without
+  its `/`, such as `lib`, a file under `lib/` counts toward its child of `lib/`.
+- **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
+  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
+  a block's length is a sum of its lines' and no block is serialized while fitting. A
+  file block costs its escaped text at the file's rate plus its other fields. Until the
+  reply fits its effective tokens and, over MCP, its 48,000 characters, the outline of a
+  file declared without its text is left out, else the weakest body goes, else the
+  lowest-ranked whole file becomes an outline (left out without one), else the last
+  outline is left out. Then the bodies that still fit are added at their exact cost. When
+  the pass demotes a file of a bundle planned every file whole, whose escaped text ran
+  past the estimate, fan-in is read then, and the plan and the pass run again over the
+  texts already read, so the least-called file goes first and its outline carries its
+  most-called bodies. The
+  rest of the reply is costed with the numbers of the transport's largest budget: the
+  longest summary the scope can carry, the `degraded` notes the
+  build recorded, what the request adds (its as_of block and the notes recorded before
+  the build, rounded up to 250 characters), and 50 tokens for the fields the transport
+  adds (`namespace_resolved`, a default-namespace note). A note recorded after the
+  refusal check, from a failed fan-in or source read, comes out of the room kept for
+  left-out rows. A budget
+  without room for those fields is refused, a scope of more than 2,000 files included,
+  with the least and the largest `token_budget` of the transport that have room: room in
+  tokens grows with the budget, and over MCP room in characters shrinks with it, since
+  the left-out rows' room grows. The fields cost the same at every budget of the
+  transport, so a budget named is served when it is sent. When no budget of the
+  transport has room, the refusal says so and names no budget. A refused request reads
+  no declarations. The serialized reply, its `degraded` notes included, is checked
+  inside the build, with what the request adds costed at its reserve, so a miss is never
+  cached, and again before it is sent; a miss is logged and answers 500, never an
+  oversized reply.
+- **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
+  keyed by the prefix, budget, fill, the request's reserve, the per-file read cap, the
+  repository's indexed path prefixes and graph stamp, a count also by whether the server
+  holds a mirror, and built at a stable head. The read cap sets which files a bundle
+  reads whole, and so a count's `fits`; the indexed prefixes set which files the scope
+  holds. A request that ran or waited on a build is traced as built. A bundle request
+  that did is held to the `prefix_bundle` latency budget; a count, and any hit, keeps
+  `code.read`'s base budget. A bundle without a mirror, with a blob the mirror does not
+  hold or with a failed fan-in read is served and not kept, and so is a count without a
+  mirror, since the note it costs names the mirror's state, which a clone changes. A
+  blob that is not UTF-8 gives its file an outline, and the bundle is kept, since the
+  blob id addresses its content.
+
 ## Query patterns
 
 A file-qualified symbol request (`src/module.py:Type.method` or
@@ -1537,11 +1664,12 @@ The hook is one policy and a thin adapter per client:
   client's adapter and hands the policy the adapter's call. Its static imports reach only
   Node's built-in modules, so a failed import, a throw or a hang in the adapter or the
   policy prints the client's allow output and exits 0.
-- An adapter (`lib/adapters/<client>.mjs`) knows only its client's shapes. `parse`
-  turns the payload into a call: a read, a grep or a shell command, with the session,
-  the tool call and the directory. `reply` turns the verdict into the client's output.
-  Its allow output comes from `lib/allow-output.mjs`, the one place an allow literal is
-  written.
+- An adapter (`lib/adapters/<client>.mjs`) knows its client's shapes. `parse` turns the
+  payload into a call: a read, a grep or a shell command, with the session, the tool
+  call and the directory. `reply` turns the verdict into the client's output. Its allow
+  output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
+  The Claude Code adapter also holds the helpers the other adapters import (`field`,
+  `toolInput`, `loomTool`, `hookOutput`, `answerToolOp`).
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event of the server's `CodeHookEvent` shape:
@@ -1549,6 +1677,46 @@ The hook is one policy and a thin adapter per client:
   GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
+
+The code hook bundle (below) also carries adapters for Cursor (Grok Build) and GitHub
+Copilot CLI. What each client's adapter reads and writes:
+
+| Client              | Started                                                                                                                                  | Allow output | Refusal in                         |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------- |
+| Claude Code         | before `Read`, `Grep`, and a Bash command running `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`, `grep`, `rg` or `gh` | nothing      | `permissionDecisionReason`         |
+| Codex               | before every shell command, `loom_code_symbol` and `loom_code_callers`                                                                   | nothing      | `permissionDecisionReason`         |
+| Cursor (Grok Build) | before the tools its hook entry matches, as `PreToolUse cursor`; `SessionEnd cursor` at the session's end                                | `{}`         | `user_message` and `agent_message` |
+| GitHub Copilot CLI  | before the tools its hook entry matches, as `PreToolUse copilot`; `SessionEnd copilot` at the session's end                              | `{}`         | `permissionDecisionReason`         |
+
+Which calls each client refuses or only observes:
+[Clients with a code hook](../features/code-index/agent-use.md#clients-with-a-code-hook).
+
+No Loom command installs the Cursor and Copilot CLI hook entries yet.
+
+- A call the client may not show a refusal of (the adapter's `enforce: false`) is never
+  refused: where the rules would refuse it, it runs as `observed`, `refusal_unverified`,
+  and the index is not asked. Cursor leaves a `Read`'s line range out of the payload, so
+  a ranged read would be judged as a whole-file one; Copilot CLI does not document the
+  arguments of `view`, `grep` and `rg`.
+- A shell command is refused only where the payload names the directory it runs in.
+  Cursor runs a `Shell` command in `tool_input.cwd`, a relative one under the workspace
+  root, and one with no `cwd` where the conversation's shell stands, which an earlier
+  `cd` moves: that one is only observed. Copilot CLI's `cwd` is the session's directory,
+  where a `bash` call with no `shellId` starts a new shell; a call that names a `shellId`
+  runs in that earlier shell and is only observed.
+- A call that lacks the field it is judged by (a path, a pattern, a command, Cursor's
+  directory) is not judged, and neither is a read of a directory or of a missing path.
+- Cursor's hook reference lists `permission` as the one required `preToolUse` output and
+  says output its schema rejects blocks the call. Its allow output is `{}`, which names
+  no permission, where `{"permission":"allow"}` would grant one past the user's own
+  rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
+- Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
+- Copilot's payload names no call, so the call's id is a digest of the session, the time,
+  the tool and its arguments.
+- A shell segment's tool is `Bash:<program>`, or `Shell:<program>` under Cursor, after
+  the client's shell tool.
+- Only the Loom plugins (Claude Code, Codex) answer a GitHub issue search from the
+  tracker.
 
 ### Hook events
 
@@ -1558,30 +1726,33 @@ op, tool and trace, the indexed and base commits, and what it follows. The token
 file's bytes divided by four, or the share of them a ranged read's span covers, cut to
 what the client shows of one call: each adapter's `READ_CAPS` (Claude Code: a `Read` to
 25,000 tokens, a whole `Read` of a file over 256 KB, which Claude Code refuses, to 100,
-and a `Bash` output to 30,000 characters; Codex documents no cap).
+and a `Bash` output to 30,000 characters; Codex, Cursor and Copilot CLI document no
+cap).
 
 A call after an answer of the same session follows it, in this order:
 
-| Row | Call                                                                                      | Event                                                 |
-| --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| 1   | the identical call again                                                                  | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
-| 2   | a whole read of the answered file, or a grep for the answered symbol                      | `ran_locally`, `repeat_allowed`, `worked_around`      |
-| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)      | its own decision, follow `followed`                   |
-| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)            | its own decision, `followed` with that answer's trace |
-| 5   | a grep after a Loom code tool's answer that abstained or returned no path                 | its own decision, `fell_back` with that trace         |
-| 6   | under Codex, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
+| Row | Call                                                                                                             | Event                                                 |
+| --- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | the identical call again                                                                                         | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
+| 2   | a whole read of the answered file, or a grep for the answered symbol                                             | `ran_locally`, `repeat_allowed`, `worked_around`      |
+| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)                             | its own decision, follow `followed`                   |
+| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)                                   | its own decision, `followed` with that answer's trace |
+| 5   | a grep after a Loom code tool's answer that abstained or returned no path                                        | its own decision, `fell_back` with that trace         |
+| 6   | under Codex, Cursor or Copilot CLI, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
 
-A call of a file that may differ from the indexed commit follows nothing. Codex's MCP
-calls carry no session, so the server cannot tie them to the hook's answer: row 6 is the
-hook's own record, from a `PreToolUse` group that matches those two tools.
+A call of a file that may differ from the indexed commit follows nothing. The MCP calls of
+Codex, Cursor and Copilot CLI carry no session, so the server cannot tie them to the
+hook's answer: row 6 is the hook's own record, from a hook entry that matches those two
+tools.
 
 The spool is one owner-only JSON-lines file per server, token (hashed), repository and
 session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second extension
 keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
 included, while its lines wait for a server that may not take them yet. A spool is flushed at 20 lines, a minute after its last post, at
-Stop and SessionEnd (the capture hook), and once it has been idle ten minutes (any
-judged call or SessionStart, at most once per ten minutes). A flush renames the spool to
-a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
+Stop and SessionEnd (the capture hook; under Cursor and Copilot CLI, the code hook
+started at the session's end) unless the session is off the record, and once it has
+been idle ten minutes (any judged call or SessionStart, at most once per ten minutes).
+A flush renames the spool to a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
 detached with the hook's environment and client, so the hook waits on no request and the
 flusher posts to the server the hook resolved. A line leaves the spool only once the
 server stored or refused it:
@@ -1603,7 +1774,8 @@ lines together, dropping the oldest files, so a server that never answers costs 
 files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
-`integrations/code-hook/`, the closure of the entry's and the flusher's imports with a
+`integrations/code-hook/`, the closure of the entry's and the flusher's imports with
+Cursor's session-capture script (`integrations/cursor/cursor-session-hook.sh`) and a
 `code-hook.json` that carries the plugin's version, and the wheel ships it.
 
 The host decides which calls start the hook. Codex starts it before every read, search and
@@ -1751,6 +1923,8 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
 | `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
+| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
+| `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
 
 ## Related
 

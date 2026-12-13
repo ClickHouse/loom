@@ -36,7 +36,7 @@ from server.core.logging_config import log_value
 from server.core.repo_base import _Reads
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import state as index_state
-from server.knowledge.domain.chunk_terms import COMPLETE, TERMS
+from server.knowledge.domain import chunk_terms as postings
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms
@@ -114,19 +114,25 @@ async def corpus_stats(
 # size, the mean stored length, the chunks among them that carry a vector, and the
 # namespace's chunk rows in the postings. One statement, so the two counts a search
 # compares are of one moment: read apart, a document written between them would make
-# the postings look short until the entry expires.
+# the postings look short until the entry expires. The two counts are stated once, in
+# the postings' modules, and a report of the postings reads the same two
+# (`store.chunk_terms.postings`).
 _CORPUS_SQL = (
     """
     SELECT namespace, n, avgdl, rankable, chunk_rows
     FROM (
         SELECT namespace, count() AS n, toFloat32(avg(doc_len)) AS avgdl,
-            countIf(embedding_dim > 0) AS rankable
+            countIf("""
+    + postings.WITH_VECTOR_SQL
+    + """) AS rankable
         FROM loom.chunks
         WHERE org = {org:String} AND namespace IN {nss:Array(String)}
           AND embedding_model = {model:String}
           AND """
     + live_chunk_sql(namespaces="nss", model="model")
-    + """ AND content != ''
+    + " AND "
+    + postings.WITH_TEXT_SQL
+    + """
         GROUP BY namespace
     ) AS held
     LEFT JOIN ("""
@@ -173,14 +179,16 @@ async def postings_namespaces(
     """The namespaces of `namespaces` the lexical leg ranks from postings: those whose
     `terms` row says `complete` in the org's kept state (`index_state.slot_values`) and
     whose chunk rows of versions that are not retired are not fewer than their live
-    chunks that carry a vector, both as the corpus read counted them. The count is
-    one-sided: it refuses a replica that holds the state row and not yet the postings.
+    chunks that carry a vector, both as the corpus read counted them. The rule is the
+    postings domain's (`text_ranking_reason`), which a report of the postings applies
+    too; the counts are read only of the namespaces the state does not rule out.
     Fail closed: a state or a count that cannot be read names no namespace, and a
     namespace this does not name ranks from its text."""
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
     if values is None:
         return frozenset()
-    asked = [ns for ns in namespaces if values.get((ns, TERMS)) == COMPLETE]
+    states = {ns: values.get((ns, postings.TERMS), "") for ns in namespaces}
+    asked = [ns for ns, state in states.items() if postings.text_ranking_reason(state) is None]
     if not asked:
         return frozenset()
     try:
@@ -192,7 +200,14 @@ async def postings_namespaces(
             error_summary(e),
         )
         return frozenset()
-    return frozenset(ns for ns, found in stats.items() if found.rankable <= found.chunk_rows)
+    return frozenset(
+        ns
+        for ns, found in stats.items()
+        if postings.text_ranking_reason(
+            states[ns], rankable=found.rankable, chunk_rows=found.chunk_rows
+        )
+        is None
+    )
 
 
 async def idfs_for(

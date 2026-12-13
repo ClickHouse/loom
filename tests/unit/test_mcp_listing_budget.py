@@ -608,8 +608,8 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram and the 16 of code.impact's count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 10_013
-COMPACT_CEILING = 3_700
+CODING_CEILING = 10_096
+COMPACT_CEILING = 3_737
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -647,6 +647,9 @@ def test_listing_budget_chars_over_four():
     # coding text that says which mode takes it (51 tokens).
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
+    # `loom_code_read`'s scope bundle (`prefix`, `token_budget`, `count_only` and the
+    # paragraph that names them) costs 83 tokens here and 37 in the compact listing,
+    # which keeps the first paragraph only.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     assert _tok({"tools": _listing("atomic", False)}) <= 5_099
     # every listed tool on every listing: a text's length depends on the listing,
@@ -977,7 +980,8 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
     # code.impact's pointer at code.diagram kind=change (15 tokens).
-    assert _tok({"tools": union}) <= 12_078
+    # `loom_code_read`'s scope bundle costs the union the 83 tokens it costs coding.
+    assert _tok({"tools": union}) <= 12_161
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

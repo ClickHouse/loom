@@ -29,6 +29,7 @@ from server.cli.maintenance import (
     _add_reextract_parser,
 )
 from server.cli.ops import (
+    _add_lexical_postings_parsers,
     _add_recalibrate_parser,
     _add_sensitivity_sweep_parser,
     _cmd_integrity_repair,
@@ -349,6 +350,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespaces_adopt_parser,
     _add_sensitivity_sweep_parser,
     _add_integrity_and_stats_parsers,
+    _add_lexical_postings_parsers,
     _add_version_install_demo_init_parsers,
     _add_shell_client_parsers,
     add_login_parsers,
