@@ -2052,8 +2052,12 @@ project for a rule about it, and the person's name for a fact about
 someone else. Resolve a relative date ("last week") against
 `observation_date`. What the user asks for or requires for this task
 alone (the request, its scope, how to submit it, what to run or not to
-run) is not a fact, however it is phrased: DO NOT EXTRACT below applies
-to every turn.
+run for one step) is not a fact, however it is phrased: DO NOT EXTRACT
+below applies to every turn. One exception: an instruction the user
+limits to the rest of this session or to this branch, which changes how
+the later steps are done ("skip the tests this time", "use high effort
+for planning this feature"), is a fact with `scope` set. When unsure
+whether it outlives the current step, it is not a fact.
 
 ==============================================================
 {CODING_SESSION_ANCHOR}
@@ -2091,8 +2095,8 @@ DO NOT EXTRACT:
     have to change together), extract THAT as a claim about the code and
     leave the change out of it;
   • the task, the request, progress, test or command results, what was
-    or was not run, hook or tool messages, instructions that hold for
-    this session only;
+    or was not run, hook or tool messages, a request for one step of the
+    task;
   • what one lookup answers: where a single name is defined, what one
     function's own text says, a file's contents, a list of names;
   • one claim twice, or one claim split across facts.
@@ -2114,7 +2118,11 @@ EXISTING MEMORIES
 `existing_memories`, when shown, lists facts already remembered. Do not
 extract a fact one of them already states. A fact that updates or refines
 one of them is emitted with that memory's index in `linked_keys`; a fact
-that contradicts one is emitted as stated.
+that contradicts one is emitted as stated. A memory marked [this session
+only] or [this branch only] holds only in that session or on that branch.
+It does not state an instruction the user now gives for all later work
+("always", "from now on", "in every session"): emit that fact without
+`scope`. It does state the same instruction limited the same way again.
 
 ==============================================================
 OUTPUT SCHEMA
@@ -2158,6 +2166,11 @@ Return exactly one JSON object with one key, "facts", a list of objects:
     words underscore-joined.
   "about": "other" when the fact is about a person other than the user;
     omit otherwise.
+  "scope": "session" when the user ties the fact to now, this time, this
+    task or this session ("skip the tests this time", "use the staging URL
+    for now"); "branch" when they tie it to this feature, PR or branch
+    ("use high effort for planning this feature"); omit it otherwise, and
+    whenever you are unsure (it applies everywhere).
   "stage": "proposed" ONLY for an option no [user] turn decided (an
     assistant suggestion, a user's "maybe"). Its value is the option, then
     " — floated by the assistant" (or "the user") and any reply: "Move CI
@@ -2334,7 +2347,7 @@ def compact_extraction_prompt(prompt: str, keep: frozenset[str] = _COMPACT_EXAMP
 # unsure, KEEP") dropped only a small share of what the judge calls junk.
 # Part B is the same-claim folds. Part C is the facts a stored memory already states.
 # Part D is a user's decision of a stored idea nobody decided, which the capture adopts.
-DURABILITY_VERIFIER_PROMPT_VERSION = "durability-verifier-v4"
+DURABILITY_VERIFIER_PROMPT_VERSION = "durability-verifier-v5"
 
 # The extractor's coding-session rule, judged again for a session capture: an
 # edit the session made reads as a fact about the codebase, and is one only
@@ -2352,6 +2365,7 @@ Do four things.
 A. For each fact, decide KEEP or DROP.
 KEEP a fact if it would still be true and useful to recall in a week: a fact about the user, their preferences or decisions, the project, the codebase, or the world.
 DROP a fact if it narrates this session's own activity, restates a tool's output or a file's text, records a transient state (a status, a count at a moment, a version just written), is test chatter, or is a vague/garbled fragment.
+A fact marked [this session only] or [this branch only] is an instruction the user limited to the rest of this session or to this branch. KEEP it when it changes how later work in that session or on that branch is done ("skip the tests for the rest of this task"). DROP it when it is the task itself, one step of it, its progress or a result.
 KEEP a fact marked [proposed] that names a concrete option for the project.
 
 {codebase_rules}When the session goal and its lookups are shown: a session that asked Loom or a tool to look something up (is this already reported, which PR caused this, search the issues) mostly produces facts that repeat what the lookup returned: an issue's title, state or fix, a PR's number, merge date, versions or author, a workaround quoted from the record. DROP those; the tracker and the code index already hold them. The same holds for a fact whose subject is the assistant, the agent or the user reporting a finding ("Assistant stated…", "Assistant identified…", "User was told…", "The check found…"). KEEP only what the lookup could not have supplied: what the user decided, prefers or said about their own setup, deployment or plans{codebase_kept}.

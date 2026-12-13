@@ -35,6 +35,9 @@ SWITCH_FORMS: Final[dict[str, str]] = {
     "help": "help",
 }
 _MAX_SPANS: Final = 50  # not a setting: the plugin's MAX_SPANS; a longer list is not its record
+# A session record's file name (`session_record_path`) and an offhold file's (`offhold_path`).
+_RECORD_NAME = re.compile(r"[0-9a-f]{12}\.json")
+_OFFHOLD_NAME = re.compile(r"loom-offhold-[0-9a-f]{12}\.hold\.json")
 _LOOM_LINE = re.compile(r"^loom\s*:\s*(.*)$", re.IGNORECASE)
 _SKILL_LINE = re.compile(r"^[/$](?:[\w-]+:)?loom-switch(?:\s+(.*))?$", re.IGNORECASE)
 # The plugin's SWITCH_HEAD: a switch word at the start of the argument, its parts joined by
@@ -58,6 +61,10 @@ class SessionRecord:
     # (end_ms, rest_key): the span an `on-record` ended, and the key of the text typed
     # after that switch, which was typed on the record
     closes: tuple[tuple[int, str], ...] = ()
+    client: str = ""  # the plugin client that started the session; "" when unknown
+    # The main checkout the session started in, as git answered it; "" when git gave no
+    # answer, for another client, and on records written before the field.
+    main_root: str = ""
 
 
 @dataclass(frozen=True)
@@ -126,7 +133,7 @@ def _pairs(v: object, second: Any) -> bool:
 
 _TYPES: Final[dict[str, Any]] = {
     **dict.fromkeys(
-        ("session", "lineage", "parent", "client", "transcript", "carried"),
+        ("session", "lineage", "parent", "client", "transcript", "carried", "main_root"),
         lambda v: isinstance(v, str),
     ),
     **dict.fromkeys(("off", "ever_off"), lambda v: isinstance(v, bool)),
@@ -174,28 +181,112 @@ def _record(value: object) -> SessionRecord | None:
         spans=tuple((int(s), None if e is None else int(e)) for s, e in value["spans"]),
         inherited_before_ms=int(value["inherited_before_ms"]),
         closes=tuple((int(end), key) for end, key in value.get("closes", ())),
+        client=value["client"],
+        main_root=value.get("main_root", ""),
     )
 
 
-def session_record(session_id: str, *, home: Path) -> SessionRecord | Missing | Unreadable:
-    """The session's record under `<home>/.loom/state`. Missing only when the file or its
-    folder does not exist; anything else that keeps it from being read is Unreadable."""
+def _os_reason(e: OSError) -> str:
+    return errno.errorcode.get(e.errno or 0, "") or type(e).__name__
+
+
+def _load(path: Path) -> object:
+    """The JSON value of a private state file: Missing only when the file or its folder
+    does not exist; Unreadable for anything else that keeps it from being read."""
     try:
-        text = _read_private(session_record_path(session_id, home=home))
+        text = _read_private(path)
     except FileNotFoundError:
         return Missing()
     except _Refused as e:
         return Unreadable(str(e))
     except OSError as e:
-        return Unreadable(errno.errorcode.get(e.errno or 0, "") or type(e).__name__)
+        return Unreadable(_os_reason(e))
     except UnicodeDecodeError:
         return Unreadable("not UTF-8")
     try:
-        value = json.loads(text)
+        return json.loads(text)
     except ValueError:
         return Unreadable("not JSON")
+
+
+def _record_at(path: Path) -> SessionRecord | Missing | Unreadable:
+    value = _load(path)
+    if isinstance(value, Missing | Unreadable):
+        return value
     record = _record(value)
     return record if record is not None else Unreadable("not a session record")
+
+
+def session_record(session_id: str, *, home: Path) -> SessionRecord | Missing | Unreadable:
+    """The session's record under `<home>/.loom/state`. Missing only when the file or its
+    folder does not exist; anything else that keeps it from being read is Unreadable."""
+    return _record_at(session_record_path(session_id, home=home))
+
+
+def _offhold_at(path: Path) -> SessionRecord | Missing | Unreadable:
+    """An offhold file as an ever-off record of unknown client and root."""
+    value = _load(path)
+    if isinstance(value, Missing | Unreadable):
+        return value
+    if not (
+        isinstance(value, dict)
+        and value.get("v") == 1
+        and not isinstance(value.get("v"), bool)
+        and isinstance(value.get("session"), str)
+        and _TYPES["spans"](value.get("spans"))
+        and isinstance(value.get("transcript", ""), str)
+        and _is_number(value.get("at_ms", 0))
+    ):
+        return Unreadable("not an offhold file")
+    spans = tuple((int(s), None if e is None else int(e)) for s, e in value["spans"])
+    return SessionRecord(session=value["session"], ever_off=True, spans=spans)
+
+
+def _names(folder: Path, pattern: re.Pattern[str]) -> list[os.DirEntry[str]] | Unreadable:
+    """The entries of `folder` whose name matches, by name; none when it does not exist."""
+    try:
+        with os.scandir(folder) as it:
+            return sorted((e for e in it if pattern.fullmatch(e.name)), key=lambda e: e.name)
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        return Unreadable(f"{folder}: {_os_reason(e)}")
+
+
+def ever_off_records(*, home: Path, tmp: Path) -> list[SessionRecord] | Unreadable:
+    """Every session this machine's plugin holds that ever went off the record: the
+    ever-off session records, and one record per offhold file in `tmp`. Unreadable when
+    any of them cannot be read, so a caller fails closed. An offhold file of another user
+    (a shared temp directory) is not one of this user's sessions."""
+    records = _names(home / ".loom" / "state" / "sessions", _RECORD_NAME)
+    holds = _names(tmp, _OFFHOLD_NAME)
+    if isinstance(records, Unreadable):
+        return records
+    if isinstance(holds, Unreadable):
+        return holds
+    out: list[SessionRecord] = []
+    # Each reason names its file: the one file to fix among hundreds.
+    for entry in records:
+        record = _record_at(Path(entry.path))
+        if isinstance(record, Unreadable):
+            return Unreadable(f"{entry.name}: {record.reason}")
+        if isinstance(record, SessionRecord) and record.ever_off:
+            out.append(record)
+    for entry in holds:
+        try:
+            owner = entry.stat(follow_symlinks=False).st_uid
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            return Unreadable(f"{entry.name}: {_os_reason(e)}")
+        if hasattr(os, "getuid") and owner != os.getuid():
+            continue
+        hold = _offhold_at(Path(entry.path))
+        if isinstance(hold, Unreadable):
+            return Unreadable(f"{entry.name}: {hold.reason}")
+        if isinstance(hold, SessionRecord):
+            out.append(hold)
+    return out
 
 
 def turn_ms(ts: datetime | None) -> int | None:

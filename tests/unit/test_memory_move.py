@@ -32,6 +32,7 @@ from server.memory.api.models_move import MemoryMoveInput
 from server.memory.app import conflicts as cf
 from server.memory.app import set_commit
 from server.memory.app import write as write_mod
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
     MEMORY_PERSISTED_COLS,
@@ -419,6 +420,7 @@ class _PeersCH(_CH):
                 "pinned": False,
                 "run_id": "-",
                 "valid_at": None,
+                "scope_tags": [],
             }
             return [row] if tuple(peer.values()) in [tuple(i) for i in params["ids"]] else []
         return await super().query_all(sql, params)
@@ -435,6 +437,7 @@ def _checked_destination_write(
     async def _set(inp: Any) -> Any:
         h.set_inputs.append(inp)
         verdict = await cf.check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             org=inp.org,
             namespace=inp.namespace,
             agent=inp.agent,

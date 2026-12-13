@@ -49,6 +49,15 @@ export const MEMORY_SERVED_TOOL_RE = /loom_(search|memory_get|memory_search)\b/;
 export const CODE_TRACED_TOOL_RE =
   /loom_code_(search|symbol|ask|trace|callers|callees|impact|verify|grep|edit_context|context_pack|examples|history|map)\b/;
 
+/** Whether the call in `payload` failed: a PostToolUseFailure, or a
+ *  PostToolUse whose result carries an error flag (Claude Code may report a
+ *  failure that way). */
+export function isErrorEvent(event, payload) {
+  if (event === "PostToolUseFailure") return true;
+  const r = payload.tool_response || {};
+  return Boolean(r && typeof r === "object" && (r.is_error || r.isError || r.error));
+}
+
 /** The session's stash of code answers (trace id and returned paths), which
  *  the outcome of a later read or grep is reported against. */
 export function codeStashPath(sessionId, tmp = os.tmpdir()) {

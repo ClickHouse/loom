@@ -93,8 +93,14 @@ from tests.integration._resources import past_rate_limit
 pytestmark = pytest.mark.asyncio
 
 # What `last_pass` says of the model work and the repeated questions of a pass that
-# called no model and decided no question.
-NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
+# called no model, decided no question and took up no reported fact.
+NO_MODEL_WORK = {
+    "model": "not_called",
+    "llm_calls": 0,
+    "spend_usd": 0.0,
+    "questions": [],
+    "corrections": [],
+}
 # The `opinions` section of a namespace where no verdict is served and none is withheld.
 NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "request": None}
 

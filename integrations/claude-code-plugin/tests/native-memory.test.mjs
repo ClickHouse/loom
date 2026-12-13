@@ -52,9 +52,13 @@ function build(t, c = {}) {
     ...Object.fromEntries(Object.entries(c.env ?? {}).map(([k, v]) => [k, fill(v)])),
   };
   const durable = path.join(home, ".loom", "state");
-  /** nativeAttention for this tree's start at `now`. */
+  /** nativeAttention for this tree's start at `now`, as a new session start: a
+   *  fresh env, which nativeState's per-process memo has not read. */
   const attend = (now = NOW, opts = {}) =>
-    nativeAttention({ cwd: start }, { client: c.client ?? "claude-code", env, now, durable, mode: "", ...opts });
+    nativeAttention(
+      { cwd: start },
+      { client: c.client ?? "claude-code", env: { ...env }, now, durable, mode: "", ...opts },
+    );
   return { home, start, slug, env, fill, durable, attend };
 }
 
@@ -365,6 +369,22 @@ test("nativeFiles lists regular, non-hidden notes by name, at most the limit", (
     nativeFiles(state, { limit: 1 }).map((f) => f.rel),
     ["a.md"],
   );
+});
+
+test("nativeState reads a folder once per environment, one note past the cap kept", (t) => {
+  const b = build(t);
+  note(memDir(b), "a.md", NOW);
+  const first = nativeState("claude-code", { start: b.start, env: b.env });
+  note(memDir(b), "b.md", NOW);
+  assert.equal(nativeState("claude-code", { start: b.start, env: b.env }), first, "one read per process");
+  assert.deepEqual(
+    first.files.map((f) => [f.rel, f.mtimeMs, f.size]),
+    [["a.md", NOW, 1]],
+  );
+  assert.equal(nativeState("claude-code", { start: b.start, env: { ...b.env } }).count, 2, "a fresh env reads again");
+  for (let i = 0; i < 1001; i++) fs.writeFileSync(path.join(memDir(b), `n${String(i).padStart(4, "0")}.md`), "x");
+  const full = nativeState("claude-code", { start: b.start, env: { ...b.env } });
+  assert.deepEqual([full.count, full.files.length], [1000, 1001]);
 });
 
 test("nativeMemoryMode: the variable, then the plugin option, then the config file", () => {

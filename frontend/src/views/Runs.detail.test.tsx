@@ -244,6 +244,38 @@ describe("Runs page", () => {
     expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
   });
 
+  it("breakdown shows no data for null", async () => {
+    // A Codex session whose hooks saw no Loom tool and whose memories folder the scan
+    // could not read whole: those counts are not known.
+    const codex = row({
+      ...full,
+      agent: "codex",
+      metadata: { store_writes: { client: "codex", loom: null, native: 2, harness: null, owner: "person:0" } },
+    });
+    listRuns.mockResolvedValue([codex]);
+    // run.get reads the run's memories live: one written after the close counts too.
+    getRun.mockResolvedValue(detail({ run: codex, memories_written: ["note_b", "note_late"] }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByRole("heading", { name: "Where this run saved" })).toBeInTheDocument();
+    expect(await stat(dialog, "Agent saves to Loom")).toHaveTextContent("no data");
+    expect(await stat(dialog, "Agent saves to Codex memories")).toHaveTextContent("2");
+    expect(await stat(dialog, "Written by the harness to Codex memories")).toHaveTextContent("no data");
+    expect(await stat(dialog, "Hook captures")).toHaveTextContent("2");
+  });
+
+  it("a run with no store-write counts draws no breakdown", async () => {
+    listRuns.mockResolvedValue([full]);
+    getRun.mockResolvedValue(detail({ run: full }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
+    expect(within(dialog).queryByText("Where this run saved")).toBeNull();
+  });
+
   it("a replay that could not load says why", async () => {
     listRuns.mockResolvedValue([row()]);
     getRun.mockRejectedValue(new Error("the run store did not answer"));

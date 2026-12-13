@@ -66,11 +66,14 @@ import {
   contentText,
   git,
   gitToplevel,
+  hookLine,
   pathUnder,
   redactHead,
+  redactSecrets,
   resolveToken,
   toolImageTurn,
 } from "./loom-client.mjs";
+import { lineTags } from "./line-of-work.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 
 const MAX_CHANGED_FILES = 50; // a session that changed more reports none
@@ -409,8 +412,11 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
  *  (`opts.before`) ride as `last_messages`: read, not extracted again, so a
  *  reference to an earlier turn resolves. `defer: true` so the hook returns as
  *  soon as the request is queued; the extraction worker does the model work.
- *  `opts.review` holds capture review's fields (`captureFields` in
- *  lib/capture-review.mjs), sent as they are. */
+ *  The tags carry the session's line of work (`opts.line`, else the hook's:
+ *  lib/line-of-work.mjs), so a fact the user tied to this branch or session is
+ *  stored with the branch and lineage it applies to. `opts.review` holds
+ *  capture review's fields (`captureFields` in lib/capture-review.mjs), sent
+ *  as they are. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -452,7 +458,11 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     run_id: sessionRunId(sessionId),
     messages,
     ...(context.length ? { last_messages: context } : {}),
-    extra_tags: [`source:${hookClient()}`, ...(scope.tags || [])],
+    extra_tags: [
+      `source:${hookClient()}`,
+      ...(scope.tags || []),
+      ...lineTags(opts.line ?? hookLine(payload), (v) => redactSecrets(v, token)),
+    ],
     observation_date: String(endedAt).slice(0, 10),
     defer: true,
     // The text this session's Loom calls carried: restating it is an echo.

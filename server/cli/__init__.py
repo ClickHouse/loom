@@ -29,7 +29,9 @@ module and registers its own subcommands:
   doctor_client  the `doctor --client` checks of this machine as a client
   native_memory  the native memory beside Loom that `doctor --client` reports
   hygiene        drops, namespaces-gc, namespaces-adopt, erasure-re-verify
-  import_*       import-clickgap, import-recall, import-brain (one module each)
+  import_*       import-clickgap, import-recall, import-brain, import-native-memory
+                 (one module each)
+  native_entries the notes `import-native-memory` reads, one entry each
   init           init
   install        install
   instance*      instance export, instance import; its bodies: instance_bundle,

@@ -116,8 +116,13 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     ),
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
-        "lang_kotlin.py, lang_swift.py): declarations, reference sites and include "
-        "specifiers; its rows arrive with its lanes' backfills"
+        "lang_kotlin.py, lang_swift.py, lang_php.py): declarations, reference sites and "
+        "include specifiers; its rows arrive with its lanes' backfills"
+    ),
+    "lang_php.py": (
+        "PHP types, functions, call sites, `new`, bases, trait uses and use / require "
+        "candidates — a lane module outside the stamp like lang_csharp.py; rows arrive by "
+        "`loom code backfill --languages php --embed`"
     ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "

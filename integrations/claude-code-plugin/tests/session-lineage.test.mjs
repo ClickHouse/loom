@@ -71,6 +71,7 @@ test("a fresh session gets an on record of its own lineage (rule 6)", (t) => {
   const view = start(b, { session_id: "S1", source: "startup" }, { client: "codex" });
   assert.equal(view.off, false);
   assert.equal(view.startWriteLost, false);
+  assert.equal(view.forked, false);
   assert.equal(view.lineage, "s1");
   const got = b.read("S1");
   assert.equal(got.state, "ok");
@@ -140,7 +141,10 @@ test("fork inherits spans and off (rule 3)", (t) => {
     [NOW, null],
   ]);
   assert.equal(view.inheritedBeforeMs, 5);
+  assert.equal(view.forked, true);
   assert.equal(b.read("child").value.parent, "parent");
+  // The fork's own resume finds its record: a session that continues.
+  assert.equal(start(b, { session_id: "child", source: "resume", transcript_path: tp }).forked, false);
 });
 
 test("unknown fork parent never sends copied turns (rule 4)", (t) => {
@@ -154,6 +158,7 @@ test("unknown fork parent never sends copied turns (rule 4)", (t) => {
   // A fork the host reports without a transcript to read is unknown too.
   const bare = start(b, { session_id: "bare", source: "fork" });
   assert.equal(bare.inheritedBeforeMs, NOW);
+  assert.deepEqual([view.forked, bare.forked], [true, true]);
 });
 
 test("fork of an offhold-only parent starts off with its spans", (t) => {

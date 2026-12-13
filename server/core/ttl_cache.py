@@ -148,6 +148,7 @@ CACHE_NAMES = frozenset(
         "memory.review_counts",
         "memory.review_drops",
         "memory.scan_counts",
+        "memory.scope_fleet",
         "memory.spelling_failures",
         "memory.verb_synonyms",
         "observability.capture_consent",

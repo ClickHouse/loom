@@ -1188,7 +1188,7 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
     """Fails when `loom curator mode --help` says less of what `assist` sends than the
     pass sends: an admin who sets the mode from the terminal would consent to the guide
     and the proposals alone. The field's description and the dashboard's control list
-    the same five items after the same sentence."""
+    the same six items after the same sentence."""
     from server.identity.api.models import NamespaceRegisterInput
     from server.memory.domain import curator as codes
 
@@ -1204,11 +1204,14 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
         "cut to 2,000 characters;",
         "the questions people keep asking that no search answered;",
         "the text of open missing-knowledge reports, cut to 600 characters;",
-        "the passages of its shared documents that answer them.",
+        "the passages of its shared documents that answer them;",
+        "each reported fact of its shared scope that is not marked `high`, with the words "
+        "of the report about it and the passages of its shared documents on the subject.",
     )
     places = [listed.index(item) for item in items]
     assert places == sorted(places)
     assert "waits in the review queue until a namespace admin accepts it" in said
+    assert "changes nothing until a person accepts it" in said
 
     described = NamespaceRegisterInput.model_fields["curator_mode"].description or ""
     control = (

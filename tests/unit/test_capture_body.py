@@ -54,11 +54,12 @@ def _transcript_row(turn: dict[str, str], uuid: str) -> dict[str, object]:
 
 
 def _plugin_body(turns: list[dict[str, str]], session_id: str, client: str, home: Path) -> object:
+    # A fixture case without a `line` names none, so the test's own checkout is not read.
     script = (
         f"import({json.dumps(SESSION_MEMORY.as_uri())}).then((m) => {{"
         "const rows = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
         f"const payload = {{ session_id: {json.dumps(session_id)}, ended_at: {json.dumps(ENDED_AT)} }};"
-        f"const body = m.sessionMemoryBody({json.dumps(SCOPE)}, payload, m.transcriptTurns(rows), {{ before: [] }});"
+        f"const body = m.sessionMemoryBody({json.dumps(SCOPE)}, payload, m.transcriptTurns(rows), {{ before: [], line: {{}} }});"
         "process.stdout.write(JSON.stringify(body)); })"
     )
     rows = [_transcript_row(t, f"{session_id}-t{i}") for i, t in enumerate(turns)]
@@ -116,3 +117,25 @@ def test_rows_carry_their_uuid_as_msg_id(tmp_path: Path) -> None:
     ids = [m["msg_id"] for m in body["messages"]]
     assert ids == [f"s-ids-t{i}" for i in range(len(turns))][-len(ids) :]
     assert [m["msg_id"] for m in body["last_messages"]] == ["s-ids-b0", "s-ids-b1"]
+
+
+def test_a_case_line_tags_the_capture_and_windows_keep_their_turn_ids(tmp_path: Path) -> None:
+    # A case's line is the checkout the session ran on: its repository is the scope's tag
+    # and the capture carries its branch. Two windows of one session never share a turn id.
+    turns = FIXTURE["cases"][0]["sessions"][0]["turns"]
+    line = {"repo": "repo:0a1b2c3d4e", "branch": "feat/model-split"}
+    capture = {
+        "scope": {**SCOPE, "tags": [line["repo"]]},
+        "session_id": "s-line",
+        "turns": turns,
+        "before": [],
+        "ended_at": ENDED_AT,
+        "line": line,
+    }
+    first, second = json.loads(
+        _node([str(CAPTURE_BODY)], json.dumps({"captures": [capture, capture]}), tmp_path)
+    )["bodies"]
+    tags = ["source:claude-code", "repo:0a1b2c3d4e", "branch:feat/model-split"]
+    assert first["extra_tags"] == tags and second["extra_tags"] == tags
+    assert first["messages"][-1]["msg_id"] == f"s-line-t{len(turns) - 1}"
+    assert second["messages"][-1]["msg_id"] == f"s-line-w1-t{len(turns) - 1}"

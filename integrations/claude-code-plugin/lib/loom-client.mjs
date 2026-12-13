@@ -41,6 +41,8 @@ import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
+import { lineHeaders, lineOf } from "./line-of-work.mjs";
+import { lineageOf } from "./session-lineage.mjs";
 import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
@@ -575,6 +577,13 @@ function dirOf(cwd) {
   return typeof cwd === "string" && cwd.trim() ? cwd : process.cwd();
 }
 
+/** The directory the session opened (the payload's `cwd`), else `fallback`:
+ *  hooks start in whatever directory the host chose. */
+export function checkoutDir(payload, fallback = process.cwd()) {
+  const cwd = payload && typeof payload.cwd === "string" ? payload.cwd.trim() : "";
+  return cwd || fallback;
+}
+
 /** One bounded git call's stdout, trimmed unless `raw` (a diff or porcelain
  *  output keeps its bytes); `fallback` when git is missing, the directory is not a
  *  repository, or the call fails, times out or writes past `maxBuffer`. */
@@ -946,6 +955,41 @@ const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new U
 let _hookPromptHeaders = { ..._hookEntryHeaders };
 // The script a shared hook process is running (runHooksTogether), so each names itself.
 const _hookScript = new AsyncLocalStorage();
+// The hook's payload (attributeHook) and the line of work it serves, read on the
+// first request that needs it: a hook that sends nothing runs no git.
+let _hookPayload = null;
+let _hookLines = new Map();
+const _lineHeaders = new WeakMap();
+
+/** The line of work of `payload`'s session and checkout (lib/line-of-work.mjs),
+ *  computed once per session and directory in a process: `PreToolUse` runs on
+ *  every tool call. A null line without a payload. */
+export function hookLine(payload = _hookPayload) {
+  if (!payload) return null;
+  const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
+  if (!_hookLines.has(key)) _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
+  return _hookLines.get(key);
+}
+
+/** The line headers a hook's requests carry: repository, branch and lineage,
+ *  and the client beside a repository, as `repoHeader` names it; computed once
+ *  per line. {} outside a hook, and on any error: a request is never held back
+ *  by its line. */
+function hookLineHeaders() {
+  try {
+    const line = hookLine();
+    if (!line) return {};
+    if (!_lineHeaders.has(line)) {
+      const headers = lineHeaders(line, (value) => redactSecrets(value));
+      const client = hookClient();
+      if (headers["X-Loom-Repo"] && _INSTRUCTION_CLIENTS.has(client)) headers["X-Loom-Client"] = client;
+      _lineHeaders.set(line, headers);
+    }
+    return { ..._lineHeaders.get(line) };
+  } catch {
+    return {};
+  }
+}
 
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
@@ -1006,6 +1050,8 @@ export async function requestJson(
   // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
   const blocked = sendBlocked(url, body);
   if (blocked) return blocked;
+  // Only past the gate: a blocked request spawns no git for its line.
+  const line = hookLineHeaders();
   try {
     const res = await fetchImpl(url, {
       method,
@@ -1014,6 +1060,7 @@ export async function requestJson(
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ..._hookPromptHeaders,
         ...hookNameHeaders(_hookScript.getStore()),
+        ...line,
         ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1330,6 +1377,8 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
   _hookPromptHeaders = { ..._hookEntryHeaders };
+  _hookPayload = null;
+  _hookLines = new Map();
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
@@ -1477,6 +1526,7 @@ export function parsePayload(raw) {
  *  `session_id`, `prompt_id` or `turn_id`, `tool_use_id` and
  *  `hook_event_name`. A value that would be redacted is not sent. */
 export function attributeHook(payload) {
+  _hookPayload = payload;
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
   _hookPromptHeaders = Object.fromEntries(
     Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),

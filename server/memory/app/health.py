@@ -11,23 +11,31 @@ newest inside the reader's scope), which may not be an active one.
 
 Beside the scan it counts the out-of-date memories, those naming a PR or issue as
 unfinished that merged or closed since, and the coverage of the repositories they name
-(`staleness.event_*`, `event_ref_reads.event_staleness`); `events_only` reports those
-alone. It also reports the conflicted rows in the caller's read scope (`conflicted`):
-the count the session primer's conflicts line and the Review queue badge read, cached
-per read scope for `settings.memory_conflicts_count_ttl_s`.
+(`staleness.event_*`, `event_ref_reads.event_staleness`), and where the coding agents
+saved over the runs closed in the same window (`store_writes`, `health_store_writes`);
+`events_only` reports the out-of-date memories alone. It also reports the conflicted
+rows in the caller's read scope (`conflicted`): the count the session primer's conflicts
+line and the Review queue badge read, cached per read scope for
+`settings.memory_conflicts_count_ttl_s`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.memory.api.models_admin import MemoryHealthInput, MemoryHealthOutput
+from server.memory.api.models_admin import (
+    MemoryHealthInput,
+    MemoryHealthOutput,
+    MemoryHealthStoreWrites,
+)
 from server.memory.app.conflicts_ops import conflicted_count
 from server.memory.app.event_ref_reads import event_staleness
+from server.memory.app.health_store_writes import store_write_health
 from server.memory.domain.request_repo import current_request_repo
 from server.observability import degradations
 
@@ -97,8 +105,6 @@ def footprint(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def summarise(rows: list[dict[str, Any]], *, silent_after_days: int, top_k: int) -> dict[str, Any]:
     """Pure: the health figures from joined (memory × usage) rows."""
-    from datetime import datetime, timedelta
-
     cutoff = naive_utc_now() - timedelta(days=silent_after_days)
     live = len(rows)
 
@@ -169,8 +175,6 @@ def staleness(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Pure: the staleness distribution of live rows: age buckets, and how many carry a
     validity end, an expiry or a pin. When almost no row has a validity end, an `as_of`
     read over active rows answers the same as latest; this makes that visible."""
-    from datetime import datetime, timedelta
-
     now = naive_utc_now()
     live = len(rows)
 
@@ -223,19 +227,23 @@ def staleness(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-async def _live_rows(input: MemoryHealthInput) -> list[dict[str, Any]]:
-    """The live rows joined to their usage; none with `events_only`."""
-    from datetime import timedelta
-
+async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, Any]]:
+    """The live rows joined to their usage, served since the UTC date `since`; none with
+    `events_only`."""
     if input.events_only:
         return []
-    # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
-    # too, whatever the ClickHouse server's own zone.
-    since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
     rows = await get_client().query_all(
         _LIVE, {"org": input.org, "ns": input.namespace, "since": since}
     )
     return [dict(r) for r in rows]
+
+
+async def _store_writes(input: MemoryHealthInput, since: date) -> MemoryHealthStoreWrites | None:
+    """Where the coding agents saved, over the runs closed since `since` at 00:00 UTC;
+    none with `events_only`."""
+    if input.events_only:
+        return None
+    return await store_write_health(input.org, input.namespace, datetime.combine(since, time.min))
 
 
 async def _event_fields(org: str, namespace: str) -> dict[str, Any]:
@@ -253,11 +261,15 @@ async def _event_fields(org: str, namespace: str) -> dict[str, Any]:
 
 
 async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
-    rows, events, conflicted = await asyncio.gather(
-        _live_rows(input),
+    # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
+    # too, whatever the ClickHouse server's own zone.
+    since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
+    rows, events, conflicted, store_writes = await asyncio.gather(
+        _live_rows(input, since),
         _event_fields(input.org, input.namespace),
         conflicted_count(input.org, input.namespace),
+        _store_writes(input, since),
     )
     report = summarise(rows, silent_after_days=input.silent_after_days, top_k=input.top_k)
     report["staleness"].update(events)
-    return MemoryHealthOutput(**report, conflicted=conflicted)
+    return MemoryHealthOutput(**report, conflicted=conflicted, store_writes=store_writes)

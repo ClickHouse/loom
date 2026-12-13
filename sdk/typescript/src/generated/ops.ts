@@ -3343,9 +3343,16 @@ export interface CuratorLastPass {
   llm_calls?: number;
   spend_usd?: number;
   questions?: CuratorQuestionCount[];
+  corrections?: CuratorCorrectionCount[];
 }
 
 export interface CuratorQuestionCount {
+  code: string;
+  title: string;
+  count: number;
+}
+
+export interface CuratorCorrectionCount {
   code: string;
   title: string;
   count: number;
@@ -9701,6 +9708,14 @@ export interface MemoryHealthFootprint {
   tokens_per_row_est?: number;
 }
 
+export interface MemoryHealthStoreWrites {
+  sessions?: number;
+  loom?: number | null;
+  native?: number | null;
+  harness?: number | null;
+  native_share?: number | null;
+}
+
 export interface MemoryHealthOutput {
   live: number;
   recalled_ever: number;
@@ -9715,6 +9730,7 @@ export interface MemoryHealthOutput {
   staleness?: MemoryHealthStaleness;
   footprint?: MemoryHealthFootprint;
   conflicted?: number | null;
+  store_writes?: MemoryHealthStoreWrites | null;
 }
 
 export interface MemoryHistoryInput {

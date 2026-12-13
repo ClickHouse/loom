@@ -54,7 +54,7 @@ def test_prompt_without_context_is_the_old_shape_plus_keys() -> None:
 def test_rubric_names_lookup_restatements_and_pins_the_version() -> None:
     assert "the tracker and the code index already hold them" in DURABILITY_VERIFIER_SYSTEM_PROMPT
     assert "Assistant stated" in DURABILITY_VERIFIER_SYSTEM_PROMPT
-    assert DURABILITY_VERIFIER_PROMPT_VERSION == "durability-verifier-v4"
+    assert DURABILITY_VERIFIER_PROMPT_VERSION == "durability-verifier-v5"
 
 
 def test_part_d_lists_a_users_decision_of_a_stored_idea_for_the_project_only() -> None:

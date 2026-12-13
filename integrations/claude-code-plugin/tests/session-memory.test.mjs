@@ -107,6 +107,20 @@ test("sessionMemoryBody is a deferred set_from_messages for the session", () => 
   assert.equal(b.messages[0].timestamp, "2026-09-12T10:00:01Z");
 });
 
+test("sessionMemoryBody tags the capture with its line of work", () => {
+  const body = (line) =>
+    sessionMemoryBody(scope, { session_id: "S2", cwd: "/repo" }, transcriptTurns(objs), {
+      now: "2026-09-12T11:00:00Z",
+      line,
+    }).extra_tags;
+  const line = { repo: "repo:0a1b2c3d4e", branch: "feat/x", lineage: "s1", session: "s2" };
+  assert.deepEqual(body(line), ["source:claude-code", "project:loom", "branch:feat/x", "lineage:s1"]);
+  // On the default branch no branch, and a session that continues none carries no lineage.
+  assert.deepEqual(body({ ...line, branch: "", lineage: "s2" }), ["source:claude-code", "project:loom"]);
+  // The scope's own tags never hold the line: a later capture of the scope does not inherit it.
+  assert.deepEqual(scope.tags, ["project:loom"]);
+});
+
 test("a transcript row's uuid rides as the msg_id of its message and context turn", () => {
   const rows = [
     { type: "user", uuid: "u-0", message: { content: "Earlier: the cache key holds the tenant." } },
@@ -476,6 +490,13 @@ test("SessionEnd body from a transcript carries no captured secret", () => {
   const wire = JSON.stringify(body);
   assert.ok(!wire.includes(GH_TAIL), wire);
   assert.ok(wire.includes("[redacted]"));
+});
+
+test("a branch named after a token is not sent as a capture tag", () => {
+  const line = { repo: "repo:0a1b2c3d4e", branch: `fix/${GH_TOKEN}`, lineage: "s1", session: "s2" };
+  const body = sessionMemoryBody(scope, { session_id: "s2" }, transcriptTurns(objs), { line });
+  assert.deepEqual(body.extra_tags, ["source:claude-code", "project:loom", "lineage:s1"]);
+  assert.ok(!JSON.stringify(body).includes(GH_TAIL.toLowerCase()));
 });
 
 test("SessionEnd body from the journal carries no captured secret, even at the clip edge", () => {
