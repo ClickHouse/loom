@@ -73,7 +73,8 @@ answers a fail-open check (`loom.budget.backoff_served_total`). A check that no 
 answer sends no read for a second after the failure: a fail-open check goes ahead
 uncapped (`loom.budget.unverified_total`), and the assistant's share and status answer
 503 `BACKEND_UNAVAILABLE`, to be asked again in a second. After that second such a check
-reads in line again, one read at a time per namespace. A TTL of 0 reads on every check.
+reads in line again, sharing a read in flight that covers the figures it needs. A TTL of 0
+reads on every check.
 
 Another process's spend counts here after its ledger flush and this process's next read:
 normally within the TTL plus the read, and within the stale window while reads fail.

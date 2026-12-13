@@ -96,7 +96,7 @@ def _age(pair: Pair, seconds: float) -> None:
 def _past_the_inline_wait(pair: Pair) -> None:
     """Make the last failed read of `pair` older than the in-line wait; its background
     backoff holds on."""
-    budget._retry.put(pair, time.monotonic() - budget._INLINE_RETRY_S, ttl_s=60.0)
+    budget._failed_at.put(pair, time.monotonic() - budget._INLINE_RETRY_S, ttl_s=60.0)
 
 
 async def _settle() -> None:
@@ -192,16 +192,20 @@ async def test_a_cap_written_in_this_process_is_read_at_the_next_check(ch: _CH) 
 async def test_a_read_in_flight_when_a_cap_is_written_keeps_no_entry(
     ch: _CH, background: bool
 ) -> None:
-    """A read that began before the write answers the checks that were waiting on it,
-    and the next check reads again: in line or in the background, the old row is not
-    kept."""
+    """A read that began before the write answers the check that was waiting on it, and
+    the next check reads again: in line or in the background, the old row is not kept."""
     ch.policy[("o", "n")] = _caps(10.0)
     ch.ops[("o", "n")] = {"": 2.0}
     if background:
         await budget.namespace_over_cap("o", "n")
         _age(("o", "n"), 61)
-    ch.gate = asyncio.Event()
-    waiting = asyncio.create_task(budget.namespace_over_cap("o", "n"))
+        ch.gate = asyncio.Event()
+        assert await budget.namespace_over_cap("o", "n") is False  # starts the background read
+        await asyncio.sleep(0.01)
+        waiting = asyncio.create_task(budget.operation_over_share("o", "n"))  # joins it
+    else:
+        ch.gate = asyncio.Event()
+        waiting = asyncio.create_task(budget.namespace_over_cap("o", "n"))
     await asyncio.sleep(0.01)
     ch.policy[("o", "n")] = _caps(1.0)
     budget.forget("o", "n")
@@ -296,7 +300,7 @@ async def test_a_failed_read_backs_its_namespace_off(
     monkeypatch.setattr(budget.random, "uniform", lambda a, b: draws.append((a, b)) or b)
     assert await budget.namespace_over_cap("o", "n") is True
     await _settle()
-    assert draws == [(30.0, 60.0)] and ("o", "n") in budget._retry
+    assert draws == [(30.0, 60.0)] and ("o", "n") in budget._failed_at
     reads = len(ch.reads)
     # Within a second of the failure: no read, the stale entry answers a fail-open check
     # and counts, and a check that must read in line refuses.
@@ -315,7 +319,7 @@ async def test_a_failed_read_backs_its_namespace_off(
     _past_the_inline_wait(("o", "n"))
     ch.down = False
     assert await budget.namespace_over_cap("o", "n") is True
-    assert len(ch.reads) == reads + 1 and ("o", "n") not in budget._retry
+    assert len(ch.reads) == reads + 1 and ("o", "n") not in budget._failed_at
 
 
 async def test_status_during_a_backoff_answers_503_and_reads_again_after_a_second(
@@ -362,7 +366,7 @@ async def test_a_backoff_lasts_half_to_one_ttl_and_at_least_a_second(
     for ttl in (60.0, 1.0, 0.0):
         monkeypatch.setattr(settings, "budget_spend_cache_seconds", ttl)
         budget._back_off(("o", "n"))
-        left = budget._retry._items[("o", "n")].expires - time.monotonic()
+        left = budget._failed_at._items[("o", "n")].expires - time.monotonic()
         assert max(1.0, ttl / 2) - 0.5 <= left <= max(1.0, ttl)
 
 
@@ -371,9 +375,9 @@ async def test_past_the_stale_window_each_caller_keeps_its_contract(
 ) -> None:
     ch.down = True
     assert await budget.namespace_over_cap("o", "n") is False
-    budget._retry.clear()
+    budget._failed_at.clear()
     assert await budget.namespace_budget_ratio("o", "n") == 0.0
-    budget._retry.clear()
+    budget._failed_at.clear()
     assert await budget.namespace_over_cap("o", "n", fail_open=False) is True
     with pytest.raises(RuntimeError):
         await budget.operation_over_share("o", "n")

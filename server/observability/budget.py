@@ -277,8 +277,7 @@ _ENTRIES_MAX = 50_000
 _USER_FIGURES_MAX = 500_000
 # not a setting: the refresh's load is one statement a second per process, whatever the TTL
 _GATHER_S = 1.0
-# not a setting: how long after a failed read a check that must read in line refuses
-# without sending one; the background read waits out the whole backoff
+# not a setting: a check that must read in line sends none this long after a failed read
 _INLINE_RETRY_S = 1.0
 
 # One entry per namespace, kept for the stale window; `_Entry.fresh` says whether it
@@ -292,7 +291,7 @@ _entries: TtlCache[_Key, _Entry] = TtlCache(
 )
 # When each namespace's last read failed, kept while it backs off.
 # not a setting: a memory bound
-_retry: TtlCache[_Key, float] = TtlCache(1.0, name="budget.retry", maxsize=50_000)
+_failed_at: TtlCache[_Key, float] = TtlCache(1.0, name="budget.retry", maxsize=50_000)
 # The read in flight per (org, namespace, whether it reads every named user), the
 # background read's included.
 _loading: dict[tuple[str, str, bool], tuple[asyncio.Task[Any], int | None]] = {}
@@ -311,7 +310,7 @@ def _back_off(key: _Key) -> None:
     """No background read of `key` for half to one `budget_spend_cache_seconds`, at least
     a second, drawn so that processes that failed together do not retry together."""
     ttl = float(settings.budget_spend_cache_seconds)
-    _retry.put(key, time.monotonic(), ttl_s=max(1.0, random.uniform(ttl / 2, ttl)))
+    _failed_at.put(key, time.monotonic(), ttl_s=max(1.0, random.uniform(ttl / 2, ttl)))
 
 
 async def _load(keys: list[_Key], users: _Users) -> dict[_Key, _Entry]:
@@ -325,7 +324,7 @@ async def _load(keys: list[_Key], users: _Users) -> dict[_Key, _Entry]:
             _back_off(key)
         raise
     for key in keys:
-        _retry.pop(key)
+        _failed_at.pop(key)
     if float(settings.budget_spend_cache_seconds) > 0 and forgets == _forgets:
         for key, entry in read.items():
             _entries.put(key, entry, started=entry.read_at)
@@ -399,12 +398,12 @@ async def _entry(key: _Key, *, users: _Users, stale: bool) -> _Entry:
         if entry.fresh():
             return entry
         if stale:
-            if key in _retry:
+            if key in _failed_at:
                 metrics.record_budget_backoff_served()
             else:
                 _refresh_later(key)
             return entry
-    failed_at = _retry.get(key)
+    failed_at = _failed_at.get(key)
     if failed_at is not None and time.monotonic() - failed_at < _INLINE_RETRY_S:
         raise BudgetUnread(f"the budget of {key[1]!r} could not be read: ask again in a second")
     return await _load_one(key, users)
@@ -429,7 +428,7 @@ async def budget_snapshot(
     users: _Users = "all" if for_status and uid else "capped"
     key = (org, namespace)
     if serve == "uncached":
-        # Kept for no other check, so it reads users only for the one it names.
+        # Kept for no other check: it reads users only when it names one.
         entry = (await _read([key], users=users if uid else "none"))[key]
     else:
         entry = await _entry(key, users=users, stale=serve == "stale")
