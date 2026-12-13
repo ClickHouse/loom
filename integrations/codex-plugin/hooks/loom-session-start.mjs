@@ -87,6 +87,8 @@ import {
   bookmarkBranch,
   buildingLine,
   codeArbitration,
+  codeBaseNotice,
+  codeRecordingNotice,
   codeScopeLine,
   headerMay,
   indexStatusBody,
@@ -336,7 +338,16 @@ async function main() {
           shared: promptPointersSetting() === "auto",
         })
       : "";
+  if (code) {
+    try {
+      // Spools a session left behind, a crash or a lost flusher among them, are posted now.
+      (await import("../lib/code-events.mjs")).sweepIdleSpools();
+    } catch {
+      /* the next judged call sweeps */
+    }
+  }
   const attention = attentionFor(scope, serverUrl, scopeKey, {
+    codeNotices: codeIndex?.notices || [],
     memory,
     healthBody,
     nsState,
@@ -397,7 +408,19 @@ function attentionFor(
   scope,
   serverUrl,
   scopeKey,
-  { memory, healthBody, nsState, conflictTotal, providedItems, sessionId, startWriteLost, switches, native, ended },
+  {
+    codeNotices,
+    memory,
+    healthBody,
+    nsState,
+    conflictTotal,
+    providedItems,
+    sessionId,
+    startWriteLost,
+    switches,
+    native,
+    ended,
+  },
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
   // Conflicts that come back after the queue was cleared are told at once.
@@ -417,6 +440,7 @@ function attentionFor(
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
       ...native.notices,
+      ...codeNotices,
     ],
     systemMessage: ownsMcpEntry(),
     scopeKey,
@@ -580,11 +604,11 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The primer's code block as {text, indexed, entry, bound}: `indexed` is true
- *  when this hook's lookup found the checkout in an index, `entry` that
- *  lookup's answer (what `promptsGetPointers` reads), `bound` when the
- *  MCP connection carries that repository (`project`: null unless
- *  `headerMay`). */
+/** The primer's code block as {text, indexed, entry, bound, notices}:
+ *  `indexed` is true when this hook's lookup found the checkout in an index,
+ *  `entry` that lookup's answer (what `promptsGetPointers` reads), `bound`
+ *  when the MCP connection carries that repository (`project`: null unless
+ *  `headerMay`), `notices` the code hook's for the person. */
 async function buildCodeBlock(scope, token, cwd, endpoint, project) {
   const serverUrl = resolveServerUrl();
   // `cwd` is the payload's checkout (checkoutDir), never this process's own
@@ -627,9 +651,30 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
   }
   if (!entry.indexed) return { text: notIndexedLine(remotes, entry), indexed: false };
   // An index that is not ready says so, also on a connection that carries it.
-  const block = await indexedBlock(scope, token, { entry, status, remotes, bound, endpoint });
+  const [block, local] = await Promise.all([
+    indexedBlock(scope, token, { entry, status, remotes, bound, endpoint }),
+    prewarmLocalChanges(root, entry),
+  ]);
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  return { text, indexed: true, entry, bound };
+  const notices = [codeRecordingNotice(entry), local && codeBaseNotice(root, local.state, { cap: local.cap })];
+  return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
+}
+
+/** The checkout's local changes against the indexed commit, computed now so
+ *  the session's first judged call finds them cached (lib/code-policy.mjs
+ *  localChanges), with the cap past which nothing is answered: {state, cap}.
+ *  null where the code hook is off, and on a failure: the first judged call
+ *  computes them then. */
+async function prewarmLocalChanges(root, entry) {
+  if (!root || !entry.namespace) return null;
+  try {
+    const policy = await import("../lib/code-policy.mjs");
+    const deadline = Date.now() + 2500;
+    if (!policy.shuntOn() || policy.repositoryOff(root, deadline)) return null;
+    return { state: await policy.localChanges(root, entry, { deadline }), cap: policy.LOCAL_DIFF_CAP };
+  } catch {
+    return null;
+  }
 }
 
 /** The code block of a checkout the lookup found in an index. */

@@ -14,7 +14,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, "hooks", "hooks.json
 
 // The code-plane scripts document their own settings.
 const CODE_PLANE =
-  /code-shunt|code-policy|tracker-shunt|shunt-ledger|test-gate|blast-radius|file-context|validate-gate|repo-scope/;
+  /code-shunt|code-policy|tracker-shunt|code-events|test-gate|blast-radius|file-context|validate-gate|repo-scope/;
 // Test seams, not settings.
 // Test seams: LOOM_CLAUDE_MANAGED_DIR replaces the platform's managed settings
 // directory, as ensure-node.sh's tests use it.

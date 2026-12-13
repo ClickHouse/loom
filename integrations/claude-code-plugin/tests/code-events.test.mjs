@@ -1,0 +1,371 @@
+// The code hook's event spool (lib/code-events.mjs): what a read puts into
+// the model's context, when a spool is flushed, and how each answer of
+// code.hook_events settles the lines a flusher claimed. The flusher is never
+// started: `spawn` hands the job to the test, and `post` stands in for the
+// server.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  CHUNK_EVENTS,
+  FLUSH_EVERY_MS,
+  FLUSH_LINES,
+  IDLE_MS,
+  MAX_AGE_MS,
+  appendEvents,
+  estimateTokensRead,
+  eventId,
+  flushSession,
+  postClaims,
+  sweepIdleSpools,
+  tokenId,
+} from "../lib/code-events.mjs";
+import { READ_CAPS as CLAUDE_CAPS } from "../lib/adapters/claude-code.mjs";
+import { READ_CAPS as CODEX_CAPS } from "../lib/adapters/codex.mjs";
+import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
+
+const URL_ = "http://127.0.0.1:9";
+const SCOPE = { org: "o", namespace: "code-x" };
+const CALL = { session_id: "s1", client: "claude-code" };
+const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.jsonl$/;
+const RETRY_RE = /^loom-code-events-retry-[0-9a-f]{16}\.jsonl$/;
+
+/** `fn({tmp, jobs, spawn})` in a fresh TMPDIR, with the hook's settings reset
+ *  and `env` on top. `spawn` keeps each job's claims in `jobs`. */
+async function inTmp(fn, env = {}) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-events-")));
+  const settings = Object.fromEntries(
+    Object.keys(process.env)
+      .filter((k) => /^(LOOM_|CLAUDE_PLUGIN_OPTION_|CLAUDE_PLUGIN_ROOT$)/.test(k))
+      .map((k) => [k, undefined]),
+  );
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(home);
+  const jobs = [];
+  const spawn = (argv, text) => {
+    assert.match(argv[0], /hooks[\\/]loom-code-events-flush\.mjs$/);
+    jobs.push(JSON.parse(text).claims);
+    return true;
+  };
+  try {
+    const vars = { ...settings, HOME: home, TMPDIR: tmp, LOOM_BASE_URL: URL_, LOOM_API_KEY: "t", ...env };
+    return await withEnv(hostEnv(vars), () => fn({ tmp, jobs, spawn }));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const event = (ts_ms = Date.now(), fields = {}) => ({ event_id: eventId(ts_ms), ts_ms, tool: "Read", ...fields });
+const named = (tmp, re) => fs.readdirSync(tmp).filter((n) => re.test(n));
+const spoolLines = (tmp) =>
+  named(tmp, SPOOL_RE).flatMap((n) =>
+    fs
+      .readFileSync(path.join(tmp, n), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l)),
+  );
+/** A stand-in for postBoundedResult answering `status`, keeping each body. */
+function server(status = 200) {
+  const posts = [];
+  const post = async (op, body) => {
+    assert.equal(op, "code.hook_events");
+    posts.push(body);
+    return { status: typeof status === "function" ? status(body) : status, body: {} };
+  };
+  return { posts, post };
+}
+/** The spool of `scope` and `call` under runHook's server and token. */
+const spoolOf = (tmp, scope = SCOPE, call = CALL) =>
+  tmpStatePath("code-events", `${URL_}|${tokenId("t")}|${scope.org}/${scope.namespace}|${call.session_id}`, {
+    ext: ".jsonl",
+    tmp,
+  });
+/** As if the spool of `scope` and `call` was posted at `ts`: it is not due
+ *  again until 20 lines or a minute later. */
+const postedAt = (tmp, ts, scope = SCOPE, call = CALL) =>
+  writeJsonFile(tmpStatePath("code-events-posted", spoolOf(tmp, scope, call), { tmp }), { ts });
+/** Claim the spool's lines for a flusher: the claims its job names. */
+function claimed(tmp, jobs, spawn, events, { scope = SCOPE, call = CALL, now = Date.now() } = {}) {
+  const before = jobs.length;
+  appendEvents(scope, call, events, { tmp, now, spawn });
+  assert.equal(jobs.length, before + 1, "a flusher was started");
+  return jobs.at(-1);
+}
+
+test("tokens a read puts into the context: a 300 KB file under each client's cap", () => {
+  const bytes = 300 * 1024;
+  // Claude Code refuses a whole Read of over 256 KB with a short error; a
+  // ranged one shows up to 25,000 tokens; a Bash output is cut at 30,000 characters.
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: CLAUDE_CAPS.Read }), 100);
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 1, limit: 3000, cap: CLAUDE_CAPS.Read }), 25000);
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 1, limit: 300, cap: CLAUDE_CAPS.Read }), 7680);
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: CLAUDE_CAPS.Bash }), 7500);
+  // Codex documents no cap: bytes/4.
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: CODEX_CAPS.shell }), 76800);
+  assert.equal(estimateTokensRead({ bytes: 0, lineCount: 0 }), 0);
+});
+
+test("a spool line names its server, token, scope, session, client and the hook's version, and never the token", async () => {
+  await inTmp(({ tmp, jobs, spawn }) => {
+    const ev = event();
+    postedAt(tmp, Date.now());
+    appendEvents(SCOPE, CALL, [ev], { tmp, spawn });
+    assert.deepEqual(jobs, []);
+    const [line] = spoolLines(tmp);
+    assert.deepEqual(Object.keys(line), [
+      "v",
+      "srv",
+      "tid",
+      "org",
+      "namespace",
+      "session_id",
+      "client",
+      "hook_version",
+      "ev",
+    ]);
+    assert.deepEqual(
+      { ...line, hook_version: "" },
+      {
+        v: 1,
+        srv: URL_,
+        tid: tokenId("t"),
+        org: "o",
+        namespace: "code-x",
+        session_id: "s1",
+        client: "claude-code",
+        hook_version: "",
+        ev,
+      },
+    );
+    assert.match(line.hook_version, /^\d+\.\d+\.\d+/);
+    assert.match(line.tid, /^[0-9a-f]{16}$/);
+    assert.ok(!fs.readFileSync(path.join(tmp, named(tmp, SPOOL_RE)[0]), "utf8").includes('"t"'));
+    if (process.platform !== "win32") assert.equal(fs.statSync(spoolOf(tmp)).mode & 0o777, 0o600);
+  });
+});
+
+test("nothing is kept with LOOM_SHUNT_REPORT off, without a token, for a session id the server would not store, or where tmp cannot be written", async () => {
+  for (const env of [{ LOOM_SHUNT_REPORT: "off" }, { LOOM_API_KEY: undefined }]) {
+    await inTmp(({ tmp, jobs, spawn }) => {
+      appendEvents(SCOPE, CALL, [event()], { tmp, spawn });
+      assert.deepEqual([named(tmp, SPOOL_RE), jobs], [[], []], JSON.stringify(env));
+    }, env);
+  }
+  await inTmp(({ tmp, jobs, spawn }) => {
+    for (const session_id of ["", "a b", "x".repeat(129), "../s1"]) {
+      appendEvents(SCOPE, { ...CALL, session_id }, [event()], { tmp, spawn });
+    }
+    assert.deepEqual([named(tmp, SPOOL_RE), jobs], [[], []]);
+    // No throw: the verdict never waits on its events.
+    appendEvents(SCOPE, CALL, [event()], { tmp: path.join(tmp, "missing", "dir"), spawn });
+    assert.deepEqual(jobs, []);
+  });
+});
+
+test("a spool is flushed at its first line, then at 20 lines or a minute after its last post", async () => {
+  await inTmp(({ tmp, jobs, spawn }) => {
+    const t0 = Date.now();
+    appendEvents(SCOPE, CALL, [event(t0)], { tmp, now: t0, spawn });
+    assert.equal(jobs.length, 1, "no post yet: the first line goes");
+    for (let i = 1; i < FLUSH_LINES; i++) appendEvents(SCOPE, CALL, [event(t0)], { tmp, now: t0 + i, spawn });
+    assert.equal(jobs.length, 1, "19 lines within the minute wait");
+    appendEvents(SCOPE, CALL, [event(t0)], { tmp, now: t0 + FLUSH_LINES, spawn });
+    assert.equal(jobs.length, 2, "the 20th line flushes");
+    appendEvents(SCOPE, CALL, [event(t0)], { tmp, now: t0 + FLUSH_LINES + 1, spawn });
+    assert.equal(jobs.length, 2);
+    appendEvents(SCOPE, CALL, [event(t0)], { tmp, now: t0 + FLUSH_EVERY_MS + FLUSH_LINES, spawn });
+    assert.equal(jobs.length, 3, "a minute after the last post");
+    // Each flush claimed what the spool held: nothing is left in it.
+    assert.deepEqual(named(tmp, SPOOL_RE), []);
+    assert.deepEqual(
+      jobs.map((claims) => claims.map((c) => fs.readFileSync(c, "utf8").split("\n").filter(Boolean).length)),
+      [[1], [FLUSH_LINES], [2]],
+    );
+  });
+});
+
+test("while the server answers 404 nothing is flushed for an hour, and the lines wait in their spool", async () => {
+  await inTmp(({ tmp, jobs, spawn }) => {
+    writeJsonFile(tmpStatePath("code-events-n1", URL_, { tmp }), { ts: Date.now() });
+    appendEvents(SCOPE, CALL, [event()], { tmp, spawn });
+    assert.equal(flushSession("s1", { tmp, spawn }), false);
+    assert.deepEqual(jobs, []);
+    assert.equal(spoolLines(tmp).length, 1);
+    // An hour later the marker is stale.
+    assert.equal(flushSession("s1", { tmp, now: Date.now() + 61 * 60 * 1000, spawn }), true);
+  });
+});
+
+test("the session's end flushes its own spools, and no other session's", async () => {
+  await inTmp(({ tmp, jobs, spawn }) => {
+    // Posted a moment ago: neither spool is due on its own.
+    const now = Date.now();
+    for (const session_id of ["s1", "s2"]) {
+      postedAt(tmp, now, SCOPE, { ...CALL, session_id });
+      appendEvents(SCOPE, { ...CALL, session_id }, [event(now)], { tmp, now, spawn });
+    }
+    assert.deepEqual(jobs, []);
+    assert.equal(flushSession("s1", { tmp, spawn }), true);
+    assert.equal(jobs.length, 1);
+    const sessions = jobs[0].flatMap((c) =>
+      fs
+        .readFileSync(c, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l).session_id),
+    );
+    assert.deepEqual(sessions, ["s1"]);
+    assert.deepEqual(
+      spoolLines(tmp).map((l) => l.session_id),
+      ["s2"],
+    );
+    assert.equal(flushSession("", { tmp, spawn }), false);
+  });
+});
+
+test("each answer of code.hook_events settles a chunk: stored or refused is done, 404 and 401/403 wait, no answer is retried unchanged", async () => {
+  const cases = [
+    [200, { spool: 0, retry: 0, n1: false }],
+    [422, { spool: 0, retry: 0, n1: false }],
+    [404, { spool: 1, retry: 0, n1: true }],
+    [401, { spool: 1, retry: 0, n1: false }],
+    [403, { spool: 1, retry: 0, n1: false }],
+    [0, { spool: 0, retry: 1, n1: false }],
+    [408, { spool: 0, retry: 1, n1: false }],
+    [429, { spool: 0, retry: 1, n1: false }],
+    [503, { spool: 0, retry: 1, n1: false }],
+  ];
+  for (const [status, left] of cases) {
+    await inTmp(async ({ tmp, jobs, spawn }) => {
+      const claims = claimed(tmp, jobs, spawn, [event()]);
+      const raw = fs.readFileSync(claims[0], "utf8");
+      const { posts, post } = server(status);
+      await postClaims(claims, { tmp, post });
+      assert.equal(posts.length, 1, String(status));
+      assert.deepEqual(Object.keys(posts[0]), ["org", "namespace", "session_id", "client", "hook_version", "events"]);
+      assert.equal(fs.existsSync(claims[0]), false, `${status}: the claim is removed`);
+      const retries = named(tmp, RETRY_RE);
+      assert.deepEqual(
+        {
+          spool: spoolLines(tmp).length,
+          retry: retries.length,
+          n1: fs.existsSync(tmpStatePath("code-events-n1", URL_, { tmp })),
+        },
+        left,
+        String(status),
+      );
+      // A retry file holds the chunk's own bytes: the server may have stored them.
+      if (retries.length) assert.equal(fs.readFileSync(path.join(tmp, retries[0]), "utf8"), raw);
+    });
+  }
+});
+
+test("a flush posts the retry files first, each as the chunk it holds; one that fails again stays", async () => {
+  await inTmp(async ({ tmp, jobs, spawn }) => {
+    const first = claimed(tmp, jobs, spawn, [event()]);
+    await postClaims(first, { tmp, post: server(503).post });
+    const [retry] = named(tmp, RETRY_RE);
+    const raw = fs.readFileSync(path.join(tmp, retry), "utf8");
+    await postClaims([], { tmp, post: server(0).post });
+    assert.equal(fs.readFileSync(path.join(tmp, retry), "utf8"), raw, "a failed retry stays as it is");
+    const next = claimed(tmp, jobs, spawn, [event()], { now: Date.now() + FLUSH_EVERY_MS });
+    const { posts, post } = server(200);
+    await postClaims(next, { tmp, post });
+    assert.equal(posts.length, 2);
+    assert.deepEqual(
+      posts[0].events.map((e) => e.event_id),
+      raw
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l).ev.event_id),
+      "the retry goes first, unchanged",
+    );
+    assert.deepEqual(named(tmp, RETRY_RE), []);
+  });
+});
+
+test("a flush drops lines older than seven days, posts each scope apart in chunks of 200, and leaves another identity's lines for it", async () => {
+  await inTmp(async ({ tmp, jobs, spawn }) => {
+    const now = Date.now();
+    const other = { org: "o", namespace: "code-y" };
+    for (const scope of [SCOPE, other]) postedAt(tmp, now, scope);
+    const many = Array.from({ length: CHUNK_EVENTS * 2 + 50 }, () => event(now));
+    // Past 20 lines the spool is due: written in one append, it is claimed whole.
+    appendEvents(SCOPE, CALL, [event(now - MAX_AGE_MS - 1000), ...many], { tmp, now, spawn });
+    appendEvents(other, CALL, [event(now)], { tmp, now, spawn });
+    // A line another token judged: posted only by that token.
+    const spool = spoolOf(tmp, other);
+    const foreign = JSON.stringify({ ...JSON.parse(fs.readFileSync(spool, "utf8")), tid: tokenId("other") });
+    fs.appendFileSync(spool, `${foreign}\n`);
+    assert.equal(flushSession("s1", { tmp, now, spawn }), true);
+    assert.equal(jobs.length, 2);
+    const { posts, post } = server(200);
+    await postClaims(jobs.flat(), { tmp, now, post });
+    assert.deepEqual(
+      posts.map((p) => [p.namespace, p.events.length]),
+      [
+        ["code-x", CHUNK_EVENTS],
+        ["code-x", CHUNK_EVENTS],
+        ["code-x", 50],
+        ["code-y", 1],
+      ],
+    );
+    assert.deepEqual(
+      spoolLines(tmp).map((l) => [l.namespace, l.tid]),
+      [["code-y", tokenId("other")]],
+      "the other token's line is back in its spool",
+    );
+  });
+});
+
+test("a flusher reads only claims of its own tmp", async () => {
+  await inTmp(async ({ tmp }) => {
+    const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-events-other-")));
+    try {
+      const line = JSON.stringify({ v: 1, srv: URL_, tid: tokenId("t"), org: "o", namespace: "code-x", ev: event() });
+      const outside = path.join(elsewhere, "loom-code-events-claim-0123456789ab.jsonl");
+      const misnamed = path.join(tmp, "victim.jsonl");
+      for (const f of [outside, misnamed]) fs.writeFileSync(f, `${line}\n`, { mode: 0o600 });
+      const { posts, post } = server(200);
+      await postClaims([outside, misnamed], { tmp, post });
+      assert.deepEqual(posts, []);
+      assert.ok(fs.existsSync(outside) && fs.existsSync(misnamed));
+    } finally {
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+});
+
+test("the idle sweep: at most once per ten minutes, it drops week-old files, flushes idle spools and takes over lost claims", async () => {
+  await inTmp(({ tmp, jobs, spawn }) => {
+    const now = Date.now();
+    const sweepMarker = tmpStatePath("code-events-sweep", process.getuid?.() ?? "", { tmp });
+    // A spool posted a moment ago, so not due on its own.
+    postedAt(tmp, now);
+    appendEvents(SCOPE, CALL, [event(now)], { tmp, now, spawn });
+    assert.equal(sweepIdleSpools({ tmp, now, spawn }), false, "not idle yet");
+    assert.equal(sweepIdleSpools({ tmp, now: now + 1000, idleMs: 0, spawn }), false, "the last sweep was a second ago");
+    // The file times are a moment past `now`: a second more is ten minutes after them.
+    const idle = now + IDLE_MS + 1000;
+    fs.rmSync(sweepMarker);
+    assert.equal(sweepIdleSpools({ tmp, now: idle, spawn }), true, "idle for ten minutes");
+    assert.equal(jobs.length, 1);
+    // The flusher never ran: ten minutes after the claim was taken, it is taken over.
+    fs.rmSync(sweepMarker);
+    assert.equal(sweepIdleSpools({ tmp, now: Date.now() + IDLE_MS + 1000, spawn }), true);
+    assert.equal(jobs.length, 2);
+    assert.notEqual(jobs[1][0], jobs[0][0]);
+    // A week later every line is too old to post: the files go.
+    fs.rmSync(sweepMarker);
+    assert.equal(sweepIdleSpools({ tmp, now: Date.now() + MAX_AGE_MS + 1000, spawn }), false);
+    assert.deepEqual(
+      fs.readdirSync(tmp).filter((n) => /^loom-code-events-(?!sweep-|job-)/.test(n)),
+      [],
+    );
+  });
+});

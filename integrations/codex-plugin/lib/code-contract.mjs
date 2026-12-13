@@ -1,5 +1,9 @@
 // The code hook's closed sets. Constants only, with no imports, so an adapter
 // reads them without loading the policy. lib/code-policy.mjs re-exports them.
+// Each equals the server's (server/code/domain/clients.py and
+// server/code/domain/hook_events.py), which drops an event whose decision,
+// reason or follow it does not hold; tests/unit/test_code_hook_contract.py
+// checks that they agree.
 
 /** Every client a code call can come from. */
 export const CLIENT_IDS = Object.freeze([
@@ -18,11 +22,7 @@ export const CLIENT_IDS = Object.freeze([
 /** What the hook did with a read or search it judged. */
 export const DECISIONS = Object.freeze(["answered", "ran_locally", "no_full_answer", "observed"]);
 
-// Why a judged call ran locally: a closed set, never a path or free text. It
-// is the `source` of the shunt_pass row the server keeps, so `GROUP BY source`
-// answers "what share of pass tokens is the modified-file rule?". The server
-// holds the same list (server/code/api/models_outcome.py SHUNT_PASS_REASONS),
-// and tests/unit/test_code_observability.py checks that the two agree.
+/** Why a judged call ran locally: a closed set, never a path or free text. */
 export const RAN_LOCALLY_REASONS = Object.freeze([
   "modified", // tracked file differs from HEAD: the index cannot describe it
   "untracked", // file git does not know: never indexed, cannot be shunted
@@ -38,13 +38,26 @@ export const RAN_LOCALLY_REASONS = Object.freeze([
   "symbol_grep_spent", // single-file grep for a symbol, but this symbol's denial budget is spent
   "budget_unrecorded", // a denial whose budget spend could not be written: passed rather than lock the agent out
   "compound_command", // a Bash command of several parts: a refusal would withhold every part
-  "index_unanswered", // the index did not answer the lookup in full: nothing to refuse with
   "changed_since_index", // a commit since the base changed the file: it differs from the indexed commit
   "index_base_unknown", // no base commit both the checkout and the server hold: nothing in the checkout is answered
   "base_diff_capped", // too many files differ from the indexed commit to list: nothing in the checkout is answered
   "repeat_allowed", // the call repeats one the hook answered, or works around that answer: it runs
   "shunt_off", // LOOM_CODE_SHUNT, local-first or `git config loom.codeShunt` turned the hook off
 ]);
+
+/** Why the index gave no full answer to refuse with: no reply in time, no
+ *  declaration or definition, a cut outline, several definitions, an error. */
+export const NO_FULL_ANSWER_REASONS = Object.freeze([
+  "index_timeout",
+  "index_empty",
+  "index_partial",
+  "index_ambiguous",
+  "index_error",
+]);
+
+/** Why a call was recorded and not judged: a refusal the client may not show
+ *  the model, or a call of the Loom tool an answer named (never refused). */
+export const OBSERVED_REASONS = Object.freeze(["refusal_unverified", "tool_follow"]);
 
 /** What the agent did after an answer, in the enum's order: for a hook answer
  *  re_ran > worked_around > followed > none; fell_back follows an MCP answer
@@ -54,6 +67,27 @@ export const FOLLOWS = Object.freeze(["none", "followed", "worked_around", "re_r
 /** A judged call's tool: the client's own name, or a shell's prefix and program. */
 export const TOOL_RE =
   /^(Read|Grep|Bash:[a-z][a-z0-9-]{0,23}|Shell:[a-z][a-z0-9-]{0,23}|read_file|grep_search|[A-Za-z_]{1,32})$/;
+
+/** The tools each hook client's hook judges, and those it only observes. */
+export const HOOK_TOOLS = Object.freeze({
+  "claude-code": { judged: ["Read", "Grep", "Bash"], observed: [] },
+  codex: { judged: ["Bash"], observed: [] },
+  cursor: { judged: ["Shell", "Grep"], observed: ["Read"] },
+  copilot: { judged: ["view", "grep", "rg", "bash"], observed: [] },
+  gemini: { judged: ["read_file", "grep_search", "search_file_content", "run_shell_command"], observed: [] },
+  opencode: { judged: ["read", "grep", "shell"], observed: [] },
+});
+
+/** The ops an answer may name as the next call (`answer_tool`): the agent-use
+ *  report counts the answer followed when the session calls one of them. */
+export const ANSWER_TOOLS = Object.freeze([
+  "code.symbol",
+  "code.read",
+  "code.outline",
+  "code.grep",
+  "code.search",
+  "code.callers",
+]);
 
 /** A session, call or prompt id the server stores. */
 export const ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;

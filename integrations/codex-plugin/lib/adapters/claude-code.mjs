@@ -9,6 +9,28 @@ import { commandText, normalizeToolName } from "../shell-command.mjs";
 export const CLIENT = "claude-code";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
 
+/** What Claude Code shows the model of one call, per tool: a Read returns at
+ *  most 25,000 tokens and refuses a whole file over 256 KB with a short
+ *  error; a Bash result over 30,000 characters is replaced by a file path and
+ *  a preview. A refused read replaced only that much
+ *  (lib/code-events.mjs estimateTokensRead). */
+export const READ_CAPS = Object.freeze({
+  Read: Object.freeze({ tokens: 25_000, refuseBytes: 256 * 1024, refusedTokens: 100 }),
+  Bash: Object.freeze({ inlineChars: 30_000 }),
+});
+
+// Fields Claude Code's hook payload never carries: Cursor's agent CLI runs a
+// Claude Code plugin's hooks with `cursor_version`, `conversation_id` and
+// `workspace_roots`, Copilot CLI with `toolName` and `toolArgs`.
+const FOREIGN_FIELDS = ["cursor_version", "conversation_id", "workspace_roots", "toolName", "toolArgs"];
+
+/** Whether `payload` comes from another host running this plugin's hooks:
+ *  its calls are not Claude Code's, and their events would name the wrong
+ *  client. */
+export function foreignHost(payload) {
+  return FOREIGN_FIELDS.some((k) => Object.hasOwn(payload, k)) || payload.tool_name === "Shell";
+}
+
 /** A string field as text: a string as is, a finite number written out, else "". */
 export function field(value) {
   if (typeof value === "string") return value;
@@ -41,8 +63,10 @@ function wantsLines(input) {
   return ["-n", "-A", "-B", "-C", "context"].some((k) => input[k] !== undefined && input[k] !== false);
 }
 
-/** The policy's call for a Read, a Grep or a Bash command; null for any other tool. */
+/** The policy's call for a Read, a Grep or a Bash command; null for any other
+ *  tool, and for a payload another host sent (foreignHost). */
 export function parse(payload) {
+  if (foreignHost(payload)) return null;
   const tool = field(payload.tool_name);
   const input = toolInput(payload);
   const cwd = field(payload.cwd) || process.cwd();

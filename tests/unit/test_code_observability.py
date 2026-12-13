@@ -7,8 +7,6 @@ schedule_code_trace with the right op/route regardless."""
 from __future__ import annotations
 
 import asyncio
-import re
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -325,19 +323,8 @@ def test_outcome_pass_reason_is_the_source_from_a_fixed_vocabulary() -> None:
         "repeat_allowed",  # The call repeats or works around an answer
         "shunt_off",  # The hook is turned off for the client or the repository
     }
-    # The plugin's vocabulary is the same list, in the same order of concern.
-    plugin = (
-        Path(__file__).resolve().parents[2]
-        / "integrations"
-        / "claude-code-plugin"
-        / "lib"
-        / "code-contract.mjs"
-    ).read_text()
-    block = plugin.split("export const RAN_LOCALLY_REASONS = Object.freeze([", 1)[1].split(
-        "]);", 1
-    )[0]
-    plugin_reasons = set(re.findall(r'^\s*"([a-z_]+)",', block, flags=re.M))
-    assert plugin_reasons == SHUNT_PASS_REASONS
+    # A plugin now records hook events instead (tests/unit/test_code_hook_contract.py);
+    # these reasons stay for the code.outcome rows an older plugin posts.
     for reason in sorted(SHUNT_PASS_REASONS):
         row = CodeOutcomeInput(action="shunt_pass", targets=["Read"], source=reason)
         assert row.pass_reason == reason

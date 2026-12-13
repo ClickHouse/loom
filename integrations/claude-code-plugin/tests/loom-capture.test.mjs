@@ -1,7 +1,13 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildObservation, fallbackReason, withoutMiddle } from "../hooks/loom-capture.mjs";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { answerScope, buildObservation, fallbackReason, withoutMiddle } from "../hooks/loom-capture.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
+import { withEnv } from "./host-env.mjs";
 import { shouldObserve } from "../lib/after-tool.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
@@ -379,4 +385,28 @@ test("withoutMiddle keeps whole lines at the end and counts what it left out", (
     withoutMiddle("aaaa\nbbbb\ncccc", 0, 7, (c) => c, 100),
     "…[95 chars elided]\ncccc",
   );
+});
+
+test("answerScope: a code answer's repository is the one the call named, else the checkout's indexed entry", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-scope-")));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-scope-tmp-")));
+  const url = "http://127.0.0.1:9";
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    await withEnv({ TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t" }, () => {
+      // Outside an indexed checkout, only what the call named.
+      assert.deepEqual(answerScope({ query: "x" }, dir), { org: "", namespace: "" });
+      assert.deepEqual(answerScope({ namespace: "code-y" }, dir), { org: "", namespace: "code-y" });
+      seedCache(dir, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
+      placeCache(tmp, url, "t");
+      assert.deepEqual(answerScope({ query: "x" }, dir), { org: "o", namespace: "code-x" });
+      assert.deepEqual(answerScope({ namespace: "code-x" }, dir), { org: "o", namespace: "code-x" });
+      // Another namespace than the entry's takes no org from it: the token's.
+      assert.deepEqual(answerScope({ namespace: "code-y" }, dir), { org: "", namespace: "code-y" });
+      assert.deepEqual(answerScope({ namespace: "code-y", org: "p" }, dir), { org: "p", namespace: "code-y" });
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

@@ -95,9 +95,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.examples": ("sdk_method",),
     "code.files": ("sdk_method",),
     "code.first_build": ("sdk_method",),
-    "code.grep": ("sdk_method",),
+    "code.grep": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.history": ("sdk_method",),
-    "code.hook_events": ("sdk_method",),
+    "code.hook_events": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.impact": (
         "sdk_method",
         "plugin_hook",
@@ -127,7 +133,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.path_guards": ("sdk_method",),
     "code.pr_check": ("sdk_method",),
-    "code.read": ("sdk_method",),
+    "code.read": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.recent_commits": (
         "sdk_method",
         "dashboard",

@@ -89,6 +89,7 @@ test("no sweep of other state, an older plugin's included, takes an offhold file
   // The stale-state sweep's pattern for every other kind of state: older plugins
   // remove what it takes after a day, whatever the file holds.
   const others = [
+    /^loom-(?!mcp-project-|code-events)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/,
     /^loom-(?!shunt-log-|mcp-project-)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/,
     /^loom-(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/,
   ];
