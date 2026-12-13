@@ -1354,6 +1354,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A base whose grant cannot be read answers 503 (BACKEND_UNAVAILABLE), which the
         # request's row already counts as the server's.
         ("server/code/app/branch_base.py", "_readable", never),
+        # The pairs the publication gate checks are the ones the caller reads; one it cannot
+        # read, or whose grant could not be verified, is left to its handler, which refuses it.
+        ("server/transport/gates.py", "_readable", never),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
