@@ -32,7 +32,7 @@ still scan the scope's literal rows, so their cost grows with the values the sco
 deleted, except in the batched reads of the past under Postgres, below. Under Postgres a
 write's check runs inside the commit's locks: after the policy read, one statement looks
 up the write's hashes and its anchors together, and a second looks up the full-length
-hashes where an anchor matched.
+hashes where an anchor matched, each through the index lookups of the batched reads below.
 
 Under Postgres a long literal stored without its mark also has a hint row: the literal's
 own row with kind `unmarked`. Builds before the mark recorded long literals without one,

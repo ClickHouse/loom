@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -747,46 +748,42 @@ async def _matches_postgres(
     if wait:
         _wait_for_erasures(lengths, key[1], sessions)
     scans = _scans(inspected, _sizes(lengths))
-    found, hits = await _found_postgres(
-        conn, key, scope, longest, _candidates(scans), _anchors(scans)
+    found, hits = await _probe_postgres(
+        conn, key, erasure_only, _candidates(scans), anchors=_anchors(scans), longest=longest
     )
     if found:
         return True
-    found, _ = await _found_postgres(conn, key, scope, longest, _passages(scans, hits), [])
+    found, _ = await _probe_postgres(conn, key, erasure_only, _passages(scans, hits))
     return found
 
 
-async def _found_postgres(
+async def _probe_postgres(
     conn: Any,
-    key: tuple[str, str, str],
-    scope: str,
-    longest: int,
-    candidates: list[Any],
-    anchors: list[str],
+    key: _Key,
+    erasure_only: bool,
+    candidates: Sequence[tuple[Any, ...]],
+    *,
+    anchors: Sequence[str] = (),
+    longest: int = 0,
 ) -> tuple[bool, set[tuple[int, str]]]:
-    """Whether the scope holds one of `candidates`, and the `anchors` it holds no longer
-    than `longest`, each with its literal's length: a statement per 2,000 of each, so the
-    anchors take no round trip of their own."""
+    """Whether a scope of `key` holds one of `candidates`, and the `anchors` its scopes
+    hold no longer than `longest`, each with its literal's length: `_PG_PROBE` per
+    `_PG_PAIRS` of each, so the anchors take no round trip of their own."""
+    org, ns, user = key
     hits: set[tuple[int, str]] = set()
-    for start in range(0, max(len(candidates), len(anchors)), 2000):
-        batch = candidates[start : start + 2000]
+    for start in range(0, max(len(candidates), len(anchors)), _PG_PAIRS):
+        digests = [(digest,) for digest in anchors[start : start + _PG_PAIRS]]
         rows = await conn.fetch(
-            "(SELECT true AS found, 0 AS units, '' AS anchor FROM loom.memory_refusals r "
-            "JOIN unnest($4::text[], $5::integer[], $6::text[]) AS k(kind, units, digest) "
-            "USING(kind, units, digest) WHERE r.org=$1 AND " + scope + " LIMIT 1) "
-            "UNION ALL SELECT DISTINCT false, units, digest FROM loom.memory_refusals "
-            "WHERE org=$1 AND " + scope + " AND kind='anchor' AND units<=$7 "
-            "AND digest = ANY($8::text[])",
-            *key,
-            [p[0] for p in batch],
-            [p[1] for p in batch],
-            [p[2] for p in batch],
+            _PG_PROBE,
+            org,
+            ns,
+            *_key_legs(user, candidates[start : start + _PG_PAIRS], 3, erasure_only),
             longest,
-            anchors[start : start + 2000],
+            *_key_legs(user, digests, 1, erasure_only),
         )
         if any(r["found"] for r in rows):
             return True, hits
-        hits.update((int(r["units"]), str(r["anchor"])) for r in rows)
+        hits.update((int(units), str(r["digest"])) for r in rows for units in r["units"])
     return False, hits
 
 
@@ -1259,8 +1256,26 @@ CROSS JOIN LATERAL (SELECT array_agg(r.units) FILTER (WHERE r.units <= $3) AS un
 WHERE a.units IS NOT NULL
 """
 
-# Pairs of user and fingerprint (or anchor) one statement binds, as many as
-# `_found_postgres` binds fingerprints; a pair binds up to four tuples.
+
+def _shifted(sql: str, by: int) -> str:
+    """`sql` with each parameter after the org and namespace ($1, $2) numbered `by` later."""
+    return re.sub(r"\$(\d+)", lambda m: m[0] if int(m[1]) <= 2 else f"${int(m[1]) + by}", sql)
+
+
+# A write's probe of one key (`_probe_postgres`), in one statement so that its anchors
+# take no round trip of their own inside the commit's locks: whether a scope holds one
+# of its fingerprints, by `_PG_CANDIDATES`' lookups, and the anchors the scopes hold, by
+# `_PG_ANCHORS`', whose parameters follow the candidates' 14.
+_PG_PROBE = (
+    "SELECT true AS found, NULL::integer[] AS units, NULL::text AS digest WHERE EXISTS ("
+    + _PG_CANDIDATES
+    + ") UNION ALL SELECT false, held.units, held.digest FROM ("
+    + _shifted(_PG_ANCHORS, 12)
+    + ") AS held"
+)
+
+# Pairs of user and fingerprint (or anchor) one statement binds, and the fingerprints
+# and the anchors of one write's probe; a pair binds up to four tuples.
 # not a setting: it bounds one statement's parameters.
 _PG_PAIRS = 2000
 
@@ -1315,6 +1330,17 @@ def _legs(
     # _PG_CANDIDATES and $4-$6 of _PG_ANCHORS; the scopes everywhere's (user, *item),
     # $8-$11 and $7-$8; the namespace's (*item), $12-$14 and $9.
     return _columns(own, 2 + width) + _columns(wide, 1 + width) + _columns(shared, width)
+
+
+def _key_legs(
+    user: str, items: Sequence[tuple[Any, ...]], width: int, erasure_only: bool
+) -> list[list[Any]]:
+    """The arrays `_legs` binds for one user's `items`, each `width` columns, in every
+    scope of the user: an erasure-only probe skips the point deletions' scope."""
+    kinds = ["erased_identity"] if erasure_only else ["erased_identity", "identity"]
+    own = [(kind, user, *item) for kind in kinds for item in items]
+    wide = [(user, *item) for item in items]
+    return _columns(own, 2 + width) + _columns(wide, 1 + width) + _columns(items, width)
 
 
 async def _found_many_postgres(

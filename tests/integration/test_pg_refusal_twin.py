@@ -256,3 +256,33 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     for node in anchors:
         assert node["Index Name"] == "memory_refusals_by_anchor"
         assert "digest" in node["Index Cond"]
+
+
+async def test_a_writes_probe_reads_each_scope_through_its_index(conn: Any) -> None:
+    """A write's one statement of fingerprints and anchors (`_PG_PROBE`, inside the
+    commit's locks) reads loom.memory_refusals as the batch's lookups do: the user's own
+    scopes through the primary key, a deletion everywhere and the namespace's scope through
+    memory_refusals_by_fingerprint, every anchor through memory_refusals_by_anchor, each
+    with its digest in the index condition. A comparison outside an index's collation
+    reads a scope's whole range or every row instead and fails here."""
+    await _populate(conn)
+    probe = _probes()[0]
+    user = probe.key[2]
+    fingerprints = refusals._candidates(refusals._scans(list(probe.inspected), [3]))
+    digests = [("a" * 64,), ("b" * 64,)]
+    scans = await _plan(
+        conn,
+        refusals._PG_PROBE,
+        "o",
+        "ns",
+        *refusals._key_legs(user, fingerprints, 3, False),
+        ANCHOR + 4,
+        *refusals._key_legs(user, digests, 1, False),
+    )
+    assert sorted(n["Index Name"] for n in scans) == [
+        *["memory_refusals_by_anchor"] * 3,
+        *["memory_refusals_by_fingerprint"] * 2,
+        "memory_refusals_pkey",
+    ]
+    for node in scans:
+        assert "digest" in node["Index Cond"] and "scope_value" in node["Index Cond"], node

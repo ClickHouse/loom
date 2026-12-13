@@ -310,6 +310,19 @@ def test_the_anchor_statement_binds_the_digest_before_the_units() -> None:
         assert "array_agg(r.units) FILTER (WHERE r.units <= $3) AS units" in leg
 
 
+def test_a_writes_probe_holds_both_statements_with_their_parameters_apart() -> None:
+    """A write's probe is the candidate statement and the anchor statement in one: the
+    candidates as they are, and the anchors' parameters past the org and namespace
+    numbered after the candidates' 14, so each of the 21 the write binds is used and no
+    anchor lookup reads a candidate array."""
+    probe = refusals._PG_PROBE
+    assert refusals._PG_CANDIDATES in probe
+    anchors = probe[probe.index(") UNION ALL SELECT false") :]
+    assert anchors.count("r.units <= $15") == 3
+    assert {int(n) for n in re.findall(r"\$(\d+)", anchors)} == {1, 2, *range(15, 22)}
+    assert {int(n) for n in re.findall(r"\$(\d+)", probe)} == set(range(1, 22))
+
+
 def _cte(sql: str, name: str) -> str:
     start = sql.index(f"\n{name}")
     return sql[start : sql.index("\n)", start)]

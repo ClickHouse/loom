@@ -1056,10 +1056,22 @@ class _Policy:
         self.sent.append(sql)
         if "units::bigint" in sql:
             return self._lengths(args[3])
-        hits = [{"found": False, **hit} for hit in self._hits(args[7], args[6])]
-        if self.rows.intersection(zip(args[3], args[4], args[5], strict=True)):
-            hits.append({"found": True, "units": 0, "anchor": ""})
+        if "AS found" not in sql:
+            return []
+        # The namespace's legs of `_PG_PROBE` bind every fingerprint and every anchor.
+        kinds, units, digests, longest = args[11:15]
+        hits = [
+            {"found": False, "units": [hit["units"]], "digest": hit["anchor"]}
+            for hit in self._hits(args[20], longest)
+        ]
+        if self.rows.intersection(zip(kinds, units, digests, strict=True)):
+            hits.append({"found": True, "units": None, "digest": None})
         return hits
+
+    async def fetchval(self, sql, *args):
+        """No check sends one; a check that did still counts it."""
+        self.sent.append(sql)
+        return None
 
 
 @pytest.mark.parametrize("native", [False, True])
