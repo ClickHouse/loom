@@ -6,6 +6,7 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
 import {
   ALLOW_OUTPUT,
@@ -39,6 +40,12 @@ const base = { client: "copilot", session_id: "5d1c2a90-cp01", prompt_id: "", cw
 const deny = (text) => JSON.stringify({ permissionDecision: "deny", permissionDecisionReason: text });
 /** A call without its derived id, which `ids` checks apart. */
 const withoutId = ({ tool_use_id, ...call }) => call;
+/** The 64-bit FNV-1a digest of `text`'s UTF-8 bytes, in BigInt as the algorithm states it. */
+const fnv1a64 = (text) => {
+  let h = 0xcbf29ce484222325n;
+  for (const byte of Buffer.from(text)) h = BigInt.asUintN(64, (h ^ BigInt(byte)) * 0x100000001b3n);
+  return h.toString(16).padStart(16, "0");
+};
 
 test("Copilot's view, grep, rg and bash payloads are the policy's calls; view, grep, rg and bash in an earlier shell are only observed", () => {
   assert.deepEqual(withoutId(parse(payload("copilot", "view", CWD))), {
@@ -87,11 +94,19 @@ test("Copilot's view, grep, rg and bash payloads are the policy's calls; view, g
   for (const bad of [[0, 3], [5, 4], [5], "1-3", [1.5, 3]]) assert.equal(span(bad), undefined, JSON.stringify(bad));
 });
 
-test("a Copilot call's id is a digest of its session, time, tool and arguments", () => {
+test("a Copilot call's id is the FNV-1a digest of its session, time, tool and arguments", () => {
+  assert.deepEqual(["", "a", "foobar"].map(fnv1a64), ["cbf29ce484222325", "af63dc4c8601ec8c", "85944171f73967e8"]);
   const view = payload("copilot", "view", CWD);
   const id = parse(view).tool_use_id;
-  assert.match(id, /^[0-9a-f]{40}$/);
+  assert.equal(id, fnv1a64(JSON.stringify([view.sessionId, view.timestamp, view.toolName, view.toolArgs])));
   assert.match(id, ID_RE);
+  // Multi-byte text and a long argument string, as a heredoc sends, hash as their UTF-8 bytes.
+  const bash = payload("copilot", "bash", CWD);
+  const toolArgs = JSON.stringify({ command: `cat <<'EOF' > é.txt\n${"ü€𝄞 ".repeat(5000)}\nEOF` });
+  assert.equal(
+    parse({ ...bash, toolArgs }).tool_use_id,
+    fnv1a64(JSON.stringify([bash.sessionId, bash.timestamp, bash.toolName, toolArgs])),
+  );
   assert.equal(parse(structuredClone(view)).tool_use_id, id, "the same call has the same id");
   for (const other of [
     { ...view, timestamp: view.timestamp + 1 },
@@ -99,6 +114,27 @@ test("a Copilot call's id is a digest of its session, time, tool and arguments",
     { ...view, toolArgs: { ...view.toolArgs, view_range: [10, 50] } },
   ]) {
     assert.notEqual(parse(other).tool_use_id, id);
+  }
+});
+
+test("a Copilot bash command with nothing to judge ends before node:crypto loads", { skip: !posix }, async () => {
+  // Copilot starts the hook before every bash call. A preload writes at exit
+  // whether node:crypto loaded; a judged call, which loads it to claim the
+  // call, shows the probe sees it.
+  const probe =
+    'process.on("exit", () => process.stderr.write(String(process.moduleLoadList.includes("NativeModule crypto"))));\n';
+  const copy = pluginCopy({ "lib/code-policy.mjs": DENYING_POLICY, "crypto-probe.cjs": probe });
+  try {
+    const env = { NODE_OPTIONS: `--require ${path.join(path.dirname(copy.entry), "..", "crypto-probe.cjs")}` };
+    const bash = payload("copilot", "bash", CWD);
+    const run = (command) =>
+      runEntry(copy.entry, ["PreToolUse", "copilot"], { ...bash, toolArgs: { command } }, { env });
+    const idle = await run("npm test");
+    assert.deepEqual([idle.status, idle.stdout, idle.stderr], [0, "{}\n", "false"]);
+    const judged = await run("cat src/a.cpp");
+    assert.deepEqual([judged.status, judged.stdout, judged.stderr], [0, `${deny("judged copilot shell")}\n`, "true"]);
+  } finally {
+    copy.cleanup();
   }
 });
 

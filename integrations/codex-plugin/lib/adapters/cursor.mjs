@@ -5,13 +5,12 @@
 // relative one under the workspace root (`workspace_roots[0]`), and passes an
 // MCP tool as `MCP:<tool>`.
 //
-// A Read payload carries no offset or limit, so every Read reads as a whole
-// one, and Cursor has been seen to run a read whose hook denied it: a Read is
-// only observed (`enforce: false`). So is a Shell command with no `cwd`:
-// Cursor runs it where the conversation's shell stands, which an earlier `cd`
-// moves and the payload does not name. The Grep payload's field names are not
-// documented: one with no pattern is not judged, and one with no path
-// searches the tree, which is never refused.
+// A Read payload carries no offset or limit, so a ranged Read would be judged
+// as a whole-file one: a Read is only observed (`enforce: false`). So is a
+// Shell command with no `cwd`: Cursor runs it where the conversation's shell
+// stands, which an earlier `cd` moves and the payload does not name. The Grep
+// payload's field names are not documented: one with no pattern is not
+// judged, and one with no path searches the tree, which is never refused.
 
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";

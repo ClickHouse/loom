@@ -3,16 +3,19 @@
 // call, and the verdict as the hook output Copilot reads. Copilot denies a
 // call whose hook exits non-zero, so the entry exits 0 on every path.
 //
-// The payload names no call: the call's id is a digest of the session, the
-// time, the tool and its arguments, which may arrive as a JSON string. The
-// argument names of `view`, `grep` and `rg` are not documented, so those calls
-// are only observed (`enforce: false`); a `view` with no path and a `grep` or
-// `rg` with no pattern are not judged, and a search with no path covers the
-// tree. The payload's `cwd` is the session's directory, where a `bash`
-// call with no `shellId` starts a new shell. One that names a `shellId` runs
-// in that earlier shell, which a `cd` may have moved, so it is only observed.
+// The payload names no call: the call's id is the 64-bit FNV-1a digest of the
+// session, the time, the tool and its arguments, which may arrive as a JSON
+// string. Copilot starts the hook before every `bash` call, and the entry
+// ends one with nothing to judge before node:crypto loads
+// (hooks/loom-code-shunt.mjs), so the digest is computed here without it.
+// The argument names of `view`, `grep` and `rg` are not documented, so those
+// calls are only observed (`enforce: false`); a `view` with no path and a
+// `grep` or `rg` with no pattern are not judged, and a search with no path
+// covers the tree. The payload's `cwd` is the session's directory, where a
+// `bash` call with no `shellId` starts a new shell. One that names a
+// `shellId` runs in that earlier shell, which a `cd` may have moved, so it is
+// only observed.
 
-import crypto from "node:crypto";
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
 import { answerToolOp, field, loomTool } from "./claude-code.mjs";
 
@@ -29,6 +32,22 @@ export const READ_CAPS = Object.freeze({});
 
 // The `view_range` end that reads to the file's last line.
 const TO_THE_END = -1;
+
+/** The 64-bit FNV-1a digest of `text`'s UTF-8 bytes as 16 hex digits. The
+ *  state is kept in two 32-bit halves: the prime is 2^40 + 0x1b3, so a step
+ *  multiplies the state by 0x1b3 (the low half's product carrying into the
+ *  high half) and adds the low half, shifted left 8, to the high half. */
+function fnv1a64(text) {
+  let hi = 0xcbf29ce4;
+  let lo = 0x84222325;
+  for (const byte of Buffer.from(text)) {
+    lo = (lo ^ byte) >>> 0;
+    const low = lo * 0x1b3; // under 2^41, so exact
+    hi = (Math.imul(hi, 0x1b3) + Math.floor(low / 2 ** 32) + (lo << 8)) >>> 0;
+    lo = low >>> 0;
+  }
+  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
+}
 
 /** The session a preToolUse or sessionEnd payload names. */
 export function sessionOf(payload) {
@@ -71,7 +90,7 @@ export function parse(payload) {
   const call = {
     client: CLIENT,
     session_id: session,
-    tool_use_id: crypto.createHash("sha1").update(id).digest("hex"),
+    tool_use_id: fnv1a64(id),
     prompt_id: "",
     cwd: field(payload.cwd) || process.cwd(),
     tool,

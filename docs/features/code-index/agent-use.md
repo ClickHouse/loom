@@ -53,7 +53,7 @@ A batch posted again, after a reply that did not arrive, stores each event once.
 
 ## Clients with a code hook
 
-The Claude Code and Codex hooks ship with the Loom plugin. The Cursor (Grok Build) and Copilot CLI hooks are experimental: their adapters are in the code hook bundle (`integrations/code-hook/`), which the server package ships, and no Loom command installs their hook entries yet. Cursor leaves a `Read`'s line range out of the hook's payload and has run reads its hook refused, and Copilot CLI does not document the arguments of `view`, `grep` and `rg`, so those calls are only observed. So are a Cursor `Shell` command that names no directory and a Copilot CLI `bash` command run in an earlier shell (`shellId`): an earlier `cd` may have moved that shell, and the payload does not say where it stands.
+The Claude Code and Codex hooks ship with the Loom plugin. The Cursor (Grok Build) and Copilot CLI hooks are experimental: their adapters are in the code hook bundle (`integrations/code-hook/`), which the server package ships, and no Loom command installs their hook entries yet. Cursor leaves a `Read`'s line range out of the hook's payload, so a ranged read would be judged as a whole-file one, and Copilot CLI does not document the arguments of `view`, `grep` and `rg`: those calls are only observed. So are a Cursor `Shell` command that names no directory and a Copilot CLI `bash` command run in an earlier shell (`shellId`): an earlier `cd` may have moved that shell, and the payload does not say where it stands.
 
 <!-- client-table:start -->
 

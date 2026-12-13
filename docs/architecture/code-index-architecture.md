@@ -1664,11 +1664,12 @@ The hook is one policy and a thin adapter per client:
   client's adapter and hands the policy the adapter's call. Its static imports reach only
   Node's built-in modules, so a failed import, a throw or a hang in the adapter or the
   policy prints the client's allow output and exits 0.
-- An adapter (`lib/adapters/<client>.mjs`) knows only its client's shapes. `parse`
-  turns the payload into a call: a read, a grep or a shell command, with the session,
-  the tool call and the directory. `reply` turns the verdict into the client's output.
-  Its allow output comes from `lib/allow-output.mjs`, the one place an allow literal is
-  written.
+- An adapter (`lib/adapters/<client>.mjs`) knows its client's shapes. `parse` turns the
+  payload into a call: a read, a grep or a shell command, with the session, the tool
+  call and the directory. `reply` turns the verdict into the client's output. Its allow
+  output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
+  The Claude Code adapter also holds the helpers the other adapters import (`field`,
+  `toolInput`, `loomTool`, `hookOutput`, `answerToolOp`).
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event of the server's `CodeHookEvent` shape:
@@ -1694,9 +1695,9 @@ No Loom command installs the Cursor and Copilot CLI hook entries yet.
 
 - A call the client may not show a refusal of (the adapter's `enforce: false`) is never
   refused: where the rules would refuse it, it runs as `observed`, `refusal_unverified`,
-  and the index is not asked. Cursor leaves a `Read`'s line range out of the payload and
-  has run reads its hook refused; Copilot CLI does not document the arguments of `view`,
-  `grep` and `rg`.
+  and the index is not asked. Cursor leaves a `Read`'s line range out of the payload, so
+  a ranged read would be judged as a whole-file one; Copilot CLI does not document the
+  arguments of `view`, `grep` and `rg`.
 - A shell command is refused only where the payload names the directory it runs in.
   Cursor runs a `Shell` command in `tool_input.cwd`, a relative one under the workspace
   root, and one with no `cwd` where the conversation's shell stands, which an earlier
