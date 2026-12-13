@@ -731,7 +731,7 @@ def _coding_instructions(
         for name, purpose in (
             ("code.search", "for behavior or an issue"),
             ("code.grep", "for exact text or an error"),
-            ("code.read", "to read known line ranges together"),
+            ("code.read", "for line ranges or a directory bundle"),
             ("code.callers", "for callers and indexed uses of a known definition"),
             ("code.impact", "for change effects"),
             ("code.context_pack", "for a task briefing"),

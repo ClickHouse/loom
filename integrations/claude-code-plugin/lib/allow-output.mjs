@@ -3,7 +3,9 @@
 // imports: the code hook's entry loads this before anything that could fail or
 // hang, and each adapter's ALLOW_OUTPUT is read from it. Claude Code and Codex
 // read empty output as allow, Copilot CLI an object with no decision as its
-// default.
+// default. Gemini CLI reads stdout as JSON only, so its allow is an empty
+// object; OpenCode runs the hook in its own process, where an allow prints
+// nothing and returns.
 
 // Cursor (Grok Build): its hook reference lists `permission` as the one
 // required preToolUse output and says output its schema rejects blocks the
@@ -18,4 +20,6 @@ export const ALLOW_BY_CLIENT = Object.freeze({
   codex: "",
   cursor: CURSOR_ALLOW,
   copilot: "{}",
+  gemini: "{}",
+  opencode: "",
 });

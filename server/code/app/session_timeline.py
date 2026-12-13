@@ -59,7 +59,7 @@ async def handle_code_session_timeline(
     org = groups.org_of(input.org)
     if bool(input.session_id) == bool(input.run_id):
         # after the gate, so a refused principal never learns the shape
-        raise ValidationError("give exactly one of session_id and run_id")
+        raise ValidationError("give exactly one of session_id and run_id ('-' names neither)")
     # What a cursor is bound to; `limit` may change from page to page.
     filters = {
         "org": org,

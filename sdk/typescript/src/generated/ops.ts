@@ -1815,8 +1815,11 @@ export interface CodeReadInput {
   path?: string | null;
   start_line?: number | null;
   end_line?: number | null;
+  /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
   prefix?: string | null;
+  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85% and never over 12000. */
   token_budget?: number | null;
+  /** With prefix: token counts per child directory and whether the bundle fits, no source. */
   count_only?: boolean;
 }
 
