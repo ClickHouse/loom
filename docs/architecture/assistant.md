@@ -147,9 +147,9 @@ deduplication. The model need not select its initial context.
 
 The host's symbol lookup is sent with `lead: false`, `include_history: false` and
 `include_examples: false`, so the first model request does not wait for the reads of
-the `lead` block. A lookup the model makes is served with the block. An input the MCP
-listing hides, such as `lead`, is not offered to the model and is accepted when a call
-names it.
+the `lead` block. The MCP listing hides `lead`, and the model is not offered it: a
+lookup the model makes without it asks for the block, and a call that names it is
+accepted.
 
 An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
 `draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the

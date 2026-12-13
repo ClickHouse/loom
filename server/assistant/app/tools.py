@@ -24,8 +24,8 @@ from server.settings import settings
 
 _app: Any = None
 
-# What a call may name, from the model or the host's plan. An input the MCP listing
-# hides is accepted here and not offered to the model (`Tools.descriptors`).
+# What a call may name, from the model or the host's plan. A name in it that the MCP
+# listing hides (`MCP_HIDDEN`) is accepted and not offered to the model (`Tools.descriptors`).
 _INPUTS = frozenset(
     {
         "query",
