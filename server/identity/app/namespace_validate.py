@@ -420,11 +420,11 @@ _CONTRACT: dict[str, RuleContract] = {
             "the name are English."
         ),
     ),
-    # Its predicate is `event_refs.marks` and its cue list `event_refs.CUE_VERSION`'s: a
+    # Its predicate is `event_refs.marks` and its cue list `event_refs.CUE_CLASSES`: a
     # change to either raises this version.
     "event_stale": RuleContract(
         "usage_heuristic",
-        1,
+        2,
         exceptions=(
             "Only repositories the caller may read; only references made from the memory as "
             "it is now; an issue closed as a duplicate is not counted."
@@ -558,7 +558,7 @@ class _RenameEdits:
 # mirror and the caller's grants decide which memory is out of date.
 _EVENT_STALE = (
     "warning",
-    'A memory that calls a PR or issue unfinished ("waiting on #4127") whose item merged or '
+    'A memory that calls a PR or issue unfinished ("until #4127 lands") whose item merged or '
     "closed after the memory was written. Ask its writer whether to update, delete or keep "
     "it (memory.verify after the event keeps it); never change someone else's memory on "
     "your own judgement. Only repositories you may read are counted, and only references "

@@ -28,7 +28,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
 )
-from server.knowledge.app import document_reads, past_time, writes
+from server.knowledge.app import document_reads, lexical_leg, past_time, writes
 from server.knowledge.app import knowledge_search as live
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.store import chunks as chunks_store
@@ -732,3 +732,48 @@ async def test_a_search_and_a_document_read_agree_on_the_ingestions_live_then(
     assert [h.doc_version for h in out.results] == ([] if postgres else [old])
     assert ("cut", None) in [(g.reason, g.count) for g in out.coverage.gaps]
     assert _UNSEARCHED.removeprefix("incomplete: ").removesuffix(".") in out.coverage.summary
+
+
+# ------------------------------------------- a search and what ranked its lexical leg
+
+
+async def test_a_search_at_a_past_time_names_what_ranked_its_lexical_leg(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lexical leg runs as it is over stand-in statements, in a namespace whose
+    postings are complete. Its ranking returns a full window of chunks of one score for
+    a page of two, so the group statement fills the page. Fails when the answer for a
+    past record time leaves out what ranked the leg, which is the chunks' text, or the
+    leg whose tie group the short list ordered."""
+    legs = past_time._ranked_at  # `_Search` stands in for it
+    world = _Search(monkeypatch, now)
+    monkeypatch.setattr(past_time, "_ranked_at", legs)
+    tied = [
+        {
+            "namespace": NS,
+            "source_uri": f"notes/{at}.md",
+            "chunk_idx": 0,
+            "doc_version": world.k - 5,
+            "content": "tide tables",
+            "context": "",
+            "tags": [],
+            "distance": at / 10,
+            "lexical": 2.0,
+            "lexical_bits": 2000,
+        }
+        for at in range(4)
+    ]
+
+    async def stats(_ch: Any, **asked: Any) -> tuple[float, list[float]]:
+        return 10.0, [1.0] * len(asked["tokens"])
+
+    bm25 = lexical_leg.knowledge_bm25
+    monkeypatch.setattr(bm25, "lexical_stats", stats)
+    monkeypatch.setattr(bm25, "postings_namespaces", AsyncMock(return_value=frozenset({NS})))
+    monkeypatch.setattr(lexical_leg.lexical, "ranked", AsyncMock(return_value=tied))
+    monkeypatch.setattr(lexical_leg.lexical, "tie_group", AsyncMock(return_value=tied[:2]))
+    monkeypatch.setattr(
+        lexical_leg.source_candidates, "chunks_at", AsyncMock(return_value=tied[:2])
+    )
+    out = await world.run(search_mode="lexical", top_k=2, collapse_sections=False)
+    assert (out.lexical_methods, out.tie_shortlisted_legs) == (["text"], ["lexical"])

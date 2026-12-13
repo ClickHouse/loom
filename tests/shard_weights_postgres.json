@@ -134,5 +134,6 @@
   "tests/integration/test_worker_copy_withhold.py": 388.61,
   "tests/integration/test_worker_disconnect.py": 14.19,
   "tests/integration/test_worker_refused_picks.py": 0.94,
-  "tests/integration/test_worker_setup_ops.py": 0.6
+  "tests/integration/test_worker_setup_ops.py": 0.6,
+  "tests/integration/test_write_statement_shapes.py": 330.0
 }

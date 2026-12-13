@@ -24,13 +24,13 @@ import { join } from "node:path";
 import { countLabel, gapLine } from "./attention.mjs";
 import {
   agentMode,
-  decodeTokenClaims,
   envSwitch,
   git,
   loomConfig,
   planeEnabled,
   postBounded,
   readConfigFile,
+  tokenId,
   writePrivateFile,
 } from "./loom-client.mjs";
 import { lastAssistantText } from "./run-hook.mjs";
@@ -109,18 +109,14 @@ export function updateEntry(key, patch, file = reviewFile()) {
 export const otherOwn = (key, file = reviewFile()) =>
   Object.entries(readConfigFile(file)).some(([k, e]) => k !== key && e && e.own === true);
 
-/** The token's `jti`, the id it is revoked by: nothing derived from its secret is
- *  stored. "" without one, and then no answer is cached for it. */
-export const tokenId = (token) => {
-  const { jti } = decodeTokenClaims(token);
-  return typeof jti === "string" ? jti : "";
-};
-
 /** The cached `own`: true, false, or null (unknown). Only `namespace.get`'s
  *  answer to this token within a day counts: own is per credential, so after
  *  a token change the next capture holds and SessionStart asks again. */
 export const cachedOwn = (entry, digest, now = Date.now()) =>
-  Boolean(digest) && typeof entry.own === "boolean" && entry.own_token === digest && now - (entry.own_at || 0) < OWN_TTL_MS
+  Boolean(digest) &&
+  typeof entry.own === "boolean" &&
+  entry.own_token === digest &&
+  now - (entry.own_at || 0) < OWN_TTL_MS
     ? entry.own
     : null;
 

@@ -14,6 +14,8 @@ import {
   bookmarkBranch,
   buildingLine,
   codeArbitration,
+  codeBaseNotice,
+  codeRecordingNotice,
   codeScopeLine,
   headerMay,
   indexStatusBody,
@@ -33,11 +35,12 @@ import {
   startPackBody,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { HEADER, WEEK_MS, compose, endedScopeAttention, tokensOf } from "../lib/attention.mjs";
+import { HEADER, WEEK_MS, compose, endedScopeAttention, questionAsked, tokensOf } from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
+import { IDLE_MS, eventId } from "../lib/code-events.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
   dropClaim,
@@ -45,10 +48,10 @@ import {
   headerCarries,
   lookupIndexedRepo,
   noteHeaderScope,
-  readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
-import { askedStatePath, checkoutDir, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
+import { readCache } from "../lib/repo-due.mjs";
+import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -78,6 +81,12 @@ test("the session-start pack leaves the runs manifest out by default, so the pri
   assert.equal(wantsRuns({}), false);
 });
 
+test("the start pack asks for the out-of-date memories of slot 1 unless told the section has no room", () => {
+  const body = (opts) => startPackBody(scope, { session_id: "s1", cwd: "/repo" }, { env: {}, ...opts });
+  assert.equal(body({}).attention_slot, true);
+  assert.equal(body({ attentionSlot: false }).attention_slot, false);
+});
+
 test("the start pack asks for the ended scoped memories since the weekly item last showed", (t) => {
   const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-since-"));
   t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
@@ -95,22 +104,40 @@ test("the start pack asks for the ended scoped memories since the weekly item la
   assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
 });
 
-test("an answered ended count is asked again in a week, whether its line printed or not", (t) => {
+test("an ended count of none is asked again in a week, and a count left in Also waiting at the next start", (t) => {
   const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-answered-"));
   t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
   const now = Date.UTC(2026, 11, 12, 9, 0);
+  const hour = 3600 * 1000;
   const key = "https://loom.example|o|coding";
   // An older server, or a count it could not read, answers no field: asked at the next start.
   scopedEndedAnswered(key, undefined, { now, durable });
-  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), now + 3600 * 1000 - WEEK_MS);
+  assert.equal(scopedEndedSince(key, { now: now + hour, durable }), now + hour - WEEK_MS);
   // None ended: no line, and no ask for a week; then since this answer.
   scopedEndedAnswered(key, { count: 0, keys: [] }, { now, durable });
-  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: now + hour, durable }), 0);
   assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
-  // A count that ended within the week still prints at the next ask.
+  // Two ended behind an operator gap: the gap takes slot 6's line, and the count is
+  // asked again at the next start, since the same time, where its line prints.
   const later = now + WEEK_MS;
-  const items = endedScopeAttention({ scopedEnded: { count: 2 }, since: now });
-  assert.deepEqual(compose({ items, scopeKey: key, now: later, durable, tmp: durable }).printed, ["scoped-ended"]);
+  const gap = {
+    slot: 6,
+    key: "gap",
+    line: "unavailable: f — c; x",
+    noun: ["operator gap", "operator gaps"],
+    weekly: true,
+  };
+  const items = [gap, ...endedScopeAttention({ scopedEnded: { count: 2 }, since: now })];
+  const startAt = (at) => {
+    const { printed } = compose({ items, scopeKey: key, now: at, durable, tmp: durable });
+    scopedEndedAnswered(key, { count: 2 }, { now: at, durable });
+    return printed;
+  };
+  assert.deepEqual(startAt(later), ["gap"]);
+  assert.equal(scopedEndedSince(key, { now: later + hour, durable }), now);
+  assert.deepEqual(startAt(later + hour), ["scoped-ended"]);
+  assert.equal(scopedEndedSince(key, { now: later + 2 * hour, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: later + hour + WEEK_MS, durable }), later + hour);
 });
 
 test("LOOM_CONTEXT_RUNS=on asks for the runs manifest", () => {
@@ -349,6 +376,7 @@ test("the pack of a session whose prompt recall is ahead sends no query and rest
     top_k: 5,
     session_block: "session:loom",
     session_id: "s1",
+    attention_slot: true,
   };
   for (const options of [{}, { recallAhead: false }]) {
     const body = startPackBody(scope, payload, { runId: "cc-s1", env: {}, ...options });
@@ -684,6 +712,8 @@ function startSession(
         TMPDIR: home,
         LOOM_BASE_URL: url,
         LOOM_API_KEY: TOKEN,
+        // The code hook's recording notice, once per repository, is the next one shown.
+        ...(shown ? { LOOM_SHUNT_REPORT: "off" } : {}),
         ...env,
       }),
       stdio: ["pipe", "pipe", "ignore"],
@@ -861,7 +891,14 @@ test("the owned endpoint selects the SessionStart plane even when LOOM_MODE diff
       `^Loom: LOOM_MODE=code does not change this Claude Code install, whose MCP endpoint selects memory;[^\n]*\n+# Loom memory primer: ${TAG_OWN}${SWITCHES}\n$`,
     ),
   );
-  assert.deepEqual(memory.ops, ["collection.list", "conflicts.list", "context.pack", "namespace.get", "task.counts"]);
+  assert.deepEqual(memory.ops, [
+    "collection.list",
+    "conflicts.list",
+    "context.pack",
+    "memory.user_corrections.list",
+    "namespace.get",
+    "task.counts",
+  ]);
   const both = await sent("schema_profile=plugin&mode=both");
   assert.deepEqual(both.ops, [...code.ops, ...memory.ops].sort());
   const handWired = await sent(null, { LOOM_MODE: "code" });
@@ -1042,6 +1079,7 @@ test("the plugin's new session on a connection that carries the checkout is told
       "collection.list",
       "conflicts.list",
       "context.pack",
+      "memory.user_corrections.list",
       "namespace.get",
       "task.counts",
     ]);
@@ -1215,11 +1253,11 @@ test("the primer's pack, as every request of the hook, names the session's repos
     const other = loom.headers["namespace.get"];
     assert.deepEqual([other["x-loom-repo"], other["x-loom-client"]], [XY_REPO, expected], client);
   }
-  // Outside a checkout there is no repository to name, and so no client either.
+  // Outside a checkout there is no repository to name; the client is named still.
   const outside = checkout(t, null);
   await startSession(loom.url, outside.dir, outside.home);
   const pack = loom.headers["context.pack"];
-  assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [undefined, undefined]);
+  assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [undefined, "claude-code"]);
 });
 
 test("in memory mode SessionStart publishes the checkout, and the MCP connection names its repository", async (t) => {
@@ -2124,6 +2162,45 @@ test("conflicts: the slot-5 line weekly unless the count rose, and the review no
   assert.match(rose.hookSpecificOutput.additionalContext, /\n4 memories in code-x conflict;/);
 });
 
+test("user corrections: the counting notice once, the offer's line and trailer in slot 6, nothing from a 404", async (t) => {
+  const offer = {
+    offer_id: "uc_0123456789abcdef",
+    n: 2,
+    subject: "package_manager",
+    claim: "install with npm",
+    instruction: "use pnpm, not npm",
+    stated_key: "",
+    sessions: [{ session_id: "s1", at: "2026-03-02", goal: "" }],
+  };
+  const loom = await fakeLoom({
+    answers: { "memory.user_corrections.list": () => ({ counting: true, shown: "own", offers: [offer] }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  const first = JSON.parse(await start());
+  assert.deepEqual(loom.bodies["memory.user_corrections.list"], { org: "o", namespace: "code-x", offers_only: true });
+  assert.match(first.systemMessage, /^Loom counts user corrections in code-x: /);
+  assert.ok(
+    first.hookSpecificOutput.additionalContext.endsWith(
+      `\n\n${HEADER}\nAsk the user whether to pin uc_0123456789abcdef (corrected in 2 sessions); accept only on yes, ` +
+        "decline on no: use pnpm, not npm\nOffers: loom_op memory.user_corrections.accept {offer_id} on yes, " +
+        'memory.user_corrections.decline {offer_id} on no. apply_to "team" pins it for everyone in code-x; ask first.\n',
+    ),
+    first.hookSpecificOutput.additionalContext,
+  );
+  // The offer was printed: it waits for its count to rise, and so do its words.
+  assert.doesNotMatch(await start(), /systemMessage|needs attention/);
+
+  const older = await fakeLoom({ answers: { "memory.user_corrections.list": () => null } });
+  t.after(older.close);
+  const other = checkout(t);
+  assert.doesNotMatch(
+    await startSession(older.url, other.dir, other.home, { env: memoryPlugin(older.url) }),
+    /user corrections|whether to pin/,
+  );
+});
+
 test("the extraction worker off shows its gap line at most weekly; a fake LLM shows none", async (t) => {
   let health = { extraction_queue_enabled: false, fake_llm: true };
   const loom = await fakeLoom({ answers: { health: () => health } });
@@ -2203,7 +2280,7 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   assert.equal(same(after), same(primer));
 });
 
-test("native item follows operator gaps; its notice yields to conflicts", async (t) => {
+test("native item waits behind an operator gap; its notice yields to conflicts", async (t) => {
   const loom = await fakeLoom({
     answers: { "conflicts.list": () => ({ total: 2 }), health: () => ({ extraction_queue_enabled: false }) },
   });
@@ -2220,18 +2297,54 @@ test("native item follows operator gaps; its notice yields to conflicts", async 
   const lines = first.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd().split("\n");
   assert.match(lines[0], /^2 memories in code-x conflict;/);
   assert.match(lines[1], /^unavailable: session search over extracted turns/);
-  assert.equal(
-    lines[2],
-    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
-  );
+  // Slot 6 prints one line: the native item, a slot-6 item behind the gap, is counted.
+  assert.equal(lines[2], "Also waiting: 1 Claude Code auto memory note.");
   const second = JSON.parse(await start());
   assert.match(
     second.systemMessage,
     /^Loom: Claude Code auto memory keeps 1 note for this project beside Loom\. To switch it off, set "autoMemoryEnabled": false in /,
   );
-  assert.doesNotMatch(second.hookSpecificOutput?.additionalContext ?? "", /needs attention/, "each line weekly");
+  // The conflicts and gap lines are weekly; the native line was not printed, so it is now.
+  assert.equal(
+    second.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd(),
+    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
+  );
   assert.doesNotMatch(await start(), /auto memory/, "the notice shows once");
   assert.deepEqual(fs.readdirSync(memory), ["build_flags.md"], "the hook writes nothing there");
+});
+
+test("ended notes behind an operator gap are counted, asked again and printed at the next start", async (t) => {
+  const ended = { count: 2, keys: ["deploy_url", "skip_e2e"] };
+  const loom = await fakeLoom({
+    pack: (body) => (body.scoped_ended_since ? { scoped_ended: ended } : {}),
+    answers: { health: () => ({ extraction_queue_enabled: false }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = async () => {
+    const asked = loom.packs.length;
+    const out = await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+    // Plain text without a notice, and the hook's JSON with one.
+    const primer = out.startsWith("{") ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? "") : out;
+    const section = primer.split(`${HEADER}\n`)[1] ?? "";
+    return { lines: section.trimEnd().split("\n"), since: loom.packs.slice(asked).map((p) => p.scoped_ended_since) };
+  };
+  const first = await start();
+  assert.match(first.lines[0], /^unavailable: session search over extracted turns/);
+  assert.equal(first.lines[1], "Also waiting: 2 ended session or branch notes.");
+  assert.equal(first.lines.length, 2);
+  // Not printed, so not marked: the next start asks for the count again.
+  const second = await start();
+  assert.ok(second.since.length > 0 && second.since.every(Boolean), "asked again");
+  assert.equal(second.lines.length, 1);
+  assert.match(
+    second.lines[0],
+    /^2 session or branch notes ended since \d{1,2} [A-Z][a-z]{2} \("deploy_url", "skip_e2e"\); offer to apply one everywhere with loom_op memory\.apply_everywhere\.$/,
+  );
+  // Printed now: not asked for a week.
+  const third = await start();
+  assert.ok(third.since.length > 0 && !third.since.some(Boolean), "not asked within the week");
+  assert.deepEqual(third.lines, [""]);
 });
 
 test("session start passes recordRoot to startSession", async (t) => {
@@ -2303,4 +2416,206 @@ test("session start begins the store-write counts of a new session, a fork its h
     payload: { session_id: "s3", transcript_path: transcript },
   });
   assert.equal(counted("s3"), true);
+});
+
+// ---- the code hook's notices ----
+
+const RECORDING_TEXT =
+  "Loom records this session's code lookups and the paths and line ranges of the local reads and searches " +
+  "its code hook checks, never file contents. The maintainers of x/y can see them. LOOM_SHUNT_REPORT=off " +
+  "stops recording local reads and stops tying the agent's code tool calls to this session; LOOM_CODE_SHUNT=off " +
+  "only stops the hook from answering.";
+
+test("the code hook's recording notice names the repository once per namespace, and not with recording off", () => {
+  const entry = { org: "o", namespace: "code-x", repo: "x/y" };
+  assert.deepEqual(codeRecordingNotice(entry, {}), {
+    priority: 1,
+    key: "code-recording|o/code-x",
+    once: true,
+    version: 1,
+    text: RECORDING_TEXT,
+  });
+  assert.match(codeRecordingNotice({ org: "o", namespace: "code-x" }, {}).text, /maintainers of code-x can/);
+  assert.equal(codeRecordingNotice(entry, { LOOM_SHUNT_REPORT: "off" }), null);
+  assert.equal(codeRecordingNotice({ org: "o" }, {}), null);
+});
+
+test("the plugin's first session in an indexed checkout is told what the code hook records, once", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const env = { ...PLUGIN, LOOM_SHUNT_REPORT: "on" };
+  const first = JSON.parse(await startSession(loom.url, dir, home, { env }));
+  assert.equal(first.systemMessage, RECORDING_TEXT);
+  const second = await startSession(loom.url, dir, home, { env });
+  assert.doesNotMatch(second, /Loom records this session/);
+});
+
+test("the base notice says why the code hook answers nothing in a checkout, and only then", () => {
+  const head = "a".repeat(40);
+  const asOf = "b".repeat(40);
+  const unknown = (cause) => ({ mode: "unknown", cause, base: head, head, asOf });
+  const lead = "The Loom code hook answers nothing in this checkout: ";
+  const notice = codeBaseNotice("/w/x", unknown("base_unknown"));
+  assert.equal(
+    notice.text,
+    `${lead}the server does not hold its base commit aaaaaaa. Push or pull, then the index can answer.`,
+  );
+  assert.match(notice.key, /^code-base-unknown:[0-9a-f]{12}$/);
+  assert.equal(notice.priority, 3);
+  assert.equal(notice.once, undefined, "repeats at most once a day");
+  assert.deepEqual(notice.state, { cause: "base_unknown" });
+  assert.equal(
+    codeBaseNotice("/w/x", unknown("old_server")).text,
+    `${lead}the Loom server is older than this plugin; the code hook starts answering once the server is upgraded.`,
+  );
+  // Each cap is the one that cause hit: git's here, or the 5,000 paths code.changed_paths lists.
+  const capped = { mode: "capped", cause: "local_diff", head, asOf };
+  assert.equal(
+    codeBaseNotice("/w/x", capped).text,
+    `${lead}more than 20,000 files differ between this checkout and the indexed commit bbbbbbb.`,
+  );
+  assert.equal(
+    codeBaseNotice("/w/x", { ...capped, cause: "capped" }).text,
+    `${lead}more than 5,000 files differ between this checkout and the indexed commit bbbbbbb.`,
+  );
+  // A passing failure, or a checkout the index answers for, says nothing.
+  for (const state of [unknown("no_mirror"), unknown("unreachable"), unknown("no_time"), { mode: "local" }]) {
+    assert.equal(codeBaseNotice("/w/x", state), null, JSON.stringify(state));
+  }
+  assert.equal(codeBaseNotice("/w/x", { ...capped, cause: "git_failed" }), null);
+  assert.equal(codeBaseNotice("", unknown("base_unknown")), null);
+  // One key per checkout.
+  assert.notEqual(notice.key, codeBaseNotice("/w/y", unknown("base_unknown")).key);
+});
+
+test("a session start in an indexed checkout computes its local changes ahead of the first judged call, and posts a spool left idle", async (t) => {
+  const { home, dir } = checkout(t);
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c"], {
+    cwd: dir,
+  });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
+  const loom = await fakeLoom({
+    repos: { repos: [{ ...REPOS.repos[0], git_head: head }] },
+    status: { git_head: head },
+  });
+  t.after(loom.close);
+  // Another session's spool, last written before the idle time.
+  const tid = tokenId(TOKEN);
+  const spool = tmpStatePath("code-events", `${loom.url}|${tid}|o/code-x|old`, { ext: ".events.jsonl", tmp: home });
+  const line = { v: 1, srv: loom.url, tid, org: "o", namespace: "code-x", session_id: "old", client: "claude-code" };
+  const ev = { event_id: eventId(), ts_ms: Date.now(), tool: "Read" };
+  fs.writeFileSync(spool, `${JSON.stringify({ ...line, hook_version: "1.0.0", ev })}\n`, { mode: 0o600 });
+  const idle = (Date.now() - IDLE_MS - 60_000) / 1000;
+  fs.utimesSync(spool, idle, idle);
+  await startSession(loom.url, dir, home);
+  const state = readJsonFile(tmpStatePath("code-local", `${dir}|${head}|${head}`, { tmp: home }), null);
+  assert.deepEqual([state?.mode, state?.committed], ["local", []]);
+  for (let i = 0; i < 100 && !loom.ops.includes("code.hook_events"); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(fs.existsSync(spool), false);
+  assert.deepEqual(
+    [loom.bodies["code.hook_events"]?.session_id, loom.bodies["code.hook_events"]?.events.map((e) => e.event_id)],
+    ["old", [ev.event_id]],
+  );
+});
+
+// Slot 1's out-of-date memories (lib/out-of-date.mjs).
+
+/** A namespace that records everyone's sessions: its X8 notice is due once (priority 1). */
+const SHARED_RECORDING = {
+  found: true,
+  conversation_logging_enabled: true,
+  conversation_logging_set_at: 1_800_000_000_000,
+  own: false,
+  own_with_personal_token: false,
+};
+const OUT_OF_DATE_LINE =
+  'Out of date: project/status/auth "Auth refactor in progress in PR #4127." — PR #4127 merged 2026-12-09.';
+const OUT_OF_DATE_ASK =
+  "Before relying on it, or at the end of the task, ask the user once whether to update, delete or keep it " +
+  "(keep: loom_op memory.verify with the memory_id and content_sha256 from loom_memory_get); change nothing without an answer.";
+const COVERAGE = { repo: "github.com/x/y", repo_tag: "repo:0123456789", state: "on", cause: "" };
+const listedPack = () => ({
+  out_of_date: {
+    items: [{ memory_key: "project/status/auth", memory_id: "m1", line: OUT_OF_DATE_LINE, event: {} }],
+    total: 1,
+    instruction: OUT_OF_DATE_ASK,
+    gap: null,
+    coverage: COVERAGE,
+  },
+});
+
+test("codex start with X8 due sends attention_slot false, after the namespace read", async (t) => {
+  const shared = await fakeLoom({ answers: { "namespace.get": () => SHARED_RECORDING } });
+  t.after(shared.close);
+  const codex = checkout(t);
+  await startSession(shared.url, codex.dir, codex.home, { client: "codex" });
+  assert.equal(shared.packs.at(-1).attention_slot, false);
+  assert.ok(shared.ops.indexOf("namespace.get") < shared.ops.indexOf("context.pack"), shared.ops.join());
+  // The notice shown, the next start has room for slot 1.
+  await startSession(shared.url, codex.dir, codex.home, { client: "codex" });
+  assert.equal(shared.packs.at(-1).attention_slot, true);
+  // Claude Code's plugin shows the notice outside the section: always true.
+  const claude = checkout(t);
+  await startSession(shared.url, claude.dir, claude.home, { env: PLUGIN });
+  assert.equal(shared.packs.at(-1).attention_slot, true);
+});
+
+test("codex start with a due code-recording notice sends attention_slot false, after the repository lookup", async (t) => {
+  const loom = await fakeLoom({ pack: listedPack });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  // The code hook's recording notice (priority 1) is due at the first start in the indexed checkout.
+  const start = () => startSession(loom.url, dir, home, { client: "codex", env: { LOOM_SHUNT_REPORT: "on" } });
+  const first = await start();
+  assert.equal(loom.packs.at(-1).attention_slot, false);
+  assert.ok(loom.ops.indexOf("code.repos") < loom.ops.indexOf("context.pack"), loom.ops.join());
+  assert.match(first, new RegExp(`\n${HEADER}\nTell the user once: Loom records this session's code lookups`));
+  // Shown once per repository: the next start has room for slot 1, and prints it.
+  const second = await start();
+  assert.equal(loom.packs.at(-1).attention_slot, true);
+  assert.ok(second.endsWith(`\n${HEADER}\n${OUT_OF_DATE_LINE}\n${OUT_OF_DATE_ASK}\n`), second);
+});
+
+test("a hand-wired start, whose notices print in the section, sends attention_slot false", async (t) => {
+  const loom = await fakeLoom({ answers: { "conflicts.list": () => ({ total: 3 }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  // No CLAUDE_PLUGIN_ROOT: the conflicts notice is the section's first line.
+  const out = await startSession(loom.url, dir, home);
+  assert.match(out, new RegExp(`\n${HEADER}\nTell the user once: Loom memory review needed: 3 conflicted rows`));
+  assert.equal(loom.packs.at(-1).attention_slot, false);
+  assert.equal(loom.headers["context.pack"]["x-loom-client"], "claude-code");
+});
+
+test("slot 1 takes the session's question; a gap alone does not", async (t) => {
+  const listed = await fakeLoom({ pack: listedPack });
+  t.after(listed.close);
+  const first = checkout(t);
+  const out = await startSession(listed.url, first.dir, first.home, { client: "codex" });
+  assert.ok(out.endsWith(`\n${HEADER}\n${OUT_OF_DATE_LINE}\n${OUT_OF_DATE_ASK}\n`), out);
+  assert.equal(questionAsked("s1", { tmp: first.home }), true);
+
+  const gap = {
+    state: "off",
+    feature: "out-of-date checks",
+    cause: "PR history is off",
+    fix: "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true",
+  };
+  const gapped = await fakeLoom({
+    pack: () => ({
+      out_of_date: {
+        items: [],
+        total: 0,
+        instruction: "",
+        gap,
+        coverage: { ...COVERAGE, state: "off", cause: "pr_history_off" },
+      },
+    }),
+  });
+  t.after(gapped.close);
+  const second = checkout(t);
+  const gapOut = await startSession(gapped.url, second.dir, second.home, { client: "codex" });
+  assert.match(gapOut, /unavailable: out-of-date checks — PR history is off; the Loom operator sets/);
+  assert.equal(questionAsked("s1", { tmp: second.home }), false);
 });

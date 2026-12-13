@@ -496,6 +496,11 @@ class Correction(BaseModel):
         " plan, or that token's own subject when no person stands behind it; '-' with no"
         " token, empty while nobody has.",
     )
+    decision_reason: str = Field(
+        default="",
+        description="Why the plan was rejected, in the rejecter's words; empty unless"
+        " plan_state is rejected, and once a redaction or the rejecter's erasure removed it.",
+    )
     plan: list[CorrectionPlanItemServed] = Field(
         default_factory=list,
         description="The change plan of a correction closed awaiting_review, one entry per"

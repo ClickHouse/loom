@@ -323,6 +323,13 @@ async def _recheck_reindexed_heads(
 # What the identity in a reindex cursor is sealed for.
 _REINDEX_POSITION = "memory.reindex position"
 
+# The keys of a reindex page's row that are not copied into its embedding row as read: the
+# version read and the page position (`created_at_s`) are not columns, and the excerpt, hash
+# and attestation are recomputed from the stored value, as memory.set computes them.
+_REINDEX_KEYS_NOT_COPIED = frozenset(
+    {"memory_version", "created_at_s", "content_excerpt", "content_sha256", "verified"}
+)
+
 
 def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
     """The bound cursor of a reindex position, its identity sealed: a cursor names no
@@ -384,9 +391,9 @@ async def _page_vectors(
     instead of walking past rows nothing embedded.
     The embedding stops `HANDOFF_BEFORE_DEADLINE_S` before the request's write deadline,
     as an erasure's steps do, so the page's writes still start in time: the answer is then
-    the rows decided by that point, the first ones of the page, in order."""
+    the rows decided by that point, the first ones of the page, in order. With that much
+    left or less it does not start, and the answer is empty."""
     from server.embedding._provider import EmbedderInputTooLarge
-    from server.erasure.app.saga import HANDOFF_BEFORE_DEADLINE_S
 
     out: list[tuple[list[float], list[float]] | None] = []
     probed = False
@@ -418,7 +425,10 @@ async def _page_vectors(
         out.extend((got[i], key_vecs.get(i, [])) for i in range(len(part)))
 
     left = write_deadline.left_s()
-    stop = asyncio.timeout(None if left is None else left - HANDOFF_BEFORE_DEADLINE_S)
+    handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
+    if left is not None and left <= handoff:
+        return out  # not started: no embedder call, whose answer could start a late write
+    stop = asyncio.timeout(None if left is None else left - handoff)
     try:
         async with stop:
             await vectors(texts)
@@ -471,8 +481,8 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     paired = await _page_vectors(embedder, texts)
     if not paired:
         raise RequestDeadlineError(
-            "memory.reindex embedded no memory before the request's write deadline; "
-            "retry it with a smaller limit"
+            "memory.reindex neither embedded nor left out a memory before the request's "
+            "write deadline; retry it, with a smaller limit if it fails again"
         )
     if len(paired) < len(rows):  # the deadline ended the page: the next call goes on from here
         rows, texts = rows[: len(paired)], texts[: len(paired)]
@@ -491,18 +501,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
-                **{
-                    k: v
-                    for k, v in r.items()
-                    if k
-                    not in (
-                        "memory_version",
-                        "content_excerpt",
-                        "content_sha256",
-                        "verified",
-                        "created_at_s",
-                    )
-                },
+                **{k: v for k, v in r.items() if k not in _REINDEX_KEYS_NOT_COPIED},
                 content_sha256=canonical_hash,
                 verified=int(
                     bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash

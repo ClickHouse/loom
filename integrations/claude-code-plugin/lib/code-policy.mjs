@@ -1,13 +1,22 @@
 // The code hook's policy: one judge for every client. An adapter
 // (lib/adapters/<client>.mjs) turns the client's payload into a call and the
 // verdict into the client's output; this module decides, with the pure rules
-// of lib/code-shunt.mjs, and hands every decision to lib/shunt-ledger.mjs.
+// of lib/code-shunt.mjs, and keeps every decision in the session's event spool
+// (lib/code-events.mjs), which code.hook_events receives.
 //
 // A verdict is {action: "allow" | "deny" | "rewrite", events, scope}: `events`
 // holds one event per read or search judged (none for a call that is neither),
-// `text` the refusal of a deny, `input` the tool input a rewrite runs with.
-// A deny carries the index's answer: the declarations of the lines a read
-// asked for, or a symbol's definition.
+// each in the server's CodeHookEvent shape, `text` the refusal of a deny,
+// `input` the tool input a rewrite runs with. A deny carries the index's
+// answer: the declarations of the lines a read asked for, or a symbol's
+// definition.
+//
+// An event that follows up an answer of the last ten minutes names it: a
+// hook answer the session's answer stash keeps (the call repeated, worked
+// around or read inside the lines it named, or a call of the Loom tool it
+// named), or an MCP answer the capture hook stashed (a read of a path it
+// returned, a grep after it found nothing). A follow-up of a file that
+// differs from the indexed commit names nothing.
 //
 // The index answers only for a file unchanged since the indexed commit
 // (localChanges, pathState): a file this checkout changed, in a commit or in
@@ -26,14 +35,17 @@
 // Side effects, all in $TMPDIR: the shared repository cache
 // (lib/repo-scope.mjs); per-session denial budgets for the read-window cap,
 // symbol greps and tracker searches, and the whole files whose lookup gave no
-// declarations (sessionStatePath "shunt-cap"); the session's answered calls
-// (sessionStatePath "code-answers"); and the committed part of a checkout's
-// local set and the server's changed paths ("code-local", "code-changed").
+// declarations, with why (sessionStatePath "shunt-cap"); the session's
+// answered calls (sessionStatePath "code-answers"); the committed part of a
+// checkout's local set and the server's changed paths ("code-local",
+// "code-changed"); and the event spool.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readCodeStash } from "./after-tool.mjs";
+import { appendEvents, eventId, estimateTokensRead, sweepIdleSpools } from "./code-events.mjs";
 import {
   attributeHook,
   envSwitch,
@@ -41,8 +53,8 @@ import {
   gitToplevel,
   pathUnder,
   planeEnabled,
-  postBounded,
   postBoundedResult,
+  redactHead,
   resolveServerUrl,
 } from "./loom-client.mjs";
 import {
@@ -64,20 +76,24 @@ import {
   symbolAnswer,
   symbolInPattern,
 } from "./code-shunt.mjs";
+import { LOCAL_DIFF_CAP, NO_FULL_ANSWER_REASONS, PATH_MAX, PATTERN_MAX } from "./code-contract.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
-import { lookupDue, readCache, resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
+import { lookupDue, readCache } from "./repo-due.mjs";
+import { resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
 import { isCompoundCommand } from "./shell-command.mjs";
-import { SHUNT_CONSUMER, estimateTokensRead, estimateTokensSaved, recordDecisions } from "./shunt-ledger.mjs";
 import { readJsonFile, readSessionState, tmpStatePath, writeJsonFile, writeSessionState } from "./tmp-state.mjs";
 
 export * from "./code-contract.mjs";
+
+/** `consumer` of every request the code hook sends. */
+export const SHUNT_CONSUMER = "claude-code-shunt";
 
 // One symbol or outline answer, asked only for a call the local rules would
 // refuse. A call it does not answer runs having waited for it: once per symbol
 // or whole file per session, at each over-cap read.
 const LOOKUP_TIMEOUT_MS = 2500;
 // No lookup runs into the last LOOKUP_MARGIN_MS before the deadline (room for
-// the decision log's flush and the reply), and none starts with less than
+// the spool's append and the reply), and none starts with less than
 // MIN_LOOKUP_MS to run: the call runs unanswered instead.
 const LOOKUP_MARGIN_MS = 500;
 const MIN_LOOKUP_MS = 200;
@@ -86,12 +102,31 @@ const BUDGET_UNRECORDED = { reason: "budget_unrecorded" };
 // A shell command of several parts is never refused: a refusal withholds every
 // part. Its reads and greps are still counted as passes.
 const COMPOUND_COMMAND = { reason: "compound_command" };
-// The index did not answer in full, so there is nothing to refuse with.
-const INDEX_UNANSWERED = { reason: "index_unanswered" };
 // The developer turned the hook off: the call runs and is counted.
 const SHUNT_OFF = { reason: "shunt_off" };
 // The call repeats one the hook answered, or works around that answer.
 const REPEAT_ALLOWED = { reason: "repeat_allowed" };
+// The client may not show the model a refusal of this call (the adapter's
+// `enforce: false`): a call the hook would refuse runs, asking the index
+// nothing, and is counted as observed.
+const REFUSAL_UNVERIFIED = Object.freeze({ decision: "observed", reason: "refusal_unverified" });
+// The index gave no full answer to refuse with, so the call runs.
+const noFullAnswer = (reason) => Object.freeze({ decision: "no_full_answer", reason });
+const INDEX_TIMEOUT = noFullAnswer("index_timeout");
+const INDEX_ERROR = noFullAnswer("index_error");
+const INDEX_EMPTY = noFullAnswer("index_empty");
+const INDEX_PARTIAL = noFullAnswer("index_partial");
+const INDEX_AMBIGUOUS = noFullAnswer("index_ambiguous");
+// Nothing was asked: the deadline left no time, or the index answered at
+// another commit than the entry names (the renewed entry gets the answer).
+// Neither spends a denial budget nor is kept as a whole file's miss.
+const NO_TIME = Object.freeze({ ...INDEX_TIMEOUT, unasked: true });
+const INDEX_MOVED = Object.freeze({ ...INDEX_ERROR, unasked: true });
+/** Why a lookup gave no answer: none in time (status 0), else an error status. */
+const unanswered = (res) => (res.status === 0 ? INDEX_TIMEOUT : INDEX_ERROR);
+/** The reply body of a request that succeeded, else null. */
+const okBody = (res) =>
+  res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
 // The call runs: no event, nothing to log.
 export const ALLOW = Object.freeze({ action: "allow", events: Object.freeze([]) });
 
@@ -105,7 +140,7 @@ export function shuntOn() {
 /** Whether `git config loom.codeShunt` turns the hook off in the repository
  *  at `root`: `off` or `local_first`. A git call the deadline left no time
  *  for leaves the hook on: nothing it judges then has time to be answered. */
-function repositoryOff(root, deadline) {
+export function repositoryOff(root, deadline) {
   const v = (gitBefore(deadline, ["config", "--get", "loom.codeShunt"], root) || "").toLowerCase();
   return v === "off" || v === "local_first";
 }
@@ -152,6 +187,7 @@ async function lookUpCheckout(call, deadline) {
     prompt_id: call.prompt_id,
     tool_use_id: call.tool_use_id,
     hook_event_name: "PreToolUse",
+    client: call.client,
   });
   const root = gitToplevel(call.cwd);
   if (!root) return null;
@@ -159,13 +195,13 @@ async function lookUpCheckout(call, deadline) {
   const repo = off
     ? readCache(root)
     : await resolveIndexedRepo(root, { timeoutMs: Math.min(LOOKUP_BOUND_MS, resolveTimeoutMs()) });
-  return repo?.indexed ? { ...repo, root, off } : null;
+  return repo?.indexed && repo.namespace ? { ...repo, root, off } : null;
 }
 
 /** Per-session counts, {key: n}: three denial budgets, over-cap reads (the
  *  file's path), symbol greps (`sym:`) and answered tracker searches (`qa:`),
  *  and the whole files whose lookup gave no declarations (`miss:`), asked
- *  about once.
+ *  about once, with the reason the index gave none (`missr:`).
  *  {} when the file is missing or refused. A denial is given only when its
  *  spend was written: when the file cannot be kept (tmp not writable, or a file
  *  planted there) the call passes as if its budget were spent, so a planted
@@ -191,9 +227,6 @@ export function writeCapCounts(sessionId, counts) {
 // committed part depends on commits alone and is cached; the working-tree part
 // is asked per file on every call, so no cached answer lags an edit.
 
-/** More files than this between the base and HEAD and asOf: nothing in the
- *  checkout is answered (base_diff_capped). */
-export const LOCAL_DIFF_CAP = 20_000;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The server does not hold a commit, or is older than this plugin: a push, a
@@ -400,24 +433,36 @@ export function pathState(state, statusLine, rel) {
   return state.committedSet.has(rel) ? "changed_since_index" : "";
 }
 
-/** Why `rel` must run locally in this call (pathState), "" when it is unchanged
- *  since the indexed commit; index_unanswered when git or the server could not
- *  tell in time. */
-async function localReason(job, rel) {
+/** The verdict of `rel` when it must run locally in this call: {reason} from
+ *  pathState, or NO_TIME when git or the server could not tell in time; null
+ *  when it is unchanged since the indexed commit. `local` marks it: a call
+ *  such a verdict decides follows up no answer. */
+async function localVerdict(job, rel) {
   const state = await job.localState();
-  if (state.cause === "no_time") return INDEX_UNANSWERED.reason;
+  if (state.cause === "no_time") return { ...NO_TIME, local: true };
   const asked = state.mode === "local" || state.mode === "server";
   const status = asked ? worktreeStatus(job.repo.root, rel, job.deadline) : "";
-  return status == null ? INDEX_UNANSWERED.reason : pathState(state, status, rel);
+  if (status == null) return { ...NO_TIME, local: true };
+  const reason = pathState(state, status, rel);
+  return reason ? { reason, local: true } : null;
 }
 
-// --- repeats ----------------------------------------------------------------------
+// --- answers and their follow-ups -------------------------------------------------
 // A refusal names one way to the original call: repeat it. An answered call is
-// kept in the session's answer stash for ANSWER_TTL_MS; the identical call
-// again runs, and so does a whole read of a file, or a grep for a symbol,
-// another call was just answered for: the agent is working around the answer.
+// kept in the session's answer stash for ANSWER_TTL_MS, and a later call that
+// follows it up names it (follows_event), first match wins: the identical call
+// (re_ran: it runs), a whole read of the file or a grep for the symbol another
+// call was just answered for (worked_around: it runs too), a ranged read of the
+// file's lines the answer named (followed), a call of the Loom tool the answer
+// named (followed: the client's MCP calls carry no session, so only the hook
+// sees it). An MCP answer the capture hook stashed is followed by a read of a
+// path it returned, and fallen back from by a grep after it returned nothing
+// (follows_trace).
 const ANSWER_TTL_MS = 600 * 1000;
 const ANSWERS_KEPT = 200;
+const SPANS_KEPT = 50;
+// A ranged read up to this many lines beyond an answer's lines still reads them.
+const FOLLOW_SLACK_LINES = 20;
 
 /** The call's identity: the identical call again has the same key. A shell
  *  call's covers its whole command. */
@@ -448,21 +493,157 @@ function recentAnswers(sessionId, now) {
   return Array.isArray(rows) ? rows.filter((r) => r && now - Number(r.ts) < ANSWER_TTL_MS) : [];
 }
 
-/** Keep an answered call: {k, ts, kind, path, sym, asOf}. A failed write
- *  loses only the repeat. */
-function keepAnswer(sessionId, row) {
-  const answers = [...recentAnswers(sessionId, row.ts), row].slice(-ANSWERS_KEPT);
-  writeSessionState("code-answers", sessionId, { v: 1, answers });
+/** Keep the session's answered calls `answers`, the newest ANSWERS_KEPT. A
+ *  failed write loses only the follow-ups. */
+function keepAnswers(sessionId, answers) {
+  writeSessionState("code-answers", sessionId, { v: 1, answers: answers.slice(-ANSWERS_KEPT) });
+}
+
+/** The fields that make an event a follow-up of hook answer `row`. */
+const followsAnswer = (row, follow) => ({ follow, follows_event: String(row.e) });
+
+/** Whether the ranged read of `span` reads only the lines answer `row` named:
+ *  inside one of its spans, adjacent spans (gaps of at most
+ *  FOLLOW_SLACK_LINES) taken as one, each widened by FOLLOW_SLACK_LINES. */
+function insideAnswer(row, span) {
+  const spans = (Array.isArray(row.spans) ? row.spans : [])
+    .filter((s) => Array.isArray(s) && Number(s[0]) > 0)
+    .map(([a, b]) => [Number(a), Math.max(Number(a), Number(b) || 0)])
+    .sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const [a, b] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && a - last[1] - 1 <= FOLLOW_SLACK_LINES) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  return merged.some(([a, b]) => span.start >= a - FOLLOW_SLACK_LINES && span.end <= b + FOLLOW_SLACK_LINES);
+}
+
+/** Whether `p`, a path an MCP answer returned, names the file at `abs`
+ *  (`rel` in the checkout): either path ends with the other. */
+function samePath(p, rel, abs) {
+  if (typeof p !== "string" || !p) return false;
+  const s = p.replace(/^\.\//, "");
+  return s === rel || abs.endsWith(`/${s}`) || s.endsWith(`/${rel}`);
+}
+
+/**
+ * The follow-up a read of `rel` makes of an answer, by the follow table, {}
+ * for none: worked_around a hook answer for the file when it reads the whole
+ * file or more than maxLines of it, followed when a ranged read stays inside
+ * the lines the answer named, followed an MCP answer that returned the file.
+ * `clean`: the caller knows the file is unchanged since the indexed commit;
+ * otherwise a match is checked, and a file that may differ follows nothing.
+ */
+async function readFollow(job, { rel, abs, span, ranged, lineCount }, clean = false) {
+  const lines = span.start ? span.end - span.start + 1 : 0;
+  const wide = !ranged || (span.start === 1 && span.end >= lineCount) || lines > job.maxLines;
+  const mine = job.answers.filter((r) => r.path === rel);
+  let link = {};
+  const around = wide ? mine.at(-1) : null;
+  const inside = ranged && span.start ? mine.findLast((r) => insideAnswer(r, span)) : null;
+  const mcp = job.mcpAnswers().findLast((r) => Array.isArray(r.paths) && r.paths.some((p) => samePath(p, rel, abs)));
+  if (around) link = followsAnswer(around, "worked_around");
+  else if (inside) link = followsAnswer(inside, "followed");
+  else if (mcp) link = { follow: "followed", follows_trace: String(mcp.traceId) };
+  if (!link.follow || clean) return link;
+  return (await localVerdict(job, rel)) ? {} : link;
+}
+
+/** A grep after the newest MCP answer abstained or returned no path:
+ *  fell_back, {} otherwise. A grep a local verdict decided, or of one file
+ *  that may differ from the indexed commit, follows nothing. */
+async function grepFollow(job, verdict, rel, isFile) {
+  if (verdict.local || verdict.follow) return {};
+  const latest = job.mcpAnswers().at(-1);
+  if (!latest || !(latest.abstained || !Array.isArray(latest.paths) || !latest.paths.length)) return {};
+  if (isFile && rel && (await localVerdict(job, rel))) return {};
+  return { follow: "fell_back", follows_trace: String(latest.traceId) };
+}
+
+/** The session's MCP code answers the capture hook stashed for this
+ *  repository, oldest first: {traceId, paths, abstained}. A row that names
+ *  no namespace, or no org (the token's), is taken as this repository's. */
+function mcpAnswersOf(sessionId, repo) {
+  return readCodeStash(sessionId).filter(
+    (r) =>
+      r &&
+      typeof r.traceId === "string" &&
+      r.traceId &&
+      r.traceId.length <= 64 &&
+      (!r.namespace || (r.namespace === repo.namespace && (!r.org || r.org === (repo.org || "")))),
+  );
+}
+
+/** One hook event in the server's CodeHookEvent shape (code.hook_events). */
+function hookEvent(fields) {
+  const now = Date.now();
+  return {
+    event_id: eventId(now),
+    ts_ms: now,
+    tool: "",
+    path: "",
+    start_line: 0,
+    end_line: 0,
+    pattern: "",
+    decision: "ran_locally",
+    reason: "",
+    tokens: 0,
+    answer_tokens: 0,
+    answer_op: "",
+    answer_tool: "",
+    as_of_commit: "",
+    base_commit: "",
+    follows_event: "",
+    follows_trace: "",
+    follow: "none",
+    trace_run_id: "",
+    ...fields,
+  };
+}
+
+/**
+ * A call of a Loom tool a hook answer named (`call.tool_call.op`, one of the
+ * row's `tools`), from a client whose MCP calls carry no session: the newest
+ * answer of the session that named that op, and that no such call followed
+ * yet, gets one observed/tool_follow event in the answer's repository. No
+ * git, no request, never refused.
+ */
+function judgeToolCall(call) {
+  const sessionId = sessionKey(call);
+  const answers = recentAnswers(sessionId, Date.now());
+  const op = call.tool_call?.op;
+  const row = answers.findLast(
+    (r) => Array.isArray(r.tools) && r.tools.includes(op) && !r.toolFollowed && r.namespace && r.e,
+  );
+  if (!row) return ALLOW;
+  row.toolFollowed = true;
+  keepAnswers(sessionId, answers);
+  const event = hookEvent({
+    tool: call.tool,
+    decision: "observed",
+    reason: "tool_follow",
+    as_of_commit: SHA_RE.test(row.asOf) ? row.asOf : "",
+    ...followsAnswer(row, "followed"),
+  });
+  const scope = { org: row.org || "", namespace: row.namespace };
+  appendEvents(scope, call, [event]);
+  return { action: "allow", events: [event], scope };
 }
 
 /**
  * The verdict on one call. `ctx.deadline` is the epoch ms by which the client
  * must have its reply; `ctx.segments` the read and search segments of a shell
  * command (parseBashBulkSegments), which the caller has already parsed;
- * `ctx.mcpTool` the adapter's name of an op's tool as the model sees it.
+ * `ctx.mcpTool` the adapter's name of an op's tool as the model sees it;
+ * `ctx.readCaps` the adapter's READ_CAPS, what the client shows of one call
+ * of each tool; `ctx.shellPrefix` the adapter's SHELL_PREFIX, which names a
+ * shell segment's tool (`Bash:cat`). A call without `enforce: true` is never
+ * refused (REFUSAL_UNVERIFIED).
  */
 export async function judge(call, ctx) {
   if (!planeEnabled("code")) return ALLOW;
+  if (call.kind === "tool_call") return judgeToolCall(call);
   const shell = call.kind === "shell";
   const bulks = shell && envSwitch("LOOM_SHUNT_BASH", true) ? ctx.segments : [];
   // A shell command with no read or search in it has nothing to judge: it
@@ -480,17 +661,24 @@ export async function judge(call, ctx) {
   const key = callKey(call);
   const answers = repo.off ? [] : recentAnswers(sessionId, Date.now());
   let local;
+  let mcp;
   const job = {
     repo,
     sessionId,
     answers,
     off: repo.off,
-    repeat: answers.some((r) => r.k === key),
+    repeat: answers.findLast((r) => r.k === key) || null,
     deadline: ctx.deadline,
     mcpTool: ctx.mcpTool,
-    localState: () => (local ??= localChanges(repo.root, repo, { deadline: ctx.deadline })),
+    readCap: ctx.readCaps?.[call.tool] || {},
+    shellPrefix: ctx.shellPrefix,
+    enforce: call.enforce === true,
+    state: null,
+    localState: () =>
+      (local ??= localChanges(repo.root, repo, { deadline: ctx.deadline }).then((s) => (job.state = s))),
+    mcpAnswers: () => (mcp ??= repo.off ? [] : mcpAnswersOf(sessionId, repo)),
     maxLines: Number(process.env.LOOM_SHUNT_MAX_LINES || DEFAULT_MAX_LINES),
-    readCap: Math.max(0, Number(process.env.LOOM_SHUNT_READ_CAP || DEFAULT_READ_CAP) || 0),
+    readWindow: Math.max(0, Number(process.env.LOOM_SHUNT_READ_CAP || DEFAULT_READ_CAP) || 0),
   };
   let items;
   if (call.kind === "read") items = [await readItem(job, call)];
@@ -498,50 +686,62 @@ export async function judge(call, ctx) {
   else items = await shellItems(job, call, bulks);
   items = items.filter(Boolean);
   const events = items.map((item) => item.event);
-  const scope = { org: repo.org || "", namespace: repo.namespace || "" };
+  const scope = { org: repo.org || "", namespace: repo.namespace };
   // Only a call that is one read or one search is refused, so at most one item answers.
   const answer = items.find((item) => item.text);
   const rewrite = items.find((item) => item.input);
-  if (answer) keepAnswer(sessionId, { k: key, ts: Date.now(), ...answer.answer, asOf: repo.asOf });
-  await recordDecisions(scope, sessionId, events, answer?.text);
+  if (answer) {
+    const { kind, path: rel, sym, spans, lineCount, tools } = answer.answer;
+    const row = { k: key, e: answer.event.event_id, ts: answer.event.ts_ms, kind, path: rel, sym, spans, lineCount };
+    // Read again: an answer another hook of the session kept during the lookup stays.
+    keepAnswers(sessionId, [...recentAnswers(sessionId, Date.now()), { ...row, tools, asOf: repo.asOf, ...scope }]);
+  }
+  appendEvents(scope, call, events);
+  sweepIdleSpools();
   if (answer) return { action: "deny", text: answer.text, events, scope };
   if (rewrite) return { action: "rewrite", input: rewrite.input, events, scope };
   return { action: "allow", events, scope };
 }
 
 /** One judged read or search: its event, and for an answer its refusal `text`
- *  and what the answer stash keeps of it (`answer`). */
-function decided(tool, { reason, text = "", answer = null }, { tokens, path: rel = "", span = { start: 0, end: 0 } }) {
-  const event = {
-    decision: text ? "answered" : "ran_locally",
-    reason: text ? "" : reason,
+ *  and what the answer stash keeps of it (`answer`: kind, path, sym, spans,
+ *  lineCount, the op that answered, the ops it names with the one to call
+ *  first leading, and the answer's trace). A verdict carries its decision
+ *  (ran_locally when it names none), its reason and its follow-up fields. */
+function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { start: 0, end: 0 }, pattern = "" }) {
+  const { text = "", answer = null } = verdict;
+  const { asOf } = job.repo;
+  const event = hookEvent({
     tool,
-    path: rel,
+    // A longer path would cost the server the whole event.
+    path: rel.length > PATH_MAX ? "" : rel,
     start_line: span.start,
     end_line: span.end,
+    pattern: pattern ? redactHead(pattern, PATTERN_MAX).slice(0, PATTERN_MAX) : "",
+    decision: text ? "answered" : verdict.decision || "ran_locally",
+    reason: text ? "" : verdict.reason,
     tokens,
-  };
+    answer_tokens: text ? Math.ceil(text.length / 4) : 0,
+    answer_op: answer?.op || "",
+    answer_tool: answer?.tools[0] || "",
+    as_of_commit: SHA_RE.test(asOf) ? asOf : "",
+    base_commit: job.state?.mode === "server" && SHA_RE.test(job.state.base) ? job.state.base : "",
+    follows_event: verdict.follows_event || "",
+    follows_trace: verdict.follows_trace || "",
+    follow: verdict.follow || "none",
+    trace_run_id: answer?.trace || "",
+  });
   return text ? { event, text, answer } : { event };
 }
 
-function countLines(abs) {
+/** The line count of the regular file `abs`, `size` bytes long; 0 when it cannot be read. */
+function countLines(abs, size) {
+  if (size > 4 * 1024 * 1024) return Number.MAX_SAFE_INTEGER; // huge: certainly bulk
   try {
-    const st = fs.statSync(abs);
-    if (!st.isFile()) return 0;
-    if (st.size > 4 * 1024 * 1024) return Number.MAX_SAFE_INTEGER; // huge: certainly bulk
     const buf = fs.readFileSync(abs);
     let n = 0;
     for (let i = 0; i < buf.length; i++) if (buf[i] === 10) n++;
     return n + (buf.length && buf[buf.length - 1] !== 10 ? 1 : 0);
-  } catch {
-    return 0;
-  }
-}
-
-function fileBytes(abs) {
-  try {
-    const st = fs.statSync(abs);
-    return st.isFile() ? st.size : 0;
   } catch {
     return 0;
   }
@@ -563,14 +763,16 @@ function lookupMs(job) {
 
 /** The index's declarations in `span` of `rel` at the entry's indexed commit:
  *  one bounded code.outline, `ask` (its kinds and token budget) on top of the
- *  request. [] when it did not answer for the whole span; null when it
- *  answered at another commit than the entry names, whose lines the unchanged
- *  proof does not cover. The entry is cached while the index moves on, so it
- *  is then expired, and the next judged call looks the repository up again. */
+ *  request. {declarations, trace} when it answered for the whole span, else
+ *  {miss}: the no_full_answer verdict (no answer in time, an error, nothing
+ *  declared there, or a list its budget cut at or before the span's end), or
+ *  INDEX_MOVED when it answered at another commit than the entry names, whose
+ *  lines the unchanged proof does not cover. The entry is cached while the
+ *  index moves on, so it is then expired, and the next judged call looks the
+ *  repository up again. */
 async function indexedDeclarations(job, rel, span, timeoutMs, ask) {
   const { repo } = job;
-  if (!repo.namespace) return [];
-  const outline = await postBounded(
+  const res = await postBoundedResult(
     "code.outline",
     {
       org: repo.org || "",
@@ -582,13 +784,21 @@ async function indexedDeclarations(job, rel, span, timeoutMs, ask) {
     },
     { timeoutMs },
   );
-  if (outline && outline.as_of?.commit !== repo.asOf) {
+  const outline = okBody(res);
+  if (!outline) return { miss: unanswered(res) };
+  if (outline.as_of?.commit !== repo.asOf) {
     // Another process may have renewed the entry since: that one stands.
     const cached = readCache(repo.root);
     if (cached?.asOf === repo.asOf) writeCache(repo.root, { ...cached, ts: 0 });
-    return null;
+    return { miss: INDEX_MOVED };
   }
-  return declarationsInSpan(outline, span);
+  const declarations = declarationsInSpan(outline, span);
+  if (declarations.length) return { declarations, trace: String(outline.trace_run_id || "").slice(0, 64) };
+  const listed = (Array.isArray(outline.entries) ? outline.entries : []).filter(
+    (e) => e && e.qualified_name && e.start_line > 0,
+  );
+  const cut = Number(outline.elided) > 0 && listed.length > 0 && listed[listed.length - 1].start_line <= span.end;
+  return { miss: cut ? INDEX_PARTIAL : INDEX_EMPTY };
 }
 
 // One template argument list with no list inside it; `<=>` names an operator.
@@ -608,46 +818,59 @@ function bareName(qualified) {
   return name.split("::").pop();
 }
 
-/** Whether the index's outline of the file of `d` (code.symbol's one
+/** null when the index's outline of the file of `d` (code.symbol's one
  *  definition), at the entry's indexed commit, lists a declaration of its bare
- *  name (bareName) at the same lines; null when the outline answered at
- *  another commit (indexedDeclarations) or there was no time to ask.
- *  code.symbol does not say which commit it read, its answer names the
- *  definition's lines, and its name can be the compiler tier's spelling of the
- *  parser's declaration. The outline lists every DEFINITION_KINDS declaration
- *  of the file, uncut. */
-async function definedAtIndexedCommit(job, d) {
+ *  name (bareName) at the same lines; else why the answer cannot be given:
+ *  NO_TIME or INDEX_MOVED (nothing asked, indexedDeclarations), the outline's
+ *  timeout or error, or index_partial when the outline does not confirm the
+ *  definition. code.symbol does not say which commit it read, its answer
+ *  names the definition's lines, and its name can be the compiler tier's
+ *  spelling of the parser's declaration. The outline lists every
+ *  DEFINITION_KINDS declaration of the file, uncut. */
+async function unconfirmedDefinition(job, d) {
   const timeoutMs = lookupMs(job);
-  if (!timeoutMs) return null;
+  if (!timeoutMs) return NO_TIME;
   const start = Number(d.start_line);
   const end = Number(d.end_line) || start;
   const ask = { kinds: DEFINITION_KINDS, token_budget: 0 };
-  const listed = await indexedDeclarations(job, String(d.path), { start, end: start }, timeoutMs, ask);
-  if (listed == null) return null;
+  const found = await indexedDeclarations(job, String(d.path), { start, end: start }, timeoutMs, ask);
+  if (found.miss) return found.miss.reason === "index_empty" ? INDEX_PARTIAL : found.miss;
   const name = bareName(d.symbol);
-  return listed.some(
+  const listed = found.declarations.some(
     (e) => e.start_line === start && (e.end_line || start) === end && bareName(e.qualified_name) === name,
   );
+  return listed ? null : INDEX_PARTIAL;
 }
 
-/** The declarations a refusal of this read would list, [] when the index does
- *  not hold them all at the indexed commit. A whole file (`missKey` set) is
+/** The no_full_answer verdict a remembered whole-file miss of `rel` gives. */
+function rememberedMiss(counts, rel) {
+  const why = counts[`missr:${rel}`];
+  return NO_FULL_ANSWER_REASONS.includes(why) ? noFullAnswer(why) : INDEX_EMPTY;
+}
+
+/** The declarations a refusal of this read would list: {declarations,
+ *  trace}, else {miss} (indexedDeclarations). A whole file (`missKey` set) is
  *  asked about once per session: a lookup that gave none, whether the index
  *  answered with an empty or cut outline or did not answer, is kept in the
- *  counts file under that key, so an unreachable server costs each file one
- *  wait. A lookup the deadline leaves no time for is not made and not kept,
- *  and neither is an answer from another commit: the renewed entry names
- *  that commit. The counts are read again for the write: another hook of the
- *  session may have spent a budget during the lookup. */
+ *  counts file under that key, with why under `missr:`, so an unreachable
+ *  server costs each file one wait. A lookup the deadline leaves no time for
+ *  is not made and not kept, and neither is an answer from another commit:
+ *  the renewed entry names that commit. The counts are read again for the
+ *  write: another hook of the session may have spent a budget during the
+ *  lookup. */
 async function readDeclarations(job, rel, span, missKey) {
-  if (missKey && capBudgetSpent(readCapCounts(job.sessionId), missKey, 1)) return [];
-  const timeoutMs = lookupMs(job);
-  if (!timeoutMs) return [];
-  const declarations = await indexedDeclarations(job, rel, span, timeoutMs, { token_budget: DEFAULT_OUTLINE_BUDGET });
-  if (missKey && declarations?.length === 0) {
-    writeCapCounts(job.sessionId, spendCapBudget(readCapCounts(job.sessionId), missKey));
+  if (missKey) {
+    const counts = readCapCounts(job.sessionId);
+    if (capBudgetSpent(counts, missKey, 1)) return { miss: rememberedMiss(counts, rel) };
   }
-  return declarations || [];
+  const timeoutMs = lookupMs(job);
+  if (!timeoutMs) return { miss: NO_TIME };
+  const found = await indexedDeclarations(job, rel, span, timeoutMs, { token_budget: DEFAULT_OUTLINE_BUDGET });
+  if (missKey && found.miss && !found.miss.unasked) {
+    const counts = spendCapBudget(readCapCounts(job.sessionId), missKey);
+    writeCapCounts(job.sessionId, { ...counts, [`missr:${rel}`]: found.miss.reason });
+  }
+  return found;
 }
 
 /**
@@ -655,43 +878,61 @@ async function readDeclarations(job, rel, span, missKey) {
  * `cat`): price, span, then the rules in order, the cheap ones first. A read
  * the shape rules would refuse runs when its file may differ from the indexed
  * commit, when it works around an answer this session just had for the file,
- * inside a `compound` command, or when the file's cap budget is spent; else it
- * is refused with the declarations of the lines asked for, or runs when the
- * index does not hold them all. `fromEnd`: the slice is the file's last
+ * inside a `compound` command, or when the file's cap budget is spent, and is
+ * only observed where the client may not show a refusal; else it is refused
+ * with the declarations of the lines asked for, or runs when the index does
+ * not hold them all. A path that is no regular file is not judged: it holds
+ * no lines the index could answer for. `fromEnd`: the slice is the file's last
  * `limit` lines (`tail -n N`). `word` names the tool in the refusal.
  */
 async function readShapedItem(job, opts) {
   const { tool, word, rel, abs, limit, fromEnd, compound } = opts;
-  const lineCount = countLines(abs);
+  let st;
+  try {
+    st = fs.statSync(abs);
+  } catch {
+    return null;
+  }
+  if (!st.isFile()) return null;
+  const lineCount = countLines(abs, st.size);
   const offset = fromEnd ? Math.max(1, lineCount - limit + 1) : opts.offset;
   const ranged = offset != null || limit != null;
   const span = readSpan({ lineCount, offset, limit });
   // What the read lets into the context: the whole file, or the span of a
-  // ranged read. An answer kept that out, less the refusal's own text.
-  const read = estimateTokensRead({ bytes: fileBytes(abs), lineCount, offset, limit });
-  const ran = (verdict) => decided(tool, verdict, { tokens: read, path: rel, span });
+  // ranged read, cut to what the client shows of one call.
+  const read = estimateTokensRead({ bytes: st.size, lineCount, offset, limit, cap: job.readCap });
+  const ran = (verdict, follow = {}) =>
+    decided(job, tool, { ...verdict, ...follow }, { tokens: read, path: rel, span });
+  const shape = { rel, abs, span, ranged, lineCount };
   if (job.off) return ran(SHUNT_OFF);
-  if (job.repeat) return ran({ reason: (await localReason(job, rel)) || REPEAT_ALLOWED.reason });
+  if (job.repeat) {
+    const local = await localVerdict(job, rel);
+    return local ? ran(local) : ran(REPEAT_ALLOWED, followsAnswer(job.repeat, "re_ran"));
+  }
   const verdict = classifyRead(
-    { prefixes: job.repo.prefixes, rel, offset, limit, lineCount, readCap: job.readCap },
+    { prefixes: job.repo.prefixes, rel, offset, limit, lineCount, readCap: job.readWindow },
     job.maxLines,
   );
-  if (verdict.reason !== "hit") return ran(verdict);
-  const local = await localReason(job, rel);
-  if (local) return ran({ reason: local });
-  if (!ranged && job.answers.some((r) => r.kind === "read" && r.path === rel)) return ran(REPEAT_ALLOWED);
-  if (compound) return ran(COMPOUND_COMMAND);
-  if (verdict.capped && capBudgetSpent(readCapCounts(job.sessionId), rel)) return ran({ reason: "cap_spent" });
-  const declarations = await readDeclarations(
+  if (verdict.reason !== "hit") return ran(verdict, await readFollow(job, shape));
+  const local = await localVerdict(job, rel);
+  if (local) return ran(local);
+  const follow = await readFollow(job, shape, true);
+  // Working around an answer is a decision too: the call would be refused again.
+  if (follow.follow === "worked_around") return ran(REPEAT_ALLOWED, follow);
+  if (compound) return ran(COMPOUND_COMMAND, follow);
+  if (verdict.capped && capBudgetSpent(readCapCounts(job.sessionId), rel)) return ran({ reason: "cap_spent" }, follow);
+  if (!job.enforce) return ran(REFUSAL_UNVERIFIED, follow);
+  const found = await readDeclarations(
     job,
     rel,
     ranged ? span : { start: 1, end: lineCount },
     ranged ? "" : `miss:${rel}`,
   );
-  if (!declarations.length) return ran(INDEX_UNANSWERED);
+  if (found.miss) return ran(found.miss, follow);
   if (verdict.capped && !writeCapCounts(job.sessionId, spendCapBudget(readCapCounts(job.sessionId), rel)))
-    return ran(BUDGET_UNRECORDED);
+    return ran(BUDGET_UNRECORDED, follow);
   const { asOf, namespace } = job.repo;
+  const { declarations, trace } = found;
   const answer = readAnswer({
     path: rel,
     lineCount,
@@ -699,15 +940,15 @@ async function readShapedItem(job, opts) {
     namespace,
     declarations,
     mcpTool: job.mcpTool,
-    ...(verdict.capped ? { span, cap: job.readCap } : {}),
+    ...(verdict.capped ? { span, cap: job.readWindow } : {}),
   });
   const text = refusalText({ sha: asOf, tool: word, path: rel, answer });
-  const tokens = Math.max(0, read - estimateTokensSaved(text.length));
-  return decided(
-    tool,
-    { reason: "hit", text, answer: { kind: "read", path: rel, sym: "" } },
-    { tokens, path: rel, span },
-  );
+  const spans = declarations.slice(0, SPANS_KEPT).map((e) => [e.start_line, Math.max(e.end_line || 0, e.start_line)]);
+  return ran({
+    text,
+    ...follow,
+    answer: { kind: "read", path: rel, sym: "", spans, lineCount, op: "code.outline", tools: ["code.symbol"], trace },
+  });
 }
 
 /**
@@ -718,7 +959,8 @@ async function readShapedItem(job, opts) {
  * indexed commit and the definition's file's outline at that commit lists it
  * at the same lines. It runs when it works around an answer this session just
  * had for the symbol, inside a `compound` command, and when the index holds no
- * single definition or does not answer in time; a lookup or confirming outline
+ * single definition or does not answer in time; where the client may not show
+ * a refusal it is only observed, asking nothing; a lookup or confirming outline
  * the deadline leaves no time for spends nothing, and neither does an outline
  * read at another commit: the renewed entry gets the symbol's answer. A
  * verdict that a changed file decided names it as `path`. `word` names the
@@ -732,19 +974,21 @@ async function grepVerdict(job, ctx, { compound, word }) {
   const files = ctx.files || [ctx.rel];
   if (files.some((f) => f == null)) return { reason: "not_indexed" };
   for (const f of files) {
-    const local = await localReason(job, f);
-    if (local) return { reason: local, path: f };
+    const local = await localVerdict(job, f);
+    if (local) return { ...local, path: f };
   }
-  if (job.answers.some((r) => r.kind === "grep" && r.sym === symbol)) return REPEAT_ALLOWED;
+  const answered = job.answers.findLast((r) => r.kind === "grep" && r.sym === symbol);
+  if (answered) return { ...REPEAT_ALLOWED, ...followsAnswer(answered, "worked_around") };
   const key = `sym:${symbol}`;
   const counts = readCapCounts(job.sessionId);
   if (capBudgetSpent(counts, key, SYMBOL_GREP_DENIALS_PER_SYMBOL)) return { reason: "symbol_grep_spent" };
   if (compound) return COMPOUND_COMMAND;
+  if (!job.enforce) return REFUSAL_UNVERIFIED;
   const { repo } = job;
   const timeoutMs = lookupMs(job);
-  if (!repo.namespace || !timeoutMs) return INDEX_UNANSWERED;
+  if (!timeoutMs) return NO_TIME;
   if (!writeCapCounts(job.sessionId, spendCapBudget(counts, key))) return BUDGET_UNRECORDED;
-  const result = await postBounded(
+  const res = await postBoundedResult(
     "code.symbol",
     {
       org: repo.org || "",
@@ -758,16 +1002,19 @@ async function grepVerdict(job, ctx, { compound, word }) {
     },
     { timeoutMs },
   );
+  const result = okBody(res);
+  if (!result) return unanswered(res);
   const definition = soleDefinition(result);
-  if (!definition) return INDEX_UNANSWERED;
+  const found = Array.isArray(result.definitions) ? result.definitions.length : 0;
+  if (!definition) return found > 1 ? INDEX_AMBIGUOUS : INDEX_EMPTY;
   // The answer names the definition's lines: its file must be unchanged too,
   // and the lines must be the indexed commit's.
   const defPath = String(definition.path);
-  const defLocal = await localReason(job, defPath);
-  if (defLocal) return { reason: defLocal, path: defPath };
-  const defined = await definedAtIndexedCommit(job, definition);
-  if (defined == null) writeCapCounts(job.sessionId, spendCapBudget(readCapCounts(job.sessionId), key, -1));
-  if (!defined) return INDEX_UNANSWERED;
+  const defLocal = await localVerdict(job, defPath);
+  if (defLocal) return { ...defLocal, path: defPath };
+  const unconfirmed = await unconfirmedDefinition(job, definition);
+  if (unconfirmed?.unasked) writeCapCounts(job.sessionId, spendCapBudget(readCapCounts(job.sessionId), key, -1));
+  if (unconfirmed) return unconfirmed;
   const answer = symbolAnswer({
     pattern: ctx.pattern,
     symbol,
@@ -777,7 +1024,34 @@ async function grepVerdict(job, ctx, { compound, word }) {
     mcpTool: job.mcpTool,
   });
   const text = refusalText({ sha: repo.asOf, tool: word, path: files.join(", "), answer });
-  return { reason: "hit", text, answer: { kind: "grep", path: defPath, sym: symbol } };
+  const start = Number(definition.start_line);
+  return {
+    text,
+    answer: {
+      kind: "grep",
+      path: defPath,
+      sym: symbol,
+      spans: [[start, Math.max(start, Number(definition.end_line) || 0)]],
+      lineCount: 0,
+      op: "code.symbol",
+      tools: ["code.symbol", "code.callers"],
+      trace: String(result.trace_run_id || "").slice(0, 64),
+    },
+  };
+}
+
+/** The event of a grep's `verdict`, with the fall-back it makes of an MCP
+ *  answer. Grep output size is unknowable up front: tokens 0 either way. */
+async function grepDecided(job, tool, verdict, { rel, isFile, pattern }) {
+  const follow = await grepFollow(job, verdict, rel, isFile);
+  return decided(job, tool, { ...verdict, ...follow }, { path: verdict.path ?? (rel || ""), pattern });
+}
+
+/** A repeated grep: re_ran, unless its one file may differ from the indexed
+ *  commit, which decides it instead. */
+async function repeatedGrep(job, rel, isFile) {
+  const local = isFile && rel ? await localVerdict(job, rel) : null;
+  return local || { ...REPEAT_ALLOWED, ...followsAnswer(job.repeat, "re_ran") };
 }
 
 /** The Read tool. A path outside the checkout is not judged. */
@@ -802,18 +1076,19 @@ async function grepItem(job, call) {
   const rel = pathUnder(job.repo.root, abs);
   const isFile = isFileAt(abs);
   if (isFile == null) return null;
-  // Grep output size is unknowable up front: tokens 0 either way.
-  const item = (verdict) => decided(call.tool, verdict, { tokens: 0, path: verdict.path ?? (rel || "") });
-  if (job.off) return item(SHUNT_OFF);
+  const at = { rel, isFile, pattern: grep.pattern };
+  if (job.off) return grepDecided(job, call.tool, SHUNT_OFF, at);
   // Claude Code's Grep lists matching files unless asked for the lines. A
   // one-file grep that asks for line numbers or context wants the lines:
   // as a file list it answers with the file's own name and costs a turn.
   if (isFile && rel != null && grep.wants_lines) {
-    return { ...item({ reason: "file_grep_lines" }), input: { ...grep.input, output_mode: "content" } };
+    const item = await grepDecided(job, call.tool, { reason: "file_grep_lines" }, at);
+    return { ...item, input: { ...grep.input, output_mode: "content" } };
   }
-  if (job.repeat) return item(REPEAT_ALLOWED);
+  if (job.repeat) return grepDecided(job, call.tool, await repeatedGrep(job, rel, isFile), at);
   const outputMode = String(grep.output_mode || "files_with_matches");
-  return item(await grepVerdict(job, { rel, isFile, pattern: grep.pattern, outputMode }, { word: call.tool }));
+  const verdict = await grepVerdict(job, { rel, isFile, pattern: grep.pattern, outputMode }, { word: call.tool });
+  return grepDecided(job, call.tool, verdict, at);
 }
 
 /** Each read or search segment of a `;` / `&&` / `|` chain, in order; only a
@@ -842,7 +1117,7 @@ async function bulkItem(job, { bulk, cwd, compound }) {
     // `cat`, `nl`, `tac`, `sed -n p` keeps the whole-file rule.
     const word = bulk.cmd || "cat";
     return readShapedItem(job, {
-      tool: `Bash:${word}`,
+      tool: `${job.shellPrefix}:${word}`,
       word,
       rel,
       abs,
@@ -858,10 +1133,11 @@ async function bulkItem(job, { bulk, cwd, compound }) {
   if (isFile == null) return null;
   // The event names the search's own program, `git grep` as `git-grep` (TOOL_RE).
   const word = bulk.cmd === "git" ? "git grep" : bulk.cmd || "grep";
-  const tool = `Bash:${word.replace(" ", "-")}`;
-  const item = (verdict) => decided(tool, verdict, { tokens: 0, path: verdict.path ?? (rel || "") });
-  if (job.off) return item(SHUNT_OFF);
-  if (job.repeat) return item(REPEAT_ALLOWED);
+  const tool = `${job.shellPrefix}:${word.replace(" ", "-")}`;
+  const at = { rel, isFile, pattern: bulk.pattern };
+  if (job.off) return grepDecided(job, tool, SHUNT_OFF, at);
+  if (job.repeat) return grepDecided(job, tool, await repeatedGrep(job, rel, isFile), at);
   const files = (bulk.files || [bulk.dir]).map((f) => pathUnder(root, path.resolve(cwd, f)));
-  return item(await grepVerdict(job, { rel, isFile, pattern: bulk.pattern, files }, { compound, word }));
+  const verdict = await grepVerdict(job, { rel, isFile, pattern: bulk.pattern, files }, { compound, word });
+  return grepDecided(job, tool, verdict, at);
 }

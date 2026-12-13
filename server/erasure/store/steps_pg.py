@@ -776,6 +776,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "each org's counts of live memory heads and live sources, sharded, and when the org "
         "was last recounted; no memory content. An erasure's own deletes lower the counts."
     ),
+    "loom.org_deletions": (
+        "the org_delete job's record of each org it erases: its step, its place in each "
+        "step, the time its stop wait started and the org's final usage sums; no memory "
+        "content, kept after the org is deleted. Move class: fenced."
+    ),
     "loom.org_sync_state": (
         "the org directory sync worker's place in the router's feed; no tenant data. Move "
         "class: the cell's."
@@ -793,6 +798,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."
     ),
+    "loom.graph_inflight": (
+        "a random token and a start time per graph projection in flight; no content; "
+        "deleted at the projection's end, or by the namespace's next begin once stale."
+    ),
+    "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "

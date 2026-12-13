@@ -194,7 +194,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "Memory namespaces and readable trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "receive a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help."
+                "knowledge, arithmetic, or code/syntax help. For an exact string or a "
+                "regex in documents, line by line, use knowledge.grep."
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -1046,6 +1047,7 @@ def _memory_section_lines(
             h.get("stage") or "",
             h.get("said_by") or "",
             event,
+            contradicted_on=h.get("contradicted_by_user") or "",
             scope=h.get("fact_scope_label") or "",
         )
         for h, event in zip(shown, events, strict=True)

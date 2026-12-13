@@ -177,7 +177,8 @@ async def test_an_l2_write_failure_keeps_the_process_entry(store):
     async def build() -> dict[str, Any]:
         return {"v": 2}
 
-    assert await cache.get_or_build("acme", "repo", {"x": 2}, commit=SHA, build=build) == {"v": 2}
+    got = await cache.get_or_build("acme", "repo", {"x": 2}, commit=SHA, build=build)
+    assert got == ({"v": 2}, True)
     await _written()  # the build's failed write raises nowhere
     assert await cache.get("acme", "repo", {"x": 2}, commit=SHA) == {"v": 2}
 
@@ -206,7 +207,7 @@ async def test_a_lone_surrogate_in_a_part_or_a_payload_raises_nowhere(store, mon
     async def build() -> dict[str, Any]:
         return {"label": "\ud800"}
 
-    got = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+    got, _ = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
     assert got == {"label": "\ud800"}
     await cache.put("acme", "repo", {"x": 2}, commit=SHA, payload={"label": "\ud800"})
     await _written()
@@ -264,14 +265,15 @@ async def test_concurrent_misses_of_one_entry_share_one_build(store):
     )
     assert runs == 1
     assert len(store.reads) == 1, "the callers share one table read"
-    assert got == [{"rows": [1]}] * 10
-    assert len({id(g) for g in got}) == 10, "each caller gets its own copy"
+    assert got == [({"rows": [1]}, True)] * 10, "each caller waited on the build"
+    assert len({id(g) for g, _ in got}) == 10, "each caller gets its own copy"
     await _written()
     assert len(store.inserts) == 1
     assert cc._RUNNING == {}
-    assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) == {
-        "rows": [1]
-    }
+    assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) == (
+        {"rows": [1]},
+        False,
+    )
     assert runs == 1, "a later call is served by the cache"
 
 
@@ -287,7 +289,7 @@ async def test_a_call_during_a_pending_read_joins_it_and_the_entry_is_built_once
         runs += 1
         return {"rows": [1]}
 
-    def call() -> asyncio.Task[dict[str, Any]]:
+    def call() -> asyncio.Task[tuple[dict[str, Any], bool]]:
         return asyncio.create_task(
             cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
         )
@@ -300,7 +302,7 @@ async def test_a_call_during_a_pending_read_joins_it_and_the_entry_is_built_once
     for _ in range(5):
         await asyncio.sleep(0)
     stall.set()
-    assert await first == await second == {"rows": [1]}
+    assert await first == await second == ({"rows": [1]}, True)
     assert runs == 1
     assert len(store.reads) == 1
 
@@ -313,7 +315,7 @@ async def test_a_built_reply_does_not_wait_for_its_table_write(store):
         return {"v": 1}
 
     got = cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
-    assert await asyncio.wait_for(got, timeout=1) == {"v": 1}
+    assert await asyncio.wait_for(got, timeout=1) == ({"v": 1}, True)
     assert store.inserts == [], "the write is still pending"
     assert await cache.get("acme", "repo", {"x": 1}, commit=SHA) == {"v": 1}
     gate.set()
@@ -328,9 +330,10 @@ async def test_a_built_answer_has_the_shape_a_stored_one_has(store):
     async def build() -> dict[str, Any]:
         return {"as_of": at, "counts": {1: 3}, "pair": ("a", 1)}
 
-    built = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+    built, _ = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
     assert built == {"as_of": str(at), "counts": {"1": 3}, "pair": ["a", 1]}
-    assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) == built
+    stored, _ = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+    assert stored == built
 
 
 async def test_a_failed_build_raises_in_every_waiter_and_the_next_call_builds_again(store):
@@ -358,9 +361,10 @@ async def test_a_failed_build_raises_in_every_waiter_and_the_next_call_builds_ag
     async def working() -> dict[str, Any]:
         return {"ok": True}
 
-    assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=working) == {
-        "ok": True
-    }
+    assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=working) == (
+        {"ok": True},
+        True,
+    )
 
 
 async def test_a_cancelled_waiter_does_not_cancel_the_build(store):
@@ -386,7 +390,7 @@ async def test_a_cancelled_waiter_does_not_cancel_the_build(store):
     with pytest.raises(asyncio.CancelledError):
         await first
     release.set()
-    assert await second == {"v": 1}
+    assert await second == ({"v": 1}, True)
     assert runs == 1
     await _written()
     assert len(store.inserts) == 1
@@ -405,7 +409,7 @@ async def test_a_degraded_build_is_served_with_its_notes_to_every_caller_and_not
 
     async def request() -> tuple[dict[str, Any], list[str], bool]:
         degradations.begin()  # each caller is a request of its own
-        got = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+        got, _ = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
         return got, degradations.current(), degradations.keepable()
 
     answers = await asyncio.gather(*(asyncio.create_task(request()) for _ in range(3)))
@@ -428,7 +432,8 @@ async def test_a_build_marked_unkeepable_is_served_naming_nothing_and_not_stored
         return {"v": 1}
 
     degradations.begin()
-    assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=moved) == {"v": 1}
+    got = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=moved)
+    assert got == ({"v": 1}, True)
     assert degradations.current() == []
     assert not degradations.keepable()
     assert store.inserts == []
@@ -440,9 +445,10 @@ async def test_an_entry_another_replica_stored_is_not_built(store):
     async def build() -> dict[str, Any]:
         raise AssertionError("built though stored")
 
-    assert await _cache().get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) == {
-        "v": 1
-    }
+    assert await _cache().get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) == (
+        {"v": 1},
+        False,
+    )
 
 
 # ---- the table and its read (clickhouse-local)

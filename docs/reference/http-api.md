@@ -228,9 +228,9 @@ A request passes these gates in order, and the first that refuses answers:
 
 ```mermaid
 flowchart LR
-  A["token"] --> B["JSON parse"] --> C["misspelled write field"] --> C2["single-user fill"] --> D["input validation"]
-  D --> E["role + namespace authz"] --> F["history policy"] --> G["rate limit"]
-  G --> H["idempotency replay"] --> I["handler"]
+  A["token"] --> B["JSON parse"] --> R["early rate charge"] --> C["misspelled write field"] --> C2["single-user fill"] --> D["input validation"]
+  D --> E["role + namespace authz"] --> G["namespace rate limit"] --> F["history policy"]
+  F --> H["idempotency replay"] --> I["handler"]
 ```
 
 MCP `tools/call` runs the same sequence, but for the single-user fill, which is HTTP's
@@ -536,7 +536,7 @@ Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect`,
-`knowledge.schema_checks.list` and `knowledge.citations.check` aside,
+`knowledge.schema_checks.list`, `knowledge.grep` and `knowledge.citations.check` aside,
 `knowledge.reports.list`, the writer reads `knowledge.corrections.get`,
 `knowledge.corrections.list` and `knowledge.source.worker_resources`, and the
 admin reads `knowledge.suites.get`, `knowledge.suites.list`,

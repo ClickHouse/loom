@@ -99,6 +99,26 @@ async def test_the_repository_reads_name_where_refs_live() -> None:
     assert sorted(await store.ref_repos(ch=ch)) == [("o", "code-w")]
 
 
+async def test_the_cued_ref_check_honours_only_kept_wording() -> None:
+    """S8: whether a memory of the namespace names a repository's items in wording a read
+    honours. A ref of a dropped class (`waiting`), a cue-less one and a tombstoned one do
+    not count; a tag row of a repository not indexed here does; an empty list reads
+    nothing."""
+    ch = _refs_ch(
+        _ref("a", "12", 1),  # `waiting`: no read honours it any more
+        _ref("a", "13", 1, cue=""),
+        _ref("b", "12", 1, cue="draft", gone="now()"),
+        _ref("c", "12", 1, cue="until", cns=TAG),
+        _ref("d", "12", 1, cue="in_progress", ns="other"),
+    )
+    assert await store.has_cued_refs("o", "n", ["code-w"], ch=ch) is False
+    assert await store.has_cued_refs("o", "n", ["code-w", TAG], ch=ch) is True
+    assert await store.has_cued_refs("o", "other", ["code-w"], ch=ch) is True
+    recording = _Recording()
+    assert await store.has_cued_refs("o", "n", [], ch=recording) is False
+    assert recording.reads == []
+
+
 SHA = {s: s * 64 for s in "abc"}
 
 
@@ -172,11 +192,12 @@ async def test_every_read_narrows_by_the_sort_key() -> None:
     await store.cued_for_memories("o", keys, ch=ch)
     await store.cued_in_namespace("o", "n", ch=ch)
     await store.cued_in_namespace("o", "n", keys=["k-a"], ch=ch)
+    await store.has_cued_refs("o", "n", ["code-w"], ch=ch)
     refs = [clickhouse_local.ddl("memory_event_refs"), _ref("a", "12", 1)]
     keyed = [_primary_keys(refs, sql, params) for sql, params in ch.reads]
-    # the reads by memory narrow by memory_id; the namespace read by its prefix
+    # the reads by memory narrow by memory_id; the namespace reads by its prefix
     assert keyed[0][:3] == keyed[1][:3] == ["org", "namespace", "memory_id"]
-    assert keyed[2][:2] == keyed[3][:2] == ["org", "namespace"]
+    assert keyed[2][:2] == keyed[3][:2] == keyed[4][:2] == ["org", "namespace"]
     ch = _Recording()
     await store.first_written("o", [_head(SHA["a"])], ch=ch)
     ((sql, params),) = ch.reads

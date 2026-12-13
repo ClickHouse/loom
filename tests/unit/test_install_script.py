@@ -1389,6 +1389,9 @@ def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "loom@loom is installed already" in result.stdout
+    assert "keeps clickhouse-loom@loom off, ask whoever sets the managed settings" in result.stdout
+    # The command closes before the caution, so a copied command takes no period.
+    assert 'schema_profile=plugin"`. If your organization' in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1447,6 +1450,8 @@ def test_a_clickhouse_loom_that_failed_to_load_is_told_to_reinstall(
     assert result.returncode == 0, result.stderr
     assert "claude plugin enable" not in result.stdout
     assert "claude plugin uninstall clickhouse-loom@loom && claude plugin install" in result.stdout
+    assert "for this server: `claude plugin marketplace update loom && " in result.stdout
+    assert 'schema_profile=plugin"`\n' in result.stdout
 
 
 def test_an_installed_clickhouse_loom_names_a_failed_loom_at_loom(
@@ -1743,7 +1748,7 @@ def test_a_failed_plugin_install_prints_the_commands_to_try_again(
     cli.chmod(0o755)
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT=client)
     assert result.returncode == 0, result.stderr
-    assert f"to try again: {retry}\n" in result.stdout
+    assert f"to try again: `{retry}`\n" in result.stdout
 
 
 @pytest.mark.parametrize(("answer", "installs"), [(b"\n", True), (b"n\n", False)])
@@ -1850,6 +1855,17 @@ def test_a_claude_mcp_entry_from_before_is_left_as_it_is(
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "Claude Code: a loom MCP server is set up already" in result.stdout
+    # One copyable command. The MCP entry goes only once the plugin is installed:
+    # a failed install keeps it, and a failed add or update does not stop the install.
+    # The remove names its scope: without one it empties a committed .mcp.json
+    # that is the only scope holding loom.
+    assert (
+        "instead, with Node.js 18 or later on PATH: `claude plugin marketplace add "
+        "ClickHouse/loom; claude plugin marketplace update loom; claude plugin install "
+        'clickhouse-loom@loom --config "server_url=http://localhost:7777/mcp?toolset=coding'
+        '&schema_profile=plugin" && claude mcp remove loom -s user` (an entry set up for one '
+        "project: `claude mcp remove loom -s local` in its directory)\n"
+    ) in result.stdout
 
 
 def test_a_codex_mcp_entry_from_before_is_left_as_it_is(
@@ -1910,8 +1926,9 @@ def test_claude_code_without_node_18_on_path_gets_the_mcp_line_instead(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code")
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
-    assert 'claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding"' in (
-        result.stdout
+    assert (
+        'alone: `claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding" '
+        "-s user`\n" in result.stdout
     )
     assert "Connected:" not in result.stdout
 
@@ -1938,7 +1955,10 @@ def test_codex_without_node_on_path_gets_the_mcp_line_too(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex")
     assert result.returncode == 0, result.stderr
     assert "plugin add loom@loom" in codex.read_text().splitlines()
-    assert 'codex mcp add loom --url "http://localhost:7777/mcp?toolset=coding"' in result.stdout
+    assert (
+        'instead: `codex plugin remove loom@loom && codex mcp add loom --url "http://localhost:7777'
+        '/mcp?toolset=coding"`\n' in result.stdout
+    )
 
 
 @pytest.mark.parametrize("value", ["none,claude-code", "codex,none"])
@@ -2103,7 +2123,7 @@ def test_local_models_ollama_sets_every_model_job_on_it(install) -> None:
     assert out.returncode == 0, out.stderr
     assert {k: _env(target)[k] for k in LOCAL_PRESET} == LOCAL_PRESET
     # The stub curl answers nothing, so the model is not there yet.
-    assert "ollama pull qwen2.5:3b" in out.stdout
+    assert "extraction: `ollama pull qwen2.5:3b`\n" in out.stdout
     assert "OLLAMA_CONTEXT_LENGTH=32768" in out.stdout
     assert "entity tagging too" in out.stdout
     assert "Models & keys wins over .env" not in out.stdout

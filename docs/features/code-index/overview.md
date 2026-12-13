@@ -178,8 +178,11 @@ trusting callers or impact for a language. Each language row carries `tier`: `co
 `fast` or `text_search_only`. `text_languages` names the source languages present only as
 text (`lang_text.TEXT_SOURCE_LANGUAGES` lists them): search and grep find them, and no
 symbol or caller does. A language read as text before this build parsed it is listed as
-"(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
-language: [adding language support](../../development/adding-language-support.md).
+"(not re-read yet)", and its `next_step` is the command that re-reads it. A repository's
+**Health** tab in the dashboard shows the same: a Tier column in its coverage table, the
+languages searched only as text below it, and the re-read command beside a language not
+re-read yet. Adding a language:
+[adding language support](../../development/adding-language-support.md).
 
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
@@ -303,6 +306,10 @@ Clients:
   ([clip](../../assets/screenshots/clip-code-callers.webm)):
 
   ![A repository's Explore tab: payments.fx.convert with its definition and callers](../../assets/screenshots/code-callers.webp)
+
+  The repository's **Agent use** tab shows how coding agents used the index: what the code
+  hook answered, what ran locally and why, and what the agent did after an answer
+  ([the Agent use tab](agent-use.md#the-agent-use-tab)).
 
 If you expose `code.grep` to your own model, pass `as_of`, `abstain_code`, `note` and
 `coverage_floor` with the hits. A model that sees only matches cannot tell an empty
@@ -448,7 +455,7 @@ Operator signals (tier lag, stale files, failed passes) are in
 - [freshness.md](freshness.md): `as_of`, commit coverage, CI refresh
 - [repositories.md](repositories.md): adding a repository, branches, who can read
 - [repository-groups.md](repository-groups.md): named sets of an org's repositories and who edits them
-- [agent-use.md](agent-use.md): what a code hook records and which clients have one
+- [agent-use.md](agent-use.md): what code hooks record, which clients have one, the adoption report (`code.agent_use`), its sessions and one session's timeline
 - [history-and-prs.md](history-and-prs.md): PR history, backports, bisect
 - [tracker/overview.md](../tracker/overview.md): issue, test and incident records linked to a repository
 - [operations reference](../../reference/operations.md#code): generated arguments

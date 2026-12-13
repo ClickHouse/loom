@@ -85,6 +85,29 @@ async def test_a_lease_left_to_expire_keeps_its_key_after_its_block() -> None:
     assert ch.holder("job") == lease.holder
 
 
+async def test_leases_held_together_are_taken_in_order_and_kept_past_a_raise() -> None:
+    """Of two holders that share names, neither waits for one the other holds while
+    holding one it waits for. A block that raises may have sent a statement that still
+    lands, so its keys stay until their TTL."""
+    ch = FakeLockTable()
+    async with leases.cluster_leases(["b", "a"], ttl_s=60, ch=ch) as held:
+        assert [lease.name for lease in held] == ["a", "b"]
+        assert ch.keys.keys() == {"a", "b"}
+    assert ch.keys == {}
+    with pytest.raises(TimeoutError):
+        async with leases.cluster_leases(["b", "a"], ttl_s=60, ch=ch) as held:
+            raise TimeoutError
+    assert {n: ch.holder(n) for n in ch.keys} == {lease.name: lease.holder for lease in held}
+    # one name busy past the wait: LeaseBusy names it, and the one taken first is let go
+    ch = FakeLockTable()
+    ch.seed("b", "other")
+    with pytest.raises(leases.LeaseBusy) as busy:
+        async with leases.cluster_leases(["b", "a"], ttl_s=60, ch=ch):
+            pass
+    assert (busy.value.name, busy.value.holder) == ("b", "other")
+    assert ch.keys.keys() == {"b"}
+
+
 async def test_a_held_key_is_read_not_inserted_against() -> None:
     """An INSERT of a held key is a KEEPER_EXCEPTION in the server's log, every poll."""
     ch = FakeLockTable()

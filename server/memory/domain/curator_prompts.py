@@ -21,6 +21,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from server.identity.domain.collection_names import IGNORABLE
 from server.memory.domain.curator import (
     CORRECTION_VALUE_MAX_CHARS,
     DRAFT_QUOTE_MAX_CHARS,
@@ -200,10 +201,11 @@ def _links(pattern: re.Pattern[str], text: str) -> set[str]:
 
 def _folded(text: str) -> str:
     """`text` with each compatibility form as its plain character (a fullwidth letter,
-    colon or solidus) and no character of the format category: the zero-width
-    characters, the bidirectional marks and controls, the soft hyphen, the byte-order
-    mark."""
-    plain = unicodedata.normalize("NFKC", text)
+    colon or solidus) and without the characters that may draw as nothing: Unicode's
+    default ignorable code points (a variation selector, a combining grapheme joiner, a
+    Hangul filler, the soft hyphen) and the format category (the zero-width characters,
+    the bidirectional marks and controls, the byte-order mark)."""
+    plain = IGNORABLE.sub("", unicodedata.normalize("NFKC", text))
     return "".join(c for c in plain if unicodedata.category(c) != "Cf")
 
 
@@ -263,10 +265,11 @@ def _parse(text: str, passages: int, word: str, value_max: int) -> Draft | str:
     # in another case is one the model rewrote. A quote is read both ways, so a link
     # with a closing mark before its end is held whole.
     # The value and each quote are read folded too, and a link of either reading of the
-    # value must be held: `https://` written with a zero-width character inside it or in
-    # fullwidth forms is no link as written, and an administrator reads it as one. A
-    # format character by itself refuses nothing: a zero-width non-joiner spells words
-    # of some languages, and a zero-width joiner is part of an emoji.
+    # value must be held: `https://` written with a character that may draw as nothing
+    # inside it or in fullwidth forms is no link as written, and an administrator reads
+    # it as one. Such a character by itself refuses nothing: a zero-width non-joiner
+    # spells words of some languages, and a zero-width joiner or a variation selector is
+    # part of an emoji.
     held = {
         link
         for _, words in read

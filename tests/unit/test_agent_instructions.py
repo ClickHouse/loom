@@ -400,6 +400,7 @@ DENIED = (
     "LOOM_COLOUR=blue docker compose -f dev/docker-compose.colour.yml up -d",
     "docker compose -f ./dev/docker-compose.colour.yml down",
     "docker rm -f loom-blue",
+    "docker rm -f -v loom-blue",
     "docker stop loom-workers",
 )
 # Public or paid commands the settings pre-approve: none prompts. When an agent asks
@@ -440,6 +441,7 @@ NOT_DENIED = (
     "git switch main-docs-fix",
     "LOOM_COLOUR=blue docker compose -f dev/docker-compose.colour.yml config -q",
     "docker rm -f ch-my-branch",
+    "docker rm -f -v ch-my-branch",
     "git show abc:redeploy.sh",
     "git diff origin/main...HEAD -- redeploy.sh",
     "git log -p -- ./redeploy.sh",

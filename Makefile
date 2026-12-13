@@ -199,12 +199,12 @@ test-sdk-adapter-%:
 test-mixed-version:
 	$(PYTHON) scripts/gates/mixed_version.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
 
-# Rewrites the statement-shape snapshots (tests/snapshots/write_statement_shapes/)
-# against the server at LOOM_BASE_URL, which runs the ClickHouse storage authority:
-# the ClickHouse statements of each write and of each read sent with no time field.
-# Fails and writes no file against a server that lists no code repository
-# (LOOM_CODE_ORG, LOOM_CODE_NAMESPACE and LOOM_CODE_REPO as .github/workflows/ci.yml
-# sets them): memory.search reads a hit's code links only where one is configured.
+# Rewrites the statement-shape snapshots of the storage authority the server at
+# LOOM_BASE_URL runs (tests/snapshots/mode_shapes/<authority>/): the ClickHouse
+# statements of each write and of each read sent with no time field. Fails and writes
+# no file against a server that lists no code repository (LOOM_CODE_ORG,
+# LOOM_CODE_NAMESPACE and LOOM_CODE_REPO as .github/workflows/ci.yml sets them):
+# memory.search reads a hit's code links only where one is configured.
 write-shapes:
 	LOOM_UPDATE_WRITE_SHAPES=1 $(PYTHON) -m pytest tests/integration/test_write_statement_shapes.py -q
 

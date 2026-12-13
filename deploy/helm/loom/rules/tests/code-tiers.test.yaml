@@ -701,3 +701,48 @@ tests:
       - eval_time: 80m
         alertname: LoomMemoryCodeLinksBehindRose
         exp_alerts: []
+  - name: 40 of 500 indexed entries drifting for three hours, read by two replicas
+    interval: 1m
+    input_series:
+      - series: loom_code_entries_with_stale_files{job="loom/loom.loom",instance="web-1"}
+        values: 40x300
+      - series: loom_code_entries_with_stale_files{job="loom/loom.loom",instance="web-2"}
+        values: 40x300
+      - series: loom_code_tier_entries{job="loom/loom.loom",instance="web-1",tier="ingest"}
+        values: 500x300
+    alert_rule_test:
+      - eval_time: 150m
+        alertname: LoomCodeContentDrift
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: LoomCodeContentDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: 40 code-index entries have more stale paths than a reconcile pass heals
+              description: "Content drifts faster than the hourly reconcile repairs it, or the heal fails, so positional answers (code.symbol lines, code.enclosing) are wrong for those files. The code plane dashboard's stale-files tile tracks it; loom code reconcile lists an entry's stale paths."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodecontentdrift
+  - name: drift under the floor of entries fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_code_entries_with_stale_files{job="loom/loom.loom",instance="web-1"}
+        values: 4x300
+      - series: loom_code_tier_entries{job="loom/loom.loom",instance="web-1",tier="ingest"}
+        values: 10x300
+    alert_rule_test:
+      - eval_time: 240m
+        alertname: LoomCodeContentDrift
+        exp_alerts: []
+  - name: drift under the share of the indexed entries fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_code_entries_with_stale_files{job="loom/loom.loom",instance="web-1"}
+        values: 20x300
+      - series: loom_code_tier_entries{job="loom/loom.loom",instance="web-1",tier="ingest"}
+        values: 1000x300
+    alert_rule_test:
+      - eval_time: 240m
+        alertname: LoomCodeContentDrift
+        exp_alerts: []

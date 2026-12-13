@@ -62,7 +62,15 @@ from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseLost
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import chunk_writes, datasets, document_gate, ingest_jobs, source_claims
+from server.knowledge.app import (
+    chunk_writes,
+    datasets,
+    document_effects,
+    document_gate,
+    ingest_jobs,
+    source_claims,
+)
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.extractors import (
     ExtractionFailed,
     ExtractorUnavailable,
@@ -398,6 +406,18 @@ def _revision_for(job: dict[str, Any], prior: DocumentRow | None) -> int:
     return next_revision(prior)
 
 
+async def _still_to_publish(
+    job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published, lease: Any
+) -> None:
+    """What a publish checks again under the source's claim: the job is not cancelled,
+    the source is as it was read (`_check_unchanged`) and this run still holds the job."""
+    if await _cancelled(job):
+        raise JobFailed("cancelled", "cancelled before it was published")
+    await _check_unchanged(job, prior, datasets_read)
+    if not lease.held:
+        raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
+
+
 async def _check_unchanged(
     job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published
 ) -> None:
@@ -529,21 +549,23 @@ async def _publish(
                 raise BackendUnavailableError(
                     "another write of this source holds it", operation="knowledge.ingest"
                 )
-            if await _cancelled(job):
-                raise JobFailed("cancelled", "cancelled before it was published")
-            await _check_unchanged(job, prior, datasets_read)
-            if not lease.held:
-                raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
+            await _still_to_publish(job, prior, datasets_read, lease)
             row = _document_row(job, parsed, version=version, revision=revision, now=now)
+            effects = WriteContext.stored(
+                row, route="knowledge.ingest", actor=row["actor"], prior=prior
+            )
             await _current(job)  # an erased job writes no document row
             in_flight = True
             try:
-                await _insert_document(row, prior, parsed.admission)
-            except OlderNotRetired:  # the row is in: the publish stands
+                landed = await _insert_document(row, prior, parsed.admission)
+            except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
+                await document_effects.after_publish(effects)
                 raise
             in_flight, published = False, True
             await datasets_repo.forget(org, ns, [uri], before=version)
+            if landed:
+                await document_effects.after_publish(effects)
     except asyncio.CancelledError:
         if in_flight:  # stopped (a pass deadline, a shutdown) with the insert in flight
             lease.let_expire()
@@ -599,8 +621,9 @@ def _may_have_landed(e: Exception) -> bool:
 
 async def _insert_document(
     row: DocumentInsertRow, prior: DocumentRow | None, admission: DocumentAdmission
-) -> None:
-    """The document row, then the older versions' chunks retired (`retire_older`).
+) -> bool:
+    """The document row, then the older versions' chunks retired (`retire_older`); False
+    when the row is committed and still owed to ClickHouse (Postgres authority).
     OlderNotRetired when only the retirement failed, the row in; JobFailed when a write
     of the source committed since `prior` was read, or the source is new and its org at
     its documents limit."""
@@ -616,8 +639,9 @@ async def _insert_document(
         raise JobFailed("revision_conflict", "another write of the source committed first") from e
     except QuotaExceededError as e:  # not transient: no retry embeds it again
         raise JobFailed("quota_exceeded", e.message) from e
-    except PublicationPending:
-        pass  # committed: the delivery worker publishes the row and the retirement
+    except PublicationPending:  # committed: the delivery worker publishes it and the retirement
+        return False
+    return True
 
 
 async def _refuse_past_quota(job: dict[str, Any]) -> None:

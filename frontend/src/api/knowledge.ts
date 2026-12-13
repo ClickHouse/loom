@@ -478,8 +478,8 @@ export interface VectorIndexSkip {
   reason: string;
 }
 
-/** What `knowledge.search` answers: the passages, best first, and how their vector leg
- *  was ranked. */
+/** What `knowledge.search` answers: the passages, best first, and how their vector and
+ *  lexical legs were ranked. */
 export interface KnowledgeSearchResult {
   results: KnowledgeHit[];
   // A server older than the two fields sends neither.
@@ -487,6 +487,13 @@ export interface KnowledgeSearchResult {
    *  vector leg ran. */
   vector_methods?: string[];
   vector_index_skipped?: VectorIndexSkip[];
+  // A server older than the two fields sends neither.
+  /** What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
+   *  (its chunks' text) or both; empty when no lexical leg ranked. */
+  lexical_methods?: string[];
+  /** The legs (`lexical`) whose chunks of one score at the end of the page were chosen
+   *  through the vector read's short list; empty when none was. */
+  tie_shortlisted_legs?: string[];
   /** What the answer covers, on a search at a record time; an answer to one without it
    *  is from a server that did not read the time. */
   coverage?: Coverage | null;

@@ -187,7 +187,7 @@ def _probe(
     return done.returncode, log.read_text().splitlines()
 
 
-_RM = "rm -f loom-green loom-green-workers"
+_RM = "rm -f -v loom-green loom-green-workers"
 
 
 @pytest.mark.parametrize(

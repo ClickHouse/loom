@@ -961,26 +961,69 @@ async def rows_at_keys(
     """What the namespace holds at each of `memory_keys`, in at most two rows a key: the
     namespace's own row (no agent, user or session) first, then rows of other
     identities, live ones before deleted ones. Tombstones and every status are included,
-    with no value: the identity, `memory_id`, `status`, `tombstoned_at`, the stored
-    `content_sha256` and the copy lineage. ClickHouse's rows under either authority.
+    with no value: the identity, `memory_id`, `status`, `duplicate_of`, `tombstoned_at`,
+    the stored `content_sha256` and the copy lineage. ClickHouse's rows under either
+    authority: under the Postgres authority the caller reads inside the barrier
+    (`pg_validation.published_reads`), which reads sequentially when a write is recent.
     Two rows tell whether the key is free, whatever number of agents, users and sessions
     hold it, so the answer never exceeds twice the keys."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
+    sequential = read_your_writes_enabled() and not pg.enabled()
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT memory_id, agent, user_id, session_id, memory_key, status, tombstoned_at,
-               content_sha256, cross_promoted_from_memory_id, cross_promoted_from_namespace
+        SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
+               tombstoned_at, content_sha256, cross_promoted_from_memory_id,
+               cross_promoted_from_namespace
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}
         ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
                  tombstoned_at IS NULL DESC
         LIMIT 2 BY memory_key
-        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        {_SEQUENTIAL if sequential else ""}
         """,
         params={"org": org, "ns": namespace, "keys": keys},
+    )
+    for r in rows:
+        r["content_sha256"] = hash_text(r.get("content_sha256"))
+    return rows
+
+
+async def served_heads_holding(
+    org: str,
+    namespace: str,
+    said: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live, served row of each `(memory_key, content_sha256)` pair of `said` that some
+    identity of the namespace holds, one row a pair (the namespace's own row first): its
+    key, stored hash, `agent` and `memory_id`, with no value. ClickHouse's rows under
+    either authority."""
+    pairs = sorted(set(said))
+    if not pairs:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT memory_key, content_sha256, agent, memory_id
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_key IN {{keys:Array(String)}}
+          AND (memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+          AND {served_status_sql()} AND tombstoned_at IS NULL
+        ORDER BY memory_key, content_sha256, (agent, user_id, session_id) = ('-', '-', '-') DESC
+        LIMIT 1 BY memory_key, content_sha256
+        LIMIT {{n:UInt32}}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "keys": sorted({key for key, _ in pairs}),
+            "pairs": pairs,
+            "n": len(pairs),
+        },
     )
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))

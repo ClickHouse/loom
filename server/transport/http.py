@@ -93,6 +93,7 @@ from server.transport.arg_check import (
     PRIVATE_ARGUMENT_NAME_ERROR,
     named_argument_error,
     private_argument_names_fit,
+    unencodable_identity,
 )
 from server.transport.arg_check import header_value as arg_header_value
 from server.transport.arg_check import response_body as arg_response_body
@@ -321,13 +322,19 @@ def _checked_body(
     op: Operation, request_id: str, parsed: Any, auth: AuthInfo | None
 ) -> dict[str, Any]:
     """The parsed body as a JSON object: JSON that is not an object is the op's
-    validation 422, and a field removed from the wire is a named 422."""
+    validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
+    ledgered with an empty body before any gate after the early charge reads the identity,
+    and a field removed from the wire is a named 422."""
     if not isinstance(parsed, dict):
         # Every op's input is an object, so the model refuses it; the ledger
         # and identity readers here and below read the body as a dict.
         _validate_payload(op, request_id, parsed, auth)
     raw_body: dict[str, Any] = parsed
 
+    unencodable = unencodable_identity(raw_body)
+    if unencodable is not None:
+        _emit_event(op, request_id, {}, 0, success=False, error_code=unencodable.code)
+        raise HTTPException(status_code=422, detail=unencodable.to_detail())
     set_current_consumer(explicit_consumer(raw_body))
     if op.retains_no_payload and not private_argument_names_fit(op.input_model, raw_body):
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")

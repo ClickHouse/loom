@@ -547,7 +547,7 @@ def _sources() -> dict[str, str]:
 def test_the_worker_writes_only_the_terms_slot() -> None:
     """The `terms` row is the statement core's state module renders for a row with
     times, of the `terms` slot, its version is ClickHouse's clock, and the worker alone
-    calls it; no statement of the server writes `terms_reset`. Fails on a second writer
+    calls it; the worker reads `terms_reset` and never writes it. Fails on a second writer
     of the slot, on a worker that writes another slot of the table (it would overwrite
     a method or a build row), on a row written with the process's clock, on a copy of
     the statement outside core's module, and on a fill start recorded under another key
@@ -582,12 +582,9 @@ def test_the_worker_writes_only_the_terms_slot() -> None:
         )
     }
     assert callers == {"server/knowledge/workers/chunk_terms.py"}
-    # The reset's writer is not in the server yet: no statement names the slot it writes.
-    naming = {p for p, text in sources.items() if "TERMS_RESET" in text or "'terms_reset'" in text}
-    assert naming == {
-        "server/knowledge/domain/chunk_terms.py",
-        "server/knowledge/store/chunk_terms.py",
-    }
+    # The reset's writer is the operator's command
+    # (tests/unit/test_cli_lexical_postings.py); the worker's module does not name the slot.
+    assert "TERMS_RESET" not in sources["server/knowledge/workers/chunk_terms.py"]
     assert store.STATES.count(f"'{terms.TERMS_RESET}'") == 2  # read, never written
 
 

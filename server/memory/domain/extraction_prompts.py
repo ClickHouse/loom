@@ -2044,9 +2044,11 @@ fact per statement:
   • a named reviewer's or maintainer's standing expectations, tied to
     that person's handle;
   • an option a turn put forward that no [user] turn decided: one fact
-    with "stage": "proposed". A [user] turn that accepts or rejects an
-    option for the project (an earlier session's too, even as "do it now")
-    is a decision: one fact citing that turn.
+    with "stage": "proposed". A [user] turn that puts it off ("not now",
+    "leave it for another day") decides nothing: the option stays
+    proposed, that reply in its value. A [user] turn that accepts or
+    rejects an option for the project (an earlier session's too, even as
+    "do it now") is a decision: one fact citing that turn.
 The subject is "User" for a fact about the user, the repository or
 project for a rule about it, and the person's name for a fact about
 someone else. Resolve a relative date ("last week") against
@@ -2172,10 +2174,11 @@ Return exactly one JSON object with one key, "facts", a list of objects:
     ("use high effort for planning this feature"); omit it otherwise, and
     whenever you are unsure (it applies everywhere).
   "stage": "proposed" ONLY for an option no [user] turn decided (an
-    assistant suggestion, a user's "maybe"). Its value is the option, then
-    " — floated by the assistant" (or "the user") and any reply: "Move CI
-    caching to a Redis sidecar — floated by the assistant; the user said
-    maybe later". Omit it once a user turn decides; that fact cites both
+    assistant suggestion, a user's "maybe"), the one word "proposed" and
+    nothing after it. The fact's "value" is the option, then " — floated
+    by the assistant" (or "the user") and any reply: "Move CI caching to
+    a Redis sidecar — floated by the assistant; the user said maybe
+    later". Omit "stage" once a user turn decides; that fact cites both
     turns. A stop-gap keeps its qualifier ("for now").
   "forget": true ONLY when the user asks to forget or to stop using
     something: `key` names the attribute, `value` what to forget,

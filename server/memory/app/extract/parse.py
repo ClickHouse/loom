@@ -20,6 +20,21 @@ from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
 
 
+def reply_payload(text: str) -> dict[str, Any]:
+    """The JSON object of a model reply: the first `{` to the last `}`, the most
+    permissive reading. Raises `ExtractionError` when there is none."""
+    candidate = strip_code_fence(text)
+    start = candidate.find("{")
+    end = candidate.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
+    try:
+        payload: dict[str, Any] = json.loads(candidate[start : end + 1])
+    except json.JSONDecodeError as e:
+        raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
+    return payload
+
+
 def _parse_fact_list(
     text: str,
     *,
@@ -32,16 +47,7 @@ def _parse_fact_list(
     parser dropped (non-dict, or missing key/value) — the caller counts
     them as `dropped_parse` instead of losing them silently.
     """
-    candidate = strip_code_fence(text)
-    # First { to last } — most permissive JSON extraction.
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
-    try:
-        payload = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
-        raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
+    payload = reply_payload(text)
     raw_facts = payload.get("facts", [])
     if not isinstance(raw_facts, list):
         raise ExtractionError(
@@ -222,13 +228,31 @@ def _parse_fact_list(
     return facts
 
 
+# A stage whose first word is "proposed", in any case, then what the model wrote after it:
+# "proposed — floated by the assistant; no user reply". `sep` is the punctuation between
+# the two. "proposal" and "proposedly" are other words.
+_PROPOSED_STAGE = re.compile(
+    r"\s*proposed\b(?P<sep>[\s:,;(—–-]*)(?P<tail>.*)", re.IGNORECASE | re.DOTALL
+)
+
+
 def _parse_stage(raw_stage: object, value: str) -> tuple[str, str]:
-    """(stage, value) of a fact the model marked "proposed", in any case: its value's
-    hedge in the one form the coding prompt asks for (`memory_stage.canonical_hedge`), so
-    `decided_value` cuts it once the idea is decided and an undecided line carries no
-    second parenthetical. ("", value) for any other fact: its value as written."""
-    if str(raw_stage or "").strip().lower() != "proposed":
+    """(stage, value) of a fact whose stage starts with the word "proposed". The coding
+    prompt asks for that word alone and for the hedge on the value, but the model sometimes
+    writes the hedge after the word ("proposed — floated by the assistant; no user reply").
+    That hedge moves onto a value that has none; any other words after "proposed" are
+    dropped. The value's hedge is then written in the one form the prompt asks for
+    (`memory_stage.canonical_hedge`), so `decided_value` cuts it once the idea is decided.
+    ("", value) for any other fact: its value as written."""
+    match = _PROPOSED_STAGE.match(raw_stage) if isinstance(raw_stage, str) else None
+    if match is None:
         return "", value
+    tail = match["tail"].strip()
+    if "(" in match["sep"]:  # "proposed (floated by the user)"
+        tail = tail.removesuffix(")").rstrip()
+    if memory_stage.is_hedge(tail) and not memory_stage.has_hedge(value):
+        # The option, then the hedge, as the prompt's example writes it: no full stop between.
+        value = f"{value.removesuffix('.')} — {tail}"
     return "proposed", memory_stage.canonical_hedge(value)
 
 

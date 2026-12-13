@@ -27,12 +27,12 @@ import { switchesShown } from "./shown-notices.mjs";
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
 
 const claims = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "dev" })}.sig`;
+const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "dev", jti: "dev-1" })}.sig`;
 /** What the stub's token endpoint gives an agent for its workload token. */
-export const AGENT_TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "agent" })}.sig`;
+export const AGENT_TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "agent", jti: "agent-1" })}.sig`;
 
 // A flusher job, or a payload handed to the recording launcher.
-const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
+const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+|code-events-job)-\d+-\d+\.json$/;
 
 /** The row the stub's code.repos lists for the repository example/app. */
 export const LISTED = {

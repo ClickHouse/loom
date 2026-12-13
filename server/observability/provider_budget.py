@@ -44,7 +44,7 @@ class Budget:
         if (
             self.refused
             or not math.isfinite(self.allowance)
-            or not cost_accumulator.is_priced(model)
+            or model not in cost_accumulator.PRICE_PER_1K_TOKENS
             or not math.isfinite(dollars)
             or dollars < 0
             or self.reserved + dollars > self.allowance
@@ -206,7 +206,8 @@ def _price(request: httpx.Request) -> tuple[str, float]:
         or model.startswith("fake-")
         # Loom's own $0 name for a local server's calls: a gateway sent it may bill it.
         or model == cost_accumulator.LOCAL_MODEL_PRICE
-        or not cost_accumulator.is_priced(model)
+        # A reservation needs the route's own rate.
+        or model not in cost_accumulator.PRICE_PER_1K_TOKENS
     ):
         raise ValueError("provider has no price")
     # Serialized UTF-8 bytes include text and protocol framing and bound input

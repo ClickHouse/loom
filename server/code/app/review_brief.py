@@ -843,6 +843,18 @@ async def _build_on_miss(
     return _Served(payload, source)
 
 
+async def merged_pr_facts(
+    repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int
+) -> dict[str, Any] | None:
+    """The facts of PR `pr_number` merged inside the indexed head, read as `_build_on_miss`
+    reads them: the PR ledger's row when it names the merge commit, else the mirror's
+    (`_mirror_facts`); None when neither holds it."""
+    facts = await repo.pr_merge_facts(org, ns, pr_number=pr_number, merge_sha="")
+    if facts and sha_text(facts.get("merge_sha")):
+        return facts
+    return await _mirror_facts(repo, org, ns, cfg, pr_number=pr_number, merge_sha="")
+
+
 async def _mirror_facts(
     repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int, merge_sha: str
 ) -> dict[str, Any] | None:

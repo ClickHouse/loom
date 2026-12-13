@@ -50,6 +50,7 @@ from server.erasure.store.predicates import (
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
     USER_GRAPH_KEYS,
+    USER_LIVE_SEARCH_NAMESPACES,
     USER_MEMORY_KEYS,
     USER_PARENT_KEYS,
     USER_PRECEDENT_KEYS,
@@ -73,6 +74,7 @@ from server.knowledge.domain.source_bindings import (
     WORKER_HISTORY,
     worker_owner_rows,
 )
+from server.memory.domain.spelling_rollup_sql import TABLE as SPELLING_TABLE
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -203,6 +205,15 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_extraction_queue",
+        "1",
+        UID,
+        "raw_evidence.delete",
+        "raw_evidence.delete",
+        session_step="raw_evidence.delete",
+    ),
+    # User corrections hold a turn's excerpt and model text read from it.
+    Substrate(
+        "loom.memory_user_corrections",
         "1",
         UID,
         "raw_evidence.delete",
@@ -636,6 +647,25 @@ _CENSUS: tuple[Substrate, ...] = (
         "documents.tombstone",
     ),
     Substrate("loom.document_blobs", "1", None, "documents.tombstone", None, final=False),
+    # What Loom derives from a document's text: its sections, frontmatter properties and
+    # anchor warnings, and one row per anchor with the declaration as written. A user's
+    # keys go whole, so every version counts.
+    Substrate(
+        "loom.document_parses",
+        "1",
+        UID,
+        "living_documents.delete",
+        "living_documents.delete",
+        final=False,
+    ),
+    Substrate(
+        "loom.document_anchors",
+        "1",
+        UID,
+        "living_documents.delete",
+        "living_documents.delete",
+        final=False,
+    ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate(
         "loom.blob_uploads", "1", UID, "documents.tombstone", "documents.tombstone", final=False
@@ -679,6 +709,16 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.memory_vectors", "1", UID, "memory_vectors.drop", "memory_vectors.drop", final=False
     ),
+    # The spelling counts a whole-namespace search reads and its trace shows. No user
+    # axis: the user scope counts the namespaces where a search row of the user is still
+    # live, whose counts may still hold it, and `memory.retire` rebuilds them.
+    Substrate(
+        SPELLING_TABLE,
+        "1",
+        USER_LIVE_SEARCH_NAMESPACES,
+        "term_aggregates.delete",
+        "memory.retire",
+    ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -708,6 +748,9 @@ _CENSUS: tuple[Substrate, ...] = (
 #   procedure_runs / query_nodes / session_outcomes / term_aggregates .delete
 #                                    — derived ledgers without a read path
 #                                       into memory content; not censused.
+#                                       The spelling counts that
+#                                       term_aggregates.delete also deletes
+#                                       are read by a search: a census row.
 #   code_index.purge                 — the repository index; its two
 #                                       content tables are census rows, the
 #                                       rest are derived from them.
@@ -784,7 +827,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "procedure_runs.delete": ("loom.procedure_runs",),
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
-    "term_aggregates.delete": TERM_AGGREGATE_TABLES,
+    # The spelling counts are a census row; the other aggregates are not.
+    "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
     "code_index.purge": CODE_INDEX_STEP_ONLY_TABLES,
     # Who began each still-open run (KeeperMap: ids and user ids, no run text);
     # dropped beside the runs, not counted.
@@ -960,7 +1004,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, version, state, when it was "
-        "suspended, and its owner claim's hash and times; no memory, no subject or email."
+        "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
+        "memory, no subject or email. A deleted org's row is kept, so its name stays retired."
+    ),
+    "loom.org_deletions": (
+        "with no router, the org_delete job's record of each org it erases: its step, its "
+        "place in each step, the time its stop wait started and the org's final usage sums; "
+        "no memory content, kept after the org is deleted."
     ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects a redeemed owner claim made org "
@@ -1206,7 +1256,8 @@ def census_tables(scope_type: str) -> list[str]:
 # already. The link queue and the LLM cache are a week-long queue and cache, not ordered
 # by org; a code link goes with its loom.memory row, and so does an event ref; an upload
 # records who uploaded which original, and a usage event a request's use of a memory,
-# with no content.
+# with no content; a document's anchors go with its loom.documents row (and are ordered
+# by code namespace).
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
@@ -1215,6 +1266,7 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.memory_event_refs",
         "loom.blob_uploads",
         "loom.memory_usage_events",
+        "loom.document_anchors",
     }
 )
 

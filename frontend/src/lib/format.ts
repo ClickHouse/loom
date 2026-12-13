@@ -71,6 +71,13 @@ export function daysLeftToRestore(tombstonedAt: string | null | undefined, now =
   return Math.max(0, 14 - Math.floor(age / (24 * 3600 * 1000)));
 }
 
+/** The hours a window that ends now spans to reach back to `time`: its whole hours ago and
+ *  the hour under way; 1 for a time to come or one that does not parse. */
+export function hoursSince(time: string | null | undefined, now = Date.now()): number {
+  const t = parseChTime(time);
+  return t ? Math.max(1, Math.ceil((now - t.getTime()) / 3_600_000) + 1) : 1;
+}
+
 /** "13 days left to restore", or "in grace window" when the time is unknown. */
 export function restoreText(tombstonedAt: string | null | undefined): string {
   const daysLeft = daysLeftToRestore(tombstonedAt);

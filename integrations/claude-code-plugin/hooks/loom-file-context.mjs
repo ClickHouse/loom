@@ -95,13 +95,15 @@ import {
   relativeForLookup,
   releaseLookup,
   repoLookupUnanswered,
+  runLabelHeaders,
   seenKey,
   targetPath,
   teamRulesNamespace,
   withHeld,
   withoutHeld,
 } from "../lib/file-context.mjs";
-import { readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
+import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 
@@ -270,7 +272,12 @@ async function afterRead(payload, token, wait) {
     const emptyCounts = !repoLookupUnanswered(root);
     const entry = readCache(root);
     const repoIds = checkoutRepoIds(scope, cwd);
-    const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: READ_LOOKUP_TIMEOUT_MS };
+    const bound = {
+      token,
+      serverUrl: resolveServerUrl(),
+      timeoutMs: READ_LOOKUP_TIMEOUT_MS,
+      headers: runLabelHeaders(sessionId),
+    };
     const answers = await Promise.all(
       unseen.map(({ rel }) =>
         lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, repoIds, post: postBounded, bound }),
@@ -341,7 +348,7 @@ async function beforeEdit(payload, token) {
       entry,
       repoIds: checkoutRepoIds(scope, cwd),
       post: postBounded,
-      bound: { token, serverUrl: resolveServerUrl() },
+      bound: { token, serverUrl: resolveServerUrl(), headers: runLabelHeaders(sessionId) },
     });
     if (answer === null) {
       remember(sessionId, [unanswered]);

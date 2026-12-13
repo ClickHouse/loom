@@ -597,8 +597,11 @@ def test_a_plugin_the_managed_settings_turn_off_asks_whoever_sets_them(tmp_path:
     (tmp_path / ".claude" / "settings.json").write_text("{}")
     remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
     assert detail().startswith("`loom@loom` is installed")
-    assert f"The managed settings in {remote} turn clickhouse-loom@loom off" in detail()
+    assert f"The managed settings in {remote}, which override every other" in detail()
+    assert "settings file, turn clickhouse-loom@loom off" in detail()
     assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in detail()
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": True}}))
+    assert "managed settings" not in detail()  # the managed settings turn it on: the plain move
     remote.unlink()
     assert "managed settings" not in detail()  # nothing keeps it off: the plain move
 
@@ -906,7 +909,7 @@ def test_claude_code_registration_token_is_probed(tmp_path: Path) -> None:
         json.dumps(
             {
                 "mcpServers": {
-                    "loom": {
+                    "loom-team": {
                         "type": "http",
                         "url": "https://loom.test/mcp",
                         "headers": {"Authorization": f"Bearer {TOKEN}"},
@@ -922,8 +925,12 @@ def test_claude_code_registration_token_is_probed(tmp_path: Path) -> None:
     g = _grades(checks)
     assert g["client:claude-code:mcp-token"] == "FAIL"
     d = _detail(checks, "client:claude-code:mcp-token")
-    assert "~/.claude.json mcpServers.loom" in d and "kid unknown" in d and "failed to connect" in d
-    assert "claude mcp remove" in d
+    assert (
+        "~/.claude.json mcpServers.loom-team" in d
+        and "kid unknown" in d
+        and "failed to connect" in d
+    )
+    assert "`claude mcp remove loom-team -s user` then" in d
     _, accepted, _ = _http()
     ok = dc.claude_code_checks(tmp_path, "https://loom.test", post_json=accepted, now=NOW)
     assert _grades(ok)["client:claude-code:mcp-token"] == "PASS"

@@ -5,13 +5,16 @@ the namespace's open problem reports in counts and its reported documents
 (`report_counts`), and the served facts whose linked code or source document
 changed, those whose cited document holds another title or text or is gone included
 (`curator_citing`); each finding names `memory.update_by_id`, guarded by the fact's
-current content hash, for a person to run under their own name. The primer measures the
+current content hash, for a person to run under their own name. A reported fact also
+carries the newest correction on its report, whoever opened it, in an id and codes. The
+primer measures the
 guide and the pinned facts against the startup context's budgets, and two more lists
 name the facts
 served day after day or to several readers (`memory.pin`), each with its days, readers
 and sessions as counts, and the pins nobody labels as used (`memory.unpin`). The
 sections are read side by side, then one read cites the live
-revision of every fact they list. Every answer also says whether the curator's
+revision of every fact they list, beside one read of the newest correction on each
+listed report. Every answer also says whether the curator's
 scheduled pass runs in the namespace, when its next pass is due, how its newest pass
 ended and how many repeated questions it gave each code, from the namespace's registry
 row and its newest pass row, and lists what the
@@ -54,11 +57,13 @@ from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app.corrections import CorrectionLink, newest_for_reports
 from server.knowledge.app.report_counts import open_report_counts, reported_targets
 from server.memory.api.models_curator import (
     CuratorBudget,
     CuratorCode,
     CuratorCorrectionCount,
+    CuratorCorrectionLink,
     CuratorFinding,
     CuratorFindings,
     CuratorFlagged,
@@ -92,6 +97,7 @@ from server.memory.domain.context_layout import (
     tokens_of,
 )
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
+from server.memory.domain.provenance import CURATOR_ACTOR
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import reminders as reminder_store
@@ -203,12 +209,13 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         )
     # One read for the report: the live revision of every fact its lists show. Beside
     # it, once the sections gave their connections back, the namespace's newest request
-    # for opinions.
+    # for opinions and the newest correction on each reported fact's report.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
-    revisions, request = await asyncio.gather(
+    revisions, request, links = await asyncio.gather(
         revisions_for(org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()),
         newest_request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
+        _corrections(org, ns, flagged),
     )
     if opinions is not None:
         opinions = opinions.model_copy(update={"request": request})
@@ -221,7 +228,7 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         mirrored_source=running.mirrored,
         mirrored_source_note=codes.MIRRORED_SOURCE_NOTE if running.mirrored else "",
         proposals=proposals,
-        flagged=_flagged_findings(org, ns, flagged, revisions),
+        flagged=_flagged_findings(org, ns, flagged, revisions, links),
         stale=_findings(org, ns, stale, revisions),
         primer=primer,
         pin=_findings(org, ns, pin, revisions),
@@ -429,7 +436,7 @@ async def _budget(org: str, ns: str) -> CuratorBudget:
     The spend is read for a namespace with no cap too. A cap or a spend that cannot be
     read says so, in the section and in `degraded`, and shows no figure."""
     try:
-        snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, read_uncapped=True)
+        snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, for_status=True)
     except Exception as e:  # noqa: BLE001 — an unread budget is said, never shown as nothing spent
         degradations.partial("curator.status", "budget_unread", e)
         return CuratorBudget(unavailable=codes.UNREADABLE)
@@ -615,6 +622,24 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
         for r in by_fails
     ]
     return _Section(tuple(listed[:limit]), reports=reports)
+
+
+async def _corrections(
+    org: str, ns: str, flagged: _Section | None
+) -> dict[str, CorrectionLink] | None:
+    """The newest correction on the report of each reported fact the `flagged` section
+    lists, by report id: one statement for all of them. No read, and no link, for a
+    section that lists no reported fact. None when the read failed, which the section
+    then says: a fact with no link would read as one nobody prepared a correction for."""
+    listed = flagged.listed if flagged is not None else ()
+    refs = [f.ref for f in listed if f.code == codes.PROBLEM_REPORTED and f.ref]
+    if not refs:
+        return {}
+    try:
+        return await newest_for_reports(org, ns, refs)
+    except Exception as e:  # noqa: BLE001 — a failed correction read must not fail the status
+        degradations.partial("curator.status", "corrections_unread", e)
+        return None
 
 
 async def _stale(org: str, ns: str, limit: int) -> _Section:
@@ -859,13 +884,31 @@ def _findings(
 
 
 def _flagged_findings(
-    org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
+    org: str,
+    ns: str,
+    section: _Section | None,
+    revisions: Mapping[Any, dict[str, Any]],
+    links: Mapping[str, CorrectionLink] | None,
 ) -> CuratorFlagged | None:
-    """The `flagged` section's findings with the open reports it carries."""
+    """The `flagged` section's findings with the open reports it carries, each reported
+    fact with the newest correction on its report. `links` is None when the corrections
+    could not be read: no finding carries one then, and the section says so."""
     findings = _findings(org, ns, section, revisions)
     if findings is None or section is None:
         return None
-    return CuratorFlagged(**dict(findings), reports=section.reports)
+    for finding in findings.items:
+        link = (links or {}).get(finding.ref)
+        if link is not None and finding.code == codes.PROBLEM_REPORTED:
+            finding.correction = CuratorCorrectionLink(
+                correction_id=link.correction_id,
+                state=link.state,
+                result=link.result,
+                plan_state=link.plan_state,
+                by_curator=link.opened_by == CURATOR_ACTOR,
+            )
+    return CuratorFlagged(
+        **dict(findings), reports=section.reports, corrections_unavailable=links is None
+    )
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

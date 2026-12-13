@@ -11,7 +11,6 @@ import {
   type NewReportSearch,
   PROBLEM_MAX,
   type ReportKind,
-  reportsAbsent,
   submitReport,
 } from "../api/reports";
 import type { ItemTarget, ReviewedWrite } from "../api/stewardship";
@@ -24,6 +23,7 @@ import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { isOpAbsentNotMissing } from "../lib/opAbsent";
 import { navigationHref, useStore } from "../lib/state";
 import { randomId } from "../views/assistant/conversations";
 
@@ -267,7 +267,7 @@ export function ReportProblemDialog(props: ReportProblemProps | ReportMissingPro
     } catch (e) {
       if (!mounted.current) return;
       if (e instanceof ApiError && e.code === "PRECONDITION_FAILED") setRefusal("changed");
-      else if (reportsAbsent(e)) setRefusal("absent");
+      else if (isOpAbsentNotMissing(e)) setRefusal("absent");
       else setFailure(errorLine(e));
     } finally {
       if (mounted.current) setBusy(false);

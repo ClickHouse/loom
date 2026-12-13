@@ -605,7 +605,6 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     from server.code.domain.index.repos import configured_repos, repo_for_namespace
     from server.core.ch import get_client
     from server.erasure.app.namespace_purge import erase_namespaces_detached
-    from server.erasure.app.saga import HANDOFF_BEFORE_DEADLINE_S
     from server.identity.api.models import NamespaceDeleteInput
 
     _require_same_org(input.org)
@@ -640,7 +639,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         # Past the registry row a retry finds no repository to purge, so the namespace
         # delete and the purge's registration after it start with a minute in hand.
         left = write_deadline.left_s()
-        if left is not None and left <= HANDOFF_BEFORE_DEADLINE_S:
+        if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
             raise RequestDeadlineError(
                 "too close to the request's write deadline to retire the repository; retry it"
             )

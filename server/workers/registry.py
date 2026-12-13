@@ -260,6 +260,13 @@ _WORKERS: tuple[_Worker, ...] = (
         "erasure_recovery_enabled",
         "erasure_recovery_interval_seconds",
     ),
+    # Erases the orgs org.delete moved to `deleting`.
+    _Worker(
+        "org_delete",
+        "server.erasure.workers.org_delete",
+        None,
+        "org_delete_interval_seconds",
+    ),
     _Worker(
         "erasure_reclaim",
         "server.erasure.workers.reclaim",
@@ -869,10 +876,12 @@ RUNS_UNDER_TEXT: dict[Mode, str] = {
 
 def _outside_mode(row: _Worker) -> Mode | None:
     """The mode the row runs under when this process is not in it; None in its mode."""
+    from server.core import pg
+
     if row.runs_under == "cell":
         in_mode = bool(settings.cell)
     else:
-        in_mode = row.runs_under in (None, settings.storage_authority)
+        in_mode = row.runs_under in (None, pg.authority())
     return None if in_mode else row.runs_under
 
 
@@ -980,6 +989,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
+    "org_delete": "erases the orgs a platform admin deleted: a deletion",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
 }
 

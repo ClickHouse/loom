@@ -57,7 +57,7 @@ export LOOM_INSTANCE_LABEL=iso:stale-recall LOOM_BUILD_COMMIT="$(git rev-parse H
 export LOOM_BASE_URL=http://127.0.0.1:7790
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f -v "$LOOM_CH_CONTAINER" >/dev/null' EXIT
 until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
   kill -0 "$server_pid" || exit 1
   sleep 2
@@ -113,7 +113,7 @@ export LOOM_INSTANCE_LABEL=iso:glossary LOOM_BUILD_COMMIT="$(git rev-parse HEAD)
 .venv/bin/python -m server.embedding.local_models fetch bge-small
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f -v "$LOOM_CH_CONTAINER" >/dev/null' EXIT
 until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
   kill -0 "$server_pid" || exit 1
   sleep 2
@@ -1059,6 +1059,16 @@ export LOOM_API_KEY=$(loom mint-token --subject bench-raw-vs-extracted --org dev
   --consumer eval-raw-vs-extracted --traffic-class bench --ttl-days 7)
 ```
 
+The run erases each namespace it wrote with an `erasure.request` of its own (scope
+`namespace`), which admin on that namespace may request: that is why the token carries
+`--roles admin`. An erasure of one namespace tombstones its rows instead of purging them.
+Neither the idle collector nor a prefix `loom namespaces-gc` scan sees a tombstoned
+namespace, so the bytes stay until you purge the run's namespaces by name:
+`loom namespaces-gc --org <org> --include-registered --idle-hours 0 --erase --namespace <ns> …`.
+The run's last line prints that command with every namespace it erased. The preflight
+erases its probe namespace the same way before any paid call, and a token that cannot is
+refused with the mint command above.
+
 **The data.** LongMemEval-S reads `bench/datasets/longmemeval_s_cleaned.json`
 ([datasets](#third-party-datasets)). BEAM reads its chats from `<OUT>/beam-data`, so a
 resume finds them again. Pull them once, without a server and without spend:
@@ -1067,6 +1077,25 @@ resume finds them again. Pull them once, without a server and without spend:
 PYTHONPATH=$PWD .venv/bin/python bench/beam.py --data-dir /tmp/loom_raw_vs_extracted/beam-data \
   --fetch "100K:$(seq -s, 1 20);500K:$(seq -s, 1 35)" --dry
 ```
+
+**Load on the server.** The harness waits up to 600 seconds for an extraction, import,
+erasure or other call of its own (`LOOM_CALL_TIMEOUT_S` in `bench/raw_sessions.py`); the
+agent loops' tool calls keep 60 seconds. An extraction makes more than one model call on
+the server, and a call the harness gave up on still runs and is still paid for. An
+extraction is sent once; a 5xx comes back after the server paid for the model, so the item
+breaks instead of paying twice. The extraction and import calls of all items together stay
+at half the server's ClickHouse connection pool (`LOOM_CH_POOL_MAXSIZE` in the env file,
+32 of the default 64), which leaves the rest to the loops' searches and the server's own
+workers. The dry run and each stage's first lines print the bound.
+
+**The estimate.** The dry run prices an item's extraction per write body. Each model call
+reads the extraction prompt (`EXTRACTION_PROMPT_TOKENS`) besides the body's text
+(`EXTRACTION_IN_PER_CHAR` input tokens a character) and writes `EXTRACTION_OUT_PER_CHAR`
+output tokens a character, with `EXTRACTION_CACHED_SHARE` of the input read from the
+prompt cache. The low end takes the larger cached share and the smaller output, the high
+end the other two. The constants come from a run's server-recorded tokens and cost per
+item set against the items' characters; recalibrate them the same way when the extraction
+prompt or model changes. Loops, judges and embeddings add their planning figures.
 
 **The runbook.** Each step prints the next one.
 
@@ -1435,7 +1464,7 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
-| `bench/fixtures/capture_precision.json`                                          | 65 cases in 7 classes, 83 sessions, 77 labelled items                           | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
+| `bench/fixtures/capture_precision.json`                                          | 70 cases in 7 classes, 90 sessions, 102 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |

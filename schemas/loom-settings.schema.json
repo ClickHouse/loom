@@ -290,6 +290,20 @@
           "type": "number",
           "description": "Seconds boot waits for the first load of the tracker registry and the runtime overrides, and the first publish of the dashboard bundle, before it serves; readiness stays false until the first two load."
         },
+        "budget_spend_cache_seconds": {
+          "default": 60.0,
+          "maximum": 600,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds a namespace's caps and spend, read in one statement, answer this process's cost checks before they are read again; also the longest a failed read backs off before the next. 0 reads on every check."
+        },
+        "budget_spend_stale_seconds": {
+          "default": 600.0,
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call) while the next reads fail; at least budget_spend_cache_seconds."
+        },
         "budget_violation_audit_burst": {
           "default": 5,
           "type": "integer",
@@ -515,6 +529,11 @@
           "default": 5.0,
           "type": "number",
           "description": "Seconds an idle pooled connection is kept. Must stay BELOW the Cloud load balancer's idle cutoff (8 s) so loom closes first: a peer-closed pooled TLS connection is never reaped under uvloop (`LOOM_UVICORN_LOOP=uvloop`)."
+        },
+        "ch_log_comment_seq_site": {
+          "default": false,
+          "type": "boolean",
+          "description": "Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. For CI's statement-shape test; off in production."
         },
         "ch_log_comment_statement_digest": {
           "default": false,
@@ -1566,7 +1585,7 @@
           "default": 3,
           "minimum": 1,
           "type": "integer",
-          "description": "Attempts of a head-stable build (code.map, orientation context packs) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload."
+          "description": "Attempts of a head-stable build (code.map, orientation context packs, code.read scope bundles) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload."
         },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,
@@ -3894,7 +3913,7 @@
           "maximum": 3600,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 delete statements a table or at its time budget (1 to 3600)."
+          "description": "Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 lists of versions or at its time budget (1 to 3600)."
         },
         "knowledge_retired_version_purge_seconds": {
           "default": 604800,
@@ -5894,7 +5913,7 @@
           "default": 6,
           "minimum": 0,
           "type": "integer",
-          "description": "A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most (\"datalakecatalog\" -> \"DataLakeCatalog\"; never \"what\" -> \"What\"). A bounded read of each word's rows through two text indexes, beside the embed, reused for a minute; fail-open. 0 = off."
+          "description": "A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most (\"datalakecatalog\" -> \"DataLakeCatalog\"; never \"what\" -> \"What\"). One read beside the embed, reused for a minute: of the spelling roll-up by key for a whole-namespace caller, of the caller's own rows for a narrowed one; fail-open. 0 = off."
         },
         "memory_search_recency_pool_weight": {
           "default": 0.0,
@@ -5952,7 +5971,7 @@
           "default": 0.4,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at three eighths of this bound."
+          "description": "Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. A whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads the caller's own rows."
         },
         "memory_search_tier_stop_similarity": {
           "default": 0.4,
@@ -6067,6 +6086,11 @@
           "default": 2,
           "type": "integer",
           "description": "Recall-equivalents one `used` event (run.complete memories_used, memory.outcome \"used\") adds to search-side reinforcement; the boost follows use, not exposure. 0 = recorded, not reinforcing."
+        },
+        "memory_user_corrections_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether session captures that declare it (the coding plugins) record user corrections; false records none anywhere, whatever a namespace's `user_corrections` switch says."
         },
         "memory_value_advisory_chars": {
           "default": 30000,
@@ -6566,6 +6590,25 @@
           "minimum": 0,
           "type": "integer",
           "description": "Live memories one org may hold under the Postgres memory authority; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up there needs this and the next one set."
+        },
+        "org_delete_batch_rows": {
+          "default": 10000,
+          "maximum": 10000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000."
+        },
+        "org_delete_grace_days": {
+          "default": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days after an org's suspension before org.delete may delete it; `immediate` with a reason deletes it sooner. 0 = no grace."
+        },
+        "org_delete_interval_seconds": {
+          "default": 3600,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds between passes of the org_delete job, which erases the rows of orgs being deleted; at least 600."
         },
         "org_host_suffix": {
           "default": "",

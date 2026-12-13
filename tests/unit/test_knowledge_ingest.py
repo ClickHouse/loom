@@ -21,7 +21,6 @@ from typing import Any
 
 import pytest
 
-from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -1317,6 +1316,27 @@ def test_a_failure_after_the_document_row_ends_the_job_published(
     assert world.superseded[-1] == ("repo://retention.sql", world.documents[-1]["version"])
 
 
+def test_a_publish_whose_retirement_failed_records_its_anchors(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is in and the job ends published, so its sections and anchors are
+    recorded then: no later write may come to record them for an ingested file."""
+    from server.knowledge.app import document_effects
+    from server.knowledge.app.anchoring import AnchorOutcome
+
+    recorded: list[tuple[str, int]] = []
+
+    async def after_publish_many(ctxs: Any) -> list[AnchorOutcome]:
+        recorded.extend((c.route, c.row.version) for c in ctxs)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", after_publish_many)
+    _run(world, _ingest(world, _upload(world)))
+    world.fail_retire_older = RuntimeError("a defect")
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    assert recorded == [("knowledge.ingest", d["version"]) for d in world.documents]
+
+
 def test_a_failed_retirement_is_reported_with_its_own_cause_chain(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1699,19 +1719,20 @@ def test_a_write_between_the_revision_and_the_claim_fails_the_publish(world: Wor
     assert world.retired == [job["doc_version"]]
 
 
-def test_the_publish_reads_the_source_under_its_claim_with_sequential_consistency(
+def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the publish's read of the source under the claim may land on a replica
     that a write which released the claim just before has not reached: the publish would
-    miss it and number the revision that write took."""
+    miss it and number the revision that write took. The store reads an own write where
+    every write is (`own_write` of `documents.get_many_by_uris`)."""
     claimed: list[str] = []
     reads: list[bool] = []
     world.in_claim = lambda: claimed.append("source")
 
     async def heads(*a: Any, **kw: Any) -> Any:
         if claimed:
-            reads.append(sequential_reads_active())
+            reads.append(kw.get("own_write") is True)
         return await heads_from_reads(*a, **kw)
 
     monkeypatch.setattr(ingest_run.documents_repo, "document_heads", heads)

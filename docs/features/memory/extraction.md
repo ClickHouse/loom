@@ -120,9 +120,13 @@ preference, a decision, a fact about their setup. What the user asks for the tas
 not. An option a turn put forward that no user turn decided is one fact with
 `"stage": "proposed"`, written as the option, then the hedge: "Move CI caching to a Redis
 sidecar — floated by the assistant; the user said maybe later". The parser writes the
-hedge in that form whatever punctuation the model used, and the write types the fact
-`decision` and tags it `decision` and `decision:proposed`, so it reads undecided
-([stage and speaker](#stage-and-speaker)). A user turn that accepts or rejects an option
+hedge in that form whatever punctuation the model used. It reads any stage whose first
+word is "proposed" as that stage, and moves a hedge the model wrote after the word
+("proposed — floated by the assistant; no user reply") onto a value that holds none. The
+write types the fact `decision` and tags it `decision` and `decision:proposed`, so it
+reads undecided ([stage and speaker](#stage-and-speaker)). A user turn that puts an option
+off ("not now", "leave it for another day") decides nothing: the option stays proposed,
+with that reply in its hedge. A user turn that accepts or rejects an option
 for the project, an earlier session's too, even as "do it now", is a decision: one fact
 citing that turn, which can [adopt](#a-users-decision-adopts-a-stored-idea) the stored
 idea. A fact of a session capture that cites no user turn keeps the turns it cites: the
@@ -791,6 +795,19 @@ request's `(org, namespace, agent)`:
 session's support of one. A failed queue
 write is named in `pipeline_errors` and the rule is dropped.
 
+## User corrections
+
+A capture that counts user corrections (it sends `count_user_corrections: true` and every
+[switch](user-corrections.md#switches) is on) makes a second model call at the same time
+as its extraction, the corrections call, with the extraction model and a prompt of its own:
+the user turns that answer an assistant turn, each after the end of that assistant turn,
+and the memories a correction can name, among them the heads of up to 8 memories the
+session was served (from `served_keys` and the run's read receipts). The extraction itself
+is sent the same prompt and the same input as for any other capture, and every step after
+it reads the nearest rows only. A corrections call that fails costs the capture its
+corrections, never its facts. The capture records what the call lists as private events
+([user corrections](user-corrections.md)).
+
 ## Echoes: `session_values`
 
 Most junk in session captures is the session repeating what Loom already told it. Two
@@ -1051,7 +1068,8 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
 - **What follows it.** Every model call of the memory, knowledge and observe planes
   that writes stored text from raw text:
   `memory.set_from_messages` inline and deferred (the queue reads the policy when it
-  replays the request) with its retries and its coverage sweep, the typed-record value
+  replays the request) with its retries, its coverage sweep and its
+  [user-corrections call](user-corrections.md), the typed-record value
   stage, the session digest, observation replays from the `observe_extract` worker and
   that worker's event and hint notes, the `conversation.compact` summary, the
   `session.brief_save` rewrite, the context lines `memory.bulk_set` writes with
@@ -1107,8 +1125,9 @@ the one model-written part, and they follow the policy). Pair it with the
 
 ## Stage and speaker
 
-Every memory read (`memory.get`, `memory.list`, `memory.search`, `memory.brief`) carries
-two fields derived from the row's tags, type, pin and attestation. Nothing new is stored.
+Every memory read (`memory.get`, `memory.list`, `memory.search`, `memory.brief`,
+`memory.proposals`) carries two fields derived from the row's tags, type, pin and
+attestation. Nothing new is stored.
 
 - `said_by` names who said it, from the `source_role:` tags a capture writes: `user`,
   `assistant`, `mixed` (both) or `""` for a row with no role tag, such as a direct
@@ -1199,6 +1218,38 @@ session's scoped memories and asks which should apply everywhere. During a rolli
 upgrade, a capture stores no scoped memory until every replica can keep scopes apart: a
 scoped fact is dropped (`extract.scope`, `fleet_not_ready`) until then.
 
+Who states an instruction does not change its scope. The extractor sets `scope` from the
+limit the user states, and nothing after that changes the scope from who spoke, so a
+task-only or branch-only limit stays that scope when a senior person states it.
+Capture does not weight a fact by authority. It writes `source_role:` tags for the turns
+the fact cites, and a read derives `said_by` and `stage` from those tags, the row's type,
+its pin and its attestation ([stage and speaker](#stage-and-speaker)). A standing
+expectation the user states about a named reviewer or maintainer is kept as a fact about
+that person, and it follows the same scope rules.
+
+A rule becomes a standing rule when someone decides it, in any of these ways:
+
+- They state it as a rule in a session. It is stored with no scope tag, and a user turn
+  makes the row read `decided`.
+- A later capture [adopts](#a-users-decision-adopts-a-stored-idea) a user's decision of a
+  stored idea.
+- They pin or edit it on the dashboard
+  ([undecided memories](../dashboard.md#undecided-memories)). A pin or an edit decides
+  the row. In a namespace a team shares, a pin puts the row in front of every member who
+  took the namespace up
+  ([a namespace a team shares](../namespaces-and-sharing.md#a-namespace-a-team-shares)).
+
+`memory.apply_everywhere` lifts a session or branch limit. The row's stage stays as it was.
+
+Where `review_policy` is `independent`, shared memory from a writer who is not a person
+waits until an admin who is not the proposer accepts the proposal in the
+[Review queue](../dashboard.md#the-review-queue)
+([the review rule](./writing.md#the-review-rule),
+[proposals](./writing.md#proposals)). Acceptance leaves a session or branch limit in place.
+
+A decision for the task alone does not
+[adopt](#a-users-decision-adopts-a-stored-idea) a stored idea.
+
 When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
 The call's `effective` field is the text an extraction on that namespace is given.
 The policy is an instruction to the model, not a check after the write: a row that
@@ -1263,6 +1314,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                |
 | `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).     |
 | `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)). |
+| `count_user_corrections`       | `true` (a coding plugin's capture) records the turns where the user corrects the agent ([user corrections](#user-corrections)).                                            |
+| `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the corrections call sees their heads.                                                        |
 
 ### Response fields
 

@@ -1868,8 +1868,8 @@ made from the head the authority holds until ClickHouse holds it.
 
 ### Memories made stale by an event
 
-A memory such as "auth refactor in progress, waiting on PR #4127" stops being true when
-that PR merges, and nothing writes the memory then. The `memory_code_links` worker keeps
+A memory such as "auth refactor in progress in PR #4127" stops being true when that PR
+merges, and nothing writes the memory then. The `memory_code_links` worker keeps
 the PRs and issues each memory's text names in `loom.memory_event_refs`, one row per
 (memory, code namespace, ref), and a read joins the cued refs to the PR-history mirror
 (`loom.code_gh_items`, `loom.code_pr_history`) when it serves them
@@ -1893,10 +1893,12 @@ or `_` and a letter, so a plain word, a number or a date is none, and the last t
 take only a name with a `/`, so prose such as "on read-only" or "on user_id" names none;
 a name that ends in `/` or a file extension is a path; a release line (`release*`) and
 the trunk's own branch are left out, and a remote's `origin/` is dropped. A ref is cued when the wording around it says the item was open when the text
-was written ("waiting on", "until ... lands", "blocked by", "in progress", "draft", "not
-merged"); "waiting", "blocked" and "until" count only within six words of the ref with no
-clause break between, and a number cited as done ("fixed in #12", "#12 was merged", a URL
-the same way) is not cued. Refs are stored in the repository the memory is linked in, or
+was written ("until ... lands", "in progress", "draft", "not merged"); "until" counts only
+within six words of the ref with no clause break between, and a number cited as done
+("fixed in #12", "#12 was merged", a URL the same way) is not cued. Wording such as
+"waiting on", "blocked by", "still open" or "TODO" cues nothing: in a memory it more often
+records history or names something else, such as a setting, than says that the item is
+still open. Refs are stored in the repository the memory is linked in, or
 the one a URL names when the org indexes it; a memory of a repository not indexed here
 keeps its plain numbers (not its branches) under its `repo:` tag, which never mark and
 only tell coverage that its memories name a PR or issue. Each row carries the
@@ -2463,6 +2465,31 @@ treat those summaries as the user's rows, and the census counts them the same wa
 - `memory.retire` retires a summary written since, its shared copies and the answers that
   quoted it; in a purge it also runs the chunk, vector, graph-link and history steps again
   before it deletes the rows that name the summary.
+- Once those search rows are retired, and in a purge before the user's rows that name the
+  namespaces are deleted, `memory.retire` rebuilds the spelling counts. The spelling
+  roll-up (`loom.memory_spelling_freq`) keeps no user, so it folds each namespace that held
+  a row of the user again from its live rows: no spelling only the user wrote stays
+  counted. Every run of the step rebuilds, so a rerun after a failed rebuild does too. It
+  first runs `memory_spelling_freq_refresh` until a pass has folded past the newest search
+  row of those namespaces. A pass folds a version once it is 10 s old and reads no
+  `FINAL`. The erasure's tombstone stamps every version of a live key, but a key deleted
+  just before the erasure keeps its older live version unstamped: its newest version is
+  already tombstoned, so the tombstone finds nothing live to stamp, and a pass that has not
+  reached the older version would fold it. So could a pass that was running when the
+  tombstone landed. `term_aggregates.delete` waits the same way. The rebuild deletes and
+  folds under each namespace's claim, which every rebuild holds (the
+  `loom lexical-stats-rebuild` command too), so no other rebuild's fold that read the
+  user's rows lands after the delete; `term_aggregates.delete` waits until no rebuild holds
+  the claim of its namespaces. A rebuild folds a namespace one range of its sort key a
+  statement, cut at keys sampled from the namespace so that each range holds about 200,000
+  rows, each statement reading only its range's granules under a 60 s deadline. ClickHouse
+  runs a statement cut off on its client on to that deadline, so a rebuild that fails, is
+  cancelled or loses its lease leaves its claims to expire instead of releasing them, and a
+  claim's TTL outlasts the deadline. A step that finds a claim held past its wait fails as
+  one that finds a credit-retraction claim held does (`step_claims.StepClaimBusy`, judged by
+  its holder). The census counts the roll-up rows of a namespace that still holds a live
+  search row of the user, so a write that lands during the saga runs
+  `memory_embeddings.tombstone` and `memory.retire` again.
 
 A `src:` tag names a key, not its writer: where two users of a namespace hold the same
 key, erasing one also takes a summary built from the other's row, with its history,
@@ -2883,6 +2910,43 @@ person. Tags match as stored, case-sensitively.
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a
   fork's pull request that N-1 synced can end a branch row
   ([rule 236](rolling-upgrades.md#the-rules)).
+
+## User corrections
+
+A session capture that declares it (`count_user_corrections`) records the turns where the
+person corrected the agent in `loom.memory_user_corrections`
+([user corrections](../features/memory/user-corrections.md)).
+The table is not memory: no read path serves it as a fact, no belief-revision operation
+changes it, and a row is replaced only by a replay of its own window (`event_id` is a hash
+of the scope, the session, the turn and the row kind) or, in a later rewrite, at a higher
+`version`. The recorder (`server/memory/app/user_corrections.py`, `record`) runs beside the
+evidence links, the chunks and the session summary once the batch is written, and its
+failure never fails the capture: it notes `user_corrections_record_failed`.
+
+- **The write path.** Every row goes through `refusals.insert_content_rows`, the fence the
+  raw evidence takes: it holds the erasure lease for the rows' scope and refuses a row
+  whose claim, instruction or excerpt is a value its writer deleted. The recorder checks
+  those first (`refusals.without_forgotten`) and blanks the text of such an event, so one
+  deleted value does not refuse the window's other rows.
+- **A call of its own.** The corrections come from one more model call,
+  `user_corrections.find_corrections` (stage `extract_user_corrections`), which
+  `_step_llm_extract` runs at the same time as the fact extraction (`gather_or_cancel`: a
+  hold or a failure in one call stops the other). Its system prompt ends with the
+  operator's extraction policy, as the fact call's does. The fact call's prompt and input
+  are the same whether or not the capture declared it, so what a capture writes as memory
+  does not depend on whether it counts corrections. A corrections call that fails or answers
+  without its list leaves `WorkflowState.user_corrections` at None and notes
+  `user_corrections_unread`; the facts are written as usual and the window records no row.
+- **Served heads.** The fetch step reads the heads of up to 8 keys the session was served
+  (`served_context`: the plugin's stash, then the run's read receipts) into
+  `WorkflowState.served_heads`, beside `existing_memories` and never in it. Only the
+  corrections call is shown them (`prompt_memories`); the fact call and every step after
+  it read the nearest rows only. The heads are read across agents under the request's read
+  scope, so no write step may read them: `_retire_forgotten`, for one, deletes under
+  `agent="*"`.
+- **The fleet.** No corrections call is made and no row is written until every live
+  replica runs the table's migration (`instances.every_live_replica_at`): an older
+  replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 
