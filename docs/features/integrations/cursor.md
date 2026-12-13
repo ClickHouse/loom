@@ -169,9 +169,10 @@ Turns are stored only when the namespace has conversation logging on.
 answering yes to its "Keep full session transcripts?" question does the same). It keeps
 the token in `~/.loom/config.json`, writes a wrapper,
 `~/.loom/code-hook/<version>/cursor/loom-session-hook.sh`, that sets `LOOM_BASE_URL`,
-`LOOM_NAMESPACE` (the token's one namespace; a token with several gets no capture) and the
-`loom` CLI's directory on `PATH` before it runs the hook, and adds the wrapper to
-`~/.cursor/hooks.json` as a `sessionEnd` entry. Step 5 below is still yours.
+`LOOM_NAMESPACE` (the token's one namespace; a first install with a token that names
+several adds no capture, and a rerun with such a token keeps the installed capture as it
+is) and the `loom` CLI's directory on `PATH` before it runs the hook, and adds the wrapper
+to `~/.cursor/hooks.json` as a `sessionEnd` entry. Step 5 below is still yours.
 `loom install --client cursor --no-record-sessions` takes the entry and the wrapper out.
 `loom install --remove --client cursor` takes them out too, and also removes the MCP entry
 `loom install` wrote.

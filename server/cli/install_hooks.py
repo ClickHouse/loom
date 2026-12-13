@@ -551,7 +551,7 @@ class _Install:
 
     def bundle(self, *, label: str) -> tuple[Path, bool]:
         """(the installed bundle, whether this run wrote it), with config.json written;
-        `label` names its lines (`config`)."""
+        `label` goes to `config`."""
         if self._bundle_error:
             raise self._bundle_error
         if self._bundle is None:
@@ -566,8 +566,8 @@ class _Install:
 
     def config(self, *, label: str) -> None:
         """~/.loom/config.json at this run's server and token, where the hook reads them.
-        Its lines name `label`: the client, or Cursor's capture, that first needs the file
-        this run."""
+        The lines it prints name `label`: the client, or Cursor's capture, that first needs
+        the file this run."""
         if self._config is None:
             self._config = write_loom_config(
                 self.server_url, self.token, label=label, dry_run=self.dry_run
@@ -638,19 +638,21 @@ class _Install:
         the token's namespace and the `loom` CLI's directory, then runs the shipped
         capture script. A token that names no single namespace keeps a stored capture as
         it is, its wrapper with the text it has and no lines."""
-        had = _wrappers(_read(path))
-        answer = self.record_sessions.answer("cursor", True if had else None, dry_run=self.dry_run)
-        if not (had if answer is None else answer):
+        stored = _wrappers(_read(path))
+        answer = self.record_sessions.answer(
+            "cursor", True if stored else None, dry_run=self.dry_run
+        )
+        if not (stored if answer is None else answer):
             return None
         namespace = _only_namespace(self.token)
-        if not namespace and had:
+        if not namespace and stored:
             # The kept capture reads this run's token from config.json, as a kept hook does.
             self.config(label="cursor capture")
             print(
                 "cursor: transcript capture kept as it is: the token does not name exactly "
                 "one namespace"
             )
-            return had[-1], _read(had[-1]), []
+            return stored[-1], _read(stored[-1]), []
         if not namespace:
             print(
                 "cursor: transcript capture was not installed: the token does not name exactly "
