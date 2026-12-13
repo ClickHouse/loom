@@ -1682,9 +1682,9 @@ deleted since that commit. So does a pass that finds `scip_commit_go` at the bra
 already, set there since by an upload's batch or a build one release behind, before it
 reads the tier current. A delta refused from a retried module's base holds that
 module's run only: the window's modules still run and the watermark moves on. Each
-refused run is held at its target; a pass with several holds runs the rest. A held module is still owed, and the
-unreachable modules of its pass stay owed with it, running again on every pass until it
-builds. The watermark moves past the changes of a module the pass did not build (failed,
+refused run is held at its target; a pass with several holds runs the rest. A held
+module is still owed, and the unreachable modules of its pass stay owed with it, running
+again on every pass until it builds. The watermark moves past the changes of a module the pass did not build (failed,
 unreachable or held), so each changed Go file of that module that holds compiler rows
 (in a full run, or when the window changed the module's own `go.mod` or `go.sum`, each
 file of the module that does) is marked stale, as a skipped document is, and answers name

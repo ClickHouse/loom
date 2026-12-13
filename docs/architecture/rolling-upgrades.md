@@ -4602,8 +4602,9 @@ full stop covers it.
      applies every file of it; N-1's skips the module when no Go file changed, so its
      files keep the edges of the module's last build, as they do on N-1 alone. A
      rollback leaves the marks, which read stale as above.
-     `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends; the
-     mixed-version gate does not check this rule.
+     `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
+     the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 
