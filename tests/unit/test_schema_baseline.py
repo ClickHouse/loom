@@ -271,7 +271,7 @@ def test_the_journal_files() -> None:
         "220_document_anchors.sql",
         "221_knowledge_suite_ids.sql",
         "222_document_marks.sql",
-        "221_oauth_state_connection.sql",
+        "223_oauth_state_connection.sql",
     ]
 
 
