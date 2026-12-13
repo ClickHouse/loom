@@ -189,23 +189,24 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         RuleContract(
             "usage_heuristic",
             1,
-            uncertainty="Two versions kept on purpose read the same: an add again under the "
-            "ClickHouse authority, or under an older build. Under the Postgres authority an "
-            "older version whose retirement is still owed passes through it. An ingestion "
-            "passes through this state when it publishes: it inserts the new version's chunks "
-            "before it writes the document and retires the old ones, and an insert whose "
-            "outcome it could not confirm leaves both live until the job's next run.",
+            uncertainty="A write passes through this state: it inserts the new version's "
+            "chunks before it writes the document and retires the old ones. A build one "
+            "release behind keeps the earlier version when a document is added again at its "
+            "source. Under the Postgres authority an older version whose retirement is still "
+            "owed passes through it. An ingestion passes through this state when it "
+            "publishes, and an insert whose outcome it could not confirm leaves both live "
+            "until the job's next run.",
         ),
         "mixed_versions",
         "Live documents with live chunks of more than one version under the server's "
-        "model: search serves both texts (under the Postgres authority it serves the "
-        "current one alone, a document written before heads excepted, and the older one's "
-        "chunks stay live until their retirement lands). Adding a document again at the "
-        "same source keeps the earlier version beside it under the ClickHouse authority; "
-        "replacing the document at that source retires it.",
-        "Under the ClickHouse authority, replace a changed text document, not add it again "
-        "(under the Postgres authority the next write that inserts the source's chunks "
-        "retires the older version, and the delivery worker retires one still owed). For "
+        "model. Search serves one of them: the newest version among the passages it ranked "
+        "under the ClickHouse authority, the current one under the Postgres authority (a "
+        "document written before heads excepted). Every write that stores a new version "
+        "at a source retires the earlier one, so two live versions mean a write in flight, "
+        "a write of an older build, or an insert whose outcome was not confirmed.",
+        "Write a text document again at that source, by adding or replacing it: the write "
+        "retires the older version (under the Postgres authority the delivery worker "
+        "retires one still owed). For "
         "an ingested one, an ingestion of the source still at its publish stage settles "
         "this state on its next run (its status, by the id the ingestion returned, shows "
         "the stage); only when no ingestion of the source is open, upload its original "

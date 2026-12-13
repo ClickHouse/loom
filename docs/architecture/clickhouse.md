@@ -1801,6 +1801,20 @@ the short list (case 3), when a chunk of that group is on the page served: of tw
 merged pages, the group of one can fall below the cut. The leg records its page for the
 request, as the vector leg records its method.
 
+**One version of an address.** A write stores a new version's chunks, and with them
+their postings, before its document row and the retirement of the older version, so for
+a moment both versions rank. Neither ranking decides which is served: the page passes
+through the serving check ([knowledge search](storage-authority.md#knowledge-search)),
+which keeps the head's version under the Postgres authority and, under the ClickHouse
+authority, the passages of the highest `doc_version` of each `(namespace, source_uri)`
+among the ranked hits. A newest-version term in the ranking and row-read statements is
+not used: it costs every search, covers this leg alone, and returns no passage of an
+address whose ranking ran before the new version's postings and whose row read ran after
+them. The page is not built a second time when a row read comes back short either: that
+adds statements and leaves the window open for a faster row read. A page whose ranking
+ran before a replacement's postings and whose row read ran after the retirement holds no
+passage of that document.
+
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written
 their postings, and one that was reset. It can be removed once no namespace is searched

@@ -500,9 +500,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Namespaces of the caller an all_mine search did not read because it stops
     # at `memory_search_fanout_max_namespaces`; address one by name to search it.
     namespaces_skipped: list[str] = Field(default_factory=list)
-    # Under the Postgres authority: the candidates left out because their document's
-    # current version does not serve them (an older version still being retired, a
-    # deleted document, a write not committed); 0 otherwise.
+    # Candidates left out as not served: under the Postgres authority an older version
+    # being retired, a deleted document or a write not committed; under the ClickHouse
+    # authority the older version of a document being replaced.
     stale_dropped: int = 0
     # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
     # namespace's vector index, approximate) or both; empty when no vector leg ran.
@@ -565,11 +565,10 @@ class _KnowledgeBulkEntry(BaseModel):
 class KnowledgeBulkAddInput(BaseModel):
     """Batched ingestion: many documents in one CH round-trip.
 
-    Same per-doc behavior as `knowledge.add`: under the ClickHouse authority no
-    supersede; under the Postgres authority a source's earlier chunk versions are retired.
-    With `replace` each entry replaces the document at its `source_uri` under both
-    authorities, as `knowledge.upsert` does, and an entry its live document already
-    matches is not written. Chunking still applies per-doc per the configured policy.
+    Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
+    `source_uri`, whose earlier chunk versions are retired, under both authorities, as
+    `knowledge.upsert` does. With `replace` an entry its live document already matches
+    is not written. Chunking still applies per-doc per the configured policy.
     An entry with `expected_revision` is written only over that live revision; a
     conflicting entry is answered in `outcomes` and the others are written.
     """
@@ -589,10 +588,9 @@ class KnowledgeBulkAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
-    # True replaces the document at each entry's `source_uri`: its earlier versions stop
-    # being searched, and an entry whose live document has the same title, description,
-    # content, tags and metadata is skipped and named in `unchanged`. False (the default)
-    # adds each entry as `knowledge.add` does.
+    # True skips an entry whose live document has the same title, description, content,
+    # tags and metadata and names it in `unchanged`; with or without it an entry
+    # replaces the document at its `source_uri`. False (the default) writes every entry.
     replace: bool = False
 
 

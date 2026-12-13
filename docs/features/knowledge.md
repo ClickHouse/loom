@@ -2459,9 +2459,9 @@ loom call knowledge.search query="deploy window" search_mode=lexical order=recen
 The date is the one [`since` and `until`](#filtering-by-date) compare, the document's
 `dated_at`, and every filter of a search applies. Documents with the same date come in
 descending order of namespace, then of `source_uri`. A document's hit is the first
-matching chunk of its live version. A document that holds several live versions, as
-after an `add` again at its source [under the ClickHouse authority](#limits), answers
-with the live version dated latest, which is not always the one written last. The hits
+matching chunk of its live version. A document that holds two live versions, which it
+does while a write [replaces it](#limits), answers once: at the newer version when one
+read holds both, and at the version read otherwise. The hits
 are not scored: `score`, `lexical_score` and `similarity` are 0, `distance` is 1, and
 `source` is `knowledge_recent` in place of `knowledge`, so the retrieval-quality metrics
 record no similarity for the page. A query that matches no document answers an empty
@@ -3409,12 +3409,14 @@ default 20) bounds the listed documents and every finding's samples.
   `info` with count 0. `documents_without_chunks`, `unembedded_chunks` and
   `chunks_under_other_model` are `system_state`: the server's own state.
   `mixed_live_versions` is a `usage_heuristic`: live chunks of two versions of one
-  document, which `knowledge.add` on an existing `source_uri` leaves under the
-  ClickHouse authority and `knowledge.upsert` does not; a `knowledge.ingest` publish
-  passes through it too, briefly, or until the job's next run when it could not confirm
-  its insert. Under the Postgres authority search serves the current version alone (a
-  document written before its namespace had heads excepted), and the finding counts an
-  older one whose retirement is still owed. Each finding names the documents
+  document. Every write that stores a new version at a `source_uri` retires the earlier
+  one, so the state means a write in flight, a write of a build one release behind, or
+  an insert whose outcome was not confirmed: a `knowledge.ingest` publish passes through
+  it briefly, or until the job's next run when it could not confirm its insert. Search
+  serves one of the two versions: the newest among the passages it ranked under the
+  ClickHouse authority, and the current version under the Postgres authority (a document
+  written before its namespace had heads excepted), where the finding counts an older
+  one whose retirement is still owed. Each finding names the documents
   `knowledge.ingest` published apart (`ingested`, `ingested_samples`). A text document
   is repaired with `knowledge.upsert` or `loom rechunk --source-uri <uri>`; an ingested
   one with `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it),
@@ -3519,10 +3521,13 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 | Move documents to another collection                        | `knowledge.move`                                        | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).                             |
 | Erase a person's or a namespace's data                      | [`erasure.request`](./memory/retention-and-erasure.md)  | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.                        |
 
-Under the ClickHouse authority `knowledge.add` does not retire an earlier version at
-the same `source_uri`; use `knowledge.upsert` to replace one, or `knowledge.bulk_add`
-with `replace` to replace many (under the Postgres authority an add retires it too,
-see the limits below). `knowledge.upsert` also reports duplicates without
+`knowledge.add` at a `source_uri` that holds a document replaces it for search, as
+`knowledge.upsert` does, under both storage authorities: the earlier version's chunks
+are marked superseded and kept for history, and so does each `knowledge.bulk_add`
+entry. While a document is being replaced, a search returns passages of one version of
+its `source_uri`: the older one until the new passages rank, the newer one after, never
+both. Once the write is answered, a search returns the new version
+([limits](#limits)). `knowledge.upsert` also reports duplicates without
 blocking: `duplicate_of_uri` names a live document under another URI with the same
 title and content hash, and `duplicate_chunk_count` counts new chunks whose hash
 already lives under another URI. The caller decides whether to keep both.
@@ -3545,10 +3550,9 @@ A delete is a soft delete: the rows stay, marked superseded, and `include_supers
 reads them. Under the ClickHouse authority a write that finds, once its own row is
 stored, a newer delete's row at the same `source_uri` retires its own chunks: the
 address stays deleted and that write's text is not searched. A failure of that check
-answers a 503 that says the document is written. A repeated `knowledge.upsert` then
-finishes the retirement; a repeated `knowledge.add`, or `knowledge.bulk_add` without
-`replace`, stores a further version beside the first, and both are searched until a
-`knowledge.upsert` or a `knowledge.delete` of the address. Under that authority a delete,
+answers a 503 that says the document is written. A repeated `knowledge.add`,
+`knowledge.upsert` or `knowledge.bulk_add` then stores a new version and retires the
+first attempt's chunks. Under that authority a delete,
 once its own row is stored, reads the address's live chunks again and retires those
 older than its row, so a write that read the address before the delete's row and stored
 its chunks after the delete's first retirement is not searched either; when that second
@@ -3831,8 +3835,9 @@ For each entry the op does one of two things:
 - **Replaces the document** otherwise, as `knowledge.upsert` does: the new version is
   written, then the earlier versions at that address stop being searched, under both
   storage authorities. A change to the title, a tag or the source link alone is a
-  replacement. So is an entry whose address still serves an earlier version beside the
-  current one, which a load without the flag or a cut-off replacement leaves.
+  replacement. So is an entry whose address still holds an earlier version's live
+  chunks beside the current one's, which a cut-off replacement or a write of a build one
+  release behind leaves.
 
 Only the addresses a batch names are touched: a document the reload no longer names
 stays until `knowledge.delete` or `knowledge.bulk_delete` removes it. The op refuses a
@@ -4623,18 +4628,22 @@ reports, facts or documents records the investigation as a
   vector of every chunk a query word matched, which the ranking does not read. Under
   load its searches were refused by the session-protection check each one runs, not by
   the vector statement.
-- **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
-  the flag it behaves like `add` per document, and an `add` again at a source keeps its
-  earlier text searchable beside the new one; send `replace: true` to
-  [reload a corpus](#reloading-a-corpus), or use `upsert` per document. A batch names
-  each `source_uri` at most once; one that repeats a source is refused (422) with
-  nothing written.
-- **Under the Postgres authority search serves each document's current version alone.**
-  An `add` or a `bulk_add` again at a source retires its earlier text, as an `upsert`
-  does. A version still being retired, a deleted document whose delete is not published
-  yet and a write not committed are left out, and `knowledge.search` counts them in
-  `stale_dropped`. A document written before its namespace had heads serves every
-  version ClickHouse holds, one hit per chunk
+- **A write at a `source_uri` replaces the document there.** An `add`, an `upsert` and
+  each `bulk_add` entry retire the earlier version's text under both storage
+  authorities. `replace: true` on `bulk_add` also skips an entry its live document
+  already matches ([reload a corpus](#reloading-a-corpus)). A batch names each
+  `source_uri` at most once; one that repeats a source is refused (422) with nothing
+  written.
+- **Search serves one version of a document.** A write stores the new version's chunks
+  before it retires the earlier version's, so both are stored as live for a moment.
+  Under the ClickHouse authority a search serves, for each `source_uri`, the newest
+  version among the passages it ranked: the older one until the new passages rank, the
+  newer one after, never both. Under the Postgres authority it serves the document's
+  current version: a version still being retired, a deleted document whose delete is
+  not published yet and a write not committed are left out, and a document written
+  before its namespace had heads serves every version ClickHouse holds, one hit per
+  chunk. `knowledge.search` counts the passages it left out in `stale_dropped` under
+  either authority
   ([knowledge search](../architecture/storage-authority.md#knowledge-search)).
 - **A line range holds at most 2,000 lines.** Read a longer text in ranges, or whole
   without `lines` ([reading lines](#reading-lines)).

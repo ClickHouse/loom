@@ -1374,9 +1374,7 @@ class OlderNotRetired(BackendUnavailableError):
     published, and the old one serves beside it until the retirement runs again (a
     repeat of the write, or the delivery worker under the Postgres authority). Or of
     the write's own, which it retires where it finds a newer tombstone once its row is
-    in: a write that retires no older version (an add, a load without `replace`, under
-    the ClickHouse authority) stores a further version beside the first when repeated.
-    `cause` is the error."""
+    in. `cause` is the error."""
 
     def __init__(self, cause: Exception) -> None:
         super().__init__(

@@ -43,6 +43,18 @@ def _day(n: int) -> str:
     return f"2024-03-{n:02d}T09:00:00+00:00"
 
 
+def _keep_every_version_live(ch_client: Any, org: str, uri: str) -> None:
+    """Take back the retirement of the earlier versions of `uri`: every write that
+    stores a new version retires them, and two live versions are what a write in
+    flight, or an add of a build one release behind, leaves."""
+    ch_client.command(
+        "DELETE FROM loom.chunk_supersessions WHERE org = {org:String} AND "
+        "namespace = {ns:String} AND source_uri = {uri:String} "
+        "SETTINGS lightweight_deletes_sync = 2",
+        parameters={"org": org, "ns": NS, "uri": uri},
+    )
+
+
 def _entry(uri: str, at: str | None, text: str = "") -> dict[str, Any]:
     """A document of two sections that both hold the word `harbour`, dated `at` by its
     source (None: by its write time)."""
@@ -267,13 +279,15 @@ async def _all_pages(c: httpx.AsyncClient, org: str, **body: Any) -> list[list[d
 
 @pytest.mark.asyncio
 async def test_pages_follow_the_cursor_across_namespaces_and_live_versions(
-    control_plane_url: str,
+    control_plane_url: str, ch_client: Any
 ) -> None:
     """Fourteen documents in two namespaces, nine of them sharing one date, one written
     twice with both versions live and dated either side of a page edge, are read in
     pages of three. Fails when a document answers on two pages or on none, when the
     pages are out of the order by date, namespace and address, when the last page
-    carries a cursor, or when a cursor made for two namespaces is taken with one."""
+    carries a cursor, or when a cursor made for two namespaces is taken with one; and
+    when one page that reads both versions answers the document twice or at its older
+    version."""
     org = unique_org("order-recent-pages")
     other = "annex"
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
@@ -284,9 +298,9 @@ async def test_pages_follow_the_cursor_across_namespaces_and_live_versions(
             c, "knowledge.bulk_add", org, namespace=other, entries=ties, replace=True
         )
         assert "ignored_args" not in answer, answer
-        # `knowledge.add` again at one address keeps both versions live.
         for at in (_day(20), _day(2)):
             await _op(c, "knowledge.add", org, **_entry("twice", at))
+        _keep_every_version_live(ch_client, org, "twice")
         both = {"namespaces": [other], "top_k": 3}
         pages = await _all_pages(c, org, **both)
         served = [(h["namespace"], h["source_uri"]) for page in pages for h in page]
@@ -295,10 +309,15 @@ async def test_pages_follow_the_cursor_across_namespaces_and_live_versions(
         # Nine documents share the 10th: namespace, then address, both descending.
         assert served[5:] == sorted(served[5:], reverse=True)
         assert [len(page) for page in pages] == [3, 3, 3, 3, 2]
-        # One page of the same request holds the same documents in the same order.
+        # One page of the same request holds the same documents. It reads both versions
+        # of `twice`, so `twice` answers at its newer one, which is dated last; the
+        # pages of three read the older version first, without the newer.
         whole = await _page(c, org, namespaces=[other], top_k=50)
-        assert [(h["namespace"], h["source_uri"]) for h in whole["results"]] == served
-        assert whole["next_cursor"] is None
+        assert [(h["namespace"], h["source_uri"]) for h in whole["results"]] == [
+            *served[1:],
+            (NS, "twice"),
+        ]
+        assert whole["next_cursor"] is None and whole["stale_dropped"] == 1
 
         first = await _page(c, org, **both)
         # The page size may change between pages. The live section is not paged: a
@@ -352,6 +371,7 @@ async def test_two_live_versions_of_one_date_are_two_positions_and_one_answer(
         await _write(c, org, [_entry("newest", _day(12)), _entry("old", _day(5))])
         for _ in range(2):
             await _op(c, "knowledge.add", org, **_entry("pair", _day(10)))
+        _keep_every_version_live(ch_client, org, "pair")
         pages = await _all_pages(c, org, top_k=1)
         assert [[h["source_uri"] for h in page] for page in pages] == [
             ["newest"],

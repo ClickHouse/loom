@@ -1,7 +1,11 @@
-"""Knowledge reads under the Postgres authority serve only the chunks and document rows
-their source's head serves (`server.knowledge.domain.serving`,
-`server.knowledge.app.pg_serving`): not an older version's still being retired, a deleted
-document's, nor a write's not committed."""
+"""Knowledge reads serve one version of an address (`server.knowledge.domain.serving`,
+`server.knowledge.app.pg_serving`). Under the Postgres authority, only the chunks and
+document rows their source's head serves: not an older version's still being retired, a
+deleted document's, nor a write's not committed. Under the ClickHouse authority, the
+newest version among the chunks a read ranked, and no statement decides it.
+
+A defect these fail on: a page that holds two versions of an address, an address that
+loses every hit to the rule, and a search that reads Postgres without its authority."""
 
 from __future__ import annotations
 
@@ -13,7 +17,7 @@ import pytest
 from server.core import pg
 from server.knowledge.app import pg_serving
 from server.knowledge.app.search import ChunkHit
-from server.knowledge.domain.serving import Serving, serves, serves_document
+from server.knowledge.domain.serving import Serving, behind_newest, serves, serves_document
 from server.knowledge.store import pg_documents
 
 _HEAD = Serving(deleted=False, revision=3, chunks_revision=3, chunks_version=30)
@@ -48,16 +52,91 @@ def test_a_chunk_is_served_by_its_heads_revision_and_recorded_version(
     assert serves(head, revision, doc_version) is served
 
 
+@pytest.mark.parametrize(
+    ("versions", "behind"),
+    [
+        ([], []),
+        ([("n", "a.md", 7)], [False]),  # one version: nothing is left out
+        # Two versions of one address at different chunk positions: the older one's
+        # chunks are left out, wherever they rank.
+        (
+            [("n", "a.md", 7), ("n", "a.md", 9), ("n", "a.md", 7), ("n", "a.md", 9)],
+            [True, False, True, False],
+        ),
+        ([("n", "a.md", 9), ("n", "b.md", 7)], [False, False]),  # two addresses
+        # The same `source_uri` in two namespaces is two addresses.
+        ([("n1", "a.md", 9), ("n2", "a.md", 7)], [False, False]),
+        # A chunk that recorded no version is older than any numbered one.
+        ([("n", "a.md", 0), ("n", "a.md", 1)], [True, False]),
+        ([("n", "a.md", 0), ("n", "a.md", 0)], [False, False]),
+        ([("n", "a.md", 5), ("n", "a.md", 7), ("n", "a.md", 9)], [True, True, False]),
+    ],
+)
+def test_a_chunk_is_behind_when_its_address_holds_a_newer_version_in_the_list(
+    versions: list[tuple[str, str, int]], behind: list[bool]
+) -> None:
+    """Fails when the rule leaves out a chunk no newer one of its address replaces, or
+    keeps two versions of one address."""
+    got = behind_newest(versions)
+    assert got == behind
+    kept = {(ns, uri) for (ns, uri, _v), gone in zip(versions, got, strict=True) if not gone}
+    assert kept == {(ns, uri) for ns, uri, _v in versions}  # no address loses every chunk
+
+
 @pytest.mark.asyncio
-async def test_without_the_postgres_authority_nothing_is_read_or_dropped(
+async def test_without_the_postgres_authority_no_head_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The ClickHouse authority decides from the hits alone: the older version of an
+    address is stale, and Postgres is not asked."""
+
     async def never(*a: Any) -> Any:
         raise AssertionError("no Postgres read without its authority")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(pg_documents, "serving", never)
     assert await pg_serving.stale("o", [_hit("n", "a.md", 9, 9)]) == [False]
+    assert await pg_serving.stale("o", []) == []
+    page = [_hit("n", "a.md", 1, 10), _hit("n", "a.md", 2, 20, idx=1), _hit("n2", "a.md", 1, 10)]
+    assert await pg_serving.stale("o", page) == [True, False, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("page", "fetched"), [(2, [2, 4]), (4, [4])])
+async def test_under_clickhouse_a_full_page_that_held_both_versions_is_fetched_once_more(
+    monkeypatch: pytest.MonkeyPatch, page: int, fetched: list[int]
+) -> None:
+    """Both versions of an address rank while its write is between its chunks and their
+    retirement: the page keeps the newer, and a full one is fetched once more, twice as
+    deep, since a served hit may rank past the one left out."""
+    ranked = [_hit("n", "a.md", 1, 10), _hit("n", "a.md", 2, 20), _hit("n", "b.md", 1, 1)]
+    asked: list[int] = []
+
+    async def fetch(k: int) -> list[ChunkHit]:
+        asked.append(k)
+        return ranked[:k]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    kept, dropped = await pg_serving.served_search("o", fetch, page)
+    assert dropped == 1 and kept == ranked[1:]
+    assert asked == fetched
+
+
+@pytest.mark.asyncio
+async def test_under_clickhouse_a_page_of_one_version_an_address_is_fetched_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No write in flight: the page is served as it ranked, full or not, from one fetch."""
+    ranked = [_hit("n", "a.md", 2, 20), _hit("n", "a.md", 2, 20, idx=1), _hit("n", "b.md", 1, 1)]
+    asked: list[int] = []
+
+    async def fetch(k: int) -> list[ChunkHit]:
+        asked.append(k)
+        return ranked[:k]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await pg_serving.served_search("o", fetch, 3) == (ranked, 0)
+    assert asked == [3]
 
 
 @pytest.mark.asyncio
@@ -132,12 +211,14 @@ async def test_a_source_with_no_head_keeps_one_hit_per_chunk_and_the_page_refill
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [True, False])
 @pytest.mark.parametrize("mode", ["semantic", "hybrid"])
 async def test_a_search_leaves_out_the_stale_version_and_counts_it(
-    monkeypatch: pytest.MonkeyPatch, mode: str
+    monkeypatch: pytest.MonkeyPatch, mode: str, postgres: bool
 ) -> None:
     """Two versions of a source read as live (the older one's retirement owed): the
-    page shows the head's, and `stale_dropped` counts the other. In hybrid mode the legs
+    page shows the head's under the Postgres authority and the newer one under the
+    ClickHouse authority, and `stale_dropped` counts the other. In hybrid mode the legs
     are fused first: merged into one candidate the two versions would be judged as the
     stale one (the leg lists it last), and the served chunk would be lost."""
     from server.core import ch as ch_mod
@@ -173,6 +254,7 @@ async def test_a_search_leaves_out_the_stale_version_and_counts_it(
         return ["n"]
 
     async def heads(org: str, sources: Any) -> dict[Any, Serving]:
+        assert postgres, "no Postgres read without its authority"
         return {("n", "a.md"): _HEAD}
 
     monkeypatch.setattr(ks, "get_embedder", _Embedder)
@@ -183,7 +265,7 @@ async def test_a_search_leaves_out_the_stale_version_and_counts_it(
     monkeypatch.setattr(ch_mod, "get_client", lambda: None)
     monkeypatch.setattr(ks, "_search_private_first", first)
     monkeypatch.setattr(ks, "readable_namespaces", named)
-    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(pg_documents, "serving", heads)
     out = await ks.handle_knowledge_search(
         KnowledgeSearchInput(
@@ -194,19 +276,16 @@ async def test_a_search_leaves_out_the_stale_version_and_counts_it(
     assert out.stale_dropped == 1
 
 
-@pytest.mark.parametrize("by_version", [True, False])
-def test_fusion_keeps_two_versions_of_a_chunk_apart_for_the_check(by_version: bool) -> None:
-    """Under the Postgres authority the stale and the served version of one chunk are two
-    candidates: merged, the page would show one version's text under the other's identity.
-    Under the ClickHouse one fusion merges them into one hit, as it always has."""
+def test_fusion_keeps_two_versions_of_a_chunk_apart_for_the_check() -> None:
+    """The stale and the served version of one chunk are two candidates under either
+    authority: merged, the page would show one version's text under the other's identity,
+    and the check would judge a hit that is neither."""
     from server.knowledge.app.search import fuse_rrf
 
     old = ChunkHit("n", "a.md", 0, "old", [], distance=0.1, revision=2, doc_version=20)
     new = ChunkHit("n", "a.md", 0, "new", [], distance=0.2, revision=3, doc_version=30)
-    fused = fuse_rrf([old, new], [], top_k=5, by_version=by_version)
-    assert len(fused) == (2 if by_version else 1)
-    if by_version:
-        assert sorted((h.content, h.doc_version) for h in fused) == [("new", 30), ("old", 20)]
+    fused = fuse_rrf([old, new], [new, old], top_k=5)
+    assert sorted((h.content, h.doc_version) for h in fused) == [("new", 30), ("old", 20)]
 
 
 @pytest.mark.asyncio
@@ -317,11 +396,75 @@ async def test_an_outline_and_a_documents_chunks_show_the_heads_version(
 
 
 @pytest.mark.asyncio
-async def test_a_memory_stack_serves_only_the_heads_version(
+async def test_under_clickhouse_an_outline_and_a_documents_chunks_show_the_newest_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`memory.stack` reads chunks itself: under the Postgres authority its knowledge
-    section takes the same check and refill as a search."""
+    """A document being replaced lists the chunks of both versions: the outline and the
+    chunks a synthesis reads hold the newer one's, at every position."""
+    from server.knowledge.api.models_knowledge import KnowledgeOutlineInput
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.chunks import ChunkRow
+
+    def row(idx: int, text: str, version: int) -> ChunkRow:
+        return ChunkRow(
+            org="o",
+            namespace="n",
+            source_uri="a.md",
+            chunk_idx=idx,
+            content=text,
+            chunk_metadata='{"section_path": ["S"]}',
+            ingested_at=datetime(2026, 1, 1),
+            embedding_model="m",
+            created_at=datetime(2026, 1, 1),
+            doc_version=version,
+        )
+
+    rows = [row(0, "old", 20), row(0, "new", 30), row(1, "old tail", 20), row(1, "new tail", 30)]
+
+    async def listed(*a: Any, **kw: Any) -> list[ChunkRow]:
+        return rows
+
+    async def doc(*a: Any, **kw: Any) -> Any:
+        return documents_repo.DocumentRow(
+            org="o",
+            namespace="n",
+            source_uri="a.md",
+            doc_id="d",
+            content="new",
+            version=30,
+            revision=3,
+            ingested_at=datetime(2026, 1, 1),
+        )
+
+    async def not_hidden(*a: Any, **kw: Any) -> bool:
+        return False
+
+    class _Embedder:
+        model_name = "m"
+
+    monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
+    monkeypatch.setattr(document_reads.copy_freshness, "hidden", not_hidden)
+    monkeypatch.setattr(knowledge_repo, "list_for_doc", listed)
+    monkeypatch.setattr(documents_repo, "get_one", doc)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    out = await document_reads.handle_knowledge_outline(
+        KnowledgeOutlineInput(org="o", namespace="n", source_uri="a.md", section_path=["S"])
+    )
+    assert out.chunk_count == 2 and "old" not in out.section_content
+    chunks = await document_reads.document_chunks("o", "n", "a.md")
+    assert [c.text for c in chunks] == ["new", "new tail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [True, False])
+async def test_a_memory_stack_serves_only_the_heads_version(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """`memory.stack` reads chunks itself: its knowledge section takes the same check
+    and refill as a search, the head's under the Postgres authority and the newest
+    ranked version's under the ClickHouse authority."""
     from server.knowledge.app import search
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.api.models_lifecycle import MemoryStackInput
@@ -345,11 +488,12 @@ async def test_a_memory_stack_serves_only_the_heads_version(
         return ranked[: q.top_k]
 
     async def heads(org: str, sources: Any) -> dict[Any, Serving]:
+        assert postgres, "no Postgres read without its authority"
         return {("ns", "a.md"): _HEAD}
 
     monkeypatch.setattr("server.embedding.get_embedder", lambda: _Embedder())
     monkeypatch.setattr(search, "hybrid_search", legs)
-    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(pg_documents, "serving", heads)
     fill = stack._StackFill(budget=10_000)
     knowledge_input = MemoryStackInput(

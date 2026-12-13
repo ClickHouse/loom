@@ -504,8 +504,11 @@ async def test_a_document_served_at_a_page_edge_is_left_out_at_its_other_version
     ]
     ch, _corpus = _paged(monkeypatch, rows)
     assert await _pages(3) == [[("n", "a"), ("n", "b"), ("n", "twice")], [("n", "e")]]
+    # The first page left out the older versions of `a` and `b` from a full read, so it
+    # was read once more, twice as deep.
+    first, deeper, second = ch.statements(CUT)
+    assert (first.params["page_k"], deeper.params["page_k"]) == (9, 18)
     # The next page starts after the row served, not after its document.
-    [second] = ch.statements(CUT)[1:]
     assert (second.params["c_uri"], second.params["c_version"]) == ("twice", 2)
     [check] = ch.statements(ANSWERED)
     assert sorted(map(tuple, check.params["addresses"])) == [("n", "e"), ("n", "twice")]

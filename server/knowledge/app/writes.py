@@ -18,7 +18,7 @@ from collections.abc import Callable, Collection, Mapping
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from server.core import org_quota, pg
 from server.core.ch import own_write_reads
@@ -75,9 +75,6 @@ if TYPE_CHECKING:
     from server.knowledge.store.chunks import ChunkInsertRow
     from server.knowledge.store.documents import DocumentInsertRow, DocumentRow
 
-# The routes of a text write: an upsert retires the earlier versions' chunks, an add
-# keeps them under the ClickHouse authority.
-TextRoute = Literal["knowledge.add", "knowledge.upsert"]
 # A write's original: (blob_path, blob_size, blob_content_type, original_filename).
 _Original = tuple[str, int, str, str]
 
@@ -593,7 +590,6 @@ class PreparedText:
     """A text write as `prepare_text` leaves it for `commit_text`: everything it computes
     before its source's claim."""
 
-    route: TextRoute
     body: KnowledgeAddInput
     # The writer's authorship (`authorship`).
     stamp: dict[str, str]
@@ -624,7 +620,6 @@ class CommitResult:
 async def prepare_text(
     body: KnowledgeAddInput,
     *,
-    route: TextRoute,
     stamp: dict[str, str],
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
@@ -664,7 +659,6 @@ async def prepare_text(
         )
     text = await _embedded(embedder, chunks, body.title, body.description)
     return PreparedText(
-        route=route,
         body=body,
         stamp=stamp,
         prior=prior,
@@ -762,10 +756,9 @@ async def _store_text(
                     # Under the Postgres authority a write of the source that committed
                     # since the head was read refuses this one (`HeadMoved`).
                     over=documents_repo.version_of(head),
-                    # An upsert replaces the document. Under the Postgres authority search
-                    # serves the head's chunks alone, so an add retires the older ones
-                    # too, rather than keep chunks nothing serves.
-                    retire_older=p.route == "knowledge.upsert" or pg.enabled(),
+                    # An address serves one document: an add replaces the one it
+                    # holds, as an upsert does.
+                    retire_older=True,
                     built_from=_live_id(head),
                     chunked=True,
                 )
@@ -870,7 +863,6 @@ async def handle_knowledge_upsert(
     org, ns, uri = input.org, input.namespace, input.source_uri
     p = await prepare_text(
         input,
-        route="knowledge.upsert",
         stamp=stamp,
         commit_guard=commit_guard,
         permissions=permissions,
@@ -910,11 +902,11 @@ async def handle_knowledge_upsert(
 async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     """Store a document's text: chunked and embedded first (`prepare_text`), then stored
     under the source's claim over the head read there (`commit_text`); with
-    `expected_revision`, only over that live revision. Under the ClickHouse authority an
-    earlier version at the address stays searched beside it."""
+    `expected_revision`, only over that live revision. An earlier version at the
+    address is retired, as an upsert retires it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     org, ns, uri = input.org, input.namespace, input.source_uri
-    p = await prepare_text(input, route="knowledge.add", stamp=authorship(input))
+    p = await prepare_text(input, stamp=authorship(input))
     if isinstance(p, write_outcome.Settled):
         return _unstored(KnowledgeAddOutput, input, p)
     async with source_claims.holding_source(org, ns, uri):
@@ -1658,8 +1650,7 @@ async def _commit_bulk_rows(b: _Bulk, pending: list[_BulkStored]) -> None:
                 admission=b.admission,
                 over={s.entry.source_uri: s.over for s in pending},
                 built_from=[s.built_from for s in pending if s.built_from],
-                # Without `replace`, as an add's.
-                retire_older=uris if b.input.replace or pg.enabled() else frozenset(),
+                retire_older=uris,  # with `replace` or without, as an add's
                 chunked=True,
             )
             return
@@ -1681,8 +1672,8 @@ async def handle_knowledge_bulk_add(
     input: KnowledgeBulkAddInput,
 ) -> KnowledgeBulkAddOutput:
     """One CH insert for documents, one for all chunks (across all entries).
-    Chunking + embedding still per-doc per the configured policy. With `replace` each
-    entry replaces the document at its source, as an upsert does, and an entry its live
+    Chunking + embedding still per-doc per the configured policy. Each entry replaces
+    the document at its source, as an add does; with `replace` an entry its live
     document already matches (`_unchanged`) is neither embedded nor written; so is an
     entry with `expected_revision` the document already holds or whose revision is not
     live. The entries written are stored under their sources' claims, held together

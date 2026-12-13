@@ -1854,6 +1854,31 @@ fails closed, 503 `POSTGRES_UNAVAILABLE`, rather than serve what it cannot check
 them reads every chunk ClickHouse reads as live: `knowledge.inspect`, `knowledge.list`'s
 `chunk_count`, `knowledge.dedup_list` and an upsert's `duplicate_chunk_count`.
 
+Under the ClickHouse authority no head says which version is served, and the same
+function decides from the candidates alone: for each `(namespace, source_uri)` it serves
+the passages of the highest `doc_version` among the candidates and leaves the older ones
+out (`behind_newest` in `server/knowledge/domain/serving.py`). Every write that stores a
+new version at an address retires the older versions' chunks once its document row is
+stored, so two live versions are the state of a write in flight, of a write of a build one
+release behind, or of an insert whose outcome was not confirmed. A candidate is left out
+only when a newer one of its address stays, so no address leaves a page by this rule. A
+full page that left one out is fetched once more, twice as deep, `stale_dropped` counts
+what was left out, and fusion keys a chunk by its version under this authority too. The
+rule reads nothing: a search with no write in flight leaves nothing out and sends the
+statements it sends without the rule. `knowledge.outline`, the chunks
+`knowledge.synthesize` reads and `memory.stack`'s knowledge section take the same check.
+A search serves the newest version among the passages it ranked, so a query that only
+the older version matches returns the older one until its retirement lands.
+
+The statements do not decide it. A newest-version term in the ranking and row-read
+statements costs every search, covers the lexical leg alone, and returns no passage of
+an address whose ranking ran before the new version's postings and whose row read ran
+after them. Building the page a second time when a row read comes back short adds
+statements and leaves the window open for a faster row read. A document row cannot
+decide it either: `loom.documents` holds one row an address, a rewrite that stores no
+chunks takes a new `version`, and the row does not record the version its chunks were
+stored at.
+
 ## Ingestion jobs
 
 `loom.knowledge_jobs` holds each `knowledge.ingest` job under this authority, keyed by

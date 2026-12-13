@@ -190,8 +190,8 @@ def _load(*entries: dict[str, Any], replace: bool = True) -> Any:
 def test_a_second_load_replaces_under_the_clickhouse_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when two versions are live after the second load: the flag did not retire
-    the first under the authority where an add keeps it."""
+    """Fails when two versions are live after the second load: it did not retire the
+    first."""
     store = _Store(monkeypatch)
     _load(_entry(), _entry("doc-b"))
     out = _load(_entry(content="second text"), _entry("doc-b", content="second text"))
@@ -371,17 +371,18 @@ def test_a_guarded_entry_reads_the_chunks_that_landed(
 
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
-def test_without_the_flag_the_op_is_as_before(
+def test_without_the_flag_every_entry_is_written_and_replaces_its_document(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when a load without the flag skips an entry, names one in `unchanged`, or
-    retires the earlier version under the ClickHouse authority, where an add keeps it."""
+    leaves the earlier version's chunks live under either authority: an entry replaces
+    the document at its address, as an add does."""
     store = _Store(monkeypatch, postgres=postgres)
     _load(_entry(), replace=False)
     out = _load(_entry(), replace=False)
     assert [w.source_uri for w in out.written] == ["doc-a"] and out.unchanged == []
     assert store.document_inserts == 2
-    assert len(store.live("doc-a")) == (1 if postgres else 2)
+    assert store.live("doc-a") == {store.documents["doc-a"].version}
 
 
 def test_a_retry_after_a_lost_answer_leaves_one_live_version(

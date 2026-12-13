@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
-from server.core import ch, pg
+from server.core import ch
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import pg_serving, search
 
@@ -35,7 +35,6 @@ class LegPools:
             keyed=self.pools.get("keys", []),
             top_k=self.top_k,
             w_lex=self.lexical_weight,
-            by_version=pg.enabled(),
         )
 
     async def serving(

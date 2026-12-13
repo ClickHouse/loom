@@ -231,11 +231,11 @@ async def test_an_unscored_page_records_no_similarity(monkeypatch: pytest.Monkey
 
 async def test_one_hit_per_document_newest_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two live versions of document `a` are in the statement's answer. Under the
-    ClickHouse authority the newer one answers, once. Under the Postgres authority the
-    head serves only the older one: it answers, once, at its own date, and the search
-    fetches once more, twice as deep. Fails when a document answers twice, when the
-    version the head does not serve wins, or when the cut runs before the head check
-    and the document disappears."""
+    ClickHouse authority the newer one answers, once, and the older one is counted as
+    left out. Under the Postgres authority the head serves only the older one: it
+    answers, once, at its own date, and the search fetches once more, twice as deep.
+    Fails when a document answers twice, when the version the head does not serve wins,
+    or when the cut runs before the head check and the document disappears."""
     page = [
         _page_row("a", 20, version=3),
         _page_row("b", 15),
@@ -246,7 +246,7 @@ async def test_one_hit_per_document_newest_first(monkeypatch: pytest.MonkeyPatch
     assert [(h.source_uri, h.revision) for h in out.results] == [("a", 3)]
     out = await ks.handle_knowledge_search(_input(top_k=5))
     assert [(h.source_uri, h.revision) for h in out.results] == [("a", 3), ("b", 1)]
-    assert out.stale_dropped == 0
+    assert out.stale_dropped == 1  # the older version of `a`
 
     async def stale(org: str, chunks: list[Any]) -> list[bool]:
         return [c.source_uri == "a" and c.doc_version == 3 for c in chunks]
