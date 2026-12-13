@@ -26,14 +26,14 @@ ClickHouse.
 
 ## Settings
 
-| Setting                                                                 | Value                                                                                                                                                                               |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_STORAGE_AUTHORITY`                                                | `postgres`                                                                                                                                                                          |
-| `LOOM_PG_DSN`                                                           | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler                                      |
-| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE`                        | pooled connections per Loom process (0 and 20); count them with the sessions below in the [connection budget](#connection-budget)                                                   |
-| `LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | sessions per process outside the pool (4 and 1): request-bounded ones (a source write's lock, a capacity read), and ones with no statement timeout (an erasure, the boot migration) |
-| `LOOM_PG_ACQUIRE_WAIT_MS`                                               | how long a request waits for a pooled connection or a session (250) before it answers 503 `OVERLOADED`                                                                              |
-| `LOOM_PG_DURABILITY`                                                    | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                                                            |
+| Setting                                                                 | Value                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_STORAGE_AUTHORITY`                                                | `postgres`                                                                                                                                                                                                              |
+| `LOOM_PG_DSN`                                                           | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler                                                                          |
+| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE`                        | pooled connections per Loom process (0 and 20); count them with the sessions below in the [connection budget](#connection-budget)                                                                                       |
+| `LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | sessions per process outside the pool (4 and 1): request-bounded ones (a source write's lock, on a session kept for later writes; a capacity read), and ones with no statement timeout (an erasure, the boot migration) |
+| `LOOM_PG_ACQUIRE_WAIT_MS`                                               | how long a request waits for a pooled connection or a session (250) before it answers 503 `OVERLOADED`                                                                                                                  |
+| `LOOM_PG_DURABILITY`                                                    | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                                                                                                |
 
 Name the server's certificate authority and require `sslmode=verify-full`: it checks
 the certificate and the host name, so nothing on the path can pose as the authority and
@@ -86,11 +86,11 @@ one request can hold at once.
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
-| Class | Cap                                   | Sessions                                                                                                                                                                        |
-| ----- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, a regression suite write (publish, submit_results, add_draft, dismiss_drafts), the capacity read, a CLI command's sessions                      |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                         |
+| Class | Cap                                   | Sessions                                                                                                                                                                                                                                             |
+| ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock                                                                      |
+| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                              |
 
 Work with no statement timeout takes the long class, except in a CLI process: nothing
 else in it competes for its short places, so the reads and copies of a `loom authority
@@ -107,6 +107,14 @@ answers 503 `OVERLOADED`. A suite write refused this way sends nothing.
 `loom.pg.overloaded_total` counts each wait that ran out by `kind`: `pool` and a class
 name for requests and background work, and `proof` for a retirement proof that waited
 past its deadline, which answers no request.
+
+A source write's lock session is reused: once every advisory lock on it is released, it
+stays open on its short place for the next write, for 5 minutes at most. A task that needs a
+short place ends an idle one at once, and a release that finds a task waiting for a place
+closes its session instead, so the cap and the waits above do not change. The backends open
+do: a process that wrote a document source in the last 5 minutes keeps one or more open.
+`loom.pg.dedicated.idle_locks` counts these idle sessions, which `loom.pg.dedicated.in_use`
+includes.
 
 The `loom.pg.*` gauges are exported whenever `LOOM_PG_DSN` is set, under either
 authority.

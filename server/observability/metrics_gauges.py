@@ -557,6 +557,13 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         description="Most Postgres sessions this process opens outside the pool, by class",
         unit="1",
     )
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.idle_locks",
+        callbacks=[_dedicated_cb("idle_locks")],
+        description="Idle source lock sessions this process keeps for the next source "
+        "write, counted in loom.pg.dedicated.in_use, by class",
+        unit="1",
+    )
 
     def _overloaded_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
