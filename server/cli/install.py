@@ -325,7 +325,8 @@ def _install_codex_capture(
     """The Codex capture plugin (hooks + skills) reads its server URL and token from
     ~/.loom/config.json (`write_loom_config`), with `record_sessions` when the flag or the
     person answered it; then print the two plugin commands, since this CLI cannot run
-    `codex plugin add` itself."""
+    `codex plugin add` itself. False, after its ERROR line, when config.json cannot be read
+    as a JSON object."""
     if not write_loom_config(
         server_url, token, label="codex capture", dry_run=dry_run, record_sessions=record_sessions
     ):
@@ -765,24 +766,26 @@ def _cmd_install(args: argparse.Namespace) -> int:
         and "cursor" in clients
         and "cursor" not in chosen
         and sys.platform != "win32"
+        and record_sessions != install_hooks.cursor_capture_installed()
     ):
-        if record_sessions:
-            print(
-                "cursor: transcript capture installs with "
-                "loom install --client cursor --record-sessions"
-            )
-        elif install_hooks.cursor_capture_installed():
-            print(
-                "cursor: transcript capture stays on; "
-                "loom install --client cursor --no-record-sessions takes it out"
-            )
+        print(
+            "cursor: transcript capture installs with "
+            "loom install --client cursor --record-sessions"
+            if record_sessions
+            else "cursor: transcript capture stays on; "
+            "loom install --client cursor --no-record-sessions takes it out"
+        )
     # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
     sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
-    # Codex's capture plugin reads ~/.loom/config.json.
-    if "codex" in clients:
+    # Codex's capture plugin reads ~/.loom/config.json, as the code hook does: a run writes
+    # the file once.
+    config = (
         _install_codex_capture(
             args.server_url, token, dry_run=args.dry_run, record_sessions=sessions
         )
+        if "codex" in clients
+        else None
+    )
     hook_failed = set(
         install_hooks.install_hooks(
             clients,
@@ -791,6 +794,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             token=token,
             dry_run=args.dry_run,
             record_sessions=sessions,
+            config=config,
         )
     )
     return _install_summary(

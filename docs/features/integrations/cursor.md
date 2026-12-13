@@ -172,7 +172,9 @@ the token in `~/.loom/config.json`, writes a wrapper,
 `LOOM_NAMESPACE` (the token's one namespace; a token with several gets no capture) and the
 `loom` CLI's directory on `PATH` before it runs the hook, and adds the wrapper to
 `~/.cursor/hooks.json` as a `sessionEnd` entry. Step 5 below is still yours.
-`loom install --remove --client cursor` takes the entry and the wrapper out.
+`loom install --client cursor --no-record-sessions` takes the entry and the wrapper out.
+`loom install --remove --client cursor` takes them out too, and also removes the MCP entry
+`loom install` wrote.
 
 For a custom setup, register the hook by hand:
 

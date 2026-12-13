@@ -517,10 +517,18 @@ def _only_namespace(token: str) -> str:
 class _Install:
     """One `loom install` run's code hooks. Node, the bundle and ~/.loom/config.json are
     settled once, for the first client that needs them; a bundle or config.json that
-    failed fails every later client without being tried again, so its line prints once."""
+    failed fails every later client without being tried again, so its line prints once.
+    `config` is the result of the run's earlier write of config.json, None when there was
+    none."""
 
     def __init__(
-        self, server_url: str, token: str, *, dry_run: bool, record_sessions: RecordSessions
+        self,
+        server_url: str,
+        token: str,
+        *,
+        dry_run: bool,
+        record_sessions: RecordSessions,
+        config: bool | None,
     ) -> None:
         self.server_url = server_url
         self.token = token
@@ -529,7 +537,7 @@ class _Install:
         self._node = ""
         self._bundle: tuple[Path, bool] | None = None
         self._bundle_error: HookInstallError | None = None
-        self._config: bool | None = None
+        self._config = config
 
     @property
     def bundle_name(self) -> str:
@@ -577,16 +585,27 @@ class _Install:
             if client == "cursor" and not self.dry_run:
                 _cursor_self_test(node, bundle)
             ours = {} if client == "opencode" else _entries(client, node, bundle)
-        capture: list[str] = []
-        if client == "cursor":
-            entry, capture = self._cursor_capture(path)
-            if entry:
-                ours.setdefault(_EVENTS["cursor"][1], []).append(entry)
+        capture = self._cursor_capture(path) if client == "cursor" else None
+        if capture:
+            ours.setdefault(_EVENTS["cursor"][1], []).append(
+                {"command": _sq(str(capture[0])), "timeout": CAPTURE_TIMEOUT_S}
+            )
         if client == "opencode":
             before = _read(path)
             after = _opencode_plugin(bundle) if bundle else before
         else:
             before, after = _render(client, path, ours)
+        said: list[str] = []
+        if capture:
+            # The wrapper is written once hooks.json can take its entry, and before it
+            # does; the lines print when hooks.json gains the entry or the wrapper changes.
+            wrapper, text, lines = capture
+            rewrite = _read(wrapper) != text
+            if rewrite and not self.dry_run:
+                _put(wrapper, text, dry_run=False)
+                wrapper.chmod(0o700)
+            if rewrite or wrapper not in _wrappers(before):
+                said = lines
         if after != before:
             _put(path, after, dry_run=self.dry_run)
             if self.dry_run:
@@ -600,7 +619,7 @@ class _Install:
                     else:
                         wrapper.unlink(missing_ok=True)
                         print(f"✓ {client}: removed transcript capture {_tilde(wrapper)}")
-        for line in capture:
+        for line in said:
             print(line)
         if not verified:
             print(not_verified_line(client))
@@ -608,16 +627,17 @@ class _Install:
             assert bundle is not None  # every verified client's bundle is installed above
             _report(client, path, node, bundle, before=before, changed=fresh or after != before)
 
-    def _cursor_capture(self, path: Path) -> tuple[dict[str, Any] | None, list[str]]:
-        """Cursor's transcript capture entry when the person keeps capture after the
-        record-sessions question (a stored entry is kept without asking), and the lines
-        `install` prints once hooks.json is written. Its wrapper, written into the bundle,
-        exports the server, the token's namespace and the `loom` CLI's directory, then runs
-        the shipped capture script."""
+    def _cursor_capture(self, path: Path) -> tuple[Path, str, list[str]] | None:
+        """Cursor's transcript capture when the person keeps it after the record-sessions
+        question (a stored entry is kept without asking): its wrapper in the bundle, the
+        wrapper's text, and the lines `install` prints when it installs or changes the
+        capture; None for no capture. `install` writes the wrapper. It exports the server,
+        the token's namespace and the `loom` CLI's directory, then runs the shipped
+        capture script."""
         had = bool(_wrappers(_read(path)))
         answer = self.record_sessions.answer("cursor", True if had else None, dry_run=self.dry_run)
         if not (had if answer is None else answer):
-            return None, []
+            return None
         namespace = _only_namespace(self.token)
         if not namespace:
             print(
@@ -625,7 +645,7 @@ class _Install:
                 "one namespace, so set LOOM_NAMESPACE in the hook yourself "
                 "(integrations/cursor/README.md)"
             )
-            return None, []
+            return None
         bundle, _ = self.bundle()
         wrapper = bundle / _WRAPPER
         loom = Path(shutil.which("loom") or Path(sys.executable).with_name("loom")).resolve()
@@ -638,19 +658,18 @@ class _Install:
             f'export PATH={_sq(str(loom.parent))}:"$PATH"\n'
             f'exec {_sq(str(bundle / "cursor" / "cursor-session-hook.sh"))} "$@"\n'
         )
-        entry = {"command": _sq(str(wrapper)), "timeout": CAPTURE_TIMEOUT_S}
         where = f"{_tilde(path)} (sessionEnd runs {_tilde(wrapper)})"
-        if _read(wrapper) == text:
-            return entry, []
         if self.dry_run:
-            return entry, [f"would install transcript capture → {where}"]
-        _put(wrapper, text, dry_run=False)
-        wrapper.chmod(0o700)
-        return entry, [
-            f"✓ cursor: transcript capture → {where}",
-            f"  turns are stored once namespace {namespace} has Record conversations on (the "
-            "dashboard's Conversations page, or conversation.set_logging)",
-        ]
+            return wrapper, text, [f"would install transcript capture → {where}"]
+        return (
+            wrapper,
+            text,
+            [
+                f"✓ cursor: transcript capture → {where}",
+                f"  turns are stored once namespace {namespace} has Record conversations on "
+                "(the dashboard's Conversations page, or conversation.set_logging)",
+            ],
+        )
 
 
 def _cursor_self_test(node: str, bundle: Path) -> None:
@@ -792,12 +811,17 @@ def install_hooks(
     token: str,
     dry_run: bool,
     record_sessions: RecordSessions,
+    config: bool | None = None,
 ) -> list[str]:
     """Install the code hook of each `chosen` client, printing what each got; the clients
     that failed. One failing client does not stop the others. Another of `clients` whose
     hook an earlier run installed reads this run's server and token from ~/.loom/config.json
-    too, so the file is written for it as well."""
-    run = _Install(server_url, token, dry_run=dry_run, record_sessions=record_sessions)
+    too, so the file is written for it as well. `config` is the result of this run's
+    earlier write of that file (Codex's capture), which is then neither written nor
+    reported again; None when there was none."""
+    run = _Install(
+        server_url, token, dry_run=dry_run, record_sessions=record_sessions, config=config
+    )
     failed = []
     kept = [c for c in clients if c in HOOK_INSTALL_CLIENTS and c not in chosen and _installed(c)]
     for client in [*chosen, *kept]:

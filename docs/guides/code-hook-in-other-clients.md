@@ -79,9 +79,9 @@ answers it). Yes installs Cursor's
 capture without asking; `--no-record-sessions` takes it out and says so. With `codex` in
 the same command, one question covers both clients and shows what the answer means for
 each. Without `--client cursor`, or with `--no-hook`, `--record-sessions` and
-`--no-record-sessions` leave `~/.cursor/hooks.json` alone: the first prints the command
-that installs capture, and the second, when capture is installed, says it stays on and
-prints the command that takes it out.
+`--no-record-sessions` leave `~/.cursor/hooks.json` alone: when capture is not installed,
+the first prints the command that installs it, and when it is, the second says it stays
+on and prints the command that takes it out.
 
 ## What the hook answers and observes
 

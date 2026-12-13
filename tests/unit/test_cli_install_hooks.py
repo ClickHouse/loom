@@ -549,18 +549,40 @@ def test_a_config_json_that_already_holds_the_run_is_made_owner_only(
 
 
 @pytest.mark.parametrize("hook", ["--hook", "--no-hook"])
+@pytest.mark.parametrize(
+    ("clients", "reader"),
+    [(["gemini", "copilot"], "code hook"), (["codex", "gemini"], "codex capture")],
+    ids=["hook-clients", "codex"],
+)
 def test_a_config_json_that_cannot_be_read_is_named_once_a_run(
-    home: Path, hook: str, capsys: pytest.CaptureFixture[str]
+    home: Path,
+    hook: str,
+    clients: list[str],
+    reader: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert _install("--client", "gemini", "copilot") == 0
+    monkeypatch.setattr(cli, "_install_codex_mcp", lambda **kwargs: True)
+    assert _install("--client", *clients) == 0
     (home / ".loom" / "config.json").write_text("not json")
     capsys.readouterr()
-    assert _install("--client", "gemini", "copilot", hook) == 1
+    assert _install("--client", *clients, hook) == 1
     err = capsys.readouterr().err
-    assert err.count("ERROR (code hook): could not read") == 1
-    for client in ("gemini", "copilot"):
+    assert err.count("could not read") == 1
+    assert f"ERROR ({reader}): could not read" in err
+    hooked = [c for c in clients if c != "codex"]
+    for client in hooked:
         assert f"ERROR ({client}): the hook reads its server and token from that file" in err
-    assert "installed: none; failed: gemini, copilot" in err
+    assert f"failed: {', '.join(hooked)}" in err
+
+
+def test_a_dry_run_with_codex_and_a_hook_client_previews_config_json_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "_install_codex_mcp", lambda **kwargs: True)
+    assert _install("--client", "codex", "gemini", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert out.count(f"would write to: {home / '.loom' / 'config.json'}") == 1
 
 
 def test_auto_detect_without_a_terminal_writes_mcp_only_and_says_how_to_add_the_hook(
@@ -692,15 +714,19 @@ def test_cursor_capture_is_kept_on_a_rerun_and_goes_with_no_record_sessions(
 def test_record_sessions_for_a_cursor_without_its_hook_says_how_to_install_capture(
     home: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    line = (
+        "cursor: transcript capture installs with loom install --client cursor --record-sessions\n"
+    )
     (home / ".cursor").mkdir()
     assert _install(*argv, "--record-sessions") == 0
-    out = capsys.readouterr().out
-    assert (
-        "cursor: transcript capture installs with loom install --client cursor "
-        "--record-sessions\n" in out
-    )
+    assert line in capsys.readouterr().out
     assert not (home / ".cursor" / "hooks.json").exists()
     assert "loom" in json.loads((home / ".cursor" / "mcp.json").read_text())["mcpServers"]
+    # Installed capture: the command would change nothing, so it is not printed.
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    capsys.readouterr()
+    assert _install(*argv, "--record-sessions") == 0
+    assert "transcript capture" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -790,9 +816,11 @@ def test_a_no_for_codex_and_cursor_takes_out_a_stored_cursor_capture_and_says_so
     assert not (home / ".cursor" / "hooks.json").exists()
 
 
-def test_capture_is_not_reported_when_hooks_json_cannot_be_written(
+def test_capture_is_reported_when_hooks_json_takes_its_entry(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A hooks.json that refuses the entry gets no wrapper and no line; once it takes the
+    entry, the rerun says capture is installed."""
     path = home / ".cursor" / "hooks.json"
     path.parent.mkdir()
     text = '// mine\n{"version": 1, "hooks": {"stop": [{"command": "x"}]}}\n'
@@ -802,6 +830,25 @@ def test_capture_is_not_reported_when_hooks_json_cannot_be_written(
     assert "transcript capture →" not in captured.out
     assert "ERROR (cursor): ~/.cursor/hooks.json holds comments" in captured.err
     assert path.read_text() == text
+    assert not (_bundle(home) / "cursor" / "loom-session-hook.sh").exists()
+    path.write_text(text.removeprefix("// mine\n"))
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    out = capsys.readouterr().out
+    assert "✓ cursor: transcript capture → ~/.cursor/hooks.json" in out
+    assert "turns are stored once namespace team-a has Record conversations on" in out
+    assert "sessionEnd" in json.loads(path.read_text())["hooks"]
+
+
+def test_capture_is_reported_when_hooks_json_lost_its_entry_and_the_wrapper_stayed(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    path = home / ".cursor" / "hooks.json"
+    path.write_text('{"version": 1, "hooks": {}}\n')
+    capsys.readouterr()
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    assert "✓ cursor: transcript capture → ~/.cursor/hooks.json" in capsys.readouterr().out
+    assert "sessionEnd" in json.loads(path.read_text())["hooks"]
 
 
 def test_cursor_capture_needs_a_token_with_one_namespace(
