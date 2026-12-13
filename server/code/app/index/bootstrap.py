@@ -849,6 +849,16 @@ async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str
     return reached
 
 
+async def settle_queued_stage(repo: Any, org: str, ns: str) -> str:
+    """After a backfill wrote the first watermark: an entry still `queued` takes
+    the stage the first-build slices end on, `ready` or `embedding`, because no
+    slice will run to write it. Any other stage is left to its writer. Returns
+    the stage written, "" when none."""
+    if await repo.get_state(org, ns, STAGE_KEY) != "queued":
+        return ""
+    return await _write_embed_stage(repo, org, ns)
+
+
 async def maybe_finish_embedding(cfg: Any, repo: Any) -> str:
     """Called by the ingest pass for a self-service entry whose first index is
     built: while the stage is `embedding`, re-read the coverage and either

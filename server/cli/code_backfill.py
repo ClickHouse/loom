@@ -581,9 +581,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if not repair and not suffix:
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         from server.code.app.index import history_bound
-        from server.code.app.index.bootstrap import record_backfill_stamps
+        from server.code.app.index.bootstrap import record_backfill_stamps, settle_queued_stage
 
         await record_backfill_stamps(repo, org, ns)
+        await settle_queued_stage(repo, org, ns)
         # Where the commit sits in the merged-PR ledger, so a backfill of an older
         # commit is not ranked or linked by changes merged after it.
         await history_bound.publish(cfg, repo)
