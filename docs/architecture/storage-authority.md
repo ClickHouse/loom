@@ -776,7 +776,9 @@ predicate evaluated in ClickHouse. Loom tracks it with generations:
 - every commit in a namespace advances the namespace's generation, in the same
   transaction, and numbers its revisions with it;
 - a blacklist change advances the policy generation of its scope; an admission
-  compares both at commit.
+  compares both at commit. Its blacklist check reads the patterns again when a policy
+  generation it captured is newer than the process's copy covers, or the copy is past
+  its TTL, and reads no `loom.blacklist_version` watermark.
 
 When the namespace generation moved, the gap (the revisions committed after the
 captured one) is examined inside the commit, which holds the generation lock, so no
@@ -1741,6 +1743,14 @@ deleted, absent or an earlier row. So when a read finds such a source live, it r
 that source again with sequential consistency; the text read does so in the statement
 that already confirms a head ClickHouse does not show.
 
+Every document read that must see the caller's own write reads the same way (`own_write`
+in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
+get, a delete or a restore of a document, a write's read of the heads under its source's
+claim, the heads a proposal cites. A delete or a restore still reads the document's
+chunks and parse record, and a delete its datasets, with sequential consistency, since
+Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
+sequentially consistent.
+
 A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
 head delete for each head that confirmation does not find. A request costs at most 16
 ClickHouse statements, 8 of them sequential.
@@ -1990,10 +2000,10 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   table, or by a lease's name prefix), each FINAL read (by table) and each sequential
   read (by the code that entered its sequential scope, which
   `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes into `log_comment`). A registry's refresh read
-  is not flagged, except the blacklist's version watermark: the test waits out its
-  check interval, so each write sends it. Nor is a scan a process caches, named by its
-  statement, so another FINAL read of its table is flagged. Each flag must match an
-  entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
+  is not flagged, except the blacklist's version watermark: the test waits out its check
+  interval, so a write that read it would send it. Nor is a scan a process caches, named
+  by its statement, so another FINAL read of its table is flagged. Each flag must match
+  an entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
   change that takes the statement off the path and the release it lands in, `P_KEPT` a
   statement kept for good, with its reason. A flag no entry names fails, an entry no
   request of its op matches fails, so the change that takes a statement off the path

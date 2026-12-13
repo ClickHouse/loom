@@ -969,8 +969,10 @@ async def handle_knowledge_delete(
     an already-deleted source with leftover chunks has them retired up to its tombstone
     and answers deleted=True when any were.
     The delete holds the source's claim from its first read to its last retirement, and
-    every read is sequentially consistent, as a restore's are: a delete right after a
-    write sees it on any replica. With `expected_revision` a live document at another
+    every read is sequentially consistent, as a restore's are, so a delete right after a
+    write sees it on any replica. Under the Postgres authority the document read is not:
+    the source's head answers for the caller's own write (`own_write` of
+    `documents.get_many_by_uris`). With `expected_revision` a live document at another
     revision is kept and answered as a `conflict`.
     """
     with own_write_reads():
@@ -1022,6 +1024,7 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         input.namespace,
         input.source_uri,
         include_superseded=True,
+        own_write=True,
     )
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
@@ -1075,7 +1078,9 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         # Counted by what went: a newer write's chunks, still to commit, stay.
         left = await _retire_leftovers(input.org, input.namespace, input.source_uri)
         if left is None:  # written again meanwhile: nothing of it is deleted
-            again = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+            again = await documents_repo.get_one(
+                input.org, input.namespace, input.source_uri, own_write=True
+            )
             return _delete_answer(again, deleted=False, chunks=0)
         active = left
     # Unserved once the document is gone; deleted without waiting.

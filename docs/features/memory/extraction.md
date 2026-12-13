@@ -120,9 +120,13 @@ preference, a decision, a fact about their setup. What the user asks for the tas
 not. An option a turn put forward that no user turn decided is one fact with
 `"stage": "proposed"`, written as the option, then the hedge: "Move CI caching to a Redis
 sidecar — floated by the assistant; the user said maybe later". The parser writes the
-hedge in that form whatever punctuation the model used, and the write types the fact
-`decision` and tags it `decision` and `decision:proposed`, so it reads undecided
-([stage and speaker](#stage-and-speaker)). A user turn that accepts or rejects an option
+hedge in that form whatever punctuation the model used. It reads any stage whose first
+word is "proposed" as that stage, and moves a hedge the model wrote after the word
+("proposed — floated by the assistant; no user reply") onto a value that holds none. The
+write types the fact `decision` and tags it `decision` and `decision:proposed`, so it
+reads undecided ([stage and speaker](#stage-and-speaker)). A user turn that puts an option
+off ("not now", "leave it for another day") decides nothing: the option stays proposed,
+with that reply in its hedge. A user turn that accepts or rejects an option
 for the project, an earlier session's too, even as "do it now", is a decision: one fact
 citing that turn, which can [adopt](#a-users-decision-adopts-a-stored-idea) the stored
 idea. A fact of a session capture that cites no user turn keeps the turns it cites: the
@@ -1223,21 +1227,28 @@ its pin and its attestation ([stage and speaker](#stage-and-speaker)). A standin
 expectation the user states about a named reviewer or maintainer is kept as a fact about
 that person, and it follows the same scope rules.
 
-A standing rule later sessions are given is one someone decided holds beyond this session.
-Stating it that way stores it with no scope tag, and a user turn makes the row read
-`decided`. A decision for the task alone does not
-[adopt](#a-users-decision-adopts-a-stored-idea) a stored idea. An idea nobody decided
-stays out of session start until a later capture adopts a user's decision of it, or
-someone pins or edits it on the dashboard
-([undecided memories](../dashboard.md#undecided-memories)). A pin or an edit decides the
-row. `memory.apply_everywhere` lifts a session or branch limit. In a namespace a team
-shares, a pin puts the row in front of every member who took the namespace up
-([a namespace a team shares](../namespaces-and-sharing.md#a-namespace-a-team-shares)).
+A rule becomes a standing rule when someone decides it, in any of these ways:
+
+- They state it as a rule in a session. It is stored with no scope tag, and a user turn
+  makes the row read `decided`.
+- A later capture [adopts](#a-users-decision-adopts-a-stored-idea) a user's decision of a
+  stored idea.
+- They pin or edit it on the dashboard
+  ([undecided memories](../dashboard.md#undecided-memories)). A pin or an edit decides
+  the row. In a namespace a team shares, a pin puts the row in front of every member who
+  took the namespace up
+  ([a namespace a team shares](../namespaces-and-sharing.md#a-namespace-a-team-shares)).
+
+`memory.apply_everywhere` lifts a session or branch limit. The row's stage stays as it was.
+
 Where `review_policy` is `independent`, shared memory from a writer who is not a person
-waits as a proposal until an admin who is not the proposer accepts it in the
+waits until an admin who is not the proposer accepts the proposal in the
 [Review queue](../dashboard.md#the-review-queue)
 ([the review rule](./writing.md#the-review-rule),
-[proposals](./writing.md#proposals)).
+[proposals](./writing.md#proposals)). Acceptance leaves a session or branch limit in place.
+
+A decision for the task alone does not
+[adopt](#a-users-decision-adopts-a-stored-idea) a stored idea.
 
 When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
 The call's `effective` field is the text an extraction on that namespace is given.

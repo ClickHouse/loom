@@ -1,5 +1,5 @@
 {
-  "description": "Reviewed exceptions to automatic content classification. Module and body-builder hashes require a provenance review when an exemption changes. This is a conservative source-change detector, not general dataflow analysis.",
+  "description": "Reviewed exceptions to automatic content classification. Module and body-builder hashes require a provenance review when an exemption changes. This is a conservative source-change detector, not general dataflow analysis. Session content no agent chose (a prompt, transcript, files or a figure derived from them) goes only to an op marked session_content (server/operations/base.py), or is not sent; each entry's reason says why its send carries none or, for a delivery entry, which scanned sends build what it forwards.",
   "sites": {
     "integrations/claude-code-plugin/hooks/loom-flush.mjs:<dynamic>:aa75e0797ef41c5ea9a7:1": {
       "category": "delivery",
@@ -467,7 +467,7 @@
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "d3bdf26430afd71b04cd4ae61886476bcb3a5752446f05e75f9c2b8fe508e9b7",
     "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "06fadc6730e8b3f6bc65f14fb813f09e3afc96985e51e1fdde021b55c116d8d2",
-    "integrations/claude-code-plugin/lib/capture-review.mjs": "18124eb65742a66f5396265a88b2e7b7adda8f3bce8ab2e3a98cbc66db4e94ca",
+    "integrations/claude-code-plugin/lib/capture-review.mjs": "971ceaa46be932fe5a46c3c029cb05cf3dbd50b67a9ba3ee7e5436738991171e",
     "integrations/claude-code-plugin/lib/code-policy.mjs": "2cc6239d294b9db9b1a742cdbe106016ca9ddfdfb416f4c71b67225e8c5fb765",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/claude-code-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
@@ -490,7 +490,7 @@
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "d3bdf26430afd71b04cd4ae61886476bcb3a5752446f05e75f9c2b8fe508e9b7",
     "integrations/codex-plugin/hooks/loom-session-start.mjs": "06fadc6730e8b3f6bc65f14fb813f09e3afc96985e51e1fdde021b55c116d8d2",
-    "integrations/codex-plugin/lib/capture-review.mjs": "18124eb65742a66f5396265a88b2e7b7adda8f3bce8ab2e3a98cbc66db4e94ca",
+    "integrations/codex-plugin/lib/capture-review.mjs": "971ceaa46be932fe5a46c3c029cb05cf3dbd50b67a9ba3ee7e5436738991171e",
     "integrations/codex-plugin/lib/code-policy.mjs": "2cc6239d294b9db9b1a742cdbe106016ca9ddfdfb416f4c71b67225e8c5fb765",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/codex-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",

@@ -21,7 +21,6 @@ from typing import Any
 
 import pytest
 
-from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -1720,19 +1719,20 @@ def test_a_write_between_the_revision_and_the_claim_fails_the_publish(world: Wor
     assert world.retired == [job["doc_version"]]
 
 
-def test_the_publish_reads_the_source_under_its_claim_with_sequential_consistency(
+def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the publish's read of the source under the claim may land on a replica
     that a write which released the claim just before has not reached: the publish would
-    miss it and number the revision that write took."""
+    miss it and number the revision that write took. The store reads an own write where
+    every write is (`own_write` of `documents.get_many_by_uris`)."""
     claimed: list[str] = []
     reads: list[bool] = []
     world.in_claim = lambda: claimed.append("source")
 
     async def heads(*a: Any, **kw: Any) -> Any:
         if claimed:
-            reads.append(sequential_reads_active())
+            reads.append(kw.get("own_write") is True)
         return await heads_from_reads(*a, **kw)
 
     monkeypatch.setattr(ingest_run.documents_repo, "document_heads", heads)

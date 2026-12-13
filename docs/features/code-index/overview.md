@@ -178,8 +178,11 @@ trusting callers or impact for a language. Each language row carries `tier`: `co
 `fast` or `text_search_only`. `text_languages` names the source languages present only as
 text (`lang_text.TEXT_SOURCE_LANGUAGES` lists them): search and grep find them, and no
 symbol or caller does. A language read as text before this build parsed it is listed as
-"(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
-language: [adding language support](../../development/adding-language-support.md).
+"(not re-read yet)", and its `next_step` is the command that re-reads it. A repository's
+**Health** tab in the dashboard shows the same: a Tier column in its coverage table, the
+languages searched only as text below it, and the re-read command beside a language not
+re-read yet. Adding a language:
+[adding language support](../../development/adding-language-support.md).
 
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
