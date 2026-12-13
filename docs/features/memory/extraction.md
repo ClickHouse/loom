@@ -120,9 +120,13 @@ preference, a decision, a fact about their setup. What the user asks for the tas
 not. An option a turn put forward that no user turn decided is one fact with
 `"stage": "proposed"`, written as the option, then the hedge: "Move CI caching to a Redis
 sidecar — floated by the assistant; the user said maybe later". The parser writes the
-hedge in that form whatever punctuation the model used, and the write types the fact
-`decision` and tags it `decision` and `decision:proposed`, so it reads undecided
-([stage and speaker](#stage-and-speaker)). A user turn that accepts or rejects an option
+hedge in that form whatever punctuation the model used. It reads any stage whose first
+word is "proposed" as that stage, and moves a hedge the model wrote after the word
+("proposed — floated by the assistant; no user reply") onto a value that holds none. The
+write types the fact `decision` and tags it `decision` and `decision:proposed`, so it
+reads undecided ([stage and speaker](#stage-and-speaker)). A user turn that puts an option
+off ("not now", "leave it for another day") decides nothing: the option stays proposed,
+with that reply in its hedge. A user turn that accepts or rejects an option
 for the project, an earlier session's too, even as "do it now", is a decision: one fact
 citing that turn, which can [adopt](#a-users-decision-adopts-a-stored-idea) the stored
 idea. A fact of a session capture that cites no user turn keeps the turns it cites: the
