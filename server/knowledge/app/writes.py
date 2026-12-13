@@ -918,6 +918,7 @@ async def handle_knowledge_upsert(
         revision=r.revision,
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
+        properties_skipped=r.anchors.properties_skipped,
     )
 
 
@@ -947,6 +948,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         revision=r.revision,
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
+        properties_skipped=r.anchors.properties_skipped,
     )
 
 
@@ -1476,13 +1478,15 @@ def _entry_outcome(
     refused: _KnowledgeEntryRefusal | None = None,
     anchors: AnchorOutcome | None = None,
 ) -> _KnowledgeBulkEntryOutcome:
+    anchored = anchors if anchors is not None else AnchorOutcome()
     return _KnowledgeBulkEntryOutcome(
         source_uri=uri,
         outcome=outcome,
         revision=revision,
         written=write_outcome.written(outcome),
         refused=refused,
-        anchor_warnings=document_effects.warnings_out(anchors) if anchors is not None else [],
+        anchor_warnings=document_effects.warnings_out(anchored),
+        properties_skipped=anchored.properties_skipped,
     )
 
 

@@ -913,8 +913,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
   only against the checked pool.
 - **Duplicates.** Whether a fact hit is a `duplicate`, and which canonical it names, is read
   from its key's head before the window is cut, so a duplicate verdict is hidden from its
-  commit on. The canonical that takes the duplicate's slot is read from ClickHouse, and
-  validation judges it against its own head.
+  commit on. The canonical that takes the duplicate's slot is read from the heads by id, and
+  validation judges it against its own head. A superseded hit's successor, and the canonical
+  or successor `memory.get` and `memory.list` name, are read from the heads too. Each read
+  applies its status and the reader's scope before it picks the newest copy of an id, as the
+  ClickHouse statement does, so an id held under two keys answers alike in both modes.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
@@ -1057,6 +1060,11 @@ its own wait covers every row its transaction read.
 - `decision.record` checks its writers this way after its record lands, and a delete of a
   decision retires its record this way in its flush, so each waits for one more standby
   round trip.
+- Two checks before a ClickHouse write read the heads this way: whether a row a write left
+  `high` still is, before its links to entities it no longer declares are deleted (after the
+  response), and whether a copied vector's key is `high` or deleted, before the copy is
+  tombstoned. The vector check also runs inside requests, `memory.touch` and a proposal
+  decision among them, which then hold a pooled connection through one standby round trip.
 - A knowledge job version ClickHouse lacks is projected again by the ingest run only when
   `pg_jobs.get(..., durable=True)` returns the same version: one only the primary holds
   would come back through `pg_jobs.adopt` after a failover lost it.
@@ -1715,9 +1723,9 @@ answers: it differs from the head only by a stamp made in place, such as an olde
 build's erasure tombstone or an erased original. The source's next commit inserts or
 replaces the head over that row: a commit is refused only by a head newer than what its
 writer read, and of two concurrent first commits the second is refused. A head that owes
-ClickHouse nothing while ClickHouse holds no row at its version (a purge can leave older
-writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse Cloud
-and a single server; a replicated cluster sends every Loom process to one replica,
+ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
+older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
+Cloud and a single server; a replicated cluster sends every Loom process to one replica,
 [ClickHouse](clickhouse.md)), was purged by such a build; the read deletes it instead of
 serving it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in

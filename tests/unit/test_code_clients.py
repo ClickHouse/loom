@@ -35,7 +35,7 @@ def test_the_hook_clients_are_the_first_six_ids():
         assert client.id == cid
         assert client.label == clients.CLIENT_LABELS[cid]
         assert client.judged_tools, cid
-        assert client.mcp_attributed in {"session", "client", "none"}
+        assert client.mcp_attributed in {"session", "client", "header", "none"}
     assert not clients.HOOK_CLIENTS["claude-code"].experimental
     assert not clients.HOOK_CLIENTS["codex"].experimental
     assert all(clients.HOOK_CLIENTS[c].experimental for c in clients.CLIENT_IDS[2:6])
@@ -43,9 +43,9 @@ def test_the_hook_clients_are_the_first_six_ids():
 
 def test_only_the_verified_clients_claim_a_refusal_reaches_the_model():
     verified = {c.id for c in clients.HOOK_CLIENTS.values() if c.refusal_verified}
-    assert verified == {"claude-code", "codex"}
+    assert verified == {"claude-code", "codex", "gemini", "opencode"}
     followed = {c.id for c in clients.HOOK_CLIENTS.values() if c.tool_follow_verified}
-    assert followed == {"claude-code"}
+    assert followed == {"claude-code", "gemini", "opencode"}
 
 
 def test_the_checked_versions():
@@ -91,6 +91,12 @@ def test_the_client_table_has_one_aligned_row_per_hook_client():
     # Copilot CLI's view, grep and rg arguments are undocumented: those calls are only observed.
     assert by_label["GitHub Copilot CLI"][2:4] == ["`bash`", "`view`, `grep`, `rg`"]
     assert by_label["Codex"][5] == "0.177.3"
+    # Only the plugin's MCP entries send X-Loom-Client; another client's entry may not.
+    assert by_label["Codex"][4] == "client; session not attributed"
+    for label in ("Cursor (Grok Build)", "GitHub Copilot CLI"):
+        assert by_label[label][4] == (
+            "client if the MCP entry sends `X-Loom-Client`; session not attributed"
+        )
     assert text == clients.render_client_table(clients.HOOK_CLIENTS), "the render is deterministic"
     only = clients.render_client_table({"codex"}).splitlines()
     assert len(only) == 3 and only[2].startswith("| Codex "), "only the clients named"

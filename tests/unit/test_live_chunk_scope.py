@@ -214,9 +214,8 @@ def test_the_search_legs_scope_the_subquery_by_model() -> None:
 
 
 def test_only_the_named_readers_use_the_unscoped_form() -> None:
-    """The erasure census and the erasure health statement read every namespace in one
-    statement. Fails when another module imports the unscoped form or builds it from the
-    private helper."""
+    """The erasure health statement reads every namespace in one statement. Fails when
+    another module imports the unscoped form or builds it from the private helper."""
     importers, builders = set(), set()
     for path in (ROOT / "server").rglob("*.py"):
         text = path.read_text()
@@ -227,7 +226,6 @@ def test_only_the_named_readers_use_the_unscoped_form() -> None:
             builders.add(rel)
     assert importers == {
         "server/knowledge/domain/live_chunks.py",
-        "server/erasure/store/census.py",
         "server/erasure/store/health.py",
     }
     assert builders == {"server/knowledge/domain/live_chunks.py"}

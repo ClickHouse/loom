@@ -607,7 +607,7 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
                     gone["kb://soak/2"] = time.monotonic()
                     live_round.pop("kb://soak/2")
                 if run == 6:
-                    assert await _erase(USER_STEPS, org, "alice", False) >= 1
+                    assert await _erase(USER_STEPS, org, "alice") >= 1
                     gone["notes/alice"] = time.monotonic()
                 if run == 8:
                     await _merged(ch, org)
