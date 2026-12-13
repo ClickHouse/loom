@@ -1059,9 +1059,11 @@ async def test_paging_while_proposals_are_filed_and_decided(desk: _Desk, ch_clie
         two sent is not the listing's: a process reads a registry again (the org's
         restricted namespaces, the caller's grants, a namespace's settings) under the
         request that comes first once its copy is older than a period, and two pages
-        sent one after the other are closer than any such period. The first page
-        locates its rows with another text than a page read from a cursor, over the
-        same tables and columns."""
+        sent one after the other are closer than any such period. Each web process
+        keeps its own copies, so with several this holds while one process answers
+        both pages; the reader's pages keep one connection and so one process. The
+        first page locates its rows with another text than a page read from a
+        cursor, over the same tables and columns."""
         [(n,)] = ch_client.query(
             "SELECT sum(least(one, next)) FROM (SELECT"
             " countIf(position(log_comment, {one:String}) > 0) AS one,"
