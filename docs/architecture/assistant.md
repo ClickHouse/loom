@@ -145,6 +145,12 @@ counts use the analysis catalog; other questions use memory and document search.
 Additional calls are adaptive, with a shared total bound and normalized query
 deduplication. The model need not select its initial context.
 
+The host's symbol lookup is sent with `lead: false`, `include_history: false` and
+`include_examples: false`, so the first model request does not wait for the reads of
+the `lead` block. The MCP listing hides `lead`, and the model is not offered it: a
+lookup the model makes without it asks for the block, and a call that names it is
+accepted.
+
 An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
 `draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the
 bound on one tool result, the tune card reads them itself, and no chat turn waits on the

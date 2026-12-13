@@ -1592,6 +1592,7 @@ jobs:
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py
           tests/integration/test_memory_conflicts.py
+          tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
           tests/integration/test_memory_amend.py
           tests/integration/test_memory_history_redact.py

@@ -87,12 +87,17 @@ async def list_conflicted(
     if not located:
         return []
     if scope.narrowed:
-        # A peer outside the scope is not named, not even by its id.
+        # A peer outside the scope is not named, not even by its id; that one was left out
+        # is said, so a reader does not take the list for the row's whole conflict.
         visible = await ids_in_scope(
             ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
         )
         located = [
-            {**r, "conflict_with": [p for p in r["conflict_with"] if str(p) in visible]}
+            {
+                **r,
+                "conflict_with": [p for p in r["conflict_with"] if str(p) in visible],
+                "conflict_with_hidden": any(str(p) not in visible for p in r["conflict_with"]),
+            }
             for r in located
         ]
     # A high row is listed for review, but its value is read by key only.

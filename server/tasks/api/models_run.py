@@ -625,13 +625,13 @@ class RunListInput(BaseModel):
     ] = "started_desc"
     # Only runs whose goal, run id or agent holds this text, in any case; "" is no filter.
     q: str = Field(default="", max_length=200)
-    # The Runs page folds runs that neither relied on nor wrote a memory.
-    # Folding on the client, after `limit`, can leave a chatty consumer's page
-    # empty: its newest runs are all hollow while filled runs sit further
-    # back. `with`
-    # keeps only runs with a relied-on or written memory, `without` only the
-    # hollow ones, "" (default) every run. It is a WHERE clause, so `limit`
-    # counts the rows the caller will actually see.
+    # The Runs page folds runs that neither relied on nor wrote a memory, unless they
+    # went off the record. Folding on the client, after `limit`, can leave a chatty
+    # consumer's page empty: its newest runs are all hollow while filled runs sit
+    # further back. `with` keeps only runs with a relied-on or written memory or an
+    # off-the-record mark (`metadata.off_record`), `without` only the rest, ""
+    # (default) every run. It is a WHERE clause, so `limit` counts the rows the
+    # caller will actually see.
     memory_activity: Literal["", "with", "without"] = ""
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.

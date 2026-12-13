@@ -106,6 +106,55 @@ test("sessionMemoryBody is a deferred set_from_messages for the session", () => 
   assert.equal(b.messages[0].timestamp, "2026-09-12T10:00:01Z");
 });
 
+test("a transcript row's uuid rides as the msg_id of its message and context turn", () => {
+  const rows = [
+    { type: "user", uuid: "u-0", message: { content: "Earlier: the cache key holds the tenant." } },
+    { type: "assistant", uuid: "a-1", message: { content: [{ type: "text", text: "Noted." }] } },
+    { type: "user", uuid: "u-2", message: { content: "Fix the flaky test in ingest." } },
+    { type: "user", message: { content: "A row with no uuid gets no msg_id." } },
+    { type: "assistant", uuid: "a-4", message: { content: [{ type: "text", text: "Pinned the order." }] } },
+  ];
+  const turns = transcriptTurns(rows);
+  assert.deepEqual(
+    turns.map((t) => t.msg_id),
+    ["u-0", "a-1", "u-2", undefined, "a-4"],
+  );
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns.slice(2), { before: turns.slice(0, 2) });
+  assert.deepEqual(
+    b.messages.map((m) => m.msg_id),
+    ["u-2", undefined, "a-4"],
+  );
+  assert.ok(!("msg_id" in b.messages[1]));
+  assert.deepEqual(
+    b.last_messages.map((m) => m.msg_id),
+    ["u-0", "a-1"],
+  );
+});
+
+test("a journal capture's turns carry the msg_id the conversation hook records them under", () => {
+  const rows = parseJournal(
+    [
+      JSON.stringify({ role: "user", content: "Fix the flaky test in ingest, it races the queue.", at: "t1" }),
+      JSON.stringify({ role: "assistant", content: "Pinned the order of the two writes.", at: "t2" }),
+    ].join("\n"),
+  );
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, journalTurns(rows, "s1"));
+  assert.deepEqual(
+    b.messages.map((m) => m.msg_id),
+    ["s1-j0", "s1-j1"],
+  );
+});
+
+test("a msg_id longer than the server takes is left off, and the capture is still sent", () => {
+  const turns = [
+    { role: "user", content: "Fix the flaky test in ingest.", msg_id: "x".repeat(200) },
+    { role: "assistant", content: "Pinned the order of the two writes.", msg_id: "x".repeat(201) },
+  ];
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns);
+  assert.equal(b.messages[0].msg_id.length, 200);
+  assert.ok(!("msg_id" in b.messages[1]));
+});
+
 test("too little to remember is null; the tail is kept under the bound", () => {
   assert.equal(sessionMemoryBody(scope, { session_id: "s1" }, [{ role: "user", content: "hi" }]), null);
   assert.equal(

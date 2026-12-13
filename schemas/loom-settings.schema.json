@@ -2976,6 +2976,20 @@
           "type": "boolean",
           "description": "Send the optional dimensions request parameter to a compatible endpoint. False uses its native output width; responses must still match embedding_dim."
         },
+        "embedding_worker_batch_size": {
+          "default": 100,
+          "maximum": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Stubs one recovery worker pass embeds, and the memories its orphan scans read."
+        },
+        "embedding_worker_concurrency": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Embedding calls one recovery worker pass has in flight (1: one at a time), each for one org's stubs; an org with more than a pass's stubs over this value is split up."
+        },
         "embedding_worker_enabled": {
           "default": true,
           "type": "boolean",
@@ -4928,6 +4942,20 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a namespace's calibration row is cached, so a row written on another replica serves here within it."
+        },
+        "memory_capture_proposal_cap": {
+          "default": 30,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Offered session memories one writer keeps waiting in a namespace: past it the oldest are rejected as `backlog` at the next capture, and past three times it the oldest of all waiting ones. A deployment setting, not a namespace one."
+        },
+        "memory_capture_proposal_ttl_days": {
+          "default": 14,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a session memory waiting for its writer's review (capture review) is kept once it has been offered to them; older offered ones are rejected as `expired` at the writer's next capture. A deployment setting, not a namespace one."
         },
         "memory_capture_structured_answers": {
           "default": true,

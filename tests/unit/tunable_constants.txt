@@ -128,7 +128,6 @@ server/code/app/index/task_pack.py::TESTS_CAP
 server/code/app/index_status.py::_SNAPSHOT_STATE_VALUE_MAX
 server/code/app/message_grep.py::MAX_NEEDLES
 server/code/app/message_grep.py::WINDOW_LINES
-server/code/app/presence.py::MAX_NAMESPACES
 server/code/app/risk.py::CALLEES_LIMIT
 server/code/app/risk.py::CALLERS_LIMIT
 server/code/app/risk.py::CHURN_WINDOW_DAYS
@@ -274,7 +273,6 @@ server/core/web_workers.py::_UNLIMITED
 server/embedding/gemini.py::_GEMINI_BATCH_LIMIT
 server/embedding/gemini.py::_MAX_INPUT_TOKENS
 server/embedding/openai.py::_MAX_INPUT_TOKENS
-server/embedding/openai.py::_OPENAI_BATCH_LIMIT
 server/erasure/app/backends.py::LOG_ERROR_TEXT_LIMIT
 server/erasure/store/health.py::_OTEL_INDEX_TTL_S
 server/erasure/store/mutations.py::_MUTATION_FIRST_SEEN_GRACE_S
