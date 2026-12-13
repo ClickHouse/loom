@@ -206,12 +206,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
-    # ---- a platform's own administration
-    dict.fromkeys(
-        ("org.create", "org.delete", "org.get", "org.list", "org.update"),
-        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
-        "router; a self-hosted dashboard has no org directory to show",
-    ),
+    # ---- an org's default retention
     dict.fromkeys(
         ("org.retention", "org.set_retention"),
         "an org admin sets the org's default retention from the API or an SDK; the "
