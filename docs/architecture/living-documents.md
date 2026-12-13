@@ -117,16 +117,17 @@ RE2 tested.
 
 ### Plan and keep rule
 
-`anchoring.plan_revision` reads the previous record and the stored rows, parses, resolves
-what needs it and merges (`anchor_plan.plan`). A declaration in a section whose text
-hash did not change keeps its row untouched, whoever writes, unless resolution now
-decides something else about it; a renamed heading versions only the row's section
-path. A changed section's rows are anchored again at the head, a definition that moved
+`anchoring.plan_revision` reads the previous record and the stored rows, parses,
+resolves what needs it and merges (`anchor_plan.plan`). A declaration in a section whose
+text hash did not change keeps its row untouched, whoever writes, unless resolution now
+decides something else about it; a renamed heading versions only the row's section path.
+A changed section's rows are anchored again at the head, a definition that moved
 tombstones its old place, and a removed declaration or section tombstones its rows with
 the cause. A followed symbol the changed section still cites whose definition is gone,
 or now ambiguous, keeps its place and its follow state and is checked at its own
-repository's commit: `missing`, or `unresolved` when ambiguous. Every new version lands past the one read, tombstones included, and carries
-the actor of the write or delete that wrote it.
+repository's commit: `missing`, or `unresolved` when ambiguous. Every new version lands
+past the one read, tombstones included, and carries the actor of the write or delete
+that wrote it.
 
 A metadata-only write in an unchanged scope plans nothing: when the record is current
 for the text and holds the same title, parse version, `repo:` tags, scope and indexed
@@ -138,13 +139,12 @@ does not read every repository of the scope is answered the warnings an unknown
 repository would draw, on the fast path too, where the write then parses the text and
 reads the rows but still inserts nothing: a row in a repository they cannot read draws
 no warning, and, when the document has anchors, each reference to a repository they do
-not read draws one `repository_unknown`, alike for an unknown and an unreadable one, so a
-mistyped tag beside a good one is told. A reader's commits never reach them through a
-kept row or a current record. With several
-repositories, a writer who reads some is answered the warnings of the rows in those,
-and of the rows this write resolved and placed in no repository (an anchor more than
-one of their repositories holds); a row in no repository that a reader of more
-repositories resolved draws them no warning.
+not read draws one `repository_unknown`, alike for an unknown and an unreadable one, so
+a mistyped tag beside a good one is told. A reader's commits never reach them through a
+kept row or a current record. With several repositories, a writer who reads some is
+answered the warnings of the rows in those, and of the rows this write resolved and
+placed in no repository (an anchor more than one of their repositories holds); a row in
+no repository that a reader of more repositories resolved draws them no warning.
 
 ### When it runs
 

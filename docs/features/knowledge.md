@@ -3192,13 +3192,14 @@ repository scope comes from (`trunk`, `tag`, `frontmatter` or `none`), and
 while the record is behind the document's text.
 
 Each anchor carries its `declared` text, `channel`, `kind`, `section` and `state`:
-`fresh` (found at `anchored_commit`), `missing` (a file or glob that matches nothing)
-or `unresolved`, with `reason` `not_found`, `ambiguous`, `not_indexed`,
-`no_repository_scope` or `repository_unknown`. `tracks` is true for a symbol, and for a
-file whose section cites names it defines; `coverage_only` says why another anchor
-only records what the section covers (`glob` or `file_no_names`). The repository,
-path, name, lines and commits go only to a caller who reads the repository
-(`code_details`); anyone else is served them empty, and a warning's commit likewise.
+`fresh` (found at `anchored_commit`), `missing` (a file or glob that matches nothing,
+or a followed symbol whose definition is gone) or `unresolved`, with `reason`
+`not_found`, `ambiguous`, `not_indexed`, `no_repository_scope` or `repository_unknown`.
+`tracks` is true for a symbol, and for a file whose section cites names it defines;
+`coverage_only` says why another anchor only records what the section covers (`glob`
+or `file_no_names`). The repository, path, name, lines and commits go only to a caller
+who reads the repository (`code_details`); anyone else is served them empty, and a
+warning's commit likewise.
 
 ## Checking a quote
 
