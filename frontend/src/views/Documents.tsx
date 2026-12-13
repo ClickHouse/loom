@@ -459,10 +459,10 @@ export function Documents() {
   // folds them, the button then filled while one is in force, as a filter in force is.
   const datesInForce = !!then || ranged;
   const [datesOpen, setDatesOpen] = useState(datesInForce);
-  const [datesForceSeen, setDatesForceSeen] = useState(datesInForce);
-  if (datesForceSeen !== datesInForce) {
-    setDatesForceSeen(datesInForce);
-    if (datesInForce) setDatesOpen(true);
+  const [datesSeen, setDatesSeen] = useState({ then: !!then, ranged });
+  if (datesSeen.then !== !!then || datesSeen.ranged !== ranged) {
+    setDatesSeen({ then: !!then, ranged });
+    if ((!!then && !datesSeen.then) || (ranged && !datesSeen.ranged)) setDatesOpen(true);
   }
   const datesButton = (className: string) => (
     <span className={className}>
@@ -1323,6 +1323,8 @@ export function Documents() {
   const failed = !!loadError;
   // The server refused the range itself (it ends before it starts).
   const rangeRefused = refusedSearchControl(loadError) === "range";
+  const timeShown = datesOpen || !!then;
+  const rangeShown = (datesOpen || rangeRefused) && !emptyLibrary && !resolving;
   const docCount = aggregateStats && rows ? `${rows.length.toLocaleString()}${nextCursor ? "+" : ""}` : "";
   // The tags and the two orders by time are the server's (they cover the library); the
   // words and the other sorts run here, over the rows loaded so far. While the cursor
@@ -1893,28 +1895,35 @@ export function Documents() {
       {scopeLine}
       {readNotes}
       {/* Folding hides only a field with nothing to say: a time in force keeps its field, its
-          coverage and Today, and a refused range its fields and why. */}
-      {(datesOpen || !!then || rangeRefused) && (
+          coverage and Today, and a refused range its fields and why. An edit in either opens
+          Dates, so the field stays, focus in it, once what kept it is gone. */}
+      {(timeShown || rangeShown) && (
         <div id={DATES_PANEL_ID} className="mb-3">
           {/* The list's date range sits beside the record time, in its row: it takes no
               height from the rows where the page has the width for both. */}
           <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-            {(datesOpen || !!then) && (
+            {timeShown && (
               <div className="min-w-0 flex-1 basis-64">
                 <PastTimeControl
                   recordOnly
                   time={time}
-                  onChange={setTime}
+                  onChange={(next) => {
+                    setDatesOpen(true);
+                    setTime(next);
+                  }}
                   coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
                 />
               </div>
             )}
             {/* The range narrows the list on the server; a refused one says why under its fields. */}
-            {(datesOpen || rangeRefused) && !emptyLibrary && !resolving && (
+            {rangeShown && (
               <DateRange
                 label="Document dates"
                 value={{ from, to }}
-                onChange={setRange}
+                onChange={(next) => {
+                  setDatesOpen(true);
+                  setRange(next);
+                }}
                 error={rangeRefused ? errorLine(loadError, { read: true }) : null}
               />
             )}

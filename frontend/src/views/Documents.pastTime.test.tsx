@@ -172,7 +172,8 @@ describe("The Library at a record time", () => {
 
   // Fails if the search runs on today's passages, searches other places, draws a hit of
   // a document changed since without its mark, or folding Dates hides the time and the
-  // coverage of the hits.
+  // coverage of the hits, or takes the time's field, and the focus in it, away once the
+  // time is cleared.
   it("finds passages at the time and marks the hits", async () => {
     api.searchKnowledge.mockResolvedValue({
       results: [
@@ -227,6 +228,17 @@ describe("The Library at a record time", () => {
     );
     expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull();
     expect(screen.queryByTestId("past-time-coverage")).toBeNull();
+
+    // Folded again and the time cleared there: its field stays, with the focus in it.
+    fireEvent.click(screen.getAllByRole("button", { name: "Dates, some in force" })[0]);
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    const show = screen.getByRole("button", { name: "Show" });
+    fireEvent.change(screen.getByLabelText("As recorded at"), { target: { value: "" } });
+    show.focus();
+    fireEvent.click(show);
+    await settle();
+    expect(screen.getByLabelText("As recorded at")).toHaveValue("");
+    expect(show).toHaveFocus();
   });
 
   // Fails if a list the server did not answer (a failed read, a copy with no history)

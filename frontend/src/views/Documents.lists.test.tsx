@@ -276,8 +276,8 @@ describe("Library list", () => {
   });
 
   // Fails when the date fields take the first document's place before they are asked for,
-  // or stay folded under a range that comes into force, on the page (Back, Forward) or
-  // with it.
+  // or stay folded under a range or a time that comes into force, on the page (Back,
+  // Forward) or with it, the other one in force or not.
   it("keeps the date fields behind Dates until asked for or a range is in force", async () => {
     render(<Documents />);
     await screen.findByText("Refund escalation");
@@ -295,6 +295,16 @@ describe("Library list", () => {
     });
     expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
     expect(screen.getAllByRole("button", { name: "Dates, some in force" })[0]).toHaveAttribute("aria-expanded", "true");
+
+    // Folded under the range, a time coming into force opens them again.
+    await userEvent.click(screen.getAllByRole("button", { name: "Dates, some in force" })[0]);
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    act(() => {
+      history.pushState(null, "", "/?from=2026-03-01&known_as_of=2030-01-01T09:00:00Z");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    history.replaceState(null, "", "/?from=2026-03-01");
 
     cleanup();
     render(<Documents />);
@@ -456,10 +466,11 @@ describe("Library list", () => {
   });
 
   // Fails when a refused range is said a second time as a failed list, with a Retry that
-  // sends the same range, or folding Dates hides it and leaves the list blank.
+  // sends the same range, or folding Dates hides it and leaves the list blank, or takes
+  // the fields, and the focus in them, away once the range is mended.
   it("says a refused date range once, under its fields", async () => {
-    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string }) => {
-      if (opts.since)
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string; until?: string }) => {
+      if (opts.since && opts.until && opts.since > opts.until)
         throw new ApiError({ status: 422, code: "DATE_RANGE_EMPTY", message: "until is earlier than since" });
       return { rows: ROWS, next_cursor: null };
     });
@@ -478,6 +489,17 @@ describe("Library list", () => {
     await userEvent.click(screen.getAllByRole("button", { name: "Dates, some in force" })[0]);
     expect(screen.queryByLabelText("As recorded at")).toBeNull();
     expect(screen.getByRole("group", { name: "Document dates" })).toContainElement(screen.getByRole("alert"));
+
+    // Mended there, the range is read and its fields stay, with the focus in them.
+    const to = within(screen.getByRole("group", { name: "Document dates" })).getByLabelText("To");
+    to.focus();
+    fireEvent.change(to, { target: { value: "2026-04-01" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({
+      until: new Date(2026, 3, 1, 23, 59, 59, 999).toISOString(),
+    });
+    expect(screen.getByRole("group", { name: "Document dates" })).toContainElement(to);
+    expect(to).toHaveFocus();
   });
 
   // A server a release behind names `order` among the inputs it ignored and lists by upload:
