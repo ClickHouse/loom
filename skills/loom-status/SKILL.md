@@ -47,4 +47,6 @@ One cause — the first failing step — and one next action, from the
 step that failed. Do not guess at causes no check reported. If
 everything passes, ask what the user expected to find: the memory may never
 have been written. Or `memory.get` shows it reads `stage=undecided`: an idea
-nobody decided, left out of session start. The user decides it by pinning it.
+nobody decided, left out of session start. The user decides it by pinning it. With memories
+waiting (`capture review`), it may wait for the user's keep: say "review
+Loom memories".

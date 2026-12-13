@@ -186,8 +186,9 @@ export async function clientStatus({
         add("namespace", "FAIL", `${scope.namespace} has no listed writer grant`);
       }
       if (captureReview) {
+        // The hooks' server: it keys the entry these answers are cached in.
         const ask = async (op, body) => {
-          const res = await requestJson(`${serverUrl}/v1/${op}`, {
+          const res = await requestJson(`${exchangeUrl}/v1/${op}`, {
             body: { ...body, consumer: "loom-client-status" },
             token,
             timeoutMs: 10000,

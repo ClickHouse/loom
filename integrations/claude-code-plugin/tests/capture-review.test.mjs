@@ -3,7 +3,10 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { MAX_LINE_TOKENS, compose, tokensOf } from "../lib/attention.mjs";
 import {
   KEYS,
@@ -718,5 +721,100 @@ test("captureReviewItems: the session start's own namespace.get answers, a cache
     now: NOW,
   });
   assert.deepEqual(quiet.calls, []);
+  reset();
+});
+
+test("captureReviewItems: a session start that asked and got no answer, or no own, asks nothing more", async () => {
+  for (const asked of [null, { own: false, ownKnown: false, ownWithPersonalToken: false, fetched: true }]) {
+    reset();
+    const quiet = fakePost({ "namespace.get": { found: true, own: true }, "memory.proposals": counts(4) });
+    const items = await captureReviewItems({
+      scope,
+      token: "tok",
+      serverUrl,
+      payload: { session_id: sessionId() },
+      namespaceState: Promise.resolve(asked),
+      post: quiet.post,
+      env: ON,
+      config: {},
+      now: NOW,
+    });
+    assert.deepEqual(quiet.calls, [], "own stays unknown: no second namespace.get, no count");
+    assert.deepEqual(items, []);
+    assert.equal(readEntry(KEY).own, undefined, "nothing cached");
+  }
+  reset();
+});
+
+test("stopReviewLine: a session that found no own namespace serving review resolves no scope", () => {
+  for (const state of [{ own: null }, { own: false }, { supported: false }]) {
+    const s = stopSession({ turns: 20, ...state });
+    const line = stopReviewLine({
+      payload: { session_id: s.sid, last_assistant_message: "Done." },
+      keyOf: () => assert.fail("no scope is resolved"),
+      healthLine: false,
+      questionFree: () => true,
+      claimQuestion: () => assert.fail("no claim"),
+      env: ON,
+    });
+    assert.equal(line, "");
+    assert.equal(readJsonFile(s.sp).turns, 21, "the turn still counts");
+    fs.rmSync(s.sp, { force: true });
+  }
+  reset();
+});
+
+/** A checkout with one commit dated `ms`. */
+function checkoutCommittedAt(ms) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capreview-git-")));
+  const date = new Date(ms).toISOString();
+  const env = { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, env });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "work");
+  return dir;
+}
+
+test("stopReviewLine: a commit since the session began is a boundary at the first turn", () => {
+  const after = checkoutCommittedAt(NOW + 3600 * 1000);
+  const before = checkoutCommittedAt(NOW - 3600 * 1000);
+  try {
+    const early = stopSession({ turns: 0 });
+    assert.equal(early.stop({ payload: { cwd: before } }), "", "a commit from before the session is no boundary");
+    fs.rmSync(early.sp, { force: true });
+    const s = stopSession({ turns: 0 });
+    assert.equal(s.stop({ payload: { cwd: after } }), offerLine(4, 0));
+    fs.rmSync(s.sp, { force: true });
+  } finally {
+    fs.rmSync(after, { recursive: true, force: true });
+    fs.rmSync(before, { recursive: true, force: true });
+  }
+  reset();
+});
+
+test("stopReviewLine: without last_assistant_message the transcript's tail is the reply", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capreview-transcript-"));
+  const transcript = (text) => {
+    const file = path.join(dir, "t.jsonl");
+    const lines = [
+      { type: "user", message: { role: "user", content: "go" } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } },
+    ];
+    fs.writeFileSync(file, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+    return file;
+  };
+  try {
+    const asks = stopSession({});
+    const mid = { last_assistant_message: undefined, transcript_path: transcript("Shall I run the tests?") };
+    assert.equal(asks.stop({ payload: mid }), "", "a reply that ends with a question is mid-task");
+    fs.rmSync(asks.sp, { force: true });
+    const done = stopSession({});
+    const end = { last_assistant_message: undefined, transcript_path: transcript("The tests pass.") };
+    assert.equal(done.stop({ payload: end }), offerLine(4, 0));
+    fs.rmSync(done.sp, { force: true });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   reset();
 });

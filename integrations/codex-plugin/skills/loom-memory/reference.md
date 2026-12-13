@@ -141,7 +141,8 @@ one). To list every out-of-date memory in the namespace, call `loom_op memory.he
 
 With capture review on, memories Loom learns from the user's sessions wait for their OK.
 Loom offers a round at most once a session; run one whenever the user asks ("review Loom
-memories" or a clear request), as many as they ask for, never on a bare "yes". Helper:
+memories" or a clear request), as many as they ask for, never on a bare "yes". Helper (run it
+in the same Bash call as each command below):
 `LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/null | sort -V | tail -1)}"; LW="${LR%/}/bin/loom-memories-waiting.mjs"; LN="${LR%/}/bin/loom-node"`
 
 1. `sh "$LN" "$LW" list --json`. Say its `empty` or `unavailable` line if set; else its `header`.

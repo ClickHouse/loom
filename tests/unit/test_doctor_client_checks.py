@@ -417,20 +417,28 @@ def test_capture_review_gap_names_the_token_or_the_shared_namespace() -> None:
 
 def test_capture_review_probe_asks_only_with_the_switch_on() -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
+    own = {"own": False}
 
     def post_json(
         base: str, op: str, body: dict[str, Any], token: str, timeout: float
     ) -> tuple[int, dict[str, Any]]:
         calls.append((op, body))
         if op == "namespace.get":
-            return 200, {"found": True, "own": False, "own_with_personal_token": True}
-        return 200, {"total": 0, "expiring_3d": 0}
+            return 200, {"found": True, "own_with_personal_token": True, **own}
+        return 200, {"total": 3}
 
     assert dc.capture_review_probe("https://h", "t", "o", "personal-dev", post_json, False) == []
     assert calls == []
+    # Not own: the gap line, and no count.
     checks = dc.capture_review_probe("https://h", "t", "o", "personal-dev", post_json, True)
     assert [c[1] for c in checks] == ["WARN"]
     assert "does not act as personal-dev's owner" in checks[0][2]
+    assert [op for op, _ in calls] == ["namespace.get"]
+    # Own: the count, here from a server that lacks `expiring_3d`.
+    calls.clear()
+    own["own"] = True
+    checks = dc.capture_review_probe("https://h", "t", "o", "personal-dev", post_json, True)
+    assert "does not support it yet" in checks[0][2]
     assert calls[1] == (
         "memory.proposals",
         {"org": "o", "namespace": "personal-dev", "count_only": True, "mine": True},

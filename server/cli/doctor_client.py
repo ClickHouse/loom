@@ -204,7 +204,8 @@ def capture_review_probe(
     switch: bool | None,
 ) -> list[Check]:
     """Ask the server what `capture_review_checks` needs, only with the switch on: one
-    `namespace.get` and one `memory.proposals` count of the caller's waiting memories."""
+    `namespace.get` and, unless that answer says the namespace is not own, one
+    `memory.proposals` count of the caller's waiting memories."""
     if not switch:
         return []
     where = {"org": org, "namespace": namespace}
@@ -212,6 +213,8 @@ def capture_review_probe(
     found = status == 200 and isinstance(ns, dict) and ns.get("found") is True
     own = ns.get("own") if found and isinstance(ns.get("own"), bool) else None
     shaped = found and ns.get("own_with_personal_token") is True
+    if own is False:
+        return capture_review_checks(switch, own, None, namespace, shaped=shaped)
     count_body = {**where, "count_only": True, "mine": True}
     status, counts = post_json(base_url, "memory.proposals", count_body, token, 10.0)
     answered = counts if status == 200 and isinstance(counts, dict) else None

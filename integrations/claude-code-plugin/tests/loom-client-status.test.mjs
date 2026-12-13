@@ -1004,5 +1004,22 @@ test("with the memory plane, status names capture review's switch and what waits
     mine: true,
     consumer: "loom-client-status",
   });
+  // The hooks' server keys the entry, so its answers are the ones asked and cached.
+  fs.rmSync(reviewFile(), { force: true });
+  calls.length = 0;
+  const hooks = "https://hooks.test";
+  await clientStatus({
+    serverUrl,
+    exchangeUrl: hooks,
+    token: token(),
+    scope,
+    now,
+    fetchImpl,
+    captureReview: { key: `${hooks}|test-org|work`, env: { LOOM_CAPTURE_REVIEW: "on" }, config: {} },
+  });
+  assert.deepEqual(
+    calls.map((c) => c.url).filter((url) => /namespace\.get|memory\.proposals/.test(url)),
+    [`${hooks}/v1/namespace.get`, `${hooks}/v1/memory.proposals`],
+  );
   fs.rmSync(reviewFile(), { force: true });
 });

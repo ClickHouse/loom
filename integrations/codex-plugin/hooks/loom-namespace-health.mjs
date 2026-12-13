@@ -57,7 +57,7 @@ async function verdict(payload, token) {
 }
 
 async function main() {
-  if (!HEALTH && !REVIEW) {
+  if (!REVIEW) {
     scheduleExit(0);
     return;
   }
@@ -117,7 +117,8 @@ async function healthVerdict(payload, token, cp) {
 function captureReviewLine(payload, healthLine) {
   return stopReviewLine({
     payload,
-    // Resolved only for a session whose start counted (the scope runs git).
+    // Resolved only for a session whose start found an own namespace that
+    // serves review (`stopReviewLine`): the scope runs git.
     keyOf: () => {
       const scope = resolveScope(String(payload.cwd || process.cwd()));
       return scope && scope.namespace ? entryKey(resolveServerUrl(), scope.org, scope.namespace) : "";

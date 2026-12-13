@@ -8,6 +8,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { saveInstall } from "../lib/plugin-options.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
@@ -36,6 +37,7 @@ const decisions = (d) => ({ keep: [], drop: [], edit: {}, ...d });
 
 test("parseDecisions: the shape apply --help names, and nothing else", () => {
   assert.deepEqual(parseDecisions('{"keep":["a"]}'), { keep: ["a"], drop: [], edit: {}, suggested: undefined });
+  assert.deepEqual(parseDecisions('{"keep":["a","a"]}').keep, ["a"]);
   for (const bad of [
     "",
     "nope",
@@ -88,6 +90,10 @@ test("refusal: E1-E7, before anything is sent", () => {
     refusal(decisions({ edit: { a: "x".repeat(2001) } }), list, NOW),
     "Not applied: the text for 1 is over 2,000 characters.",
   );
+  // A shown row whose key a sensitive row shares is still decided.
+  assert.equal(refusal(decisions({ keep: ["a"] }), listOf(rows, { sensitive: ["a"] }), NOW), "");
+  // A ref named twice in one kind is one decision.
+  assert.equal(refusal(parseDecisions('{"keep":["a","a"],"drop":["b","b"]}'), list, NOW), "");
   const unhashed = listOf([saved(1, "a", { replaces: [{ id: "old", sha: "", by_edit: true }] })]);
   assert.equal(
     refusal(decisions({ keep: ["a"] }), unhashed, NOW),
@@ -100,6 +106,7 @@ test("followsSuggestion: the same refs of each kind, in any order", () => {
   assert.equal(followsSuggestion(decisions({ keep: ["b", "a"], drop: ["c"], suggested })), true);
   assert.equal(followsSuggestion(decisions({ keep: ["a"], drop: ["c"], suggested })), false);
   assert.equal(followsSuggestion(decisions({ keep: ["a", "b"], drop: ["c"] })), false);
+  assert.equal(followsSuggestion(decisions({ keep: ["a"], suggested: { keep: ["a", "a"] } })), true);
 });
 
 test("relayLine: T15", () => {
@@ -144,19 +151,7 @@ const page = (proposals, extra = {}) => ({
   legend: "",
   ...extra,
 });
-const ctxOf = (answers = {}) => {
-  const calls = [];
-  return {
-    calls,
-    scope: { org: "acme", namespace: "personal-dev" },
-    post: async (op, body) => {
-      calls.push({ op, body });
-      return answers[op] ? { status: 200, body: answers[op](body) } : { status: 500, body: null };
-    },
-  };
-};
-
-test("buildList: header, refs, notes, and sensitive rows that take no row's place", async () => {
+test("buildList: header, refs, notes, and sensitive rows that take no row's place", () => {
   const replaced = {
     memory_id: "old-1",
     content_sha256: sha("e"),
@@ -169,7 +164,7 @@ test("buildList: header, refs, notes, and sensitive rows that take no row's plac
     proposal(2, { memory_key: "k/1", replaces: [replaced] }),
     proposal(3, { content_sha256: "", memory_key: "k/secret" }),
   ];
-  const { out, saved: list } = await buildList(ctxOf(), page(proposals, { total: 14 }));
+  const { out, saved: list } = buildList(page(proposals, { total: 14 }));
   assert.equal(out.header, "14 memories from your recent sessions are waiting for review (oldest first, showing 2):");
   assert.deepEqual(
     out.rows.map((r) => [r.n, r.ref, r.text]),
@@ -192,22 +187,19 @@ test("buildList: header, refs, notes, and sensitive rows that take no row's plac
   assert.equal(list.rows[0].quote, "memory 1");
   assert.deepEqual(list.rows[0].replaces, [{ id: "old-1", sha: sha("e"), by_edit: false, kept_tags: [] }]);
 
-  const one = await buildList(ctxOf(), page([proposal(1)]));
+  assert.equal(list.rows[0].sha, sha("1"), "the listing's hash is the whole value's");
+
+  const one = buildList(page([proposal(1)]));
   assert.equal(one.out.header, "1 memory from your recent sessions is waiting for review:");
-  assert.equal((await buildList(ctxOf(), page([]))).out.empty, "No Loom memories are waiting for review.");
+  assert.equal(buildList(page([])).out.empty, "No Loom memories are waiting for review.");
   assert.equal(
-    (await buildList(ctxOf(), { proposals: [], total: 0 })).out.unavailable,
+    buildList({ proposals: [], total: 0 }).out.unavailable,
     "unavailable: capture review — the server does not support it yet; upgrade the server",
   );
-});
-
-test("buildList: a cut preview binds the whole value's hash", async () => {
-  const long = proposal(1, { value_preview: "x".repeat(400) });
-  const ctx = ctxOf({ "memory.get_by_id": () => ({ found: true, content_sha256: sha("w") }) });
-  const { saved: list } = await buildList(ctx, page([long, proposal(2)]));
-  assert.deepEqual(ctx.calls, [{ op: "memory.get_by_id", body: { org: "acme", memory_id: "id-1" } }]);
-  assert.equal(list.rows[0].sha, sha("w"));
-  assert.equal(list.rows[1].sha, sha("2"));
+  // Only sensitive rows: no header above an empty list, the sensitive line alone.
+  const hidden = buildList(page([proposal(1, { content_sha256: "" }), proposal(2, { content_sha256: "" })]));
+  assert.deepEqual([hidden.out.header, hidden.out.rows], ["", []]);
+  assert.match(hidden.out.sensitive, /^2 sensitive memories \(k\/1, k\/2\)/);
 });
 
 // --- the script as a process, against a stand-in server ----------------------------------
@@ -487,6 +479,199 @@ test("off counts what waits, and writes the switch with its time", async () => {
       captureOff.text,
       /While LOOM_SESSION_MEMORY=off, Loom does not drop them or mention them again; loom-status shows them\.$/,
     );
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+/** The ops a run sent, with each decide's decision and reason. */
+const opsOf = (calls) => calls.map((c) => [c.op, c.body.decision || "", c.body.reason || ""]);
+
+test("apply: keep over a pinned memory edits it; a lock leaves the row waiting", async () => {
+  const pinned = {
+    memory_id: "pinned-1",
+    content_sha256: sha("p"),
+    value_preview: "the pinned rule",
+    by_edit: true,
+    kept_tags: ["kept:p"],
+  };
+  const answers = {
+    "memory.proposals": () => page([proposal(1, { replaces: [pinned] })]),
+    "memory.get_by_id": () => ({ found: true, content_sha256: sha("1"), value: "the whole captured value" }),
+    "memory.update_by_id": () => ({ memory_id: "pinned-1", status: "active" }),
+    "memory.proposal_decide": decideAll,
+  };
+  const server = await standIn(answers);
+  const h = scratchHome();
+  const input = JSON.stringify({ keep: ["k/1"] });
+  try {
+    await runScript(["list", "--json"], { home: h.home, url: server.url });
+    server.calls.length = 0;
+    const kept = await runScript(["apply"], { home: h.home, url: server.url, stdin: input });
+    assert.deepEqual(kept, { code: 0, text: "Kept 1 (1 replaces an older memory)." });
+    assert.deepEqual(opsOf(server.calls), [
+      ["memory.get_by_id", "", ""],
+      ["memory.update_by_id", "", ""],
+      ["memory.proposal_decide", "reject", "edited"],
+    ]);
+    assert.deepEqual(server.calls[0].body, { org: "acme", memory_id: "id-1", consumer: "loom-memories-waiting" });
+    assert.deepEqual(server.calls[1].body, {
+      org: "acme",
+      memory_id: "pinned-1",
+      value: "the whole captured value",
+      tags: ["kept:p"],
+      if_match_sha256: sha("p"),
+      consumer: "loom-memories-waiting",
+    });
+    assert.deepEqual(server.calls[2].body.approved_sha256, { "k/1": sha("1") });
+    assert.deepEqual(Object.values(h.entries())[0].last_drops, [], "a keep is never undone as a drop");
+
+    answers["memory.update_by_id"] = () => ({ http: 423, body: { error: "locked" } });
+    await runScript(["list", "--json"], { home: h.home, url: server.url });
+    server.calls.length = 0;
+    const locked = await runScript(["apply"], { home: h.home, url: server.url, stdin: input });
+    assert.deepEqual(locked, {
+      code: 0,
+      text: "Nothing was applied. 1 stays waiting (the memory it replaces is locked).",
+    });
+    assert.deepEqual(
+      server.calls.map((c) => c.op),
+      ["memory.get_by_id", "memory.update_by_id"],
+    );
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("apply: an edit of a row that replaces nothing writes its base key; refused, changed and partial rounds", async () => {
+  const held = "k/1_r0a1b2c";
+  const answers = {
+    "memory.proposals": () => page([proposal(1, { memory_key: held }), proposal(2)]),
+    "memory.set": () => ({ memory_id: "new-1", status: "active" }),
+    "memory.proposal_decide": decideAll,
+  };
+  const server = await standIn(answers);
+  const h = scratchHome();
+  const round = async (input) => {
+    await runScript(["list", "--json"], { home: h.home, url: server.url });
+    server.calls.length = 0;
+    return runScript(["apply"], { home: h.home, url: server.url, stdin: JSON.stringify(input) });
+  };
+  const edit = { edit: { [held]: "the user's text" } };
+  try {
+    // edit sends kept_tags, at the key the held capture replaces
+    assert.deepEqual(await round(edit), { code: 0, text: "Edited 1. 1 stays waiting (not in your reply)." });
+    assert.deepEqual(opsOf(server.calls), [
+      ["memory.set", "", ""],
+      ["memory.proposal_decide", "reject", "edited"],
+    ]);
+    const set = server.calls[0].body;
+    assert.deepEqual(
+      [set.org, set.namespace, set.memory_key, set.value, set.tags],
+      ["acme", "personal-dev", "k/1", "the user's text", ["tag:1"]],
+    );
+    assert.equal(typeof set.agent, "string");
+
+    // failed edit leaves the row waiting: a refused write rejects nothing
+    answers["memory.set"] = () => ({ http: 409, body: { error: "changed" } });
+    assert.deepEqual(await round(edit), {
+      code: 0,
+      text: "Nothing was applied. 2 stay waiting (changed since the list; run list again; not in your reply).",
+    });
+    assert.deepEqual(
+      server.calls.map((c) => c.op),
+      ["memory.set"],
+    );
+
+    // changed stays waiting: a decide that decides nothing
+    answers["memory.proposal_decide"] = (body) => ({
+      results: body.memory_keys.map((memory_key) => ({ memory_key, decided: false, code: "changed" })),
+    });
+    assert.deepEqual(await round({ keep: ["k/2"] }), {
+      code: 0,
+      text: "Nothing was applied. 2 stay waiting (changed since the list; run list again; not in your reply).",
+    });
+
+    // partial (E11): Loom stops answering after an edit landed
+    answers["memory.set"] = () => ({ memory_id: "new-1", status: "active" });
+    answers["memory.proposal_decide"] = () => ({ http: 503, body: {} });
+    assert.deepEqual(await round({ ...edit, keep: ["k/2"] }), {
+      code: 1,
+      text: "Saved 1 edit; the rest were not applied and still wait (Loom did not answer).",
+    });
+
+    // Any other failed decide (an expired token) applies nothing, and says so.
+    answers["memory.proposal_decide"] = () => ({ http: 401, body: { error: "unauthenticated" } });
+    assert.deepEqual(await round({ keep: ["k/2"] }), {
+      code: 1,
+      text: "Nothing was applied: Loom did not answer; the memories still wait. Try again in a minute.",
+    });
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("list reaches the server the hooks saved, not the one config.json names", async () => {
+  const server = await standIn({ "memory.proposals": () => page([proposal(1)]) });
+  const h = scratchHome({ url: "http://127.0.0.1:9" });
+  try {
+    const endpoint = `${server.url}/mcp?toolset=coding&schema_profile=plugin`;
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint }, { tmp: h.home });
+    const listed = await runScript(["list", "--json"], {
+      home: h.home,
+      url: "http://127.0.0.1:9",
+      env: { LOOM_BASE_URL: undefined },
+    });
+    assert.equal(listed.code, 0);
+    assert.deepEqual(
+      server.calls.map((c) => c.op),
+      ["memory.proposals"],
+    );
+    assert.deepEqual(Object.keys(h.entries()), [`${server.url}|acme|personal-dev`]);
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("on: the server lacks support (T13), or did not answer the count (T18 alone)", async () => {
+  const answers = { "namespace.get": () => ({ found: true }), "memory.proposals": () => ({ total: 0 }) };
+  const server = await standIn(answers);
+  const h = scratchHome();
+  const general =
+    "Capture review is on for this machine; it applies only in namespaces that are yours alone, under a token " +
+    'that acts as you (a sign-in, a "My coding agent" token, or loom mint-token --user-token).';
+  try {
+    const old = await runScript(["on"], { home: h.home, url: server.url });
+    assert.deepEqual(old, {
+      code: 0,
+      text: `${general}\nunavailable: capture review — the server does not support it yet; upgrade the server`,
+    });
+    answers["namespace.get"] = () => OWN;
+    answers["memory.proposals"] = () => ({ http: 503, body: {} });
+    const silent = await runScript(["on"], { home: h.home, url: server.url });
+    assert.deepEqual(silent, { code: 0, text: general });
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("off names other namespaces only when one is own", async () => {
+  const server = await standIn({ "namespace.get": () => OWN, "memory.proposals": () => page([], { total: 0 }) });
+  const h = scratchHome({ capture_review: true });
+  const others =
+    " Memories held in your other namespaces are counted the next time you work in each, and follow the same rule from then.";
+  const base = "Capture review is off for this machine: new memories from your sessions are saved and used right away.";
+  try {
+    const file = path.join(h.home, ".loom", "capture-review.json");
+    fs.writeFileSync(file, JSON.stringify({ "http://other|acme|team": { own: false } }), { mode: 0o600 });
+    assert.deepEqual(await runScript(["off"], { home: h.home, url: server.url }), { code: 0, text: base });
+    fs.writeFileSync(file, JSON.stringify({ "http://other|acme|personal-ana": { own: true } }), { mode: 0o600 });
+    assert.deepEqual(await runScript(["off"], { home: h.home, url: server.url }), { code: 0, text: base + others });
   } finally {
     server.close();
     h.remove();

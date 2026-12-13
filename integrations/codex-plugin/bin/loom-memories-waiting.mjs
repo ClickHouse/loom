@@ -60,7 +60,6 @@ const TEXT_SHOWN = 160;
 const QUOTE_LEN = 24;
 const REPLACED_TEXT_SHOWN = 120;
 const REPLACED_SHOWN = 3;
-const PREVIEW_LEN = 400; // the listing's value_preview: a preview this long may be cut
 const LIST_TTL_MS = 2 * 3600 * 1000;
 const EDIT_MAX = 2000;
 const SENSITIVE_NAMED = 3;
@@ -153,12 +152,12 @@ function note(proposal, row, rows) {
 
 /** The saved row the next `apply` decides: its key, the hash a keep binds,
  *  the tags an edit writes and what it replaces. */
-function savedRow(proposal, n, ref, sha) {
+function savedRow(proposal, n, ref) {
   return {
     n,
     ref,
     key: proposal.memory_key,
-    sha,
+    sha: proposal.content_sha256,
     id: proposal.memory_id,
     kept_tags: proposal.kept_tags || [],
     quote: String(proposal.value_preview || "").slice(0, QUOTE_LEN),
@@ -171,22 +170,10 @@ function savedRow(proposal, n, ref, sha) {
   };
 }
 
-/** The whole value's hash for each row whose preview may be cut: an accept
- *  binds the whole value. A read that fails keeps the listing's hash. */
-async function wholeHashes(ctx, proposals) {
-  const cutRows = proposals.filter((p) => String(p.value_preview || "").length >= PREVIEW_LEN);
-  const reads = await Promise.all(
-    cutRows.map((p) => ctx.post("memory.get_by_id", { org: ctx.scope.org, memory_id: p.memory_id })),
-  );
-  const hashes = new Map();
-  cutRows.forEach((p, i) => {
-    if (ok(reads[i]) && reads[i].body.content_sha256) hashes.set(p.memory_id, reads[i].body.content_sha256);
-  });
-  return hashes;
-}
-
-/** `list --json`'s answer and the list it saves, from a `memory.proposals` page. */
-export async function buildList(ctx, page) {
+/** `list --json`'s answer and the list it saves, from a `memory.proposals`
+ *  page. A row's `content_sha256` is the stored hash of its whole value, which
+ *  an accept binds, however much of it the preview shows. */
+export function buildList(page) {
   const out = { header: "", waiting: 0, shown: 0, rows: [], legend: "", sensitive: "", empty: "", unavailable: "" };
   if (!supports(page)) return { out: { ...out, unavailable: UNSUPPORTED }, saved: null };
   const proposals = Array.isArray(page.proposals) ? page.proposals : [];
@@ -194,19 +181,18 @@ export async function buildList(ctx, page) {
   const sensitive = proposals.filter((p) => !p.content_sha256).map((p) => p.memory_key);
   const waiting = Number(page.total) || 0;
   if (!shown.length && !sensitive.length) return { out: { ...out, empty: EMPTY }, saved: null };
-  const hashes = await wholeHashes(ctx, shown);
   const keyCounts = new Map();
   for (const p of shown) keyCounts.set(p.memory_key, (keyCounts.get(p.memory_key) || 0) + 1);
   const rows = shown.map((p, i) => {
     const ref = keyCounts.get(p.memory_key) > 1 ? `${p.memory_key}#${p.content_sha256.slice(0, 8)}` : p.memory_key;
-    return savedRow(p, i + 1, ref, hashes.get(p.memory_id) || p.content_sha256);
+    return savedRow(p, i + 1, ref);
   });
   out.rows = shown.map((p, i) => {
     const said = note(p, rows[i], rows);
     return { n: i + 1, ref: rows[i].ref, text: cut(String(p.value_preview || ""), TEXT_SHOWN), note: said };
   });
   Object.assign(out, {
-    header: header(waiting, rows.length),
+    header: rows.length ? header(waiting, rows.length) : "", // only sensitive rows: their line speaks alone
     waiting,
     shown: rows.length,
     legend: typeof page.legend === "string" ? page.legend : "",
@@ -226,7 +212,7 @@ async function list(ctx) {
     ...(before ? { offered_before: before } : {}),
   });
   if (!ok(res)) return finish(SILENT, 1);
-  const { out, saved } = await buildList(ctx, res.body);
+  const { out, saved } = buildList(res.body);
   const now = Date.now();
   updateEntry(ctx.key, { listed_at: now, last_list: saved ? { at: now, ...saved } : null });
   return finish(JSON.stringify(out, null, 2), 0);
@@ -256,7 +242,7 @@ export function parseDecisions(text) {
       s && typeof s === "object" && ["keep", "drop", "edit"].every((k) => s[k] === undefined || isRefs(s[k]));
     if (!fine) return null;
   }
-  return { keep, drop, edit: edits, suggested };
+  return { keep: [...new Set(keep)], drop: [...new Set(drop)], edit: edits, suggested };
 }
 
 /** The line of the first problem that stops an apply before anything is sent
@@ -271,8 +257,9 @@ export function refusal(decisions, list, now = Date.now()) {
   const kinds = { kept: decisions.keep, dropped: decisions.drop, edited: Object.keys(decisions.edit) };
   const every = [...Object.values(kinds).flat(), ...(s.keep || []), ...(s.drop || []), ...(s.edit || [])];
   for (const ref of every) {
+    if (byRef.has(ref)) continue; // a shown row's key may also be a sensitive row's
     if (sensitive.has(ref)) return `Not applied: ${ref} is sensitive; review it with loom proposals show ${ref}.`;
-    if (!byRef.has(ref)) return `Not applied: ${ref} was not in the last list; run list again.`;
+    return `Not applied: ${ref} was not in the last list; run list again.`;
   }
   const kindsOf = new Map();
   for (const [kind, refs] of Object.entries(kinds)) {
@@ -312,7 +299,10 @@ export function refusal(decisions, list, now = Date.now()) {
 export function followsSuggestion(decisions) {
   const s = decisions.suggested;
   if (!s) return false;
-  const same = (a = [], b = []) => a.length === b.length && new Set([...a, ...b]).size === new Set(a).size;
+  const same = (a = [], b = []) => {
+    const x = new Set(a);
+    return x.size === new Set(b).size && b.every((ref) => x.has(ref));
+  };
   return same(decisions.keep, s.keep) && same(decisions.drop, s.drop) && same(Object.keys(decisions.edit), s.edit);
 }
 
@@ -325,12 +315,17 @@ const WHY = {
   held: "an edit waits for an administrator's review",
 };
 
-/** What a round did: rows kept, edited and dropped, the rows left waiting
- *  with why, whether anything landed, and whether a call failed (`stopped`:
- *  the line to print). */
+/** What a round did: rows kept, edited and dropped, the keeps whose revision
+ *  of the row they replace landed (`revised`), the rows left waiting with
+ *  why, whether anything landed, and whether a call failed (`stopped`: the
+ *  line to print). */
 function newRound() {
-  return { kept: [], edited: [], dropped: [], waiting: [], landed: false, stopped: "" };
+  return { kept: [], edited: [], dropped: [], revised: [], waiting: [], landed: false, stopped: "" };
 }
+
+/** A write's refusal of its one row (gone, changed or locked): the row stays
+ *  waiting and the round goes on. */
+const ROW_REFUSALS = new Set([404, 409, 412, 423]);
 
 /** The line that ends a round on a failed call, or "" when the answer is a
  *  row's own refusal (it stays waiting). */
@@ -338,12 +333,17 @@ function failed(round, res, ns) {
   if (res.status === 403 && !round.landed) {
     return `Nothing was applied: Loom refused the decision — ${ns} may no longer be yours alone, or a server is mid-upgrade; the memories still wait.`;
   }
-  const silent = res.status === 0 || res.status >= 500 || res.status === 422 || res.status === 403;
-  if (!silent) return "";
+  return ROW_REFUSALS.has(res.status) ? "" : unanswered(round);
+}
+
+/** E11 once something landed, else the line that nothing was applied. */
+function unanswered(round) {
   if (!round.landed) return "Nothing was applied: Loom did not answer; the memories still wait. Try again in a minute.";
+  // A keep whose revision landed is kept, whether or not its capture was decided yet.
+  const kept = round.kept.length + round.revised.filter((row) => !round.kept.includes(row)).length;
   const done = [
     round.edited.length ? `saved ${round.edited.length} ${plural(round.edited.length, "edit", "edits")}` : "",
-    round.kept.length ? `kept ${round.kept.length}` : "",
+    kept ? `kept ${kept}` : "",
     round.dropped.length ? `dropped ${round.dropped.length}` : "",
   ].filter(Boolean);
   return `${capitalize(done.join(" and "))}; the rest were not applied and still wait (Loom did not answer).`;
@@ -420,10 +420,10 @@ async function keepByEdit(ctx, round, row, target) {
   return true;
 }
 
-/** One decision over `rows`, in calls where each key appears once; the rows
- *  decided. A row left undecided stays waiting. */
-async function decide(ctx, round, rows, decision, reason, consumer) {
-  const decided = [];
+/** One decision over `rows`, in calls where each key appears once; each row
+ *  decided is pushed to `decided` as its call lands, which is returned. A row
+ *  left undecided stays waiting. */
+async function decide(ctx, round, rows, decision, reason, consumer, decided = []) {
   for (const group of oneKeyEach(rows)) {
     const res = await call(
       ctx,
@@ -439,7 +439,12 @@ async function decide(ctx, round, rows, decision, reason, consumer) {
       consumer,
     );
     if (round.stopped) return decided;
-    const results = new Map(((ok(res) && res.body.results) || []).map((r) => [r.memory_key, r]));
+    if (!ok(res)) {
+      // A decide answers each key's refusal inside a 200: any other answer failed.
+      round.stopped = unanswered(round);
+      return decided;
+    }
+    const results = new Map((res.body.results || []).map((r) => [r.memory_key, r]));
     for (const row of group) {
       if (results.get(row.key)?.decided) {
         decided.push(row);
@@ -497,21 +502,20 @@ async function apply(ctx, stdinText) {
   const edited = await writeEdits(ctx, round, decisions, byRef);
   // A keep over a row a keep cannot supersede revises that row instead.
   const plainKeeps = [];
-  const keptByEdit = [];
   for (const ref of decisions.keep) {
     if (round.stopped) break;
     const row = byRef.get(ref);
     const target = row.replaces.find((r) => r.by_edit);
     if (!target) plainKeeps.push(row);
-    else if (await keepByEdit(ctx, round, row, target)) keptByEdit.push(row);
+    else if (await keepByEdit(ctx, round, row, target)) round.revised.push(row);
   }
   const consumer = followsSuggestion(decisions) ? `${CONSUMER}:ok` : CONSUMER;
   const drops = decisions.drop.map((ref) => byRef.get(ref));
-  if (!round.stopped) round.kept.push(...(await decide(ctx, round, plainKeeps, "accept", "", consumer)));
-  if (!round.stopped) round.dropped.push(...(await decide(ctx, round, drops, "reject", "dropped in review", consumer)));
+  if (!round.stopped) await decide(ctx, round, plainKeeps, "accept", "", consumer, round.kept);
+  if (!round.stopped) await decide(ctx, round, drops, "reject", "dropped in review", consumer, round.dropped);
   if (!round.stopped) {
-    const done = await decide(ctx, round, [...edited, ...keptByEdit], "reject", "edited", consumer);
-    round.kept.push(...keptByEdit.filter((row) => done.includes(row)));
+    const done = await decide(ctx, round, [...edited, ...round.revised], "reject", "edited", consumer);
+    round.kept.push(...round.revised.filter((row) => done.includes(row)));
   }
   const decidedAny = round.kept.length || round.dropped.length || round.edited.length;
   // A round that stopped before anything landed keeps its list for a retry.
@@ -528,7 +532,7 @@ async function apply(ctx, stdinText) {
   return finish(
     relayLine(round, {
       replacing: round.kept.filter((row) => row.replaces.length).length,
-      leftServedKept: keptByEdit.filter((row) => round.kept.includes(row) && servedBeside(row)).length,
+      leftServedKept: round.revised.filter((row) => round.kept.includes(row) && servedBeside(row)).length,
       leftServedEdited: round.edited.filter((row) => servedBeside(row)).length,
     }),
     0,
@@ -598,7 +602,8 @@ async function switchOn(ctx) {
   const general =
     "Capture review is on for this machine; it applies only in namespaces that are yours alone, under a token " +
     'that acts as you (a sign-in, a "My coding agent" token, or loom mint-token --user-token).';
-  const why = own === false ? gapText(ns, shaped, { full: true }) : own === true ? UNSUPPORTED : "";
+  const unsupported = ok(count) && !supports(count.body);
+  const why = own === false ? gapText(ns, shaped, { full: true }) : unsupported ? UNSUPPORTED : "";
   return finish(why ? `${general}\n${why}` : general, 0);
 }
 

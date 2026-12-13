@@ -391,11 +391,16 @@ export async function captureReviewItems({
 }
 
 /** The session start's own `namespace.get` answer, as a body, when it asked
- *  this session: a cached state may be another token's. Null otherwise. */
+ *  this session; null when the provider should ask. A start that asked and
+ *  got no found answer (a timeout, a 5xx, `found: false`) resolves to null:
+ *  `own` stays unknown and nothing is asked again. A cached state may be
+ *  another token's, so it is asked over. */
 async function askedThisSession(namespaceState) {
+  if (!namespaceState) return null;
   const state = await Promise.resolve(namespaceState).catch(() => null);
-  return state && state.fetched && state.ownKnown
-    ? { found: true, own: state.own, own_with_personal_token: state.ownWithPersonalToken }
+  if (!state) return { found: false };
+  return state.fetched
+    ? { found: true, own: state.ownKnown ? state.own : null, own_with_personal_token: state.ownWithPersonalToken }
     : null;
 }
 
@@ -461,6 +466,7 @@ export function stopReviewLine({ payload, keyOf, healthLine, questionFree, claim
   state.turns = (state.turns || 0) + 1; // one per turn the user's prompt started
   writeJsonFile(sp, state);
   if (healthLine) return "";
+  if (state.own !== true || !state.supported) return ""; // as `stopLine`; `keyOf` runs git
   const key = keyOf();
   if (!key) return "";
   const entry = readEntry(key);
