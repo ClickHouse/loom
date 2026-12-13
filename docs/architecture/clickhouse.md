@@ -106,8 +106,8 @@ credentials, is in the env. Process caches and file locks are listed in
 - **Waited inserts.** A write that a later read depends on is sent with
   `wait_for_async_insert = 1`, so it is written when the insert returns: committed
   (`async_insert = 0`, the client's session default) or batched
-  ([batched inserts](#batched-inserts)). Fire-and-forget
-  telemetry is sent with `async_insert = 1, wait_for_async_insert = 0`.
+  ([batched inserts](#batched-inserts)). Fire-and-forget telemetry and an op's audit row are
+  sent with `async_insert = 1, wait_for_async_insert = 0`.
 - **Times are UTC.** `DateTime` columns carry no zone of their own, so the server
   client and the migration runner pin `session_timezone = 'UTC'` and bind aware params
   in UTC: a server whose `<timezone>` is something else reads and writes the same
@@ -130,14 +130,14 @@ request or by every process on a short interval are batched inserts, sent with
 `async_insert = 1, wait_for_async_insert = 1` (`server/core/ch_writes.py`). They fall in
 two groups:
 
-- **Switched by `ch_batched_inserts`** (`batched_insert_settings`): `audit_log`, the
-  `conversations` turns of `conversation.append` and `conversation.compact`'s summary
-  turn, the turn `conversation.save_message` rewrites when deduplication dropped its
-  first write, the `conversation_embeddings` rows (`conversation.append`,
-  `conversation.save_message`, `conversation.compact`; under the width rule below), the
-  `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`, `memory_belief_sources`,
-  `policy_decisions`, `operator_edges` and `session_briefs` (with the
-  `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
+- **Switched by `ch_batched_inserts`** (`batched_insert_settings`): `audit_log` (but for an
+  op's audit row, below), the `conversations` turns of `conversation.append` and
+  `conversation.compact`'s summary turn, the turn `conversation.save_message` rewrites when
+  deduplication dropped its first write, the `conversation_embeddings` rows
+  (`conversation.append`, `conversation.save_message`, `conversation.compact`; under the
+  width rule below), the `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`,
+  `memory_belief_sources`, `policy_decisions`, `operator_edges` and `session_briefs` (with
+  the `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
   committed: one worker writes it twice a pass, one insert after the other, so batching
   would save no parts.
 - **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the policy
@@ -215,6 +215,15 @@ same bounds either way, and fire-and-forget inserts are unchanged. Turn it off
 above and whose pool cannot grow, or on a deployment with little traffic where latency
 matters more than parts: with writes too sparse to share a part, each insert still waits
 `ch_batched_insert_wait_min_ms`.
+
+An op's audit row, which the transport writes after the handler (`audit.emit_unawaited`),
+takes a waited insert's window but is sent with `wait_for_async_insert = 0`
+(`unawaited_insert_settings`), whatever `ch_batched_inserts` says. ClickHouse answers once
+the row is in its queue, so the call holds its connection for the send alone and does not
+wait for the flush, and the row lands when a waited one would. A flush that fails loses the
+row with no error to the call; ClickHouse records it in `system.asynchronous_insert_log`.
+chDB has no queue, so Loom Lite writes the row in a task after the answer
+([Loom Lite](loom-lite.md)).
 
 The `memory_exposures` row a read writes after its answer joins the read batch
 (`server/memory/app/read_batch.py`): the process's sender sends the rows of each half second
@@ -2670,8 +2679,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 
 - `server/core/ch.py`: `set_query_tag`, `statement_class`, `statement_settings`,
   `sequential_reads`, `own_write_reads`; `server/core/ch_writes.py`: `batched_insert_settings`,
-  `async_insert_settings`, `committed_insert_settings`, `mirrored_insert_settings`,
-  `dedup_settings`, `insert_dedup_token`;
+  `async_insert_settings`, `unawaited_insert_settings`, `committed_insert_settings`,
+  `mirrored_insert_settings`, `dedup_settings`, `insert_dedup_token`;
   `server/core/ch_schema_guard.py`: `pending_tables`.
 - `server/core/schema/journal.py`: the journal as data (file order, baselines, statements, the
   objects each file creates or drops).

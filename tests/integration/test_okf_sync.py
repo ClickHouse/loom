@@ -55,6 +55,8 @@ def _versions(url: str, token: str, ns: str, key: str) -> int:
 
 
 def _audit_rows(ch_client: Any, ns: str) -> int:
+    # An op's audit row is queued after its call answers: land the queue before counting.
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE")
     res = ch_client.query(
         "SELECT count() FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String}",
         parameters={"org": DST_ORG, "ns": ns},

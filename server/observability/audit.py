@@ -8,6 +8,7 @@ without a single-leader writer, which a stateless Control Plane isn't.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -18,12 +19,14 @@ from typing import Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel
 
+from server.core.background import TaskSet
 from server.core.ch import get_client
-from server.core.ch_writes import batched_insert_settings
+from server.core.ch_writes import batched_insert_settings, unawaited_insert_settings
 from server.core.hashing import sha256_value
 from server.core.repo_base import _CHClient
 from server.observability import pg_pipeline
 from server.observability.instance import stamp_row
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -156,6 +159,67 @@ async def emit_strict(
     await (ch or get_client()).insert("loom.audit_log", [row], settings=batched_insert_settings())
     pg_pipeline.record_insert("audit_log", 1)
     return str(row["row_hash"])
+
+
+# The op audit rows chDB is writing in tasks of this process (`emit_unawaited`).
+_unawaited = TaskSet()
+# not a setting: a backstop for a stalled store, past which a call waits for its row
+_UNAWAITED_TASKS_MAX = 256
+
+
+async def emit_unawaited(
+    event_type: str,
+    *,
+    org: str,
+    namespace: str,
+    actor: str,
+    subject: dict[str, Any] | list[Any] | str | None = None,
+    request_id: str = "",
+) -> None:
+    """`emit` for an op's audit row, which the call does not wait to land. A ClickHouse
+    server answers once the row is in its async insert queue and writes it with the next
+    flush. chDB has no such queue and writes a row before it answers, so there the row is
+    written in a task; with `_UNAWAITED_TASKS_MAX` tasks in flight the call waits for its
+    row, so a stalled store grows no backlog. Never raises."""
+    write = _write_unawaited(
+        event_type,
+        org=org,
+        namespace=namespace,
+        actor=actor,
+        subject=subject,
+        request_id=request_id,
+    )
+    if settings.storage == "chdb" and len(_unawaited) < _UNAWAITED_TASKS_MAX:
+        _unawaited.spawn(write, name=f"audit {event_type}")
+    else:
+        await write
+
+
+async def _write_unawaited(
+    event_type: str,
+    *,
+    org: str,
+    namespace: str,
+    actor: str,
+    subject: dict[str, Any] | list[Any] | str | None,
+    request_id: str,
+) -> None:
+    try:
+        row = audit_row(event_type, org, namespace, actor, subject, request_id=request_id)
+        await get_client().insert("loom.audit_log", [row], settings=unawaited_insert_settings())
+        pg_pipeline.record_insert("audit_log", 1)
+    except Exception as e:  # fail open: an audit write never fails the op it records
+        _count_dropped(event_type, 1)
+        log.exception("audit.emit_unawaited failed for event_type=%s: %s", event_type, e)
+
+
+async def drain(timeout_s: float = 5.0) -> int:
+    """Wait for the rows chDB is still writing in tasks (at most `timeout_s`); returns
+    how many were in flight. Shutdown calls it before the client disconnects."""
+    live = [t for t in _unawaited if not t.done()]
+    if live:
+        await asyncio.wait(live, timeout=timeout_s)
+    return len(live)
 
 
 async def emit_many(

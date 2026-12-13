@@ -304,10 +304,11 @@ async def emit_op_audit(
     actor: str,
     subject: dict[str, Any],
 ) -> None:
-    """Best-effort audit row for an op declared `audit=True`."""
+    """Best-effort audit row for an op declared `audit=True`, which the call does not
+    wait to land (`audit.emit_unawaited`)."""
     from server.observability import audit
 
-    await audit.emit(
+    await audit.emit_unawaited(
         event_type=op_name,
         org=org,
         namespace=namespace,
