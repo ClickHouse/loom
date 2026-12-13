@@ -74,7 +74,7 @@ def _mark(ns: str, uri: str, at: datetime, key: str = "k1") -> marks.Mark:
 def _wave(*transitions: tuple[marks.Mark | None, marks.Mark]) -> WavePlan:
     written = MarkWrites()
     for before, after in transitions:
-        written.add(ORG, ADA, after, before, actor="human:ada")
+        written.add(ORG, ADA, before=before, after=after, actor="human:ada")
     return WavePlan(marks=written)
 
 

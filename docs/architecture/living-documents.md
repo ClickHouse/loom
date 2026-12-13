@@ -355,11 +355,11 @@ reconcile backlog never delays the follow:
   closed. An org rests `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` after a cycle that
   re-parsed nothing; a probe of the documents written since its watermark runs every ten
   minutes while it rests. The watermark starts two minutes before the cycle that ended
-  started, since that cycle read every document written earlier. A first cycle pages the org's trunk code namespaces first. This
-  is the upgrade backfill, the catch-up of writes no effects followed (a previous build's,
-  or one a crash cut), and the effect of a rules change. An erasure and the Postgres
-  delivery worker ask for documents to be parsed early through focus items
-  (`anchor_reconcile.focus`).
+  started, since that cycle read every document written earlier. A first cycle pages the
+  org's trunk code namespaces first. This is the upgrade backfill, the catch-up of writes
+  no effects followed (a previous build's, or one a crash cut), and the effect of a rules
+  change. An erasure and the Postgres delivery worker ask for documents to be parsed early
+  through focus items (`anchor_reconcile.focus`).
 
 One worker process runs both legs for the whole deployment: raise
 `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` when `loom workers status` shows repositories

@@ -8,9 +8,9 @@ org's backfill then takes days), a first cycle that reaches repository documents
 (their baselines start hours late), a cursor left on the trunk phase after it ended, an
 org that pages again at once after a quiet cycle, a probe that walks the org's documents
 from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
-a wave that reads more than 32 MiB of text, a wave whose plans each read their own parse
-record and targets, and a document that fails to plan without the pass counting the
-failure."""
+focus items served past the pass's budget, a wave that reads more than 32 MiB of text, a
+wave whose plans each read their own parse record and targets, and a document that fails
+to plan without the pass counting the failure."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from server.knowledge.store import document_parses, documents
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
 from server.workers import pass_context
+from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
 
@@ -100,7 +101,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_a_first_cycle_pages_the_orgs_trunks_first(world: dict[str, Any]) -> None:
     result = AnchorPassResult()
     for _ in range(4):
-        await anchor_reconcile._org(ORG, result)
+        await anchor_reconcile._org(ORG, result, until=float("inf"))
     assert [p["namespaces"] for p in world["pages"]] == [["acme-billing"], None, None, None]
     assert world["reparsed"][0] == [("acme-billing", "repo-doc:r1:README.md")]
     # the whole pass reads every namespace, the trunk's again
@@ -173,7 +174,7 @@ async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     monkeypatch.setattr(anchor_reconcile, "_probe_if_due", probe)
     result = AnchorPassResult()
     for _ in range(4):
-        await anchor_reconcile._org(ORG, result)
+        await anchor_reconcile._org(ORG, result, until=float("inf"))
     # a cycle after the first pages every namespace from the start: two full pages and
     # the short one that ends it
     assert [p["namespaces"] for p in world["pages"]] == [None, None, None]
@@ -191,10 +192,12 @@ async def test_a_cycle_that_ends_starts_the_probe_where_the_cycle_started(
         {"after": None, "reconciled_at": "2026-11-01T00:00:00.000+00:00"}
     )
     result = AnchorPassResult()
-    assert await anchor_reconcile._org(ORG, result) is True
+    assert await anchor_reconcile._org(ORG, result, until=float("inf")) is True
     started = (await anchor_reconcile.reconcile_cursor(ORG).read())["cycle_started_at"]
-    assert await anchor_reconcile._org(ORG, result) is True
-    assert await anchor_reconcile._org(ORG, result) is False  # the short page ends the cycle
+    assert await anchor_reconcile._org(ORG, result, until=float("inf")) is True
+    assert (
+        await anchor_reconcile._org(ORG, result, until=float("inf")) is False
+    )  # the short page ends the cycle
     mark = json.loads(world["cursors"].values[f"watermark/{ORG}"])
     start_ns = int(datetime.fromisoformat(started).timestamp()) * 10**9
     assert mark["version"] == start_ns - DIRTY_GRACE_S * 10**9 and mark["probed_at"]
@@ -214,10 +217,32 @@ async def test_focus_items_hold_at_most_1000_documents_and_go_when_served(
         return [_row(ns, uri) for ns, uri in ks]
 
     monkeypatch.setattr(documents, "reconcile_rows", rows)
-    await anchor_reconcile._org(ORG, AnchorPassResult())
+    await anchor_reconcile._org(ORG, AnchorPassResult(), until=float("inf"))
     served = [k for batch in world["reparsed"][:3] for k in batch]
     assert sorted(served) == keys
     assert await code.worker_cursors(f"focus/{ORG}/d/", namespace="code_doc_anchors") == {}
+
+
+async def test_focus_items_stop_when_the_pass_budget_ends(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn serves an org's focus items only until the pass's budget ends: the items
+    left keep their cursors for the next pass, and no page is read."""
+    await anchor_reconcile.focus(
+        ORG, documents=[("docs", f"doc://{i:04d}.md") for i in range(2_500)]
+    )
+    clock = ManualClock(t=0.0)
+
+    async def rows(org: str, ks: Any, **_: Any) -> list[dict[str, Any]]:
+        clock.advance(10)
+        return [_row(ns, uri) for ns, uri in ks]
+
+    monkeypatch.setattr(anchor_reconcile.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(documents, "reconcile_rows", rows)
+    assert await anchor_reconcile._org(ORG, AnchorPassResult(), until=10.0) is True
+    assert len(world["reparsed"]) == 1 and world["pages"] == []
+    left = await code.worker_cursors(f"focus/{ORG}/d/", namespace="code_doc_anchors")
+    assert len(left) == 2
 
 
 def test_a_wave_holds_at_most_its_count_and_32_mib_of_text() -> None:
@@ -561,8 +586,8 @@ async def test_the_probe_repairs_a_write_a_crash_cut_while_the_org_rests(
         json.dumps({"version": 7, "probed_at": "2026-11-01T00:00:00.000+00:00"}),
         namespace="code_doc_anchors",
     )
-    assert await anchor_reconcile._org(ORG, AnchorPassResult()) is False
-    await anchor_reconcile._org(ORG, AnchorPassResult())
+    assert await anchor_reconcile._org(ORG, AnchorPassResult(), until=float("inf")) is False
+    await anchor_reconcile._org(ORG, AnchorPassResult(), until=float("inf"))
     assert world["reparsed"] == [[("docs", "doc://crashed.md")]]
     assert world["pages"] == []  # a resting org pages nothing
     assert asked == [7]

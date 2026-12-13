@@ -122,18 +122,21 @@ async def reconcile(result: AnchorPassResult, *, until: float) -> None:
             if time.monotonic() >= until:
                 return
             try:
-                if await _org(org, result):
+                if await _org(org, result, until=until):
                     paging.append(org)
             except Exception as e:  # noqa: BLE001 — one org's failure never stops the others
                 result.failed(f"reconcile {org}: {e}", e, f"{org}:reconcile")
         turn = paging
 
 
-async def _org(org: str, result: AnchorPassResult) -> bool:
-    """Serve the org's focus items, then its next page, or the probe while it rests.
-    Whether its cycle has a page left."""
+async def _org(org: str, result: AnchorPassResult, *, until: float) -> bool:
+    """Serve the org's focus items until `until`, then its next page, or the probe while
+    it rests. Whether its cycle has a page left, or True when `until` came first: the
+    focus items left wait for the next pass."""
     focused = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/d/", namespace=CURSOR_NS)
     for name, raw in sorted(focused.items()):
+        if time.monotonic() >= until:
+            return True
         keys = [(str(ns), str(uri)) for ns, uri in json.loads(raw).get("docs", [])]
         await _reconcile_rows(org, await documents.reconcile_rows(org, keys), result)
         await code.delete_worker_cursors([name], namespace=CURSOR_NS)

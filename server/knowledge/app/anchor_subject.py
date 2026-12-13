@@ -440,7 +440,7 @@ class DocumentAnchors:
             after = self._raised(key, doc, section_key, before, changes[section_key], rank, at)
             if after is None:
                 continue
-            mw.add(self.org, identity, after, before, actor=marks.WORKER_ACTOR)
+            mw.add(self.org, identity, before=before, after=after, actor=marks.WORKER_ACTOR)
             held |= {p["key"]: after.mark_id for p in marks.open_parts(after)}
             self._count(before, after)
         rows = [

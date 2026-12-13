@@ -45,6 +45,7 @@ from server.knowledge.domain.anchor_check import (
     CURSOR_NS,
     PASS_KEY,
     PassDetail,
+    pass_details,
 )
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, tombstones, version_after
 from server.knowledge.domain.marks import WORKER_ACTOR, iso, parsed_at
@@ -150,7 +151,7 @@ async def _work(pairs: Sequence[tuple[str, str]] | None = None) -> _Work:
     rows, now_ns = await code.state_rows_for_keys(
         [PASS_KEY, mark_writes.WRITTEN_KEY, "git_head"], pairs=pairs
     )
-    details = {k: PassDetail.from_json(e.get("detail")) for k, e in rows[PASS_KEY].items()}
+    details = pass_details(rows[PASS_KEY])
     return _Work(details, rows[mark_writes.WRITTEN_KEY], rows["git_head"], now_ns)
 
 
@@ -254,7 +255,12 @@ async def _repository(
     if gap:
         result.skip(f"anchors {org}/{cns}", gap)
         return replace(
-            detail, outcome="skipped", skipped_reason=gap, failures=0, at=iso(naive_utc_now())
+            detail,
+            outcome="skipped",
+            skipped_reason=gap,
+            error="",
+            failures=0,
+            at=iso(naive_utc_now()),
         )
     own = AnchorPassResult(repositories=1)
     try:
@@ -604,8 +610,7 @@ async def repository_rows() -> list[dict[str, Any]]:
     rows, _ = await code.state_rows_for_keys([PASS_KEY])
     now = naive_utc_now()
     listed: list[dict[str, Any]] = []
-    for (org, cns), e in rows[PASS_KEY].items():
-        d = PassDetail.from_json(e.get("detail"))
+    for (org, cns), d in pass_details(rows[PASS_KEY]).items():
         cfg = repo_for_namespace(org, cns)
         lag = int((now - parsed_at(d.behind_since)).total_seconds()) if d.behind_since else 0
         listed.append(

@@ -399,7 +399,7 @@ def _mark_writes(
 ) -> MarkWrites:
     out = MarkWrites()
     for before, after in changes:
-        out.add(org, identity, after, before, actor=actor)
+        out.add(org, identity, before=before, after=after, actor=actor)
     return out
 
 
@@ -1129,9 +1129,9 @@ async def carry_code_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at
             carried_open(m, org=org, namespace=dst.namespace, source_uri=dst.source_uri, at=at),
             version=0,
         )
-        wave.marks.add(org, _identity(dst), carried, None, actor=actor)
+        wave.marks.add(org, _identity(dst), before=None, after=carried, actor=actor)
         if closed := close_parts(m, {p["key"] for p in open_parts(m)}, close):
-            wave.marks.add(org, _identity(src), closed, m, actor=actor)
+            wave.marks.add(org, _identity(src), before=m, after=closed, actor=actor)
         holder |= {p["key"]: carried.mark_id for p in open_parts(carried)}
     copies = [
         cast(
@@ -1207,7 +1207,7 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
         touched={(org, r["code_namespace"]) for r in gone if r["code_namespace"]},
     )
     for m in episodes:
-        wave.marks.add(org, _identity(restored), reopened(m, at=at), None, actor=actor)
+        wave.marks.add(org, _identity(restored), before=None, after=reopened(m, at=at), actor=actor)
     await write_wave(wave, at=at)
 
 

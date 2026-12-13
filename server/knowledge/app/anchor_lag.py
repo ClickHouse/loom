@@ -18,7 +18,12 @@ from typing import Any
 from server.code.app import memory_links as code
 from server.code.domain.index.repos import registry_unread
 from server.knowledge.app.mark_writes import WRITTEN_KEY
-from server.knowledge.domain.anchor_check import CHECKED_MARK, FETCH_TRAIL_S, PASS_KEY, PassDetail
+from server.knowledge.domain.anchor_check import (
+    CHECKED_MARK,
+    FETCH_TRAIL_S,
+    PASS_KEY,
+    pass_details,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -51,7 +56,7 @@ async def refresh(ch: Any | None = None) -> None:
         return
     passes = rows.get(PASS_KEY, {})
     anchored = set(rows.get(WRITTEN_KEY, {})) | {
-        k for k, e in passes.items() if PassDetail.from_json(e.get("detail")).anchored
+        k for k, d in pass_details(passes).items() if d.anchored
     }
     seen, now = _TRAILING or {}, time.monotonic()
     _TRAILING = {

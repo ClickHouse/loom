@@ -3,7 +3,8 @@
 A defect these fail on: a pass that follows a head before the repository documents of
 the same fetch are written (a fixed section marked), a gate held past 600 seconds, and a
 pass detail rewritten when only its time changed, read wrong from another build's JSON,
-or read as never checked when it is corrupt."""
+a corrupt one that fails the read of every other repository's, and a failed or skipped
+pass that keeps the other outcome's reason."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from server.code.domain.index.state import StateEntry
 from server.knowledge.domain import anchor_check
 from server.knowledge.domain.anchor_check import FETCH_TRAIL_S, PassDetail, gate
 
@@ -68,14 +70,25 @@ def test_a_key_another_build_wrote_is_left_out(raw: str) -> None:
 
 @pytest.mark.parametrize("raw", ["not json", "[1, 2]"])
 def test_a_corrupt_detail_raises(raw: str) -> None:
-    """Only `to_json` writes the detail: one that is not its JSON object fails the read,
-    never reads as a repository no pass has checked."""
-    with pytest.raises((ValueError, AttributeError)):
+    """Only `to_json` writes the detail: one that is not its JSON object raises."""
+    with pytest.raises(ValueError):
         PassDetail.from_json(raw)
 
 
+def test_a_detail_that_does_not_decode_is_left_out() -> None:
+    """One corrupt row reads as a repository with no detail; the others still read."""
+    good = PassDetail(outcome="ok", anchored=True)
+    entries = {
+        ("o", "a"): StateEntry(detail=good.to_json()),
+        ("o", "b"): StateEntry(detail="not json"),
+        ("o", "c"): StateEntry(value="ok"),
+    }
+    assert anchor_check.pass_details(entries) == {("o", "a"): good, ("o", "c"): PassDetail.EMPTY}
+
+
 def test_a_failed_pass_counts_and_bounds_its_error() -> None:
-    once = PassDetail(outcome="ok").failed("x" * 900, at=NOW)
+    once = PassDetail(outcome="skipped", skipped_reason="no mirror").failed("x" * 900, at=NOW)
     twice = once.failed("again", at=NOW)
     assert (once.outcome, len(once.error), once.failures) == ("failed", 500, 1)
+    assert once.skipped_reason == ""
     assert (twice.failures, twice.error) == (2, "again")

@@ -125,7 +125,9 @@ class _Store:
 def _plan(docs: list[tuple[str, str]]) -> WavePlan:
     written = MarkWrites()
     for _, uri in docs:
-        written.add(ORG, DocIdentity("-", "ada", "-"), _mark(uri), None, actor="human:ada")
+        written.add(
+            ORG, DocIdentity("-", "ada", "-"), before=None, after=_mark(uri), actor="human:ada"
+        )
     anchors = [{"org": ORG, "code_namespace": "acme-billing", "version": 9} for _ in docs]
     parses = [{"namespace": ns, "source_uri": uri} for ns, uri in docs]
     return WavePlan(
@@ -201,8 +203,8 @@ def test_a_wave_counts_what_it_raised_and_cleared() -> None:
     done = marks.close_parts(m, {"k1"}, close)
     assert done is not None
     written = MarkWrites()
-    written.add(ORG, DocIdentity("-", "ada", "-"), m, None, actor="human:ada")
-    written.add(ORG, DocIdentity("-", "ada", "-"), done, m, actor="human:ada")
+    written.add(ORG, DocIdentity("-", "ada", "-"), before=None, after=m, actor="human:ada")
+    written.add(ORG, DocIdentity("-", "ada", "-"), before=m, after=done, actor="human:ada")
     assert written.raised == 1 and dict(written.cleared) == {"text_changed": 1}
 
 
@@ -228,7 +230,7 @@ async def test_a_new_open_row_is_written_past_its_keys_tombstone(
     read = replace(fresh, version=ahead + 1)
     later = replace(read, section_sha256="h2", changed_at=AT)
     written = MarkWrites()
-    written.add(ORG, DocIdentity("-", "ada", "-"), later, read, actor="human:ada")
+    written.add(ORG, DocIdentity("-", "ada", "-"), before=read, after=later, actor="human:ada")
     await mark_writes.write_wave(WavePlan(marks=written), at=AT)
     assert [r["version"] for r in store.rows[document_marks.OPEN]] == [ahead + 2]
     assert len(store.versions_asked) == 1  # its open row was read: no floor read
@@ -249,8 +251,8 @@ async def test_a_close_and_a_new_episode_of_one_section_land_the_new_one_above(
     again = replace(_mark("doc://a.md"), mark_id="e2")
     written = MarkWrites()
     who = DocIdentity("-", "ada", "-")
-    written.add(ORG, who, closed, read, actor="human:ada")
-    written.add(ORG, who, again, None, actor="human:ada")
+    written.add(ORG, who, before=read, after=closed, actor="human:ada")
+    written.add(ORG, who, before=None, after=again, actor="human:ada")
     await mark_writes.write_wave(WavePlan(marks=written), at=AT)
     shut, opened = store.rows[document_marks.OPEN]
     assert shut["tombstoned_at"] is not None and opened["tombstoned_at"] is None
@@ -270,11 +272,11 @@ def test_a_carried_or_reopened_mark_raises_nothing() -> None:
     relocated = replace(m, section_key="s2", changed_at=later)
     written = MarkWrites()
     who = DocIdentity("-", "ada", "-")
-    written.add(ORG, who, carried, None, actor="human:ada")
-    written.add(ORG, who, reopened, None, actor="human:ada")
-    written.add(ORG, who, relocated, m, actor="human:ada")
+    written.add(ORG, who, before=None, after=carried, actor="human:ada")
+    written.add(ORG, who, before=None, after=reopened, actor="human:ada")
+    written.add(ORG, who, before=m, after=relocated, actor="human:ada")
     assert written.raised == 0
-    written.add(ORG, who, _mark("doc://c.md"), None, actor="human:ada")
+    written.add(ORG, who, before=None, after=_mark("doc://c.md"), actor="human:ada")
     assert written.raised == 1
 
 

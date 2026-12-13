@@ -4,7 +4,8 @@ than an anchor pass may take, the gate's wait included.
 
 A defect these fail on: a warning before a pass could have caught up, one for a
 repository that holds no anchor, a warning that names a repository on `/v1/health`, a
-failed read that clears the snapshot, and a p95 over nothing."""
+failed read that clears the snapshot, a corrupt pass detail that fails the read, and a
+p95 over nothing."""
 
 from __future__ import annotations
 
@@ -89,6 +90,16 @@ async def test_a_failed_read_keeps_the_last_snapshot(reads: _Reads, clock: Manua
     reads.fail = True
     await anchor_lag.refresh()
     assert anchor_lag.behind() == 1
+
+
+async def test_a_pass_detail_that_does_not_decode_is_left_out(
+    reads: _Reads, clock: ManualClock
+) -> None:
+    """Boot and the refresh timer run this read: one corrupt row never fails it."""
+    reads.passes[B] = {"value": "ok", "detail": "not json"}
+    await anchor_lag.refresh()
+    clock.advance(10_000)
+    assert (anchor_lag.behind(), anchor_lag.failing()) == (1, 0)
 
 
 async def test_with_the_worker_off_nothing_is_reported(

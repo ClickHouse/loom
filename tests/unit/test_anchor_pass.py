@@ -3,12 +3,12 @@ repository with no mirror or a failure leaves in its pass detail, the gate, mark
 samples, globs and never-resolved names.
 
 A defect these fail on: one repository's failure that loses the other repositories'
-details, a trunk with no mirror here that takes the lease or counts as failed, a backlog
-followed newest first, a closed gate that still advances the checked commit, mark lag
-measured for parts no followed range raised, a glob that never turns `missing` or back,
-an automatic name kept pending forever, a container the pending sweep resolves that
-raises on every member edit, and `code.refresh`'s follow reading the state of every
-repository in the deployment."""
+details, a trunk with no mirror here that takes the lease, counts as failed or keeps its
+last error, a backlog followed newest first, a closed gate that still advances the
+checked commit, mark lag measured for parts no followed range raised, a glob that never
+turns `missing` or back, an automatic name kept pending forever, a container the pending
+sweep resolves that raises on every member edit, and `code.refresh`'s follow reading the
+state of every repository in the deployment."""
 
 from __future__ import annotations
 
@@ -147,12 +147,14 @@ async def test_no_mirror_records_skipped_and_takes_no_lease(
     monkeypatch.setattr(code, "mirror_gap", gap)
     monkeypatch.setattr(leases, "cluster_lease", no_lease)
     result = AnchorPassResult()
-    detail = await anchor_pass._repository(ORG, CNS, {}, _work(), result, float("inf"))
+    work = _work(**{CNS: PassDetail(outcome="failed", error="fetch failed", failures=2)})
+    detail = await anchor_pass._repository(ORG, CNS, {}, work, result, float("inf"))
     assert detail is not None
-    assert (detail.outcome, detail.skipped_reason, detail.failures) == (
+    assert (detail.outcome, detail.skipped_reason, detail.failures, detail.error) == (
         "skipped",
         "no git mirror on this host",
         0,
+        "",
     )
     assert result.skipped == [f"anchors {ORG}/{CNS}: no git mirror on this host"]
     assert result.errors == [] and result.repositories == 0

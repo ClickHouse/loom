@@ -11,11 +11,16 @@ Pure: no I/O.
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import ClassVar, Literal
 
+from server.code.domain.index.state import StateEntry
 from server.knowledge.domain.marks import iso
+
+log = logging.getLogger(__name__)
 
 CURSOR_NS = "code_doc_anchors"  # the state namespace of the anchor worker's cursors
 CHECKED_MARK = "doc_anchors_checked"  # the state key of the commit a trunk's anchors are checked at
@@ -99,16 +104,24 @@ class PassDetail:
     @classmethod
     def from_json(cls, raw: str | None) -> PassDetail:
         """The detail `to_json` stored. A key this build does not know, or of another type,
-        is left out: another build may have written it."""
+        is left out: another build may have written it. ValueError when `raw` is not a
+        JSON object."""
         empty = asdict(cls.EMPTY)
-        held: dict[str, Any] = json.loads(raw or "{}")
+        held = json.loads(raw or "{}")
+        if not isinstance(held, dict):
+            raise ValueError(f"a pass detail is a JSON object, not {type(held).__name__}")
         return cls(
             **{k: v for k, v in held.items() if k in empty and isinstance(v, type(empty[k]))}
         )
 
     def failed(self, error: str, *, at: datetime) -> PassDetail:
         return replace(
-            self, outcome="failed", error=error[:500], failures=self.failures + 1, at=iso(at)
+            self,
+            outcome="failed",
+            error=error[:500],
+            skipped_reason="",
+            failures=self.failures + 1,
+            at=iso(at),
         )
 
     def differs_beyond_at(self, other: PassDetail) -> bool:
@@ -117,3 +130,16 @@ class PassDetail:
 
 
 PassDetail.EMPTY = PassDetail()
+
+
+def pass_details[K](entries: Mapping[K, StateEntry]) -> dict[K, PassDetail]:
+    """The pass detail of each `PASS_KEY` entry. One that does not decode is logged and
+    left out: its repository reads as one with no detail until a pass writes it again,
+    and one bad row never fails a pass, `workers.status` or a health read."""
+    details: dict[K, PassDetail] = {}
+    for key, e in entries.items():
+        try:
+            details[key] = PassDetail.from_json(e.get("detail"))
+        except ValueError as err:
+            log.warning("document anchors: the pass detail of %s does not decode: %s", key, err)
+    return details

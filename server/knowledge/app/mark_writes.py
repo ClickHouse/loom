@@ -66,7 +66,7 @@ class MarkWrites:
     transitions: list[_Transition] = field(default_factory=list)
 
     def add(
-        self, org: str, identity: DocIdentity, after: Mark, before: Mark | None, *, actor: str
+        self, org: str, identity: DocIdentity, *, before: Mark | None, after: Mark, actor: str
     ) -> None:
         """Record one transition of a mark (`before` the open version read, None for a
         new episode) to `after`, written as `actor`."""
