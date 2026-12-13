@@ -103,6 +103,18 @@ def test_mint_save_takes_a_custom_path_and_json_reports_the_path_only(
     assert err == ""  # a TTL was given: nothing to warn about
 
 
+def test_mint_save_json_carries_the_fields_the_cell_trigger_gate_pins(
+    home: Path, quiet_secret: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The nightly cell trigger gate refuses any other field set, and runs on no PR."""
+    protocol = Path(__file__).parents[2] / "scripts/gates/testsupport/cell_trigger/protocol.json"
+    fields = json.loads(protocol.read_text())["mint_summary_fields"]
+    argv = ["mint-token", "--subject", "benchmark", "--org", "o", "--namespaces", "n"]
+    argv += ["--roles", "writer", "--service-account", "--ttl-days", "1"]
+    assert cli.main([*argv, "--save", str(home / "writer.jwt"), "--json"]) == 0
+    assert set(json.loads(capsys.readouterr().out)) == set(fields)
+
+
 def test_mint_save_retightens_an_existing_loose_file(
     home: Path, quiet_secret: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
