@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.assistant.app import agent, runtime, service
-from server.core.errors import AssistantUnavailableError, classified
+from server.core.errors import AssistantUnavailableError, AssistantUpstreamError, classified
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
@@ -48,6 +48,63 @@ def test_assistant_accepts_a_vendor_prefixed_price(configured, monkeypatch, expl
     definition = service.current_definition()
     assert definition.model == model
     assert definition.price_model == "openai/gpt-6-luna"
+    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.000084)
+
+
+@pytest.mark.parametrize("check", ("readiness", "reservation"))
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        (
+            "bedrock",
+            "bedrock:arn:aws:bedrock:us-east-1:000000000000:inference-profile/claude-sonnet-4-6",
+        ),
+        ("bedrock", "claude-sonnet-4-6"),
+        ("openai", "other/gpt-6-luna"),
+        ("openai", "openai/unverified/gpt-6-luna"),
+    ],
+)
+def test_unverified_assistant_route_needs_an_explicit_price(
+    configured, monkeypatch, check, provider, model
+):
+    monkeypatch.setattr(settings, "assistant_provider", provider)
+    monkeypatch.setattr(settings, "assistant_model", model)
+    if check == "readiness":
+        assert service.configuration_error() == "model_price_unknown"
+    else:
+        with pytest.raises(AssistantUpstreamError, match="no configured price"):
+            agent._reserve(agent.State(), 100, service.current_definition())
+
+    monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    definition = service.current_definition()
+    assert definition.model == model
+    assert service.configuration_error() == ""
+    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.00084)
+
+
+def test_unlisted_vertex_route_needs_an_explicit_price(configured, monkeypatch):
+    loaded = Settings(
+        _env_file=None,
+        llm_provider="fake",
+        assistant_enabled=True,
+        assistant_provider="vertex",
+        assistant_model="gemini-9-flash",
+        assistant_answer_ceiling_usd=0.03,
+        assistant_max_output_tokens=128,
+        vertex_project="test-project",
+        vertex_location="global",
+    )
+    monkeypatch.setattr(service, "settings", loaded)
+    assert service.current_definition().model == "vertex:gemini-9-flash"
+    assert service.configuration_error() == "model_price_unknown"
+    with pytest.raises(AssistantUpstreamError, match="no configured price"):
+        agent._reserve(agent.State(), 100, service.current_definition())
+
+    monkeypatch.setattr(loaded, "assistant_price_model", "vertex:gemini-3.1-flash-lite")
+    assert service.configuration_error() == ""
+    assert agent._reserve(agent.State(), 100, service.current_definition()) == pytest.approx(
+        0.0002662
+    )
 
 
 @pytest.mark.parametrize("model", ("gemini-3.1-flash-lite", "vertex:gemini-3.1-flash-lite"))
@@ -125,6 +182,8 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
 def test_configuration_refuses_before_admission_reads(configured, monkeypatch, condition, reason):
     if condition.startswith("bedrock_"):
         monkeypatch.setattr(settings, "assistant_provider", "bedrock")
+        monkeypatch.setattr(settings, "assistant_model", "bedrock:fixture-profile")
+        monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     if condition == "disabled":
         monkeypatch.setattr(settings, "assistant_enabled", False)
     elif condition == "legacy_enablement":

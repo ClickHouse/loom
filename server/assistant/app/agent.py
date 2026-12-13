@@ -38,17 +38,17 @@ def _size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
     return len(json.dumps([messages, tools], ensure_ascii=False).encode())
 
 
-def _reserve(state: State, size: int, model: str) -> float:
+def _reserve(state: State, size: int, definition: service.Definition) -> float:
     if size > settings.assistant_max_context_bytes:
         raise AssistantUpstreamError("the answer exceeded its context bound")
     output = settings.assistant_max_output_tokens
     if state.input_tokens + state.output_tokens + size + output > settings.assistant_max_tokens:
         raise AssistantUpstreamError("the answer exceeded its token budget")
-    if not cost_accumulator.is_priced_for(model, embedding=False):
+    if not definition.has_verified_price():
         raise AssistantUpstreamError("the assistant model has no configured price")
     # UTF-8 bytes bound token count; reserve the highest cache-write multiplier.
     reservation = cost_accumulator.turn_cost_usd(
-        model, input_tokens=0, output_tokens=output, cache_creation_1h_tokens=size
+        definition.price_model, input_tokens=0, output_tokens=output, cache_creation_1h_tokens=size
     )
     if state.spent + reservation > settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError("the answer exhausted its model cost budget")
@@ -116,7 +116,7 @@ async def _model(
     turn: models.Turn,
 ) -> AsyncGenerator[dict[str, Any]]:
     definition = service.current_definition()
-    reserve = _reserve(state, _size(messages, descriptors), definition.price_model)
+    reserve = _reserve(state, _size(messages, descriptors), definition)
     state.turns += 1
     started = time.monotonic()
     with contextlib.ExitStack() as stack:

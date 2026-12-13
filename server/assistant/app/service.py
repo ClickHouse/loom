@@ -36,6 +36,28 @@ class Definition:
         # behind the inference gateway is billed and needs its price reference.
         return self.provider == "local" and is_free_local_server()
 
+    def has_verified_price(self) -> bool:
+        model = self.price_model
+        if not cost_accumulator.is_priced_for(model, embedding=False):
+            return False
+        if not any(cost_accumulator.price_per_1k_tokens(model)):
+            return self.provider == "fake" or (self.free and model == LOCAL_MODEL_PRICE)
+        if settings.assistant_price_model:
+            # The operator has explicitly selected the price reference for this route.
+            return True
+        exact = model in cost_accumulator.PRICE_PER_1K_TOKENS
+        if self.provider in ("bedrock", "vertex"):
+            return exact and model.startswith(f"{self.provider}:")
+        if exact:
+            return True
+        # Recognize a single vendor prefix for the matching provider and model family.
+        vendor, _, name = model.partition("/")
+        if vendor != self.provider or "/" in name:
+            return False
+        return (vendor == "openai" and cost_accumulator.is_openai_model(name)) or (
+            vendor == "anthropic" and name.startswith("claude-")
+        )
+
 
 def current_definition() -> Definition:
     provider = settings.assistant_provider
@@ -59,14 +81,7 @@ def configuration_error() -> str:
         # The send refuses a host the required gateway does not list (refuse_off_gateway),
         # and no price would change that, so this reason comes first.
         return "local_requires_gateway_host"
-    if not cost_accumulator.is_priced_for(definition.price_model, embedding=False):
-        return "model_price_unknown"
-    # Exempt: the fake route, and the `local` entry itself on a free local server; a zero
-    # reference the operator names (LOOM_ASSISTANT_PRICE_MODEL) is refused as anywhere.
-    exempt = definition.provider == "fake" or (
-        definition.free and definition.price_model == LOCAL_MODEL_PRICE
-    )
-    if not exempt and not any(cost_accumulator.price_per_1k_tokens(definition.price_model)):
+    if not definition.has_verified_price():
         return "model_price_unknown"
     if definition.provider in ("anthropic", "openai"):
         if not provider_key(definition.provider) and not gateway.keyless():
