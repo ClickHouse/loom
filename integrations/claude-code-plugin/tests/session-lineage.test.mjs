@@ -79,6 +79,19 @@ test("a fresh session gets an on record of its own lineage (rule 6)", (t) => {
   assert.equal(lineageOf("S1", { env: b.env }), "s1");
 });
 
+test("startSession stamps main_root only from a git answer", (t) => {
+  const b = box(t);
+  start(b, { session_id: "s1", source: "startup" }, { client: "claude-code", mainRoot: "/w/acme" });
+  assert.equal(b.read("s1").value.main_root, "/w/acme", "a record this start creates keeps the root");
+  start(b, { session_id: "s2", source: "startup" }, { client: "claude-code" });
+  assert.equal(b.read("s2").value.main_root, "", "no root given: empty, which counts for every folder");
+  start(b, { session_id: "s1", source: "resume" }, { client: "claude-code", mainRoot: "/elsewhere" });
+  assert.equal(b.read("s1").value.main_root, "/w/acme", "rule 1 keeps the value it read");
+  b.put("s3");
+  start(b, { session_id: "s3", source: "resume" }, { client: "claude-code", mainRoot: "/w/acme" });
+  assert.equal("main_root" in b.read("s3").value, false, "rule 1 adds none to an older record");
+});
+
 test("resume after reboot keeps off (rule 1)", (t) => {
   const b = box(t);
   b.put("s1", { off: true, ever_off: true, spans: [[10, null]] });

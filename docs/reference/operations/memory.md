@@ -2525,7 +2525,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 ## `memory.set`
 
-Save a fact to Loom — shared across every AI tool the user runs; native memory is the Claude-only scratchpad.
+Save a durable fact to Loom, which teammates and the user's other tools share.
 
 `POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent
 

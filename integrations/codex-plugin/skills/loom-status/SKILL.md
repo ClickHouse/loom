@@ -44,10 +44,11 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    An MCP-only client has no hooks and skips this step.
 2. **Server, token, auth, grant.** `sh "<root>/bin/loom-node" "<root>/bin/loom-client-status.mjs"`
    prints JSON whose `checks` come in this order: `server`, `server version`
-   (only when the server is older), `token`, `source`, `auth`, `namespace`,
-   `flush`, `instructions`, `pointers`, `prompt recall` (unknown value only)
-   (`ok` is false when `server`, `token`, `auth` or `namespace` fails).
-   `source` names the lookup that supplied the token.
+   (only for an older server), `token`, `source`, `auth`, `namespace`,
+   `flush`, `instructions`, `pointers`, `prompt recall` (unknown value only),
+   `native memory` (`ok` is false when `server`, `token`, `auth` or
+   `namespace` fails).
+   `source` names where the token was found.
    In Claude Code the server checked is the one the MCP entry calls: the
    plugin's install URL when a session saved it, else `LOOM_BASE_URL`, else
    localhost. In Codex, whose entry lives in its own config, it is the

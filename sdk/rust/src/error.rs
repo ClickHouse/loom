@@ -249,9 +249,10 @@ impl ApiError {
         }
     }
 
-    /// The live row's hash in a [`ErrorKind::PreconditionFailed`] response.
-    /// `None` for every other class and when the server named none. For a definition's
-    /// approval, show the current text again; never resend this hash unseen.
+    /// The live row's hash in a [`ErrorKind::PreconditionFailed`] response, empty for a
+    /// row graded `high`: read that row by key for its hash. `None` for every other class
+    /// and when the server named none. For a definition's approval, show the current text
+    /// again; never resend this hash unseen.
     pub fn current_sha256(&self) -> Option<&str> {
         self.detail_of(ErrorKind::PreconditionFailed, "current_sha256")
     }

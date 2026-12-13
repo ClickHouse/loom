@@ -25,6 +25,7 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { claudeStartDir } from "../lib/claude-start-dir.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
@@ -34,6 +35,7 @@ import {
   hooksServerUrl,
   installContext,
   installMode,
+  installNative,
   installPointers,
   installRecall,
   ranAsPlugin,
@@ -45,6 +47,8 @@ import {
 import { pointersStatus } from "../lib/pointers-status.mjs";
 import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
+import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
+import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -104,6 +108,9 @@ export async function clientStatus({
   // Under Codex, whether it runs every wired hook (`untrustedHooks`): an
   // untrusted prompt hook never applies a `loom:` switch. Unset elsewhere.
   trust = null,
+  // The native memory beside Loom (`nativeStatusLine`), in the doctor's
+  // words; "" where it cannot be read.
+  native = "",
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -223,12 +230,26 @@ export async function clientStatus({
   }
   const syncGap = syncGapLine(instructionsSync);
   if (syncGap) add("repository rules", "WARN", syncGap);
+  if (native) add("native memory", "PASS", native);
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
     checks,
     ...(arriving ? { pointers: arriving.section } : {}),
   };
+}
+
+/** The status row of `client`'s native memory seen from where the session
+ *  started, as the doctor reads it: Claude Code's Bash tool keeps a `cd`
+ *  between calls. The `native_memory` option reaches hooks alone: what the
+ *  last SessionStart saved stands in. */
+function nativeLine(client) {
+  const state = nativeState(client, { start: client === "claude-code" ? claudeStartDir() : process.cwd() });
+  const mode = nativeMemoryMode({
+    ...process.env,
+    CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: process.env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || installNative(),
+  });
+  return nativeStatusLine(state, { mark: state.known ? readJsonFile(nativeMarkPath(state), null) : null, mode });
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
@@ -302,6 +323,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
       // this process name the hooks' server, which keys it.
       instructionsSync:
         planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
+      native: nativeLine(fixed ? "codex" : "claude-code"),
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

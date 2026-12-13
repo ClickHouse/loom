@@ -304,6 +304,9 @@ _PLUGIN_SKILLS_CLAUSE = (
     ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
     '`op="skill.list"` names them.'
 )
+# The plugin's connection names no branch or lineage (it runs once per connection), so its
+# routine search serves no session or branch note: the agent asks for them.
+_PLUGIN_SCOPED_CLAUSE = " (`include_scoped: true` for notes kept for this task or branch)"
 
 
 def _fenced(text: str) -> str:
@@ -458,19 +461,13 @@ def _loom_rules(
             else ""
         )
         + "\n"
-        "   b. If it returns nothing relevant, fall through to "
-        "native memory / past-conversation context — don't surface "
-        "'not in Loom' as a final answer.\n\n" + _write_rules(tool) + "**5. Defaults.** "
+        "   b. If it returns nothing relevant, say so and answer from this "
+        "conversation.\n\n" + _write_rules(tool) + "**5. Defaults.** "
     )
     tail = (
-        "\n\n**6. Native memory.** Use as fallback when Loom returns "
-        "nothing, or as primary store for Claude-only ephemeral "
-        "scratchpad."
-        + (
-            " For anything cross-tool or shared with teammates, write to Loom."
-            if tool["memory.set"]
-            else ""
-        )
+        "\n\n**6. Durable facts.** Loom holds the durable facts that teammates "
+        "and the user's other tools share"
+        + ("; save them here." if tool["memory.set"] else ".")
         + f"\n\n**7. Using Loom.** {tool['mentor.guide']} returns how to use Loom: "
         "where each kind of state goes and how to read what comes back "
         '(`part: "reference"` lists every plane).'
@@ -684,7 +681,9 @@ def _plugin_instructions(
     save = tool["memory.set"]
     text = (
         (code + " " if code and plane != "memory" else "")
-        + "`loom_search` recalls saved memory, "
+        + "`loom_search` recalls saved memory"
+        + _PLUGIN_SCOPED_CLAUSE
+        + ", "
         + (f"{save} saves a fact when the user asks, and " if save else "and ")
         + '`loom_op` (`op="help"`) finds other operations.'
         + (_PLUGIN_SKILLS_CLAUSE if tool["skill.get"] else "")

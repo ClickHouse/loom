@@ -287,6 +287,11 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         ...  # re-read (the error carries current_sha256), decide, retry
 ```
 
+The 409 of a row graded `high` carries an empty `current_sha256`, whichever op took the
+precondition: read the row by key (`memory.get` or `memory.get_by_id`, an audited read)
+and retry with the hash that read returns; an empty `if_match_sha256` checks nothing, so
+never resend the empty hash.
+
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
 precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
 accepts it for the row being attested or revoked, and takes the hash a `memory.get` or

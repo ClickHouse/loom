@@ -156,3 +156,85 @@ def test_applies_and_scoped_sql_twins() -> None:
         assert bool(r["scoped"]) == fact_scope.is_scoped(tags)
         for value in ("session", "branch", "person"):
             assert bool(r[value]) == (fact_scope.fact_scope_of(tags) == value), r
+
+
+def test_scope_tags_branch_without_branch_tag_is_session() -> None:
+    """A branch fact needs the capture's branch and repository; without them (the default
+    branch, a detached HEAD) it holds for the session."""
+    line = ["branch:feat/x", f"repo:{REPO}", "lineage:abc"]
+    assert fact_scope.scope_tags("branch", line) == ["scope:branch"]
+    assert fact_scope.scope_tags("branch", [f"repo:{REPO}"]) == ["scope:session"]
+    assert fact_scope.scope_tags("branch", ["branch:feat/x"]) == ["scope:session"]
+    assert fact_scope.scope_tags("session", line) == ["scope:session"]
+    assert fact_scope.scope_tags("", line) == fact_scope.scope_tags("everywhere", line) == []
+
+
+def test_scope_key_reads_only_the_scope_tags() -> None:
+    lineage = ["scope:session", "lineage:abc", "topic"]
+    assert fact_scope.scope_key(lineage, "S-1") == ("session", "abc")
+    assert fact_scope.scope_key(["scope:session"], "S-Ä1") == ("session", "s-Ä1")
+    assert fact_scope.scope_key(BRANCH_TAGS, "s") == ("branch", REPO, "feat/x")
+    assert fact_scope.scope_key(["scope:person", f"person:{MINE}"], "s") == ("person", MINE)
+    assert fact_scope.scope_key(["branch:feat/x", "lineage:abc"], "s") == fact_scope.EVERYWHERE_KEY
+    for _, tags, session in ROWS + SCOPE_ROWS:
+        subset = fact_scope.scope_tag_subset(tags)
+        assert fact_scope.scope_key(subset, session) == fact_scope.scope_key(tags, session)
+
+
+# (key, tags, session_id): the cases `scope_id` tells apart beyond `ROWS`.
+SCOPE_ROWS: list[tuple[str, list[str], str]] = [
+    ("two_repos", ["scope:branch", "repo:1111111111", "repo:2222222222", "branch:b"], "s"),
+    ("empty_lineage", ["scope:session", "lineage:"], "S-1"),
+    ("lineage_with_bar", ["scope:session", "lineage:a|b"], "s"),
+    ("upper_ascii_session", ["scope:session"], "S-UPPER"),
+    ("non_ascii_session", ["scope:session"], "S-ÄÖ-é"),
+    ("person_without_tag", ["scope:person"], "s"),
+    ("provenance_only", ["branch:feat/x", "lineage:abc", f"repo:{REPO}", "topic"], "s"),
+]
+
+
+def _scope_rows_sql() -> list[str]:
+    def literal(v: Any) -> str:
+        if isinstance(v, list):
+            return "[" + ", ".join(literal(x) for x in v) + "]"
+        return "'" + str(v) + "'"
+
+    values = ", ".join(
+        f"({literal(k)}, {literal(t)}, {literal(s)})" for k, t, s in ROWS + SCOPE_ROWS
+    )
+    return [
+        ddl("memory"),
+        f"INSERT INTO loom.memory (memory_key, tags, session_id) VALUES {values}",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_scope_id_sql_twin() -> None:
+    rows = run(
+        _scope_rows_sql(),
+        f"SELECT memory_key, {fact_scope.scope_id_sql('m.')} AS sid FROM loom.memory AS m",
+    )
+    want = {k: fact_scope.scope_id(t, s) for k, t, s in ROWS + SCOPE_ROWS}
+    assert {r["memory_key"]: r["sid"] for r in rows} == want
+    # The peer predicate is the same comparison, bound to the write's scope id.
+    for key in ("session_lineage_tag", "branch_on", "everywhere"):
+        tags, session = next((t, s) for k, t, s in ROWS if k == key)
+        write = fact_scope.scope_key(tags, session)
+        peers = run(
+            _scope_rows_sql(),
+            f"SELECT memory_key FROM loom.memory AS m WHERE {fact_scope.peer_sql('m.')}",
+            fact_scope.peer_params(write),
+        )
+        assert {r["memory_key"] for r in peers} == {
+            k for k, v in want.items() if v == "|".join(write)
+        }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_scope_tags_sql_twin() -> None:
+    rows = run(
+        _scope_rows_sql(),
+        f"SELECT memory_key, {fact_scope.scope_tags_sql('m.')} AS st FROM loom.memory AS m",
+    )
+    want = {k: fact_scope.scope_tag_subset(t) for k, t, _ in ROWS + SCOPE_ROWS}
+    assert {r["memory_key"]: list(r["st"]) for r in rows} == want

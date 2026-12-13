@@ -29,6 +29,7 @@ from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
 from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
@@ -259,6 +260,7 @@ def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
         reach=0.3,
         peer_ids={str(far["memory_id"])},
         user_id="-",
+        write_scope=EVERYWHERE_KEY,
     )
     assert not check([far])
 
@@ -280,6 +282,7 @@ def test_a_moves_set_gap_clears_a_commit_to_the_key_it_renames() -> None:
             reach=0.3,
             peer_ids=set(),
             user_id="-",
+            write_scope=EVERYWHERE_KEY,
         )
 
     with conflicts.renaming("old"):
@@ -303,6 +306,7 @@ def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None
             reach=0.3,
             peer_ids=set(),
             user_id=user,
+            write_scope=EVERYWHERE_KEY,
         )
         return gap([near])
 
@@ -313,14 +317,17 @@ def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None
 def test_a_named_users_peers_keep_only_its_rows_and_every_pinned_one() -> None:
     from server.memory.app.conflicts import could_be_peer, trim_peers
 
-    alices = {**_row("a1", user_id="alice"), "dist": 0.1}
-    alices_pin = {**_row("a2", user_id="alice", pinned=1), "dist": 0.2}
-    bobs = {**_row("b1", user_id="bob"), "dist": 0.3}
-    assert not could_be_peer(alices, "bob") and could_be_peer(alices, "-")
-    assert could_be_peer(alices_pin, "bob") and could_be_peer(bobs, "bob")
-    kept = trim_peers([alices, alices_pin, bobs], "bob")
+    every = {"scope_tags": [], "tags": []}
+    alices = {**_row("a1", user_id="alice"), "dist": 0.1, **every}
+    alices_pin = {**_row("a2", user_id="alice", pinned=1), "dist": 0.2, **every}
+    bobs = {**_row("b1", user_id="bob"), "dist": 0.3, **every}
+    ew = EVERYWHERE_KEY
+    assert not could_be_peer(alices, "bob", ew) and could_be_peer(alices, "-", ew)
+    assert could_be_peer(alices_pin, "bob", ew) and could_be_peer(bobs, "bob", ew)
+    kept = trim_peers([alices, alices_pin, bobs], "bob", ew)
     assert [r["memory_key"] for r in kept] == ["b1", "a2"]
-    assert len(trim_peers([alices, alices_pin, bobs], "-")) == 3  # a write with no user: every row
+    # a write with no user: every row
+    assert len(trim_peers([alices, alices_pin, bobs], "-", ew)) == 3
 
 
 def test_every_postgres_table_is_classified_for_erasure() -> None:
@@ -8502,7 +8509,9 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
 ) -> None:
     """A commit of Alice's unpinned row inside the reach joins the peers of a write with no
     user, and is no peer of Bob's write, as on the verdict's first round."""
-    alices = _row("hers", user_id="alice", value="Prefers aisle seats", run_id="-", valid_at=None)
+    alices = _row(
+        "hers", user_id="alice", value="Prefers aisle seats", run_id="-", valid_at=None, tags=[]
+    )
     pg_admission.remember(identity_key(alices), 1, [1.0, 0.0])
 
     async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
@@ -8526,6 +8535,7 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
             max_distance=0.3,
             peers=[],
             user_id=user,
+            write_scope=EVERYWHERE_KEY,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -8541,7 +8551,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
     destination write, which would merge into it; it joins those of any other write."""
     from server.memory.app import conflicts
 
-    old = _row("old", value="Prefers aisle seats", run_id="-", valid_at=None)
+    old = _row("old", value="Prefers aisle seats", run_id="-", valid_at=None, tags=[])
     pg_admission.remember(identity_key(old), 1, [1.0, 0.0])
 
     async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
@@ -8565,6 +8575,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
             max_distance=0.3,
             peers=[],
             user_id="-",
+            write_scope=EVERYWHERE_KEY,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]

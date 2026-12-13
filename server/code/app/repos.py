@@ -63,10 +63,13 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
             out = await _resolve_candidates(input, slugs, out)
     await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
-    # tier_health and groups always: a caller asking for one by name would get a 422 from
-    # a replica of the build before it during a rolling upgrade
+    # tier_health, groups and default_branch always: a caller asking for one by name would
+    # get a 422 from a replica of the build before it during a rolling upgrade
     project_rows(
-        out, CodeRepoSummary, input.fields, always=frozenset({"namespace", "tier_health", "groups"})
+        out,
+        CodeRepoSummary,
+        input.fields,
+        always=frozenset({"namespace", "tier_health", "groups", "default_branch"}),
     )
     return CodeReposOutput(repos=out)
 
@@ -180,7 +183,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             gated.append((cfg, readable))
     readable_entries = [c for c, readable in gated if readable]
     # Warm every readable entry's status concurrently (cache misses
-    # only); the loop below then reads them without a round trip each.
+    # only), and beside them its mirror's default branch; the loop below then
+    # reads both without a round trip each.
     # Every namespace's state — the shared counts
     # row included — in one statement, handed to each status computation,
     # so a cold listing issues one read for the table instead of two per
@@ -192,12 +196,15 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             states = await CodeRepo().all_state_many([(c.org, c.namespace) for c in cold])
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
-    await asyncio.gather(
-        *(
-            _repo_status_cached(c, state=states.get((c.org, c.namespace)), listing=True)
-            for c in readable_entries
+    _, branches = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _repo_status_cached(c, state=states.get((c.org, c.namespace)), listing=True)
+                for c in readable_entries
+            ),
+            return_exceptions=True,
         ),
-        return_exceptions=True,
+        _default_branches(readable_entries),
     )
     every = list(configured_repos())  # every entry, not only the listed ones
     readable_keys = {(c.org, c.namespace) for c in readable_entries}
@@ -232,6 +239,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=st.repo,
                     repo_key=repo_key(cfg.repo, cfg.git_remote),
                     branch=st.branch,
+                    default_branch=branches.get(key, ""),
                     git_head=st.git_head,
                     clone_head=st.clone_head,
                     clone_fetched_at=str(getattr(st, "clone_fetched_at", "") or ""),
@@ -287,6 +295,26 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 )
             )
     return out
+
+
+async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
+    """Each entry's `default_branch` by (org, namespace), asked once per mirror (the
+    branch entries of a repository share it), a few mirrors at a time. An entry another
+    Loom instance indexes is left out: it has no mirror here, even on a `git_dir` a local
+    entry shares."""
+    from server.code.app.index.mirrors import default_branch
+    from server.code.domain.index.repos import externally_indexed
+
+    by_mirror: dict[str, list[Any]] = {}
+    for cfg in entries:
+        if not externally_indexed(cfg):
+            by_mirror.setdefault(cfg.git_dir, []).append(cfg)
+    asked = await _a_few_at_a_time(default_branch, [cfgs[0] for cfgs in by_mirror.values()])
+    return {
+        (cfg.org, cfg.namespace): branch
+        for cfgs, branch in zip(by_mirror.values(), asked, strict=True)
+        for cfg in cfgs
+    }
 
 
 def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
@@ -701,9 +729,9 @@ async def _inherited_roles(
     return inherited
 
 
-# Per-org reads one listing runs side by side, beside its policies and maintainers
-# statements: each holds a ClickHouse connection, and a `*` token or a platform admin
-# reads once per org.
+# Reads one listing runs side by side: per org, beside its policies and maintainers
+# statements, each holding a ClickHouse connection (a `*` token or a platform admin reads
+# once per org); per mirror, its default branch, each starting git on a cold cache.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

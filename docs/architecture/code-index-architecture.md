@@ -393,12 +393,11 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
 Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
-Kotlin and Swift cut on their symbol spans (`lane_units.span_chunks`: one chunk per
-method for Ruby, C#, Kotlin and Swift, and one per C#, Kotlin or Swift type that holds no
-method). A chunk id is
-`uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
-an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
-Identical chunks in one file get an ordinal suffix.
+Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
+method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
+holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
+skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -832,7 +831,9 @@ after one on N. Other processes keep the rows they read for up to
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                  |
 
-Every column is in the generated [schema reference](../reference/schema.md).
+Every column is in the generated [schema reference](../reference/schema.md). A trace or
+outcome row records who made the call: its session, client and principal
+([agent-use telemetry](agent-use-telemetry.md)).
 
 ## Per-commit caches
 
@@ -875,6 +876,48 @@ work again, on any replica.
   through it.
 - **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
   session content, and `code_index.purge` deletes them with the namespace.
+
+## Diagrams
+
+`code.diagram` (`server/code/app/diagram/`) answers with one Mermaid flowchart drawn from
+index rows. `server/code/domain/diagram.py` builds each kind's graph without I/O, with its
+caps, its "N more not shown" node and its summary; `server/code/domain/mermaid.py` renders
+and checks the text; `server/code/store/index/diagram.py` holds the module kind's
+statements.
+
+- **A checked subset.** The server writes a small part of the flowchart grammar: a
+  direction, quoted labels with the characters Mermaid reads as syntax written as
+  entities, subgraphs nested at most two deep, three arrow forms and fixed class
+  definitions. `check_flowchart` reads every reply against that subset before it is sent,
+  so a builder bug answers a 500 instead of text a renderer could misread, and the server
+  runs no JavaScript. The dashboard's tests parse each golden under
+  `tests/fixtures/code_diagram/` with `mermaid` itself, a test-only devDependency that is
+  not in the built bundle.
+- **Module.** `module_tree` counts the live indexed files of the scope per directory key
+  cut to `depth` levels (`code_files`, at most 5,000 keys, the most files first). A wider
+  tree is read a level shallower; at depth 1 the directories past the 5,000 are counted
+  in the `more` node. `module_call_edges` groups the live call edges whose call site is
+  in the scope per directory key and callee, strongest first, at most 200,000 rows.
+  Beside it, `callee_paths` reads the defining file of every callee of the scope's call
+  edges in one statement, at most 200,000 rows, the callees an IN subquery: `code_symbols`
+  is sorted by name, so a bound list of ids would read most of the namespace once per
+  statement. Either read cut at its bound marks the reply `module_edges_capped`. A scope
+  of more than 20,000 files reads no edges.
+- **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
+  `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
+  coverage envelope, on call edges, one walk per direction asked, run together.
+- **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
+  (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
+  text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
+  measured overshoot until the reply is at most 48,000 characters and the text at most
+  47,600 units. The `more` node alone fits whatever the input.
+- **Cache.** A reply is a `CommitCache` entry of kind `diagram` (process cache
+  `code.commit.diagram`). Its key holds the arguments the kind reads, with defaults filled,
+  the caps and the graph stamp, so a second identical call at the same index state reads
+  the index state and at most one cache row, and draws nothing. The handler reads the
+  cache before it builds at a stable head and stores the reply only when the build noted
+  no degradation and the stamp read after it is unchanged; a stored reply this build
+  cannot validate is drawn again.
 
 ## Query patterns
 
@@ -1463,6 +1506,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
 
 ## Related
 

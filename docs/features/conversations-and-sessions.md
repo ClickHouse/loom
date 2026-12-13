@@ -396,9 +396,13 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 `loom ingest-transcript --namespace NS --file session.md` reads a Markdown file with
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,
 and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id). The
-same command imports a Claude or ChatGPT `.zip` export and the session files Claude
-Code and Codex already wrote. Logging has to be on or the turns are not stored. The
-steps, the re-run that skips stored turns, and the 30-day thread list are in
+same command imports a Claude or ChatGPT `.zip` export, and the sessions Claude Code,
+Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor (the
+IDE and cursor-agent) keep on this machine with the times they recorded, leaving out the
+turns a person kept off the record. A session import lists what it would send unless
+given `--apply`, and `--undo <batch>` removes what one run wrote.
+Logging has to be on or the turns are not stored. The steps, the re-run that skips
+stored turns, and the 30-day thread list are in
 [import chat history](../guides/import-chat-history.md).
 
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in

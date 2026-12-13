@@ -247,7 +247,8 @@ class PreconditionFailedError(LoomServerError):
     stores a new revision, or for a revision the rule is not at, and with `reason:
     "unverified"` on a deployment that does not require sign-in, which no retry
     changes. A mismatch returns the live hash so the caller can retry without a
-    separate read; for `approved_sha256`, show the current text again and approve
+    separate read, and an empty hash for a row graded `high`: a read by key serves
+    that one; for `approved_sha256`, show the current text again and approve
     that, never resend the returned hash unseen.
     An allow of two definitions and a confirm that two disagree (`conflicts.resolve`)
     return the second one's live hash as `peer_current_sha256`. A copy rule's refusal

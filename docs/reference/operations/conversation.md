@@ -361,6 +361,26 @@ Recent conversation threads of a namespace, newest first.
 | --- | --- | --- |
 | `threads` | `list[ConversationThreadSummary]` | Threads, most recently active first, each with its count and last message excerpt. |
 
+## `conversation.undo_import`
+
+Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
+
+`POST /v1/conversation.undo_import` · not served over MCP · role `writer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `batch_id` | `str` | required | The batch id the import printed: `imp_` and 16 lowercase hex characters. |
+| `dry_run` | `bool` | `False` | True counts the batch's live turns and removes nothing; default false. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `batch_id` | `str` | Echo of the input `batch_id`. |
+| `turns_removed` | `int` | Distinct turns this call tombstoned; with `dry_run`, the distinct live turns the batch still holds. |
+| `threads` | `int` | Threads this call changed: those its turns belong to, and those whose title it blanked for an earlier call that stopped; with `dry_run`, the whole batch's. |
+| `more` | `bool` | True when more of the batch remains: call again with the same input. |
+
 ## `conversation.unsave_message`
 
 Withdraw one message from a user's saved-message search.

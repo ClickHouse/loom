@@ -41,7 +41,7 @@ from server.embedding.documents import document_vectors
 from server.memory.app import after_write, conflicts, conflicts_ops
 from server.memory.app.drops import record_drop
 from server.memory.app.provenance import writer_actor
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictResult,
@@ -90,6 +90,9 @@ class RestateProbe:
     retired_sha: str  # the replaced value's, for the audit row
     retired_embedding: list[float]
     user_id: str  # the writer's: the peers are read in its scope
+    # The successor's `fact_scope.scope_key`: a restater of another scope key is never
+    # flagged (a session override does not put the standing rule out of date).
+    write_scope: tuple[str, ...]
     op: str
     cfg: WriteConfig
 
@@ -170,6 +173,9 @@ def revision_probe(
         retired_sha=str(retired.content_sha256 or ""),
         retired_embedding=retired_embedding,
         user_id=str(successor["user_id"]),
+        write_scope=fact_scope.scope_key(
+            successor.get("tags") or (), str(successor.get("session_id") or "")
+        ),
         op=op,
         cfg=cfg,
     )
@@ -342,6 +348,7 @@ async def _restaters(
             # A restatement is flagged at the threshold, never at the resolver's lower floor.
             max_distance=query_max_distance(threshold),
             user_id=probe.user_id,
+            write_scope=probe.write_scope,
         ),
     )
     head = heads.get(probe.successor_id)
@@ -349,8 +356,10 @@ async def _restaters(
         head is None
         or head.status not in SERVED_STATUSES
         or memory_repo.stored_value_text(head) != probe.new_value
+        or fact_scope.scope_key(head.tags, head.session_id) != probe.write_scope
     ):
-        return []  # replaced or retired since the write: the new value is no claim now
+        # Replaced, retired or rescoped since the write: the new value is no claim there now.
+        return []
     kept = candidates(
         await conflicts.without_erased(org, ns, rows),
         threshold=threshold,
