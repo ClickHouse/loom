@@ -63,6 +63,9 @@ mod auth_renewal;
 #[path = "auth_retry_review/mod.rs"]
 mod auth_retry_review;
 
+#[path = "machine_auth/mod.rs"]
+mod machine_auth;
+
 #[path = "builder_compatibility/mod.rs"]
 mod builder_compatibility;
 

@@ -22,7 +22,8 @@ import { useStore, useIdentity } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
-import { relativeTime, parseChTime } from "../lib/format";
+import { relativeTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
 import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
@@ -34,6 +35,7 @@ import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
   claudePluginEndpoint,
+  codexToolTables,
   configPreviewText,
   FIRST_CALL_POLL_MS,
   FIRST_CALL_WAIT_MS,
@@ -1397,6 +1399,19 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
             Or register it from a terminal (the client writes its own config file):
           </div>
           <CodeBlock text={commandLines} label="Copy command" />
+          {client === "codex" && (
+            <>
+              <div className="text-xs text-text-muted leading-relaxed">
+                Then append each of these tables that <code>~/.codex/config.toml</code> lacks:{" "}
+                <code>codex mcp add</code> sets no output limit, and without one Codex cuts a long Loom reply.
+              </div>
+              <CodeBlock
+                text={codexToolTables().trimStart()}
+                label="Copy tables"
+                ariaLabel="Copy tables of output limits"
+              />
+            </>
+          )}
         </div>
       )}
       {client === "codex" && (

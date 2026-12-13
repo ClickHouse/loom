@@ -6,6 +6,8 @@ from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from server.memory.api.models_crud import (
     MemoryAmendInput,
     MemoryAmendOutput,
+    MemoryApplyEverywhereInput,
+    MemoryApplyEverywhereOutput,
     MemoryAutoRetirementsInput,
     MemoryAutoRetirementsOutput,
     MemoryClearInput,
@@ -44,6 +46,7 @@ from server.memory.api.models_crud import (
     MemoryVerifyOutput,
 )
 from server.memory.app.amend import amend_audit_subject, handle_memory_amend
+from server.memory.app.apply_everywhere import handle_memory_apply_everywhere
 from server.memory.app.apply_ops import (
     apply_audit_subject,
     handle_memory_apply,
@@ -243,6 +246,18 @@ memory_update_by_id = Operation(
     row_scoped=True,  # The handler authorizes the row's namespace
 )
 
+memory_apply_everywhere = Operation(
+    name="memory.apply_everywhere",
+    maturity="experimental",
+    input_model=MemoryApplyEverywhereInput,
+    output_model=MemoryApplyEverywhereOutput,
+    handler=handle_memory_apply_everywhere,
+    idempotent=True,  # a repeat answers not_scoped or nothing_to_undo
+    required_role=Role.WRITER,
+    audit=False,  # The revision writes the hash-only row, in the row's namespace
+    row_scoped=True,  # The handler authorizes the row's namespace
+)
+
 memory_update = Operation(
     name="memory.update",
     input_model=MemoryUpdateInput,
@@ -291,9 +306,12 @@ memory_verify = Operation(
     # An attestation is a statement about truth made by a named actor —
     # the audit row is the record of who said so.
     audit=True,
-    # memory_id addressing carries no namespace for the transport to check;
-    # the handler re-checks access against the resolved row's namespace.
+    # A transport may fill `namespace` on a call by memory_id, so the transport
+    # authorizes none; the handler authorizes the named namespace for a key and the
+    # id's own namespace for an id. `row_scoped` admits a token scoped to namespaces
+    # on its best namespace role, which has no namespace to show the transport.
     skip_namespace_authz=True,
+    row_scoped=True,
 )
 
 

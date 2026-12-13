@@ -30,8 +30,9 @@ import httpx
 import pytest
 
 from bench import bench_namespaces, raw_sessions
-from bench._gate import DEFAULT_FAILURE_LIMIT
-from bench.agent_loop import CALIBRATION_KEY, LoopLimits, SpendLedger, spend_cap
+from bench._gate import DEFAULT_FAILURE_LIMIT, paired_score_gate
+from bench.agent_arms import SHIPPED_SYSTEM_PROMPT, HookOutput, claude_code, plugin_descriptors
+from bench.agent_loop import CALIBRATION_KEY, TOOL_SEARCH, LoopLimits, SpendLedger, spend_cap
 from bench.raw_sessions import (
     MINT_HINT,
     DatasetItem,
@@ -45,8 +46,11 @@ from bench.raw_sessions import (
     token_claims_refusals,
 )
 from server.llm import traits
+from tests.unit import raw_sessions_fakes
 from tests.unit.raw_sessions_fakes import (
     CLAIMS,
+    CONVERSATION_SEARCH,
+    MCP_SESSION,
     MODEL,
     FakeAdapter,
     FakeWorld,
@@ -261,6 +265,49 @@ def test_paid_run_writes_plan_copy_and_run_json(
     keys = [line["key"] for line in journal if line["op"] == "reserve"]
     plan = json.loads(plan_path.read_text())
     assert keys == [CALIBRATION_KEY, *plan["items"], *(f"fc:{i}" for i in plan["items"])]
+
+
+def test_paid_run_in_make_layout_prints_make_resume(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, printed, _, _ = _stage(
+        tmp_path,
+        capsys,
+        plan={"plan_out": str(tmp_path / "plan-lme.json")},
+        out=str(tmp_path / "lme"),
+    )
+    assert code == 0, printed
+    command = f"make bench-raw-vs-extracted STAGE=lme RESUME=1 OUT={tmp_path} LOOM_BASE_URL={BASE}"
+    assert f"resume after an interruption: {command}" in printed.splitlines()
+    run_json = json.loads((tmp_path / "lme" / "run.json").read_text())
+    assert run_json["resume_command"] == command
+    record = json.loads((tmp_path / "lme" / "record.json").read_text())
+    assert record["spent_before"] == [] and record["base_url"] == BASE
+    # The next stage's command writes out OUT and LOOM_BASE_URL, as the resume command does.
+    assert (
+        f"next: the BEAM stage (make bench-raw-vs-extracted STAGE=beam OUT={tmp_path} "
+        f"LOOM_BASE_URL={BASE}), then PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions "
+        f"decide {tmp_path / 'lme' / 'record.json'} "
+    ) in printed
+    # A BEAM 500K resume starts the 100K run too, so its make form carries the stage cap.
+    beam = dataclasses.replace(FakeAdapter(FakeWorld()), harness="beam", command_args="")
+    big = {"stage": "beam", "scale": "500K"}
+    beam_resume = f"make bench-raw-vs-extracted STAGE=beam RESUME=1 OUT={tmp_path} "
+    beam_resume += f"LOOM_BASE_URL={BASE}"
+    capped = spend_cap(2900.0, 3200.0, [])
+    assert raw_sessions.resume_command(beam, big, BASE, tmp_path / "beam-500k", capped) == (
+        f"{beam_resume} MAX_SPEND_USD=3200"
+    )
+    planned = spend_cap(2900.0, None, [])
+    assert raw_sessions.resume_command(beam, big, BASE, tmp_path / "beam-500k", planned) == (
+        beam_resume
+    )
+    # The 100K run's cap is in its run.json; its resume starts nothing after it.
+    small = {"stage": "beam", "scale": "100K"}
+    seeded = spend_cap(400.0, 3200.0, [("500k/record.json", 2900.0)])
+    assert raw_sessions.resume_command(beam, small, BASE, tmp_path / "beam-100k", seeded) == (
+        beam_resume
+    )
 
 
 def test_ingest_indexes_msg_id_and_orders_ts(
@@ -553,6 +600,29 @@ def test_dry_prints_next_command(
     assert world.log == []
 
 
+def test_dry_in_make_layout_prints_make_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    items = [make_item("q1"), make_item("q2")]
+    plan_out = str(tmp_path / "plan-lme.json")
+    plan_path = _plan(tmp_path, FakeAdapter(FakeWorld()), items, plan_out=plan_out)
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "next (paid; needs the owner's yes): make bench-raw-vs-extracted STAGE=lme "
+        f"OUT={tmp_path} LOOM_BASE_URL={BASE}",
+        "  or: PYTHONPATH=$PWD .venv/bin/python bench/longmemeval.py --answerer agent "
+        f"--dataset data.json --base-url {BASE} --plan {plan_path} --out {tmp_path / 'lme'}",
+    ]
+    # The 100K plan's direct form counts the 500K run's spend, as the make target does.
+    beam = dataclasses.replace(FakeAdapter(FakeWorld()), harness="beam", command_args="")
+    plan = {"stage": "beam", "scale": "100K"}
+    lines = raw_sessions.next_lines(beam, plan, BASE, tmp_path / "plan-beam-100k.json", tmp_path)
+    assert lines[1] == (
+        f"  or: PYTHONPATH=$PWD .venv/bin/python bench/beam.py --answerer agent --base-url "
+        f"{BASE} --plan {tmp_path / 'plan-beam-100k.json'} --out {tmp_path / 'beam-100k'} "
+        f"--spent-before {tmp_path / 'beam-500k' / 'record.json'}"
+    )
+
+
 def test_plan_lists_arms_model_estimate_and_internal_line(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -581,8 +651,9 @@ def test_plan_flag_mismatch_refuses(tmp_path: Path, capsys: pytest.CaptureFixtur
     )
     assert code == 2 and world.log == []
     assert (
-        "plan: --model claude-opus-5-5 differs from the plan (claude-sonnet-5-5); drop it to run "
-        "the plan's value, or write new plans with it (--dry --model claude-opus-5-5)"
+        "plan: --model claude-opus-5-5 differs from the plan (claude-sonnet-5-5); drop it (make: "
+        "leave MODEL unset) to run the plan's value, or write new plans with it (--dry --model "
+        "claude-opus-5-5; make: DRY=1 MODEL=claude-opus-5-5)"
     ) in printed
     assert "plan: --repeats 3 differs from the plan (1); drop the flag, the plan sets it" in printed
     assert "plan: --agent-arms extracted,raw_sessions differs from the plan" in printed
@@ -640,6 +711,14 @@ def test_missing_plan_file_names_dry(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert capsys.readouterr().out.strip() == (
         f"plan: {missing} not found; write it first with --dry --plan-out {missing}, with the "
         "--model, --org and --stage the run should use"
+    )
+    # In the make layout, the line names the dry run that writes every plan there.
+    missing = tmp_path / "fresh" / "plan-lme.json"
+    assert _paid(world, FakeAdapter(world), [], _args(tmp_path, plan=str(missing))) == 2
+    assert capsys.readouterr().out.strip() == (
+        f"plan: {missing} not found; write it first with --dry --plan-out {missing}, with the "
+        "--model, --org and --stage the run should use (make: make bench-raw-vs-extracted "
+        f"DRY=1 OUT={missing.parent}, with the MODEL and ORG the stage should use)"
     )
 
 
@@ -743,6 +822,323 @@ def test_probe_refuses_old_surface(
     assert world.erased  # the probe namespace still goes
 
 
+# ------------------------------------------------------------------ shipped arms
+
+PREFIX = claude_code()["tool_prefix"]
+SHIPPED_ARMS = ["extracted", "raw_sessions", "both", "shipped"]
+
+
+@pytest.fixture
+def hooks(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, str, dict[str, Any]]]:
+    """The plugin's hooks, stubbed (test_bench_agent_arms.py runs the real ones with node):
+    the primer names a memory, the prompt recall the gold turn's ref."""
+    calls: list[tuple[Any, str, dict[str, Any]]] = []
+
+    async def run_event(env: Any, event: str, payload: Any, sem: Any) -> HookOutput:
+        calls.append((env, event, dict(payload)))
+        assert sem is not None and (env.home / "work").is_dir()
+        if event == "SessionStart":
+            return HookOutput("# Loom memory primer — project: work", ms=12)
+        item = payload["prompt"].split()[-1].rstrip("?")  # "What did I drink in q1?"
+        return HookOutput(f"Loom recall for this prompt:\n- [session:{item}-a#1] tea", ms=8)
+
+    async def node_runs() -> bool:
+        return True
+
+    monkeypatch.setattr(raw_sessions, "run_event", run_event)
+    monkeypatch.setattr(raw_sessions, "_node_runs", node_runs)
+    return calls
+
+
+def _shipped_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], world: FakeWorld | None = None, **plan: Any
+) -> tuple[int, str, FakeWorld, Path]:
+    flags = {"agent_arms": SHIPPED_ARMS, "listing_ab": True, **plan}
+    return _stage(tmp_path, capsys, world, plan=flags)
+
+
+def test_shipped_stage_runs_hooks_listing_and_mcp(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    code, printed, world, out = _shipped_stage(tmp_path, capsys)
+    assert code == 0, printed
+    plan = json.loads((tmp_path / "plans" / "lme.json").read_text())
+    shipped = plan["arms"]["shipped"]
+    assert shipped["upfront"] == [TOOL_SEARCH]
+    assert shipped["deferred"] == len(plugin_descriptors()) == len(shipped["listing_tools"])
+    assert shipped["hooks"] == [
+        "SessionStart: node <plugin>/hooks/loom-session-start.mjs SessionStart",
+        "UserPromptSubmit: node <plugin>/hooks/loom-record.mjs UserPromptSubmit",
+    ]
+    assert plan["arms"]["shipped_listed"]["added"]["tool"] == PREFIX + CONVERSATION_SEARCH
+    assert plan["shipped_system_prompt_sha256"] and plan["claude_code_fixture_sha256"]
+    assert sorted(plan["listing_items"]) == ["q1", "q2"]
+    rows = raw_sessions.read_jsonl(out / "rows.jsonl")
+    ns = {i["item"]: i["namespace"] for i in raw_sessions.read_jsonl(out / "items.jsonl")}
+    loops = [r for r in rows if r["arm"] in ("shipped", "shipped_listed")]
+    assert sorted((r["item"], r["arm"]) for r in loops) == [
+        ("q1", "shipped"),
+        ("q1", "shipped_listed"),
+        ("q2", "shipped"),
+        ("q2", "shipped_listed"),
+    ]
+    for r in loops:
+        assert r["label"] == "CORRECT" and r["turn_reached"] and r["first_turn_loom_call"]
+        assert (r["tool_search_calls"], r["calls"], r["tool_errors"]) == (1, 1, 0)
+        assert r["calls_by_tool"] == {TOOL_SEARCH: 1, PREFIX + "loom_search": 1}
+        assert r["hooks"]["UserPromptSubmit"]["refs"] == [f"session:{r['item']}-a#1"]
+        assert r["evidence_touched"] and r["first_search_gold"] is True
+    # One fresh home per question, removed after its loop; the hooks ran in the item's
+    # namespace with the question as the prompt.
+    homes = {env.home for env, _, _ in hooks}
+    assert len(homes) == len(loops) and not any(h.exists() for h in homes)
+    assert {(env.namespace, p.get("prompt")) for env, e, p in hooks if e == "UserPromptSubmit"} == {
+        (ns[i], f"What did I drink in {i}?") for i in ("q1", "q2")
+    }
+    # MCP as Claude Code opens it: the plugin headers and the writer label; every call in
+    # the item's namespace; every session ended.
+    inits = world.ops("mcp.initialize")
+    assert len(inits) == len(loops) + 1  # the preflight's session, then one per question
+    assert all(i["headers"]["x-loom-tool-loading"] == "on-demand" for i in inits)
+    assert all(i["params"]["clientInfo"]["name"] == "lme-bench" for i in inits)
+    calls = [c["params"] for c in world.ops("mcp.tools/call")]
+    probe, *searches = calls
+    assert probe["name"] == CONVERSATION_SEARCH  # the listed arm's tool, checked at preflight
+    assert sorted(c["arguments"]["namespace"] for c in searches) == sorted([ns["q1"], ns["q2"]] * 2)
+    assert all(c["arguments"]["namespace_scope"] == "this" for c in searches)
+    assert [d["session"] for d in world.ops("mcp.delete")] == [MCP_SESSION] * len(inits)
+    # The model requests carry Claude Code's beta header, the neutral prompt and the
+    # hooks' context after the question.
+    beta = claude_code()["request"]["headers"]["anthropic-beta"]
+    asked = [b for op, b in world.log if op == "anthropic.messages" and "tools" in b]
+    shipped_asks = [b for b in asked if any(t["name"] == TOOL_SEARCH for t in b["tools"])]
+    assert len(shipped_asks) == 3 * len(loops)
+    assert all(b["system"][0]["text"] == SHIPPED_SYSTEM_PROMPT for b in shipped_asks)
+    context = shipped_asks[0]["messages"][1]
+    assert context["role"] == claude_code()["context_message"]["role"]
+    assert "Loom memory primer" in context["content"][0]["text"]
+    assert sum(h.get("anthropic-beta") == beta for h in world.anthropic_headers) >= len(
+        shipped_asks
+    )
+    record = json.loads((out / "record.json").read_text())
+    a = record["analysis"]
+    assert a["proofs"]["shipped"]["passed"] and a["proofs"]["shipped_listed"]["passed"]
+    assert a["arms"]["shipped"]["delivery"]["first_turn_loom_call"] == 1.0
+    assert "shipped       hook: recall block on 100% of questions" in printed
+    assert "listing (2 items × 1): shipped_listed − shipped" in printed
+
+
+def test_shipped_refusal_of_forced_field_fails_proof(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    """A server that refuses the scope the dispatcher forces withholds the shipped arm by
+    name, however few calls it refused."""
+    world = FakeWorld()
+    world.mcp_refused = {"loom_search": "namespace_scope"}
+    code, printed, world, out = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    proof = json.loads((out / "record.json").read_text())["analysis"]["proofs"]["shipped"]
+    assert not proof["passed"], printed
+    assert proof["detail"] == "tool_errors: the server refused the forced field namespace_scope"
+
+
+def test_listing_that_differs_from_plan_names_moved_tools(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    hooks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def changed() -> list[dict[str, Any]]:
+        tools = plugin_descriptors()
+        for t in tools:
+            if t["name"] == "loom_search":
+                t["description"] += " Now with more."
+        return tools
+
+    monkeypatch.setattr(raw_sessions_fakes, "plugin_descriptors", changed)
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, listing_ab=False)
+    assert code == 2
+    assert "surface: tools/list differs from the plan: changed loom_search; re-run --dry" in printed
+    assert _item_namespaces(world) == []
+
+
+def test_probe_refuses_hidden_search_for_listing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    world = FakeWorld()
+    world.mcp_errors = {CONVERSATION_SEARCH}
+    code, printed, _, _ = _shipped_stage(tmp_path, capsys, world)
+    assert code == 2
+    assert "surface: conversation.search is not callable over MCP" in printed
+
+
+def test_shipped_shape_checked_with_count_tokens(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    world = FakeWorld()
+    world.refuse_tool_references = True
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    assert code == 2
+    assert "surface: the API refused the shipped request shape (400)" in printed
+    assert _item_namespaces(world) == []
+
+
+def test_instructions_without_default_namespace_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    hooks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        raw_sessions_fakes, "MCP_INSTRUCTIONS", "This token has no default namespace; pass one."
+    )
+    code, printed, _, _ = _shipped_stage(tmp_path, capsys, listing_ab=False)
+    assert code == 2
+    assert "surface: the server sees no default namespace for the bench token" in printed
+
+
+def test_node_required_for_shipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "")
+    assert asyncio.run(raw_sessions._node_runs()) is False
+
+
+def test_listing_ab_needs_shipped(tmp_path: Path) -> None:
+    args = _args(tmp_path, dry=True, model=MODEL, stage="lme", listing_ab=True)
+    args.agent_arms = ["extracted", "raw_sessions"]
+    assert agent_flag_refusals(args, {}) == [
+        "--listing-ab compares shipped_listed with shipped; add shipped to --agent-arms"
+    ]
+
+
+def test_plan_check_names_moved_listing_tools() -> None:
+    plan = {
+        "arms": {
+            "shipped": {"listing_tools": {PREFIX + "loom_search": "a", PREFIX + "loom_op": "b"}}
+        }
+    }
+    current = {
+        "arms": {
+            "shipped": {"listing_tools": {PREFIX + "loom_search": "a2", PREFIX + "loom_op": "b"}}
+        }
+    }
+    (line,) = raw_sessions.check_plan(plan, {}, current)
+    assert line.startswith(
+        "plan: arms at this checkout differs from the plan's (shipped listing: changed loom_search)"
+    )
+
+
+def _shipped_row(
+    item: str, *, first: str = "", refs: bool = False, hook: bool = False, **kw: Any
+) -> dict[str, Any]:
+    trace: list[dict[str, Any]] = [{"tool": TOOL_SEARCH, "op": "", "refs": [], "is_error": False}]
+    if first:
+        op = "conversation.search" if first == "loom_op" else ""
+        trace.append(
+            {
+                "tool": PREFIX + first,
+                "op": op or "search.query",
+                "refs": ["session:x#1"] if refs else [],
+                "is_error": False,
+            }
+        )
+    return {
+        "item": item,
+        "question": item,
+        "arm": "shipped",
+        "qtype": "single-session-assistant",
+        "trace": trace,
+        "hooks": {"UserPromptSubmit": {"refs": ["session:x#2"] if hook else []}},
+        "turn_reached": refs or hook,
+        **kw,
+    }
+
+
+def test_wrong_tool_rate() -> None:
+    rows = [
+        _shipped_row("q1", first="loom_search"),
+        _shipped_row("q2", first="loom_memory_get"),
+        _shipped_row("q3", first="loom_op"),
+        _shipped_row("q4", first="loom_conversation_search"),
+        _shipped_row("q5"),  # answered from the hook block: no Loom call
+        _shipped_row("q6", first="loom_memory_get", qtype="multi-session"),  # gold is not a turn
+    ]
+    assert raw_sessions.wrong_tool_rate(rows) == 0.25
+
+
+def test_first_turn_loom_call_share() -> None:
+    called = [
+        {"role": "user", "content": []},
+        {"role": "assistant", "content": [{"type": "tool_use"}]},
+    ]
+    answered = [
+        {"role": "user", "content": []},
+        {"role": "assistant", "content": [{"type": "text"}]},
+    ]
+    assert raw_sessions.first_turn_called(called) and not raw_sessions.first_turn_called(answered)
+    assert not raw_sessions.first_turn_called([])
+    rows = [
+        {**_shipped_row("q1", first="loom_search", refs=True), "first_turn_loom_call": True},
+        {**_shipped_row("q2", hook=True), "first_turn_loom_call": False},
+    ]
+    for r in rows:
+        r.update(
+            writes_refused=0,
+            hooks={
+                "SessionStart": _hook_out(),
+                "UserPromptSubmit": {**_hook_out(), **r["hooks"]["UserPromptSubmit"]},
+            },
+        )
+    summary = raw_sessions.shipped_summary(rows)
+    assert summary["delivery"]["first_turn_loom_call"] == 0.5
+    assert summary["delivery"]["turn_reached"] == 1.0
+
+
+def _hook_out() -> dict[str, Any]:
+    return {"chars": 300, "ms": 900, "timed_out": False, "previewed": False, "refs": []}
+
+
+def test_shipped_proof_line_names_channels() -> None:
+    rows = [_shipped_row(f"q{i}", first="loom_search", refs=True) for i in range(6)]
+    rows += [_shipped_row(f"h{i}", hook=True) for i in range(3)]
+    rows += [_shipped_row("n0")]
+    items = [{"item": r["item"]} for r in rows]
+    ids = [r["item"] for r in rows]
+    questions = {i: [i] for i in ids}
+    plan = {"arms": {"shipped": None}, "items": ids, "aa_items": [], "questions": questions}
+    proof = raw_sessions.proofs(rows, items, plan)["shipped"]
+    channels = "hook block 3/10, loom_search refs 6/10, loom_op conversation.* 0/10, none 1/10"
+    assert proof["used"] == f"turn reached 9/10 ({channels})"
+    assert not proof["passed"]
+    assert proof["detail"] == f"turns reached the model on 90%: {channels}"
+    # Tool searches are not Loom calls: they never count as tool errors.
+    assert proof["calls"] == 6
+
+
+def test_hook_calls_attributed_to_shipped_arms() -> None:
+    """Calls cost.summary counted beyond what the harness sent are the hooks': they go to
+    the shipped loops, and a tool's calls to the same op still split by call share."""
+    construction = {
+        "sent": {"conversation.search": 2, "memory.list": 2},
+        "query": {
+            "conversation.search": {"tokens": 0, "embed_tokens": 40, "cost_usd": 0.004, "ops": 4},
+            "context.pack": {"tokens": 0, "embed_tokens": 20, "cost_usd": 0.002, "ops": 2},
+            "memory.list": {"tokens": 0, "embed_tokens": 0, "cost_usd": 0.0, "ops": 2},
+        },
+    }
+    hook_calls = raw_sessions.hook_calls_of(construction)
+    assert hook_calls == {"conversation.search": 2, "context.pack": 2}
+    rows = [
+        {"arm": "raw_sessions", "trace": [{"op": "conversation.search"}] * 2},
+        {"arm": "shipped", "trace": []},
+        {"arm": "shipped_listed", "trace": []},
+    ]
+    query = construction["query"]
+    raw = raw_sessions._attributed_query("raw_sessions", rows, query, hook_calls)
+    shipped = raw_sessions._attributed_query("shipped", rows, query, hook_calls)
+    assert raw[:2] == (20.0, pytest.approx(0.002))
+    assert shipped[:2] == (20.0, pytest.approx(0.002))  # half of the hooks' two ops
+    assert shipped[2] == {"conversation.search", "context.pack"}
+
+
 # ------------------------------------------------------------------ charging
 
 
@@ -827,8 +1223,11 @@ def _call(op: str, **kw: Any) -> dict[str, Any]:
 
 
 def _proofs(rows: list[dict[str, Any]], arms: tuple[str, ...]) -> dict[str, Any]:
+    """A LongMemEval plan: each question is its own item."""
+    rows = [{"question": r["item"], **r} for r in rows]
     items = sorted({r["item"] for r in rows})
     plan = {"arms": dict.fromkeys(arms), "items": items, "aa_items": []}
+    plan["questions"] = {i: [i] for i in items}
     return raw_sessions.proofs(rows, [{"item": i} for i in items], plan)
 
 
@@ -926,6 +1325,21 @@ def test_hit_kind_split(keys: list[str], kind: str) -> None:
     assert raw_sessions.decompose(_state(), _Q, "extracted", trace)["evidence_by_kind"] == kind
 
 
+@pytest.mark.parametrize(
+    ("hit", "gold"),
+    [
+        ({"memory_keys": ["fact-1"]}, True),
+        ({"chunk_sessions": ["s1"]}, True),
+        ({"memory_keys": ["fact-9"]}, False),
+    ],
+)
+def test_shipped_first_search_is_loom_search(hit: dict[str, Any], gold: bool) -> None:
+    """`loom_search` is search.query: a shipped loop's first search is read from it."""
+    trace = [_entry(op="search.query", matches={}, **hit)]
+    d = raw_sessions.decompose(_state(), _Q, "shipped", trace)
+    assert d["first_search_gold"] is gold and d["first_search_gold_match"] == ""
+
+
 # ------------------------------------------------------------------ gates and analysis
 
 
@@ -954,8 +1368,9 @@ def _plan_for(
     return {
         "arms": dict.fromkeys(arms),
         "items": items,
+        "questions": {i: [i] for i in items},
         "aa_items": aa or [],
-        "gate": {"margin_pp": -3.0, "repeats": 1},
+        "gate": {"kind": "majority", "margin_pp": -3.0, "repeats": 1, "few_clusters": 0},
         "latency_tail_items": items[-1:],
         "expectations": {},
         "model": MODEL,
@@ -1086,7 +1501,7 @@ def test_rejudge_flip_rate() -> None:
     assert a["judge_flip_rate"] == 0.25
 
 
-def test_blind_export_and_score(tmp_path: Path) -> None:
+def test_blind_export_and_score(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rows = [
         _row("q1", "extracted", "WRONG"),
         _row("q1", "raw_sessions", "CORRECT"),
@@ -1105,6 +1520,38 @@ def test_blind_export_and_score(tmp_path: Path) -> None:
     assert key["p001"]["item"] == "q1"
     assert {table[1][3], table[1][4]} == {"extracted on q1", "raw_sessions on q1"}
     assert table[1][3] == f"{key['p001']['answer_1']} on q1"
+    judged = {"extracted": "WRONG", "raw_sessions": "CORRECT"}
+    assert key["p001"]["judge_1"] == judged[key["p001"]["answer_1"]]
+    # The person marks both answers right: they agree with the judge on raw_sessions only.
+    grades = tmp_path / "grades.csv"
+    grades.write_text("pair_id,answer_1_correct,answer_2_correct\np001,yes,1\n")
+    pairs, key_path = tmp_path / "blind_pairs.csv", tmp_path / "blind_key.json"
+    assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "blind-score: extracted: the person and the judge agree on 0 of 1 answers (0%)",
+        "blind-score: raw_sessions: the person and the judge agree on 1 of 1 answers (100%)",
+    ]
+    grades.write_text("pair_id,answer_1_correct,answer_2_correct\np009,yes,no\n")
+    assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 2
+    assert capsys.readouterr().out.strip() == (
+        "blind-score: unreadable input (ValueError: pair p009 is not in blind_pairs.csv and "
+        "blind_key.json)"
+    )
+    # Both marked wrong, in the other spellings: they agree with the judge on extracted only.
+    grades.write_text("pair_id,answer_1_correct,answer_2_correct\np001, N ,0\n")
+    assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "blind-score: extracted: the person and the judge agree on 1 of 1 answers (100%)",
+        "blind-score: raw_sessions: the person and the judge agree on 0 of 1 answers (0%)",
+    ]
+    # Any other cell, a blank one included, is no grade: refused, never read as "no".
+    for cell in ("correct", ""):
+        grades.write_text(f"pair_id,answer_1_correct,answer_2_correct\np001,{cell},yes\n")
+        assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 2
+        assert capsys.readouterr().out.strip() == (
+            f"blind-score: unreadable input (ValueError: pair p001: answer_1_correct {cell!r}; "
+            "write yes/no or 1/0)"
+        )
 
 
 # ------------------------------------------------------------------ stage check and heartbeat
@@ -1177,6 +1624,485 @@ def test_stage_check_prints_each_failed_condition(tmp_path: Path) -> None:
         "proof_failed",
         "50%",
     ]
+
+
+def test_pilot_record_never_skips_beam(tmp_path: Path) -> None:
+    record = _record_for_check(tmp_path, stage="pilot")
+    sha = record["stage_health"]["plan_sha256"][:8]
+    # A failing pilot gate is a smoke reading on 30 items: it never decides BEAM.
+    assert stage_check(record, tmp_path) == (
+        0,
+        [f"stage-check: healthy (stage pilot, plan {sha})"],
+    )
+
+
+def _stage_record(path: Path, data: dict[str, Any]) -> Path:
+    """`data` written as a stage record, with the fields the commands read."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    full = {
+        "schema": raw_sessions.SCHEMA,
+        "harness": "longmemeval",
+        "stage_health": {},
+        "failure_limit": DEFAULT_FAILURE_LIMIT,
+        **data,
+    }
+    path.write_text(json.dumps(full))
+    return path
+
+
+def test_stage_check_missing_record_names_previous_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "run"
+
+    def check(path: Path) -> tuple[int, str]:
+        code = raw_sessions.main(["stage-check", str(path)])
+        return code, capsys.readouterr().out.strip()
+
+    pilot = out / "pilot" / "record.json"
+    assert check(pilot) == (
+        2,
+        f"stage-check: {pilot} not found; the pilot stage has not run in this OUT: "
+        f"make bench-raw-vs-extracted STAGE=pilot OUT={out}",
+    )
+    beam = out / "beam-500k" / "record.json"
+    beam.parent.mkdir(parents=True)
+    (beam.parent / "run.json").write_text("{}")
+    assert check(beam) == (
+        2,
+        f"stage-check: {beam} not found; {beam.parent} holds an interrupted beam run; finish "
+        f"it first: make bench-raw-vs-extracted STAGE=beam RESUME=1 OUT={out}",
+    )
+    elsewhere = tmp_path / "mine" / "record.json"
+    assert check(elsewhere) == (
+        2,
+        f"stage-check: {elsewhere} not found; pass the record.json a finished stage wrote",
+    )
+    broken = out / "lme" / "record.json"
+    broken.parent.mkdir()
+    broken.write_text("{not json")
+    code, line = check(broken)
+    assert code == 2 and line.startswith(
+        f"stage-check: {broken} is not a stage record (JSONDecodeError: "
+    )
+    broken.write_text(json.dumps({"schema": raw_sessions.SCHEMA, "title": "LongMemEval-S"}))
+    assert check(broken)[1] == (
+        f"stage-check: {broken} is not a stage record (ValueError: no harness, plan, analysis, "
+        "stage_health, failure_limit)"
+    )
+    # A readable record prints stage_check's own line and exits with its code.
+    record = _record_for_check(broken.parent, gate_verdict="fail")
+    _stage_record(broken, record)
+    code, line = check(broken)
+    assert code == 4 and line.startswith("stage-check: healthy; BEAM skipped")
+
+
+# ------------------------------------------------------------------ decision rows
+
+
+def _lme_evidence(tmp_path: Path, **beam: Any) -> raw_sessions.Evidence:
+    """The golden lme record, with the per-namespace build figures cheaper reads."""
+    data = _golden_record("lme")
+    data["harness"] = "longmemeval"
+    arms = data["analysis"]["arms"]
+    arms["extracted"].update(build_tok_ns=2480.0, build_usd_ns=0.02)
+    arms["raw_sessions"].update(build_tok_ns=410.0, build_usd_ns=0.001, loop_tok=15000.0)
+    data["analysis"]["shipped_minus_both"] = _gate(-1.0, -4.1, 2.1, "unresolved")
+    lme = raw_sessions.StageRecord(tmp_path / "lme" / "record.json", data)
+    return raw_sessions.Evidence(lme, **beam)
+
+
+def _beam_record(
+    folder: Path, scale: str, chat_deltas: list[float], verdict: str = ""
+) -> raw_sessions.StageRecord:
+    """A BEAM run's folder: three questions per chat, raw_sessions scoring the chat's delta
+    above extracted (plus a small per-question spread), and the gate its rows give."""
+    chats = [f"{scale}-{n}" for n in range(len(chat_deltas))]
+    questions = {c: [f"{c}-q{k}" for k in range(3)] for c in chats}
+    rows = []
+    for chat, delta in zip(chats, chat_deltas, strict=True):
+        for k, q in enumerate(questions[chat]):
+            for arm, score in (("extracted", 0.5), ("raw_sessions", 0.5 + delta + 0.01 * k)):
+                rows.append(
+                    {"arm": arm, "question": q, "item": chat, "repeat": 0, "score": score}
+                    | {"qtype": "knowledge_update", "label": None}
+                )
+    items = [{"item": c, "broken": ""} for c in chats]
+    margin = -5.0 if scale == "500K" else None
+    plan = {
+        "stage": "beam",
+        "scale": scale,
+        "items": chats,
+        "questions": questions,
+        "gate": {"kind": "score", "margin_pp": margin, "repeats": 1},
+        "decision_rules_sha256": raw_sessions.decision_rules_sha256(),
+    }
+    folder.mkdir(parents=True)
+    raw_sessions.append_jsonl(folder / "rows.jsonl", rows)
+    raw_sessions.append_jsonl(folder / "items.jsonl", items)
+    item_of, broken = raw_sessions.broken_questions(plan, items)
+    gate = paired_score_gate(
+        raw_sessions.outcomes(rows, "extracted", "score"),
+        raw_sessions.outcomes(rows, "raw_sessions", "score"),
+        expected=list(item_of),
+        clusters=item_of,
+        min_delta_pp=margin or 0.0,
+    ).as_dict()
+    if verdict:
+        gate["verdict"] = verdict
+    data = {"harness": "beam", "title": f"BEAM {scale}", "plan": plan, "analysis": {"gate": gate}}
+    data["failure_limit"] = DEFAULT_FAILURE_LIMIT
+    return raw_sessions.StageRecord(_stage_record(folder / "record.json", data), data)
+
+
+def test_decide_prints_matching_rows(tmp_path: Path) -> None:
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "pass")
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=beam))
+    _, lb, ub = raw_sessions.interval(beam.analysis["gate"])
+    row = raw_sessions.DECISION_RULES[0]
+    assert lines[:5] == [
+        f"decision row: Raw is as good and cheaper ({raw_sessions.METHODOLOGY})",
+        "  condition: LongMemEval-S [lb −1.2, ub +4.4] vs −3.0 pp: pass | BEAM 500K "
+        f"[lb {raw_sessions.pp(lb)}, ub {raw_sessions.pp(ub)}] vs −5.0 pp: pass | raw cheaper "
+        "at Q ≤ 10 (tokens 15,410 vs 20,950, modelled $0.062 vs $0.081 at Q=1; tokens 15,041 "
+        "vs 18,718, modelled $0.061 vs $0.063 at Q=10) | shipped − both lb −4.1 ≥ −5.0 pp",
+        f"  what changes: {row.changes}",
+        "  evidence by kind (extracted): fact 61%, chunk_or_summary_only 27%, none 12%",
+        f"  surface measured: Claude Code {claude_code()['claude_code_version']}; Codex not "
+        "measured",
+    ]
+    assert lines[5] == "not decidable: Gap widens with scale (needs --beam-100k <record>)"
+    assert "not matched: Both clearly best (both − raw_sessions lb −1.4 ≤ 0)" in lines
+    assert (
+        "not decidable: Listing wins (needs --op-planning <result> --op-planning-listed <result>)"
+    ) not in lines  # the listing interval already fails, so the row is decided
+    assert "not matched: Listing wins (shipped_listed − shipped lb −3.0 ≤ A/A band ±3.1)" in lines
+    # Without the BEAM record the row cannot be decided, and the line names the flag.
+    lines = raw_sessions.decide(_lme_evidence(tmp_path))
+    assert "not decidable: Raw is as good and cheaper (needs --beam-500k <record>)" in lines
+
+
+def test_decide_cheaper_reads_tokens(tmp_path: Path) -> None:
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "pass")
+    evidence = _lme_evidence(tmp_path, beam_500k=beam)
+    # Cheaper in modelled dollars at every Q, but not in tokens at Q=10: not cheaper.
+    evidence.lme.analysis["arms"]["raw_sessions"]["loop_tok"] = 19000.0
+    lines = raw_sessions.decide(evidence)
+    assert (
+        "not matched: Raw is as good and cheaper (raw not cheaper at Q ≤ 10 (tokens 19,410 vs "
+        "20,950, modelled $0.062 vs $0.081 at Q=1; tokens 19,041 vs 18,718, modelled $0.061 vs "
+        "$0.063 at Q=10))"
+    ) in lines
+    assert lines[0] == (
+        f"decision row: Raw is as good but dearer or slower ({raw_sessions.METHODOLOGY})"
+    )
+    assert "surface measured" not in lines[3]  # this row moves no default
+
+
+def test_decide_raw_clearly_worse_names_routing_candidates(tmp_path: Path) -> None:
+    data = _golden_record("lme")
+    data["analysis"]["gate"] = _gate(-9.0, -12.0, -6.0, "fail")
+    ids = [f"q{n}" for n in range(8)]
+    rows = []
+    for n, q in enumerate(ids):
+        wins = n < 4  # raw_sessions answers the assistant questions the extracted arm misses
+        qtype = "single-session-assistant" if wins else "knowledge-update"
+        rows += [
+            _row(q, "extracted", "WRONG" if wins else "CORRECT", qtype=qtype),
+            _row(q, "raw_sessions", "CORRECT" if wins else "WRONG", qtype=qtype),
+        ]
+    data["plan"].update(items=ids, questions={q: [q] for q in ids})
+    folder = tmp_path / "lme"
+    folder.mkdir()
+    raw_sessions.append_jsonl(folder / "rows.jsonl", rows)
+    raw_sessions.append_jsonl(folder / "items.jsonl", [{"item": q, "broken": ""} for q in ids])
+    data["failure_limit"] = DEFAULT_FAILURE_LIMIT
+    lme = raw_sessions.StageRecord(folder / "record.json", data)
+    lines = raw_sessions.decide(raw_sessions.Evidence(lme))
+    assert lines[:2] == [
+        f"decision row: Raw clearly worse ({raw_sessions.METHODOLOGY})",
+        "  condition: LongMemEval-S [lb −12.0, ub −6.0] vs −3.0 pp: fail | per-type routing "
+        "candidates (raw − extracted lb > 0): single-session-assistant (lb +100.0 pp)",
+    ]
+    assert "  evidence by kind" not in "\n".join(lines)  # that line follows row 1 only
+    # The record away from its folder: its rows are missing, its gate was not withheld.
+    moved = raw_sessions.StageRecord(tmp_path / "copy" / "record.json", data)
+    assert raw_sessions.decide(raw_sessions.Evidence(moved))[1].endswith(
+        f"per-type routing candidates: not read (no rows.jsonl beside {moved.path}; pass the "
+        "record in the folder its run wrote)"
+    )
+
+
+def test_decide_scale_gap_reads_both_beam_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = _beam_record(tmp_path / "beam-500k", "500K", [-0.1, -0.12, -0.08, -0.11, -0.09])
+    small = _beam_record(tmp_path / "beam-100k", "100K", [0.05, 0.04, 0.06, 0.05])
+    drawn: list[tuple[set[str], set[str]]] = []
+    original = raw_sessions.two_sample_cluster_bootstrap
+
+    def spy(d_a: Any, c_a: Any, d_b: Any, c_b: Any, **kw: Any) -> Any:
+        drawn.append((set(c_a), set(c_b)))
+        return original(d_a, c_a, d_b, c_b, **kw)
+
+    monkeypatch.setattr(raw_sessions, "two_sample_cluster_bootstrap", spy)
+    g = raw_sessions.scale_gap(big, small)
+    # Each scale's Δ is its own gate's; chats are drawn within each scale, never pooled.
+    assert g.delta_500k == pytest.approx(big.analysis["gate"]["delta_pp"])
+    assert g.delta_100k == pytest.approx(small.analysis["gate"]["delta_pp"])
+    assert g.gap == pytest.approx(g.delta_500k - g.delta_100k)
+    assert drawn == [(set(big.data["plan"]["items"]), set(small.data["plan"]["items"]))]
+    assert (g.chats_500k, g.chats_100k) == (5, 4) and g.ub < 0 and g.t_ub < 0
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=big, beam_100k=small))
+    at = lines.index(f"decision row: Gap widens with scale ({raw_sessions.METHODOLOGY})")
+    assert lines[at + 1] == (
+        f"  condition: Δ(500K) {raw_sessions.pp(g.delta_500k)} pp − Δ(100K) "
+        f"{raw_sessions.pp(g.delta_100k)} pp = {raw_sessions.pp(g.gap)} pp [lb "
+        f"{raw_sessions.pp(g.lb)}, ub {raw_sessions.pp(g.ub)}] (chats resampled within each "
+        f"scale, B=10,000) | Welch t({g.df}) [{raw_sessions.pp(g.t_lb)}, "
+        f"{raw_sessions.pp(g.t_ub)}] (5 and 4 chats)"
+    )
+    # The same small effect at both scales: the gap's interval holds 0, so no match.
+    level = _beam_record(tmp_path / "beam-100k.1", "100K", [-0.1, -0.12, -0.08, -0.11])
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=big, beam_100k=level))
+    assert any(
+        line.startswith("not matched: Gap widens with scale (Δ(500K) − Δ(100K) = ")
+        for line in lines
+    )
+    # A withheld gate names its reason instead.
+    level.analysis["gate"].update(verdict="withheld", reason="spend_cap")
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=big, beam_100k=level))
+    assert (
+        "not decidable: Gap widens with scale (the BEAM 100K record's gate was withheld: spend_cap)"
+    ) in lines
+
+
+def test_decide_refuses_record_of_wrong_slot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pilot = _stage_record(tmp_path / "pilot" / "record.json", _golden_record("pilot"))
+    lme = _stage_record(tmp_path / "lme" / "record.json", _lme_evidence(tmp_path).lme.data)
+    small = _beam_record(tmp_path / "beam-100k", "100K", [0.05, 0.04]).path
+    missing = tmp_path / "nope.json"
+    code = raw_sessions.main(
+        ["decide", str(pilot), "--beam-500k", str(small), "--beam-100k", str(missing)]
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 2
+    assert lines[:2] == [
+        f"decide: {pilot} is a LongMemEval-S pilot record; LME_RECORD takes the lme stage's record",
+        f"decide: {small} is a BEAM 100K record; pass it as --beam-100k",
+    ]
+    assert lines[2].startswith(f"decide: {missing} is not a stage record (FileNotFoundError: ")
+    assert raw_sessions.main(["decide", str(lme), "--beam-500k", str(lme)]) == 2
+    assert capsys.readouterr().out.strip() == (
+        f"decide: {lme} is a LongMemEval-S lme record; --beam-500k takes the BEAM 500K run's record"
+    )
+    plain = tmp_path / "plain.json"
+    run = {"toolset": "coding", "profile": "plugin", "with_tools": [], "scored": []}
+    plain.write_text(json.dumps(run))
+    assert raw_sessions.main(["decide", str(lme), "--op-planning-listed", str(plain)]) == 2
+    assert capsys.readouterr().out.strip() == (
+        "decide: --op-planning and --op-planning-listed go together"
+    )
+    assert (
+        raw_sessions.main(
+            ["decide", str(lme), "--op-planning", str(plain), "--op-planning-listed", str(plain)]
+        )
+        == 2
+    )
+    assert capsys.readouterr().out.strip() == (
+        f"decide: {plain} is not a result of op_planning.py plan --toolset coding --profile "
+        "plugin --with-tool conversation.search; --op-planning-listed takes that run's --out file"
+    )
+    # Another toolset is not the run "Listing wins" reads.
+    listed = tmp_path / "listed.json"
+    listed.write_text(json.dumps({**run, "with_tools": ["conversation.search"]}))
+    plain.write_text(json.dumps({**run, "toolset": "all"}))
+    pair = ["--op-planning", str(plain), "--op-planning-listed", str(listed)]
+    assert raw_sessions.main(["decide", str(lme), *pair]) == 2
+    assert capsys.readouterr().out.startswith(f"decide: {plain} is not a result of ")
+    # The two results must be one paired run, apart from the listed tool.
+    plain.write_text(json.dumps({**run, "model": "a", "max_steps": 4, "task_ids": ["t1"]}))
+    listed_run = {**run, "with_tools": ["conversation.search"], "model": "b", "max_steps": 4}
+    listed.write_text(json.dumps({**listed_run, "task_ids": ["t2"]}))
+    assert raw_sessions.main(["decide", str(lme), *pair]) == 2
+    assert capsys.readouterr().out.strip() == (
+        "decide: --op-planning and --op-planning-listed come from different runs (model a vs "
+        "b; task_ids differ)"
+    )
+    assert raw_sessions.main(["decide", str(lme)]) == 0
+    assert "not decidable: Gap widens with scale" in capsys.readouterr().out
+
+
+def test_decide_listing_reads_op_planning_on_existing_tasks(tmp_path: Path) -> None:
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["listing"]["gate"] = _gate(6.0, 4.0, 8.0)
+
+    def result(existing: float, history: float, listed: bool) -> dict[str, Any]:
+        rows = [{"id": f"t{n}", "tool_acc": existing} for n in range(3)]
+        rows += [{"id": "history-why-01", "tool_acc": history}]
+        return {"scored": rows, "with_tools": ["conversation.search"] if listed else []}
+
+    found = dataclasses.replace(
+        evidence, op_planning=(result(0.9, 0.5, False), result(0.9, 1.0, True))
+    )
+    lines = raw_sessions.decide(found)
+    at = lines.index(f"decision row: Listing wins ({raw_sessions.METHODOLOGY})")
+    assert lines[at + 1] == (
+        "  condition: shipped_listed − shipped lb +4.0 > A/A band ±3.1 | op-planning tool "
+        "accuracy on 3 existing tasks 0.900 → 0.900 (history tasks 0.500 → 1.000)"
+    )
+    # A loss on the existing tasks is a regression the listing causes: no match.
+    lost = dataclasses.replace(
+        evidence, op_planning=(result(0.9, 0.5, False), result(0.8, 1.0, True))
+    )
+    assert (
+        "not matched: Listing wins (op-planning tool accuracy on 3 existing tasks 0.900 → 0.800 "
+        "(history tasks 0.500 → 1.000))"
+    ) in raw_sessions.decide(lost)
+
+
+def test_decide_unresolved_reads_lme_then_beam(tmp_path: Path) -> None:
+    row = f"decision row: Unresolved ({raw_sessions.METHODOLOGY})"
+    # An unresolved LongMemEval-S gate decides the row without BEAM.
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["gate"] = _gate(0.5, -4.0, 5.0, "unresolved")
+    lines = raw_sessions.decide(evidence)
+    assert lines[lines.index(row) + 1] == (
+        "  condition: LongMemEval-S [lb −4.0, ub +5.0] vs −3.0 pp: unresolved"
+    )
+    # A resolved one leaves the row to the BEAM 500K gate, which must be given.
+    assert "not decidable: Unresolved (needs --beam-500k <record>)" in raw_sessions.decide(
+        _lme_evidence(tmp_path)
+    )
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "unresolved")
+    _, lb, ub = raw_sessions.interval(beam.analysis["gate"])
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=beam))
+    assert lines[lines.index(row) + 1] == (
+        "  condition: LongMemEval-S [lb −1.2, ub +4.4] vs −3.0 pp: pass | BEAM 500K "
+        f"[lb {raw_sessions.pp(lb)}, ub {raw_sessions.pp(ub)}] vs −5.0 pp: unresolved"
+    )
+    beam.analysis["gate"]["verdict"] = "pass"
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=beam))
+    assert any(line.startswith("not matched: Unresolved (LongMemEval-S [lb") for line in lines)
+
+
+def test_decide_after_beam_skipped_names_no_beam_record(tmp_path: Path) -> None:
+    # stage-check skips BEAM on this record, so no row may ask for a BEAM record.
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["gate"] = _gate(-9.0, -12.0, -6.0, "fail")
+    lines = raw_sessions.decide(evidence)
+    assert (
+        "not matched: Unresolved (LongMemEval-S [lb −12.0, ub −6.0] vs −3.0 pp: fail; BEAM skipped)"
+    ) in lines
+    assert "not matched: Gap widens with scale (BEAM skipped)" in lines
+    assert not any("--beam" in line for line in lines)
+    # Both clearly best: BEAM ran, so its record is needed.
+    evidence.lme.analysis["both_clearly_best"] = True
+    assert "not decidable: Unresolved (needs --beam-500k <record>)" in raw_sessions.decide(evidence)
+
+
+def test_decide_surface_loses_value(tmp_path: Path) -> None:
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["shipped_minus_both"] = _gate(-9.0, -12.0, -6.0, "fail")
+    lines = raw_sessions.decide(evidence)
+    at = lines.index(f"decision row: Surface loses the value ({raw_sessions.METHODOLOGY})")
+    assert lines[at + 1] == "  condition: shipped − both ub −6.0 < −5.0 pp"
+    assert "surface measured" not in lines[at + 3]  # this row moves no default
+    # An upper bound at the margin is not below it.
+    evidence.lme.analysis["shipped_minus_both"] = _gate(-8.0, -11.0, -5.0, "fail")
+    assert (
+        "not matched: Surface loses the value (shipped − both ub −5.0 ≥ −5.0 pp)"
+        in raw_sessions.decide(evidence)
+    )
+
+
+def test_decide_raw_slower_on_tail(tmp_path: Path) -> None:
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "pass")
+    evidence = _lme_evidence(tmp_path, beam_500k=beam)
+    name = "Raw is as good but dearer or slower"
+    row = f"decision row: {name} ({raw_sessions.METHODOLOGY})"
+    raw = evidence.lme.analysis["arms"]["raw_sessions"]
+    # Raw is cheaper here (test_decide_prints_matching_rows); a p95 above 2× is slower.
+    raw["p95s"] = 30.0
+    lines = raw_sessions.decide(evidence)
+    condition = lines[lines.index(row) + 1]
+    assert "| raw cheaper at Q ≤ 10 (" in condition
+    assert condition.endswith("| p95 30.0 s vs 14.2 s (more than 2× extracted)")
+    # Exactly 2× is not slower, so a cheaper raw arm does not match.
+    raw["p95s"] = 28.4
+    lines = raw_sessions.decide(evidence)
+    assert any(
+        line.startswith(f"not matched: {name} (raw cheaper at Q ≤ 10 (")
+        and line.endswith("| p95 28.4 s vs 14.2 s (not more than 2× extracted))")
+        for line in lines
+    )
+    raw["p95s"] = None
+    assert (
+        f"not decidable: {name} (the LongMemEval-S record has no p95 question time)"
+        in raw_sessions.decide(evidence)
+    )
+
+
+def test_decide_refuses_record_planned_under_other_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _lme_evidence(tmp_path).lme.data
+    data["plan"].update(decision_rules_sha256="a" * 64, git_commit="c0ffee" + "0" * 34)
+    lme = _stage_record(tmp_path / "lme" / "record.json", data)
+    assert raw_sessions.main(["decide", str(lme)]) == 2
+    current = raw_sessions.decision_rules_sha256()
+    assert capsys.readouterr().out.strip() == (
+        f"decide: {lme} was planned under other decision rows (sha256 aaaaaaaaaaaa, this "
+        f"checkout {current[:12]}); decide at the commit its plan names (c0ffee000000)"
+    )
+
+
+def _methodology_tables() -> list[list[list[str]]]:
+    """The tables under methodology.md's decision rows heading, each as its body rows."""
+    text = (raw_sessions.REPO_ROOT / "docs" / "benchmarks" / "methodology.md").read_text()
+    section = text.split("## Raw sessions vs extracted memory: decision rows", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    tables: list[list[list[str]]] = []
+    previous = ""
+    for line in section.splitlines():
+        if line.startswith("|") and not previous.startswith("|"):
+            tables.append([])  # a header row starts a table
+        elif line.startswith("|") and not set(line) <= set("|- "):
+            tables[-1].append([cell.strip() for cell in line.strip("|").split(" | ")])
+        previous = line
+    return tables
+
+
+def test_decision_rows_match_methodology() -> None:
+    from examples.software_factory.harbor import corrections_report
+
+    qa, corrections = _methodology_tables()
+    assert qa == [[r.name, r.condition, r.changes] for r in raw_sessions.DECISION_RULES]
+    # The thresholds the conditions compare against are the ones the rows state.
+    rules = {r.name: r.condition for r in raw_sessions.DECISION_RULES}
+    margin = f"{raw_sessions.SHIPPED_MARGIN_PP:.0f} pp".replace("-", "−")
+    assert rules["Raw is as good and cheaper"].endswith(f"at or above {margin}")
+    assert rules["Surface loses the value"].endswith(f"below {margin}")
+    assert f"every Q ≤ {raw_sessions.CHEAPER_UP_TO_Q}," in rules["Raw is as good and cheaper"]
+    assert raw_sessions.SLOWER_P95 == 2.0
+    assert "more than twice extracted's" in rules["Raw is as good but dearer or slower"]
+    assert [(name, changes) for name, _, changes in corrections] == [
+        (name, changes) for name, (changes, _) in corrections_report.DECISION_ROWS.items()
+    ]
+    assert corrections_report.METHODOLOGY == raw_sessions.METHODOLOGY
+
+
+def test_plan_pins_decision_rules(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan_path = _plan(tmp_path, FakeAdapter(FakeWorld()), [make_item("q1"), make_item("q2")])
+    plan = json.loads(plan_path.read_text())
+    assert plan["decision_rules_sha256"] == raw_sessions.decision_rules_sha256()
+    # The hash covers the thresholds the conditions compare against, not only the text.
+    monkeypatch.setattr(raw_sessions, "SHIPPED_MARGIN_PP", -6.0)
+    assert plan["decision_rules_sha256"] != raw_sessions.decision_rules_sha256()
 
 
 def test_heartbeat_reports_ingest_progress() -> None:
@@ -1329,7 +2255,7 @@ def test_resume_reruns_an_item_whose_done_line_was_cut(
     assert sorted(i["item"] for i in raw_sessions.read_jsonl(done)) == sorted(plan["items"])
     rows = raw_sessions.read_jsonl(out / "rows.jsonl")
     assert sorted((r["item"], r["arm"]) for r in rows) == sorted(
-        (i, a) for i in plan["items"] for a in raw_sessions.ARMS
+        (i, a) for i in plan["items"] for a in raw_sessions.arms_of(plan)
     )
 
 
@@ -1416,7 +2342,8 @@ def test_resume_without_plan_copy_refuses_with_line(
     assert _paid(world, FakeAdapter(world), [], _resume_args(tmp_path)) == 2
     assert capsys.readouterr().out.strip() == (
         f"resume: {out}/plan.json not found; resume the folder a paid run wrote (it holds "
-        "run.json and spend.jsonl); if the stage never started, run it without --resume"
+        "run.json and spend.jsonl); if the stage never started, run it without --resume "
+        "(make: without RESUME=1)"
     )
 
 
@@ -1429,8 +2356,9 @@ def test_fresh_run_refuses_out_with_a_run(
     assert _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path))) == 2
     out = tmp_path / "out"
     assert capsys.readouterr().out.strip() == (
-        f"out: {out} holds an interrupted run; continue it with --resume {out}, which also "
-        "erases the namespaces it left"
+        f"out: {out} holds an interrupted run; continue it with --resume {out} (make: RESUME=1), "
+        'which also erases the namespaces it left; to drop it instead, see "Running a stage '
+        'again" in docs/benchmarks/running.md'
     )
 
 
@@ -1451,8 +2379,30 @@ def test_finished_stage_refusal_names_move_aside(
     assert _paid(world, adapter, items, _resume_args(tmp_path)) == 2
     assert (
         f"resume: {out} already holds record.json; the run finished, so there is nothing to "
-        f"resume; to run the stage again, move it aside (mv {out} {out}.2)"
+        f"resume; to run the stage again, move it aside (mv {out} {out}.2) and start it without "
+        "--resume (make: without RESUME=1)"
     ) in capsys.readouterr().out
+
+
+def test_finished_beam_500k_refusal_moves_both_folders(tmp_path: Path) -> None:
+    big, small = tmp_path / "beam-500k", tmp_path / "beam-100k"
+    for folder in (big, small):
+        folder.mkdir()
+        (folder / "run.json").write_text("{}")
+        (folder / "record.json").write_text("{}")
+    Path(f"{small}.1").mkdir()  # one suffix free for both paths
+    plan = {"stage": "beam", "scale": "500K"}
+    kept = "the plans and the other stages' folders stay where they are"
+    assert raw_sessions.out_refusal(big, plan) == (
+        f"out: {big} holds a finished stage (record.json); to run the BEAM stage again, move "
+        f"both BEAM folders aside (mv {big} {big}.2; mv {small} {small}.2); {kept}"
+    )
+    # With no finished 100K run, moving beam-500k alone runs the stage again.
+    (small / "record.json").unlink()
+    assert raw_sessions.out_refusal(big, plan) == (
+        f"out: {big} holds a finished stage (record.json); to run this stage again, move it "
+        f"aside (mv {big} {big}.1); {kept}"
+    )
 
 
 # ------------------------------------------------------------------ operator text
@@ -1516,6 +2466,26 @@ def _arm_stats(arm: str, acc: float, build: float, items: int = 500) -> dict[str
     }
 
 
+def _shipped_stats(arm: str, acc: float, items: int) -> dict[str, Any]:
+    stats = _arm_stats(arm, acc, 2890.0, items)
+    stats["first_search_gold_match"] = {}  # an MCP result carries no match
+    stats["evidence_by_kind"] = {"fact": 0.55, "chunk_or_summary_only": 0.3, "none": 0.15}
+    stats["hook"] = {
+        "recall_block": 0.92,
+        "tokens": 2140.0,
+        "p95_s": {"SessionStart": 1.8, "UserPromptSubmit": 2.6},
+        "timed_out": 0,
+        "previewed": 0,
+    }
+    stats["delivery"] = {
+        "turn_reached": 0.96,
+        "channels": {"hook block": 0.7, "loom_search refs": 0.58, "loom_op conversation.*": 0.04},
+        "first_turn_loom_call": 0.41,
+        "writes_refused": 0,
+    }
+    return stats
+
+
 def _gate(delta: float, lb: float, ub: float, verdict: str = "pass") -> dict[str, Any]:
     return {"verdict": verdict, "delta_pp": delta, "lb_pp": lb, "ub_pp": ub}
 
@@ -1523,17 +2493,23 @@ def _gate(delta: float, lb: float, ub: float, verdict: str = "pass") -> dict[str
 def _golden_record(stage: str) -> dict[str, Any]:
     pilot = stage == "pilot"
     n = 30 if pilot else 500
-    arms = ["extracted", "raw_sessions", "both"] + ([] if pilot else ["raw_sessions_aa"])
+    arms = ["extracted", "raw_sessions", "both", "shipped"]
+    arms += [] if pilot else ["shipped_listed", "raw_sessions_aa"]
     proof = {
         "extracted": "memory.search 30/30, conversation ops 0",
         "raw_sessions": "conversation op 30/30, memory ops 0",
         "both": "used both 29/30",
+        "shipped": "turn reached 29/30 (hook block 21/30, loom_search refs 17/30, "
+        "loom_op conversation.* 2/30, none 1/30)",
+        "shipped_listed": "turn reached 97/100",
         "raw_sessions_aa": "conversation op 100/100, memory ops 0",
     }
     stats = {
         "extracted": _arm_stats("extracted", 0.714, 2480.0, n),
         "raw_sessions": _arm_stats("raw_sessions", 0.73, 410.0, n),
         "both": _arm_stats("both", 0.742, 2890.0, n),
+        "shipped": _shipped_stats("shipped", 0.708, n),
+        "shipped_listed": _shipped_stats("shipped_listed", 0.716, 100),
         "raw_sessions_aa": _arm_stats("raw_sessions_aa", 0.726, 410.0, 100),
     }
     main = _gate(1.6, -1.2, 4.4)
@@ -1545,10 +2521,11 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "stage": stage,
             "arms": dict.fromkeys(arms),
             "items": [f"q{i}" for i in range(n)],
-            "gate": {"repeats": 3, "margin_pp": -3.0},
+            "gate": {"kind": "majority", "repeats": 3, "margin_pp": -3.0},
             "model": MODEL,
             "org": "dev",
             "full_context": not pilot,
+            "decision_rules_sha256": raw_sessions.decision_rules_sha256(),
         },
         "analysis": {
             "arms": {a: stats[a] for a in arms},
@@ -1563,6 +2540,17 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "both_minus_extracted": _gate(2.8, 0.3, 5.3),
             "both_minus_raw_sessions": _gate(1.2, -1.4, 3.8),
             "both_clearly_best": False,
+            "shipped_minus_both": _gate(-3.4, -6.3, -0.5, "fail"),
+            "listing": None
+            if pilot
+            else {
+                "gate": _gate(0.8, -3.0, 4.6, "unresolved"),
+                "band_pp": 3.1,
+                "items": 100,
+                "wrong_tool_rate": {"shipped": 0.12, "shipped_listed": 0.09},
+                "calls": {"shipped": 2.4, "shipped_listed": 2.6},
+                "added_tokens": [8, 210],
+            },
             "aa": None if pilot else _gate(0.3, -3.1, 2.9, "unresolved"),
             "full_context": None if pilot else _gate(-7.0, -10.4, -3.6, "fail"),
             "band_pp": 4.0 if pilot else 1.4,
@@ -1624,7 +2612,9 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "s_per_extraction": 12.1,
         },
         "cache_check": 1.0,
-        "out": "/tmp/loom_raw_vs_extracted/pilot",
+        "out": f"/tmp/loom_raw_vs_extracted/{stage}",
+        "base_url": "http://localhost:7777",
+        "spent_before": [],
         "transcripts": 10,
     }
 

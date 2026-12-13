@@ -92,7 +92,9 @@ async def test_unverified_keeper_cleanup_refuses_before_publication(monkeypatch,
         monkeypatch.setattr(accounts.claims, "get", unreadable)
     published = []
     _unrelated_restore_participants(monkeypatch, lambda: published.append(True))
-    result = await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world)
+    result = await cli_restore.reconcile(
+        "clickhouse", datetime.now(UTC), apply=True, ch=world, steps=[]
+    )
     assert result != 0 and not published
     assert world.rows[_KEY] == account and len(world.source_history) == 1
     assert world.writes == world.source_writes == world.retirement_rows == world.revokes == []
@@ -148,7 +150,7 @@ async def test_legacy_live_override_does_not_override_connection_offline_check(m
     _unrelated_restore_participants(monkeypatch, lambda: published.append(True))
     account = world.rows[_KEY]
     result = await cli_restore.reconcile(
-        "clickhouse", datetime.now(UTC), apply=True, live=True, ch=world
+        "clickhouse", datetime.now(UTC), apply=True, live=True, ch=world, steps=[]
     )
     assert result != 0 and not published
     assert world.rows[_KEY] == account and len(world.source_history) == 1
@@ -169,7 +171,9 @@ async def test_failed_final_residue_verification_holds_publication_and_remote_re
     monkeypatch.setattr(world, "query_one", unverifiable)
     published = []
     _unrelated_restore_participants(monkeypatch, lambda: published.append(True))
-    result = await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world)
+    result = await cli_restore.reconcile(
+        "clickhouse", datetime.now(UTC), apply=True, ch=world, steps=[]
+    )
     assert result != 0 and not published
     assert not world.rows and not world.source_history
     assert world.retirement_rows and not world.revokes

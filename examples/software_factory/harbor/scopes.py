@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-from .arms import PRIMARY
+from .arms import PRIMARY, STUDY_ARMS
 
 
 def _require(condition, message):
@@ -27,8 +27,60 @@ def frozen_json(path, sha):
     return json.loads(raw)
 
 
+def series_subject(slot):
+    """The token subject every attempt of a series shares, so a later task reads what
+    the earlier ones left in a namespace whose recording is off (only the writer's own
+    evidence turns are visible there)."""
+    return f"sa:series-{slot['repository']}-{slot['arm']}-r{slot['repeat']}"
+
+
+def series_namespace(run_id, repository, arm, repeat):
+    """The namespace one series writes and reads: new per launch, kept across its tasks."""
+    return f"corr-{repository}-{arm}-r{repeat}-{run_id[:8]}"
+
+
+def series_binding(protocol, slot):
+    """The corrections study's binding, derived from the frozen schedule row: one org,
+    one namespace and one token subject per series; No Loom gets no live scope."""
+    try:
+        order = slot["order"]
+        _require(
+            type(order) is int
+            and 0 <= order < len(protocol["schedule"])
+            and protocol["schedule"][order] == slot,
+            "Attempt differs from frozen schedule",
+        )
+        arm = STUDY_ARMS[slot["arm"]]
+        _require(
+            all(slot.get(key) == value for key, value in arm.identity().items()),
+            "Attempt treatment identity differs",
+        )
+        binding = {
+            "task_id": slot["task_id"],
+            "base_commit": protocol["tasks"][slot["task_id"]]["base_commit"],
+        }
+        if not arm.plugin:
+            return {**binding, "org": "-", "memory_namespace": None, "token_subject": None}
+        _require(
+            isinstance(protocol.get("org"), str) and protocol["org"] not in ("", "-"),
+            "The study org is missing",
+        )
+        return {
+            **binding,
+            "org": protocol["org"],
+            "memory_namespace": series_namespace(
+                protocol["run_id"], slot["repository"], slot["arm"], slot["repeat"]
+            ),
+            "token_subject": series_subject(slot),
+        }
+    except (KeyError, IndexError, TypeError) as error:
+        raise PermissionError(f"Attempt binding refused: {error}") from error
+
+
 def binding_for(protocol, slot):
     """Validate a scheduled treatment; never infer a missing live namespace or token."""
+    if protocol.get("study") == "corrections":
+        return series_binding(protocol, slot)
     try:
         order = slot["order"]
         _require(

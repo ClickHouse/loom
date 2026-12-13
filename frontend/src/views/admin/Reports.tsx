@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
-import { listReports, type ReportKind, type ReportList, type ReportRow, type ReportState } from "../../api/reports";
+import {
+  listReports,
+  type ReportKind,
+  type ReportList,
+  type ReportRow,
+  type ReportState,
+  type ReportTarget,
+} from "../../api/reports";
 import { NameBadge } from "../../components/AgentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Chip, SectionHeading } from "../../components/ui";
@@ -13,6 +21,7 @@ import { ListToolbar } from "../../components/ui/ListToolbar";
 import { callReason, needsLine } from "../../lib/callReason";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
+import { listTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { focusViewHeading } from "../../lib/place";
@@ -29,7 +38,8 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
-import { ReportDrawer } from "./ReportDrawer";
+import { ReportDrawer, revisionWords } from "./ReportDrawer";
+import { ReportsByRevision } from "./ReportsByRevision";
 
 /** The most reports one read lists, which is the most the server answers. */
 const LISTED = 200;
@@ -54,6 +64,32 @@ const ROWS = { key: (r: ReportRow) => r.report_id, rows: openButtonRows };
 const NOBODY = <span className="text-text-muted">—</span>;
 const UPGRADE = "This filter is not available until the upgrade finishes";
 
+type View = "list" | "revision";
+const VIEWS: { label: string; value: View }[] = [
+  { label: "List", value: "list" },
+  { label: "By revision", value: "revision" },
+];
+
+/** The revision a row of the By revision view opened: its kind, key and version are sent
+ *  with the filters in force, the version as the decimal text the server served. */
+interface Opened {
+  kind: "memory" | "document";
+  key: string;
+  version: string;
+  /** The item and the revision as the row showed them. */
+  label: string;
+}
+
+/** A row of the fold as the list's filter, or null for a row with no address or revision. */
+function openedBy(row: ReportTarget): Opened | null {
+  const key = row.target_key ?? "";
+  const version = row.target_version_text ?? "";
+  if (!key || !version) return null;
+  const words = revisionWords(row.target_kind, version);
+  const said = words === null ? "" : "time" in words ? listTime(words.time) : words.words;
+  return { kind: row.target_kind, key, version, label: said ? `${key}, ${said}` : key };
+}
+
 /** What the address names: the report that is open and the item whose reports are listed. */
 const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") });
 
@@ -70,6 +106,11 @@ const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") })
  * Retry, after an act on the open report and after a refused act that may mean the report
  * changed elsewhere. The open report and the item filter are the address's (`report`,
  * `key`); the other filters last as long as the panel.
+ *
+ * "By revision" shows the same reports folded by the revision they are about
+ * (`ReportsByRevision`), under the same filters. A row of it opens the list filtered to
+ * that row's kind, key and revision. The view chosen and the revision opened last as long
+ * as the panel: a reload opens the list.
  */
 export function ReportsPanel() {
   const identity = useIdentity();
@@ -87,7 +128,11 @@ export function ReportsPanel() {
   const [states, setStates] = useState<ReportState[]>(STARTING_STATES);
   const [kinds, setKinds] = useState<ReportKind[]>([]);
   const [mine, setMine] = useState(false);
-  // Says why "Assigned to me" went off by itself; the next filter change clears it.
+  const [view, setView] = useState<View>("list");
+  // Counts each press of "By revision": a press reads the fold again.
+  const [folds, setFolds] = useState(0);
+  const [opened, setOpened] = useState<Opened | null>(null);
+  // Says why a filter went off by itself; the next filter change clears it.
   const [notice, setNotice] = useState<string | null>(null);
   const [address, setAddress] = useState(readAddress);
   // The report the address names was not found: a notice stands above the rows, no dialog.
@@ -97,13 +142,29 @@ export function ReportsPanel() {
   const [reload, setReload] = useState(0);
   const assigned = mine && administers;
   // The read asked for and the one the rows answer: a filter change keeps the rows, busy.
-  const asked = `${states.join()}/${kinds.join()}/${assigned}/${address.key ?? ""}/${reload}`;
+  const revision = opened ? `${opened.kind}:${opened.key}@${opened.version}` : "";
+  const asked = `${states.join()}/${kinds.join()}/${assigned}/${address.key ?? ""}/${revision}/${reload}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
+  // A 403 for a read that carried the assignment filter may refuse the filter: the server
+  // resolves the caller's person only for it. The chip goes off with the server's words,
+  // and the read that starts, of the list or of the fold, answers without it. True when
+  // the failure was taken that way.
+  const refusedMine = (e: unknown): boolean => {
+    if (!(assigned && e instanceof ApiError && e.status === 403)) return false;
+    setNotice(errorLine(e, { read: true }));
+    setMine(false);
+    return true;
+  };
 
   // A link, Back and Forward change the address without remounting the panel.
   useEffect(() => {
-    const sync = () => setAddress(readAddress());
+    const sync = () => {
+      const next = readAddress();
+      setAddress(next);
+      // The opened revision is one item's: an address that names another drops it.
+      if (next.key !== null) setOpened((o) => (o !== null && o.key !== next.key ? null : o));
+    };
     sync();
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
@@ -117,10 +178,14 @@ export function ReportsPanel() {
         setList(null);
         return;
       }
+      // The fold is on screen in the rows' place and reads for itself.
+      if (view === "revision") return;
       listReports(scope, {
         states,
         kinds,
-        targetKey: address.key ?? undefined,
+        targetKind: opened?.kind,
+        targetKey: opened?.key ?? address.key ?? undefined,
+        targetVersion: opened?.version,
         assignedToMe: assigned,
         limit: LISTED,
         signal,
@@ -134,24 +199,24 @@ export function ReportsPanel() {
             setMine(false);
             return;
           }
+          // Likewise the revision: the answer holds every revision's reports, which are
+          // never drawn under the revision's chip.
+          if (opened && r.ignored_args?.includes("target_version")) {
+            setNotice(UPGRADE);
+            setOpened(null);
+            return;
+          }
           setList(r);
           setAnswered(asked);
         })
         .catch((e: unknown) => {
           if (!live()) return;
-          // The filter may be what was refused: the server resolves the caller's person only
-          // for it. The chip goes off with the server's words, and the read that starts
-          // answers for the queue without it.
-          if (assigned && e instanceof ApiError && e.status === 403) {
-            setNotice(errorLine(e, { read: true }));
-            setMine(false);
-            return;
-          }
+          if (refusedMine(e)) return;
           setError(e);
           setAnswered(asked);
         });
     },
-    [identity.org, identity.namespace, asked, listReason],
+    [identity.org, identity.namespace, asked, listReason, view],
   );
 
   const reports = list?.reports ?? NONE;
@@ -160,7 +225,7 @@ export function ReportsPanel() {
   // memory drawer over them owns the keys while it is open. A report that was not found
   // opens no dialog.
   const nav = useRowNav({
-    enabled: !inspectedMemoryKey && (address.report === null || missing) && shown.length > 0,
+    enabled: view === "list" && !inspectedMemoryKey && (address.report === null || missing) && shown.length > 0,
   });
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
@@ -191,7 +256,35 @@ export function ReportsPanel() {
     STARTING_STATES.every((s) => states.includes(s)) &&
     kinds.length === 0 &&
     !assigned &&
-    address.key === null;
+    address.key === null &&
+    opened === null;
+  const clear = () =>
+    filter(() => {
+      setStates(STARTING_STATES);
+      setKinds([]);
+      setMine(false);
+      setOpened(null);
+      dropKey();
+    });
+  // Choosing "By revision", also again, reads the whole fold: the opened revision goes.
+  const choose = (next: View) =>
+    filter(() => {
+      setView(next);
+      if (next === "revision") {
+        setOpened(null);
+        setFolds((n) => n + 1);
+      }
+    });
+  const openRevision = (row: ReportTarget) => {
+    const next = openedBy(row);
+    if (next === null) return;
+    filter(() => {
+      setOpened(next);
+      setView("list");
+    });
+    // The button pressed leaves with its table.
+    focusViewHeading();
+  };
   // "None" is said only of an answer to the filters in force.
   const reading = list === null || (answered !== asked && reports.length === 0);
 
@@ -212,6 +305,14 @@ export function ReportsPanel() {
             width; its 4 px padding (outside the bar's layout, by the negative margin) is the
             focus ring's room. */}
         <div className="-m-1 flex min-w-0 items-center gap-4 overflow-x-auto p-1">
+          <span className="shrink-0">
+            <ButtonGroup
+              aria-label="Reports view"
+              options={VIEWS}
+              selected={view}
+              onClick={(value) => choose(value === "revision" ? "revision" : "list")}
+            />
+          </span>
           {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
           <span role="group" aria-label="State" className="flex shrink-0 items-center gap-2">
             {STATES.map((state) => (
@@ -256,13 +357,39 @@ export function ReportsPanel() {
               />
             </span>
           )}
+          {opened !== null && (
+            <span className="flex max-w-80 shrink-0">
+              <Chip
+                label={opened.label}
+                mono
+                onRemove={() => {
+                  filter(() => setOpened(null));
+                  // The button pressed leaves with its chip.
+                  focusViewHeading();
+                }}
+                removeLabel="Remove the revision filter"
+              />
+            </span>
+          )}
           {/* Mounted empty, so the line is announced when the chip goes off. */}
           <span role="status" className="shrink-0 whitespace-nowrap text-xs text-text-muted">
             {notice}
           </span>
         </div>
       </ListToolbar>
-      {error ? (
+      {view === "revision" ? (
+        <ReportsByRevision
+          org={identity.org}
+          namespace={identity.namespace}
+          filters={{ states, kinds, targetKey: address.key ?? undefined, assignedToMe: assigned }}
+          filtered={!starting}
+          again={folds}
+          keys={!inspectedMemoryKey && (address.report === null || missing)}
+          refused={refusedMine}
+          onOpen={openRevision}
+          onClear={clear}
+        />
+      ) : error ? (
         <ListState kind="error" things="reports" error={error} onRetry={() => setReload((n) => n + 1)} />
       ) : reading ? (
         <TableSkeleton label="Loading reports" />
@@ -274,18 +401,7 @@ export function ReportsPanel() {
           description="A person files a report when a review on the Stewardship tab asks for a correction; an agent or a client files one through the API."
         />
       ) : reports.length === 0 ? (
-        <ListState
-          kind="filtered"
-          things="reports"
-          onClear={() =>
-            filter(() => {
-              setStates(STARTING_STATES);
-              setKinds([]);
-              setMine(false);
-              dropKey();
-            })
-          }
-        />
+        <ListState kind="filtered" things="reports" onClear={clear} />
       ) : (
         <>
           <div ref={nav}>

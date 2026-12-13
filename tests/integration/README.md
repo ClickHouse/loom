@@ -15,33 +15,39 @@ export LOOM_CH_HOST=localhost LOOM_CH_PORT=8123 LOOM_CH_USER=loom \
 python -m server.cli migrate
 LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
 LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_LLM_PROVIDER=fake \
+LOOM_CODE_ORG=ci LOOM_CODE_NAMESPACE=code-ci LOOM_CODE_REPO=example/ci \
 LOOM_INSTANCE_LABEL=local:integration \
   uvicorn server.main:app --port 7777 --loop asyncio &
 LOOM_BASE_URL=http://localhost:7777 pytest tests/integration -q \
   --ignore=tests/integration/test_mirror_checked_search_http.py \
-  --ignore=tests/integration/test_mirror_checked_list_http.py
+  --ignore=tests/integration/test_mirror_checked_list_http.py \
+  --ignore=tests/integration/test_cross_principal_leakage.py \
+  --ignore=tests/integration/test_read_scope_isolation.py
 ```
 
 The CI job (`.github/workflows/ci.yml`, job `integration`) sets these
 variables. Use it as the reference environment. The signed mirror search and list
 HTTP modules require the authenticated profile and assert that prerequisite. CI runs
 them in its auth-on isolation steps under both storage authorities; the ordinary
-profile above excludes them rather than weakening their permission assertions.
+profile above excludes them rather than weakening their permission assertions. The two
+tenant-isolation files run whole against a server with `LOOM_AUTH_REQUIRED=true`, in
+CI's `tenant-isolation` job, once per storage mode.
 
 ## Dependencies
 
-| Dependency         | Provided by                                                                  | When missing or broken                                                                                   |
-| ------------------ | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| Loom server        | `LOOM_BASE_URL`                                                              | skipped when unset; failed when set but `/v1/health` is not 200                                          |
-| ClickHouse         | `LOOM_CH_HOST/PORT/USER/PASSWORD/DATABASE/SECURE`; the host must be explicit | every test that builds a client, calls handlers in-process or runs a ClickHouse-reading `dev/` CLI skips |
-| JWT signing        | `LOOM_JWT_SECRET` in the test process, the same value as the server's        | minted tokens are rejected (401)                                                                         |
-| Real embedder      | server `LOOM_EMBEDDING_MODEL` (read from `/v1/health.fake_embedding`)        | search-quality tests skip (`require_real_embedder`)                                                      |
-| Real LLM           | server `LOOM_LLM_PROVIDER` (read from `/v1/health.fake_llm`)                 | extraction-dependent tests skip (`require_real_llm`)                                                     |
-| Self-signup        | server `LOOM_SELF_SIGNUP=open`                                               | signup-based tests skip                                                                                  |
-| Enforced auth      | server `LOOM_AUTH_REQUIRED=true`                                             | auth-enforcement probes skip                                                                             |
-| Subprocess servers | `uvicorn` in this interpreter; kernel-assigned ports                         | CORS, OAuth, OIDC and RS256 tests start their own (`_spawn.loom_server`)                                 |
-| Filesystem         | `tmp_path` and temporary log files                                           | —                                                                                                        |
-| Network            | loopback only; no provider or third-party calls                              | —                                                                                                        |
+| Dependency         | Provided by                                                                                 | When missing or broken                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Loom server        | `LOOM_BASE_URL`                                                                             | skipped when unset; failed when set but `/v1/health` is not 200                                          |
+| ClickHouse         | `LOOM_CH_HOST/PORT/USER/PASSWORD/DATABASE/SECURE`; the host must be explicit                | every test that builds a client, calls handlers in-process or runs a ClickHouse-reading `dev/` CLI skips |
+| JWT signing        | `LOOM_JWT_SECRET` in the test process, the same value as the server's                       | minted tokens are rejected (401)                                                                         |
+| Real embedder      | server `LOOM_EMBEDDING_MODEL` (read from `/v1/health.fake_embedding`)                       | search-quality tests skip (`require_real_embedder`)                                                      |
+| Real LLM           | server `LOOM_LLM_PROVIDER` (read from `/v1/health.fake_llm`)                                | extraction-dependent tests skip (`require_real_llm`)                                                     |
+| Self-signup        | server `LOOM_SELF_SIGNUP=open`                                                              | signup-based tests skip                                                                                  |
+| Enforced auth      | server `LOOM_AUTH_REQUIRED=true`                                                            | auth-enforcement probes skip                                                                             |
+| Code repository    | server `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and `LOOM_CODE_REPO` (read from `code.repos`) | the statement-shape cases fail with a message that names the three settings                              |
+| Subprocess servers | `uvicorn` in this interpreter; kernel-assigned ports                                        | CORS, OAuth, OIDC and RS256 tests start their own (`_spawn.loom_server`)                                 |
+| Filesystem         | `tmp_path` and temporary log files                                                          | —                                                                                                        |
+| Network            | loopback only; no provider or third-party calls                                             | —                                                                                                        |
 
 There is no default ClickHouse host. On a developer machine,
 `localhost:8123` can be a shared store, so the suite reaches only the host
@@ -117,6 +123,9 @@ masked by `_redact.redact`.
   registry as three foreign principals against canary nonces.
   `test_every_read_only_op_is_probed_or_exempt` keeps that set equal to the
   registry.
+- `test_read_scope_isolation.py` sends every operation under a token narrowed to
+  one user; an operation it cannot build a body for fails it. It seeds and reads
+  memory through Loom's store, so under the Postgres authority it checks the heads.
 - `test_restricted_namespace_leakage.py` covers restricted namespaces and
   their audit rows.
 - `test_read_ops_never_5xx.py` covers a purged namespace.

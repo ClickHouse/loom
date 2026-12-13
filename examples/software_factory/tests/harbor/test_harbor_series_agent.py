@@ -137,6 +137,32 @@ class SeriesAgent(TestCase):
         self.assertEqual(diff_command.count(series_agent.DIFF_PATHSPEC), 2)
         self.assertIn("':(exclude)CLAUDE.md'", series_agent.DIFF_PATHSPEC)
 
+    def test_dropped_convention_draws_no_correction_round(self):
+        # Qualification dropped DBG-1: the series agent, built from the job a series
+        # slot gets, is never corrected on it; one built from the full file is.
+        from examples.software_factory.harbor import corrections
+        from examples.software_factory.tests.harbor.test_harbor_series import DBG_1, Study
+
+        study = Study(self.logs / "study", conventions=(LOG_1, DBG_1), kept=("LOG-1",))
+        corrections.write_qualified_conventions(study.protocol)
+        slot = study.protocol["schedule"][0]  # No Loom, task 1
+        kwargs = corrections.job_config(study.protocol, slot, "job")["agents"][0]["kwargs"]
+        debug = new_file_diff("src/flask/extra.py", ["    breakpoint()"])
+        clean = new_file_diff("src/flask/extra.py", ["    pass"])
+        for conventions, diffs, rounds in (
+            (kwargs["conventions_path"], [debug], [[]]),
+            (str(study.conventions), [debug, clean], [["DBG-1"], []]),
+        ):
+            environment = FakeEnvironment(diffs)
+            agent = SeriesClaudeCode(
+                logs_dir=self.logs,
+                model_name="anthropic/claude-sonnet-4-5",
+                **{**kwargs, "conventions_path": conventions},
+            )
+            self.run_agent(agent, environment)
+            self.assertEqual([r["violations"] for r in self.receipt()["rounds"]], rounds)
+            self.assertEqual(len(environment.commands("--resume")), len(rounds) - 1)
+
     def test_residual_violations_after_two_rounds(self):
         environment = FakeEnvironment([BAD, BAD, BAD])
         self.run_agent(self.agent(), environment)

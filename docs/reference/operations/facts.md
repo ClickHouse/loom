@@ -42,16 +42,16 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | `entity` | `str \| None` | `None` | Triples with this subject or object, in any spelling of it, as `subject`. |
 | `limit` | `int` | `50` | At most this many triples; the server caps it at 500. |
 | `sort_by` | `Literal['co_occur', 'recency']` | `'co_occur'` | `co_occur` ranks by observation count, then recency; `recency` by `last_seen` first. |
-| `include_sources` | `bool` | `False` | Fan out each triple to source memory_keys — extra CH round-trip, off by default. |
-| `include_source_status` | `bool` | `False` | With the keys, read each source row's status (one more round-trip) and flag a triple that is open while every row behind it is superseded — the triple plane lagging a row update (writes close these at write time; this read shows any that… |
+| `include_sources` | `bool` | `False` | Add each triple's `source_keys`: the keys of the memories that state it now, or with `as_of` of the memories that stated it. |
+| `include_source_status` | `bool` | `False` | Add each triple's `sources` (every source key with its row's status, one more read) and `stale`. |
 | `min_co_occur` | `int` | `1` | Drop triples observed fewer than this many times (summed over their rows). |
-| `as_of` | `datetime \| None` | `None` | Only triples whose (valid_from, valid_to) interval contains this timestamp. |
+| `as_of` | `datetime \| None` | `None` | Only triples whose interval holds this time: from `valid_from` up to, not including, `valid_to`. |
 | `provenance` | `list[Literal['extracted', 'inferred', 'facet']] \| None` | `None` | Provenance tiers to keep: any of "extracted", "inferred", "facet". |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[FactRow]` | The matching triples in `sort_by` order. |
-| `truncated` | `bool` | True when more triples matched than `limit`. |
+| `truncated` | `bool` | True when more triples matched than `limit`, and when a list with no `subject`, `object`, `entity` or `relation` stopped after testing 50 times `limit` candidates with fewer than `limit` found: filter by a name for the exact list. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.path`
@@ -96,13 +96,13 @@ Return the entities that co-occur with `input.entity` via any relation, ranked b
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entity` | `str` | required | The entity whose neighbours to list, matched as subject or object in any spelling a stored node can have for it: canonicalised like a write, as given lowered, or in the other number (`repo` for `repos`). |
 | `top_k` | `int` | `20` | At most this many neighbours; the server caps it at 200. |
-| `as_of` | `datetime \| None` | `None` | Only edges valid at this time; `None` keeps the edges still valid now. |
+| `as_of` | `datetime \| None` | `None` | Only triples whose interval holds this time, as `facts.list` reads `as_of`; `None` keeps the triples a live memory states now. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `entity` | `str` | `entity` canonicalised like a write, or "" when it has no canonical form. |
 | `entity_type` | `str` | Its type among the namespace's accepted entity types: the one the most rows gave it, of at most 256 rows. "" when it has none. |
-| `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation, by summed `co_occur` descending. |
+| `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation a live memory states, by summed `co_occur` descending. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.traverse`
@@ -122,7 +122,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | `max_nodes` | `int` | `400` | Hard ceiling on returned nodes across all hops. |
 | `as_of` | `datetime \| None` | `None` | Only edges valid at this time; `None` keeps the edges still valid now. |
 | `relations` | `list[str]` | *(computed)* | Walk the TYPED graph (loom.entity_triples: subject -relation-> object, with provenance in entity_triple_memories) instead of the co-occurrence table. |
-| `labeled` | `bool` | `False` | True walks every typed edge (see `relations` above); False walks co-occurrence. |
+| `labeled` | `bool` | `False` | True walks every typed edge a live memory states (see `relations` above); False walks co-occurrence. |
 | `hub_degree` | `int \| None` | `None` | Hub-expansion policy. |
 | `hub_share` | `float \| None` | `None` | Relative hub rule: a reached node is a hub when the edge that reached it explains at most this share of the node's own degree — `via_co_occur / degree`, the probability of the parent given the node. |
 | `rank_by` | `Literal['co_occur', 'specificity', 'cosine'] \| None` | `None` | What the per-hop trim ranks by. |

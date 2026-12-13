@@ -227,7 +227,9 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
         argparse.Namespace(cell="first", wait=30), placement.ROUTER, cell_restore.Budget(30)
     ).run(ch)
     assert repaired["inserted_tenancy"] == 1 and repaired["snapshot_orgs"] == 1
-    result = await reconciliation.reconcile(restored, point, apply=True, live=False, ch=ch)
+    result = await reconciliation.reconcile(
+        restored, point, apply=True, live=False, ch=ch, steps=[]
+    )
     # `loom reconcile` refuses while any org holds source worker history, and its
     # connected-account cleanup stops on a connected row it cannot retire: the orgs name
     # the test that left it.

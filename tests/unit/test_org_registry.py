@@ -923,7 +923,10 @@ async def test_a_cross_org_caller_provisions_nothing_in_a_refused_home_org(
 async def test_with_loom_cell_unset_the_registry_is_never_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Off a cell the registry is asked only where the deployment's own directory suspends
+    orgs: no router under the ClickHouse authority with auth on (test_org_suspension.py)."""
     monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     monkeypatch.setattr(org_registry, "lookup", AsyncMock(side_effect=AssertionError("asked")))
     await tenancy.ensure_held("acme", _auth("acme"))
     await tenancy.ensure_held("acme", None)
@@ -1348,8 +1351,14 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     serving.required = True
     assert await cell.refresh()
     assert not org_registry.takes_work("new", [])
+    # Off a cell nothing is refused, but where the deployment's own directory suspends
+    # orgs (test_org_suspension.py).
     monkeypatch.setattr(settings, "cell", "")
-    assert org_registry.takes_work("hold", ["hold"])
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql:///loom")
+    assert not org_registry.gates_locally()
+    refused = await org_registry.work_refused()
+    assert refused == [] and org_registry.takes_work("hold", refused)
 
 
 @pytest.mark.asyncio

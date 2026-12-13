@@ -546,28 +546,31 @@ Time-series chart, group by `op`. Counts exported call attempts, including
 each MCP tool call in a batch. Sampling and export filters can reduce coverage.
 
 <details>
-<summary>Counter-based alternative (needs cumulative deltas)</summary>
+<summary>Counter-based alternative</summary>
 
 ```sql
-SELECT
-    time,
-    op,
-    greatest(cum - lagInFrame(cum, 1) OVER (PARTITION BY op ORDER BY time), 0) / 60 AS rps
+SELECT toStartOfMinute(TimeUnix) AS time,
+       Attributes['loom.operation'] AS op,
+       sum(d) / 60 AS rps
 FROM (
-    SELECT
-        toStartOfMinute(TimeUnix) AS time,
-        Attributes['loom.operation'] AS op,
-        max(Value) AS cum
+    -- per-series step: reads cumulative and delta rows alike
+    SELECT TimeUnix, Attributes,
+           if(AggregationTemporality = 1, Value,
+              if(Value < lagInFrame(Value, 1, Value) OVER w, Value,
+                 Value - lagInFrame(Value, 1, Value) OVER w)) AS d
     FROM default.otel_metrics_sum
     WHERE MetricName = 'loom.requests'
       AND TimeUnix > now() - INTERVAL 1 HOUR
-    GROUP BY time, op
+    WINDOW w AS (PARTITION BY ResourceAttributes, Attributes, StartTimeUnix ORDER BY TimeUnix)
 )
+GROUP BY time, op
 ORDER BY time ASC
 ```
 
-`greatest(…, 0)` discards the negative delta produced when the counter
-resets on process restart.
+Each series (a process, transport, status class and `loom.over_budget` value) is
+stepped on its own before the sum, as in the calls and errors query above. A cumulative
+series' first export in the range is its baseline, a restarted process's included, so a
+restart loses the calls made before the new process's first export.
 </details>
 
 ---
@@ -783,6 +786,8 @@ What the tiles answer, in the order they sit on the board:
 | code.search top cosine similarity                        | The flagship retrieval-quality line, code edition                                             | `loom.search.top_similarity{loom.operation='code.search'}` — populated from the response-level `top_similarity` because code hits carry RRF scores, not cosine distances     |
 | Worker passes by outcome; consecutive failures           | Are the code workers running and succeeding?                                                  | `loom.worker.passes{worker,outcome}`, `loom.worker.consecutive_failures{worker}` (metric attributes are unprefixed; spans carry `loom.worker`)                               |
 | Token shunt hits, passes, tokens saved                   | Is the Claude Code plugin's shunt actually saving tokens in production?                       | `loom.code_search_outcome` actions `shunt_hit` / `shunt_pass`, column `tokens_saved`                                                                                         |
+| Code hook decisions per day, by client                   | What do code hooks decide about local reads and searches, per client?                         | `loom.code_hook_events` by `client` and `decision`, read with `FINAL`                                                                                                        |
+| Answered share of eligible calls per week, by client     | Of the calls the index could answer, how many did it answer in full?                          | `loom.code_hook_events`: `answered` over `answered` plus `no_full_answer`, by `client`                                                                                       |
 | Feedback loop: outcomes per traced answer                | Is anyone closing the loop?                                                                   | `code_search_trace ⋈ code_search_outcome` on `trace_run_id`, by consumer                                                                                                     |
 | Code-plane LLM spend by stage                            | What do describe, summary, answer, expand and rerank cost?                                    | `gen_ai.usage.cost` on `llm.code_*` generation spans                                                                                                                         |
 

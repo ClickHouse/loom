@@ -27,8 +27,9 @@ from typing import Any
 import pytest
 
 from server.auth import authz, service_accounts
-from server.core import grant_cache, ratelimit, shielded
-from server.core.errors import LoomServerError
+from server.core import grant_cache, leases, ratelimit, shielded
+from server.core.errors import LoomServerError, OverloadedError
+from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
@@ -41,12 +42,14 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
+from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
-from server.knowledge.app import source_sync
+from server.knowledge.app import source_sync, suite_checks
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
+from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
@@ -57,7 +60,8 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     encode_assigned_source,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
@@ -678,15 +682,14 @@ def test_a_turns_last_commit_drops_the_stamps_this_process_kept_of_the_namespace
     old = copy_freshness.SourceStamp(source.source_id, START - timedelta(days=2))
     kept = [(ORG, HOME), (ORG, DOCS), ("another-org", HOME)]
     for key in kept:
-        copy_freshness._cache[key] = (0.0, (old,))
+        copy_freshness._cache.put(key, (old,))
     claim = _claim().claim
 
     assert _commit(claim, 1, checkpoint="page-1").status == "ok"
-    assert list(copy_freshness._cache) == kept
+    assert [copy_freshness._cache.get(key) for key in kept] == [(old,)] * 3
 
     assert _done(claim, 2).status == "ok"
-    assert list(copy_freshness._cache) == kept[1:]
-    assert all(stamps == (old,) for _read_at, stamps in copy_freshness._cache.values())
+    assert [copy_freshness._cache.get(key) for key in kept] == [None, (old,), (old,)]
 
 
 def test_a_busy_source_does_not_hide_another_due_source(world: _World) -> None:
@@ -2499,3 +2502,527 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
     # An upload and a page of the stored copies write no audit row of their own.
     for name in ("knowledge.source.worker.put", "knowledge.source.worker.stored"):
         assert not OPERATIONS_BY_NAME[name].audit
+
+
+# -- puts a required suite holds --------------------------------------------------------
+
+OTHER = "# Moorings\n\nThe visitors' buoys lie north of the fairway."
+RECORD_KEYS = {"checks_held", "checks_held_over", "checks_held_over_pending"}
+
+
+class _Suite:
+    """A required suite over every address of the namespace: each text reads `failed`
+    until its hash is passed. `during` runs once inside the suite's read, which a put
+    makes after it proved its turn and read the source's state."""
+
+    def __init__(self, library: _Library) -> None:
+        self.library = library
+        self.covers = True
+        self.passed: set[str] = set()
+        self.during: Any = None
+        # The wait each taking of the namespace's sources lease was given.
+        self.leases: list[float] = []
+
+    async def for_documents(
+        self, org: str, namespace: str, contents: Any, **_: Any
+    ) -> dict[Any, Any]:
+        if self.during is not None:
+            hook, self.during = self.during, None
+            await hook()
+        if not self.covers:
+            return {}
+        return {
+            pair: suite_checks.Checks(
+                suite="handbook",
+                revision=3,
+                state="satisfied" if pair[1] in self.passed else "failed",
+                passed=4,
+                failed=0 if pair[1] in self.passed else 1,
+                unavailable=0,
+                required=True,
+            )
+            for pair in contents
+        }
+
+    async def heads(self, org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, Any]:
+        docs = self.library.docs
+        return {
+            u: SimpleNamespace(content_sha256=docs[u]["content_sha256"]) for u in uris if u in docs
+        }
+
+
+@pytest.fixture
+def suite(world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch) -> _Suite:
+    fake = _Suite(library)
+
+    @contextlib.asynccontextmanager
+    async def lease(
+        org: str, namespace: str, *, wait_s: float = 5.0, **_: Any
+    ) -> AsyncIterator[None]:
+        fake.leases.append(wait_s)
+        yield
+
+    monkeypatch.setattr(suite_checks, "for_documents", fake.for_documents)
+    monkeypatch.setattr(documents_repo, "document_heads", fake.heads)
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    return fake
+
+
+def _sha(upload: dict[str, Any]) -> str:
+    """The hash a put's document row would store: the one results are recorded under."""
+    return sha256_document_text(f"{upload['title']}\n{upload['payload']}")
+
+
+def _key(src: KnowledgeSource, document_id: str) -> str:
+    """Where the source's record keeps a held put of `document_id`."""
+    return assigned_uri(src.source_id, document_id).rsplit(":", 1)[1]
+
+
+def _held_put(claim: str, upload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The detail of the refusal a put the suite holds answers."""
+    refused = _refused(lambda: _put(claim, upload), "CHECKS_REQUIRED")
+    assert refused.status_code == 409
+    detail = refused.to_detail()
+    assert detail["held_total"] == 1 and len(detail["held"]) == 1
+    assert detail["held"][0]["content_sha256"] == _sha(upload or _upload())
+    return detail
+
+
+@pytest.mark.suite_gate
+def test_a_put_a_suite_holds_is_recorded_and_still_refused(
+    world: _World, library: _Library, suite: _Suite
+) -> None:
+    """Fails when a put a required suite holds leaves no entry in the source's sync
+    state, when the refusal loses its hash, or when anything of the refused text is
+    stored or embedded."""
+    src = world.assign()
+    claim = _claim().claim
+    writes = world.state_writes
+    sent = _upload()
+    uri = assigned_uri(src.source_id, "page-1")
+    assert _held_put(claim, sent)["held"] == [
+        {
+            "source_uri": uri,
+            "suite": "handbook",
+            "revision": 3,
+            "state": "failed",
+            "passed": 4,
+            "failed": 1,
+            "unavailable": 0,
+            "content_sha256": _sha(sent),
+        }
+    ]
+    # The source's first turn lists everything, so its held put is marked.
+    assert world.detail()["checks_held"] == {
+        _key(src, "page-1"): {
+            "revision": "",
+            "source_uri": uri,
+            "content_sha256": _sha(sent),
+            "suite": "handbook",
+            "suite_revision": 3,
+            "state": "failed",
+            "passed": 4,
+            "failed": 1,
+            "unavailable": 0,
+            "listed": True,
+        }
+    }
+    assert world.state_writes == writes + 1 and suite.leases == [1.0]
+    assert (library.docs, library.chunked) == ({}, set())
+    assert (library.writes, library.embedder.calls) == (0, 0)
+
+
+@pytest.mark.suite_gate
+def test_the_record_holds_the_full_state_whatever_the_refusal_served(
+    world: _World, library: _Library, suite: _Suite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entry is built from the refusal's served detail, which holds no
+    state and no counts for a request narrowed below the namespace."""
+    world.assign()
+    claim = _claim().claim
+    monkeypatch.setattr(gate_ops, "request_narrowed", lambda: True)
+    (served,) = _held_put(claim)["held"]
+    assert served["state"] == "" and not {"passed", "failed", "unavailable"} & served.keys()
+    (entry,) = world.detail()["checks_held"].values()
+    assert (entry["state"], entry["passed"], entry["failed"], entry["unavailable"]) == (
+        "failed",
+        4,
+        1,
+        0,
+    )
+
+
+@pytest.mark.suite_gate
+def test_the_record_is_written_from_the_state_read_under_the_sources_lease(
+    world: _World, library: _Library, suite: _Suite
+) -> None:
+    """Fails when the put writes back the state its turn proof read: a commit that landed
+    since would lose its checkpoint and its `turn_seq`."""
+    world.assign()
+    claim = _claim().claim
+    assert _commit(claim, 1, checkpoint="cursor-1").status == "ok"
+
+    async def commits() -> None:
+        await turns.handle_knowledge_source_worker_commit(
+            KnowledgeSourceWorkerCommitInput(
+                org=ORG,
+                namespace=HOME,
+                name="notes",
+                claim=claim,
+                seq=2,
+                checkpoint="cursor-2",
+                counts={"listed": 7},
+            )
+        )
+
+    suite.during = commits  # after the put's proof, before its record
+    _held_put(claim)
+    after = world.detail()
+    assert (after["checkpoint"], after["turn_seq"], after["counts"]["listed"]) == ("cursor-2", 2, 7)
+    assert len(after["checks_held"]) == 1
+
+
+@pytest.mark.suite_gate
+def test_a_repeated_hold_writes_no_state_and_takes_no_lease(
+    world: _World, library: _Library, suite: _Suite
+) -> None:
+    """Fails when a held put whose entry is recorded, unchanged and marked takes the
+    sources lease or writes the state again."""
+    world.assign()
+    claim = _claim().claim
+    _held_put(claim)  # the sentinel: the first hold is written under the lease
+    assert (world.state_writes, suite.leases) == (1, [1.0])
+    _held_put(claim)
+    assert (world.state_writes, suite.leases) == (1, [1.0])
+
+
+@pytest.mark.suite_gate
+def test_an_admitted_put_of_an_unrecorded_document_takes_no_lease(
+    world: _World, library: _Library, suite: _Suite
+) -> None:
+    """Fails when a put the suite admits, of a document the record does not name, takes
+    the sources lease or writes the state."""
+    src = world.assign()
+    claim = _claim().claim
+    _held_put(claim, _upload("page-2", OTHER))  # the sentinel: a record exists
+    suite.passed.add(_sha(_upload()))
+    assert _put(claim).status == "stored" and _put(claim).status == "unchanged"
+    assert (world.state_writes, suite.leases) == (1, [1.0])
+    assert list(world.detail()["checks_held"]) == [_key(src, "page-2")]
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("answer", ["stored", "unchanged"])
+def test_an_admitted_put_removes_the_entry(
+    world: _World, library: _Library, suite: _Suite, answer: str
+) -> None:
+    """Fails when the entry of a document stays after a later put of it is admitted:
+    written once results exist, or answered `unchanged` because the upstream text is the
+    stored copy's again."""
+    src = world.assign()
+    claim = _claim().claim
+    revised = _upload(text=TEXT + " Low water follows.", revision="r2")
+    other = _upload("page-2", OTHER)
+    if answer == "unchanged":
+        suite.covers = False
+        assert _put(claim).status == "stored"  # the copy the upstream returns to
+        suite.covers = True
+    _held_put(claim, revised)
+    _held_put(claim, other)
+    assert set(world.detail()["checks_held"]) == {_key(src, "page-1"), _key(src, "page-2")}
+    if answer == "stored":
+        suite.passed.add(_sha(revised))
+        assert _put(claim, revised).status == "stored"
+    else:
+        assert _put(claim).status == "unchanged"
+    assert list(world.detail()["checks_held"]) == [_key(src, "page-2")]
+    assert suite.leases == [1.0, 1.0, 1.0]
+    # The last entry leaves no empty record behind.
+    suite.passed.add(_sha(other))
+    assert _put(claim, other).status == "stored"
+    assert not RECORD_KEYS & world.detail().keys()
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("lost", ["row_rewritten", "row_removed", "another_holder"])
+def test_a_lost_claim_records_nothing(
+    world: _World, library: _Library, suite: _Suite, lost: str
+) -> None:
+    """Fails when a held put records its entry without proving its turn again under the
+    sources lease: a record would land for a source a removal or an erasure retired, or
+    whose turn another claim holds. The put still answers the suite's refusal."""
+    world.assign()
+    claim = _claim().claim
+    _held_put(claim, _upload("page-2", OTHER))  # the sentinel: a current turn's hold lands
+    before, writes = world.detail(), world.state_writes
+    lease = domain.turn_lease_name(ORG, HOME, "notes")
+
+    async def ends() -> None:
+        if lost == "row_rewritten":
+            world.write(world.rows["notes"])
+        elif lost == "row_removed":
+            world.write(dataclasses.replace(world.rows["notes"], active=False))
+        else:
+            world.leases[lease] = ("ws:" + "0" * 64, world.now, BOUND)
+
+    suite.during = ends  # after the put's proof, before its record
+    _held_put(claim)
+    assert world.state_writes == writes and world.detail() == before
+    assert suite.leases == [1.0, 1.0]  # the lease was taken, and the proof refused
+
+
+@pytest.mark.suite_gate
+def test_a_reported_removal_drops_the_entry(
+    world: _World, library: _Library, suite: _Suite
+) -> None:
+    """Fails when the entry of a document a commit reports gone or denied stays in the
+    record the commit writes."""
+    src = world.assign()
+    claim = _claim().claim
+    library.seed(src.source_id, "page-1")
+    _held_put(claim)
+    _held_put(claim, _upload("page-2", OTHER))
+    assert _commit(claim, 1, checkpoint="cursor-1").status == "ok"
+    assert len(world.detail()["checks_held"]) == 2  # a commit that reports nothing drops none
+    gone = [{"document_id": "page-1", "kind": "gone"}]
+    assert _commit(claim, 2, observations=gone).retired == 1
+    assert list(world.detail()["checks_held"]) == [_key(src, "page-2")]
+    # A report about a document the source holds no copy of retires nothing and still
+    # says the document left.
+    denied = [{"document_id": "page-2", "kind": "denied"}]
+    assert _commit(claim, 3, observations=denied).retired == 0
+    assert not RECORD_KEYS & world.detail().keys()
+
+
+@pytest.mark.suite_gate
+def test_a_completed_full_listing_drops_what_it_did_not_hold(
+    world: _World, library: _Library, suite: _Suite
+) -> None:
+    """Fails when a full listing that completes keeps the entry of a document none of
+    its puts held, when a partial or a failed turn drops an entry, or when the put of
+    an earlier turn of the same listing does not count."""
+    src = world.assign()
+    assert _done(_claim().claim, counts={"listed": 2}).status == "ok"  # a full listing ended
+    world.tick(INTERVAL)
+    turn = _claim()
+    assert turn.source.full is False
+    _held_put(turn.claim)
+    _held_put(turn.claim, _upload("page-2", OTHER))
+    _done(turn.claim)
+    both = {_key(src, "page-1"), _key(src, "page-2")}
+    assert set(world.detail()["checks_held"]) == both  # a turn that lists changes sweeps nothing
+    world.tick(86_400)
+    turn = _claim()
+    assert turn.source.full is True
+    _held_put(turn.claim)  # the listing's first turn holds page-1 again
+    _done(turn.claim, listing="partial")
+    assert set(world.detail()["checks_held"]) == both
+    turn = _claim()  # the listing goes on
+    _done(turn.claim, error="timeout")
+    assert set(world.detail()["checks_held"]) == both
+    world.tick(2 * INTERVAL + 1)  # past the failed turn's wait
+    turn = _claim()
+    assert turn.source.full is True
+    _done(turn.claim)
+    held = world.detail()["checks_held"]
+    assert list(held) == [_key(src, "page-1")] and held[_key(src, "page-1")]["listed"] is False
+    assert world.detail()["last_full_at"] == world.now.isoformat()
+
+
+@pytest.mark.suite_gate
+def test_a_revoked_turn_clears_the_record(world: _World, library: _Library, suite: _Suite) -> None:
+    """Fails when a turn that ends with revoked access keeps the record of held puts:
+    the source then reads no document and every copy goes."""
+    world.assign()
+    claim = _claim().claim
+    _held_put(claim)
+    assert len(world.detail()["checks_held"]) == 1
+    _done(claim, error="access_revoked")
+    after = world.detail()
+    assert after["status"] == "revoked" and not RECORD_KEYS & after.keys()
+
+
+def test_list_and_inspect_show_an_assigned_sources_held_puts(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader of the namespace is not shown the puts a suite holds for an
+    assigned source (at most 20 by address, the total with the count past the bound),
+    is shown the record's own mark, or reads a state or a count through a token narrowed
+    below the namespace."""
+
+    async def accepts(org: str, namespace: str) -> None:
+        return None
+
+    async def no_plan(org: str, namespaces: list[str]) -> Any:
+        return SimpleNamespace(marked=False)
+
+    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops.source_access, "prepare", no_plan)
+    src = world.assign()
+    detail: dict[str, Any] = {"checks_held_over": 3, "checks_held_over_pending": 8}
+    for n in range(CHECKS_HELD_SHOWN + 5):
+        entry = HeldDocument(
+            source_uri=assigned_uri(src.source_id, f"page-{n}"),
+            suite="handbook",
+            revision=3,
+            state="failed",
+            passed=4,
+            failed=1,
+            unavailable=0,
+            content_sha256=f"{n:064x}",
+        )
+        detail = holds.hold(detail, entry, full=n % 2 == 0) or detail
+    world.states["notes"] = {"state_value": "", "detail": json.dumps(detail)}
+
+    def shown(*, narrowed: bool) -> list[Any]:
+        async def read() -> list[Any]:
+            with acting_as(principal("viewer", subject="vera", namespaces=(HOME,))):
+                listed = await source_ops.handle_knowledge_source_list(
+                    KnowledgeSourceListInput(org=ORG, namespace=HOME)
+                )
+                inspected = await source_ops.handle_knowledge_source_inspect(
+                    KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+                )
+            return [listed.sources[0].sync, inspected.sync]
+
+        monkeypatch.setattr(source_ops, "request_narrowed", lambda: narrowed)
+        return asyncio.run(read())
+
+    addresses = sorted(entry["source_uri"] for entry in detail["checks_held"].values())
+    by_address = {entry["source_uri"]: entry for entry in detail["checks_held"].values()}
+    for sync in shown(narrowed=False):
+        assert [held.source_uri for held in sync.checks_held] == addresses[:CHECKS_HELD_SHOWN]
+        # The recorded entries and the three the last full listing counted past the bound.
+        assert sync.checks_held_total == CHECKS_HELD_SHOWN + 5 + 3
+        assert sync.checks_held[0].model_dump() == {
+            "source_uri": addresses[0],
+            "suite": "handbook",
+            "revision": 3,
+            "state": "failed",
+            "passed": 4,
+            "failed": 1,
+            "unavailable": 0,
+            "content_sha256": by_address[addresses[0]]["content_sha256"],
+        }
+        assert "listed" not in sync.model_dump_json()
+    for sync in shown(narrowed=True):
+        assert [held.source_uri for held in sync.checks_held] == addresses[:CHECKS_HELD_SHOWN]
+        assert sync.checks_held_total == CHECKS_HELD_SHOWN + 5 + 3
+        for held in sync.checks_held:
+            assert (held.state, held.passed, held.failed, held.unavailable) == (
+                "",
+                None,
+                None,
+                None,
+            )
+            assert (held.suite, held.revision) == ("handbook", 3)
+            assert held.content_sha256 == by_address[held.source_uri]["content_sha256"]
+    # A source with nothing held serves both fields empty.
+    world.states["notes"] = {"state_value": "", "detail": json.dumps({"checkpoint": "c"})}
+    for sync in shown(narrowed=False):
+        assert (sync.checks_held, sync.checks_held_total) == ([], 0)
+
+
+@pytest.mark.suite_gate
+def test_the_record_and_the_log_hold_no_document_id_title_link_or_text(
+    world: _World,
+    library: _Library,
+    suite: _Suite,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when an entry of the record carries the document's id, title, link or text,
+    or a log line carries one of them, the copy's address or a hash."""
+    src = world.assign()
+    claim = _claim().claim
+    sent = _upload("page-secret-id", source_link=LINK)
+    unrecorded = _upload("page-other-id", OTHER, source_link=LINK)
+    uri = assigned_uri(src.source_id, "page-secret-id")
+    with caplog.at_level(logging.DEBUG):
+        _held_put(claim, sent)
+        record = json.dumps(world.states)
+
+        async def down(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError(f"no row was written for {uri}")
+
+        monkeypatch.setattr(world, "write_state", down)
+        _held_put(claim, unrecorded)
+    # What the record is for: the address and the hash results are recorded under.
+    assert uri in record and _sha(sent) in record
+    for secret in ("page-secret-id", "Tide tables", "pages.example.com", TEXT, sent["text_sha256"]):
+        assert secret not in record
+    # The record that failed is logged by its exception's type alone.
+    assert [r.getMessage() for r in caplog.records if r.name == turns.log.name] == [
+        "knowledge.source.worker: the record of a held put was not written: RuntimeError"
+    ]
+    for secret in (
+        "page-secret-id",
+        "page-other-id",
+        "Tide tables",
+        "pages.example.com",
+        TEXT,
+        OTHER,
+        sent["text_sha256"],
+        _sha(sent),
+        _sha(unrecorded),
+        uri,
+        _key(src, "page-secret-id"),
+        _key(src, "page-other-id"),
+        claim,
+    ):
+        assert secret not in caplog.text
+
+
+class _RefusedLease:
+    """A sources lease that is not given: busy past its wait, or its store is down."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def __call__(self, org: str, namespace: str, **_: Any) -> _RefusedLease:
+        return self
+
+    async def __aenter__(self) -> None:
+        raise self.error
+
+    async def __aexit__(self, *exc: Any) -> None:
+        return None
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("failure", ["write_state", "lease_busy", "lease_store"])
+def test_a_record_that_cannot_be_written_still_answers_the_refusal(
+    world: _World, library: _Library, suite: _Suite, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Fails when a record that cannot be written (the insert fails, the sources lease
+    is busy past its wait, the lease store does not answer) reaches the worker as another
+    answer than the suite's refusal for a held put and `stored` for an admitted one, or
+    when the next held put does not record its entry."""
+    src = world.assign()
+    claim = _claim().claim
+    first, second = _upload(), _upload("page-2", OTHER)
+    _held_put(claim, first)  # the sentinel: a record that can be written is
+    assert list(world.detail()["checks_held"]) == [_key(src, "page-1")]
+    with monkeypatch.context() as broken:
+        if failure == "write_state":
+
+            async def down(*args: Any, **kwargs: Any) -> None:
+                raise RuntimeError("the store did not answer")
+
+            broken.setattr(world, "write_state", down)
+        else:
+            error: Exception = (
+                OverloadedError("another change to the document sources is running; retry")
+                if failure == "lease_busy"
+                else leases.LeaseUnavailable("the lease store did not answer")
+            )
+            broken.setattr(source_ops, "sources_lease", _RefusedLease(error))
+        _held_put(claim, second)
+        suite.passed.add(_sha(first))
+        assert _put(claim, first).status == "stored"
+        assert list(world.detail()["checks_held"]) == [_key(src, "page-1")]  # neither landed
+    # The next put of each document sets the record right.
+    _held_put(claim, second)
+    assert set(world.detail()["checks_held"]) == {_key(src, "page-1"), _key(src, "page-2")}
+    assert _put(claim, first).status == "unchanged"
+    assert list(world.detail()["checks_held"]) == [_key(src, "page-2")]

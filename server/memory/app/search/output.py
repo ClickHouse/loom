@@ -361,8 +361,12 @@ async def _select_served_hits(
     """Select and authorize the served rows while their retrieval excerpts are intact."""
     input = ctx.input
     _decorate_hits(final_hits, input=input)
-    recent, stale_recent = await _prepend_recent(final_hits, input, ctx.stale_versions)
-    anchored, stale_anchor = await _prepend_anchor(recent, input, ctx.stale_versions)
+    recent, stale_recent = await _prepend_recent(
+        final_hits, input, ctx.stale_versions, work=ctx.actual_work
+    )
+    anchored, stale_anchor = await _prepend_anchor(
+        recent, input, ctx.stale_versions, work=ctx.actual_work
+    )
     ctx.stale_dropped += stale_recent + stale_anchor
     final_hits = _apply_min_body_chars(anchored, input)
     # After the verdict, which read relevance, and the tiers and body floor, which cut

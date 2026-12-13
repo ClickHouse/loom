@@ -62,9 +62,14 @@ def user_name_problem(name: str, reserved: set[str]) -> str:
     return ""
 
 
+def short_list(views: tuple[str, ...]) -> list[str]:
+    """`views` by the short names `--views` takes."""
+    return [view.removeprefix(_PREFIX) for view in views]
+
+
 def short_names(views: tuple[str, ...]) -> str:
     """`views` as `--views` takes them: `memories,runs`."""
-    return ",".join(view.removeprefix(_PREFIX) for view in views)
+    return ",".join(short_list(views))
 
 
 def views_named(names: tuple[str, ...]) -> tuple[tuple[str, ...], str]:
@@ -137,6 +142,51 @@ def revoke_rows(user: str, held: set[tuple[str, str]], now: datetime) -> list[di
 
 def _row(user: str, org: str, ns: str, granted: bool, now: datetime) -> dict[str, object]:
     return dict(zip(ACCESS_COLUMNS, (user, org, ns, granted, now), strict=True))
+
+
+# The SQL users one answer of `insights.sql_access` lists. A fixed bound, so
+# the answer and its one read of the users' grants stay small.
+LISTED_USERS = 500
+
+
+def held_by_any(held: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
+    """The views at least one of the users holds, in the surface's order."""
+    any_holds = {view for views in held.values() for view in views}
+    return tuple(view for view in VIEWS if view in any_holds)
+
+
+def access_statement(
+    *,
+    restricted: bool = False,
+    users: int = 0,
+    views: tuple[str, ...] | None = (),
+    truncated: bool = False,
+    config_only: bool = False,
+) -> str:
+    """Who reads a namespace through the SQL views, in words: `users` SQL
+    users are granted it and hold `views` between them (None: their views were
+    not read). A restricted namespace is read by none, whatever is granted."""
+    if restricted:
+        return "This namespace is restricted: the SQL views leave it out, so no SQL user reads it."
+    one = users == 1
+    who = f"{users} SQL user{'' if one else 's'} {'is' if one else 'are'} granted this namespace"
+    if not users:
+        said = "No SQL user is granted this namespace."
+    elif views is None:
+        said = f"{who}; {'its' if one else 'their'} views could not be read."
+    elif not views:
+        reads = "holds no view, so it reads" if one else "hold no view, so they read"
+        said = f"{who} and {reads} nothing."
+    else:
+        said = f"{who} and {'reads' if one else 'read'} it through {', '.join(short_list(views))}."
+    if truncated:
+        said += f" The list stops at {LISTED_USERS} SQL users; more are granted."
+    if config_only:
+        said += (
+            " The server's repository configuration restricts this namespace, "
+            "and the SQL views still serve it."
+        )
+    return said
 
 
 def draw_password() -> str:

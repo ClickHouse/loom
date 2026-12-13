@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.memory.api.models_common import version_number
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
@@ -162,6 +163,13 @@ class RunCompleteInput(BaseModel):
     # event too — the credit-assignment signal a returned-but-ignored row
     # never earns; on a negative outcome, a `harm` event.
     memories_used: list[str] = Field(default_factory=list, max_length=500)
+    # The version of each `memories_used` key, in the same order, as memory.ask answered
+    # it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a
+    # JSON number rounds in some clients) or an integer; 0 for unknown. Empty: no version
+    # is known. A non-empty list of another length than `memories_used` is refused (422).
+    # No `description`: the default tool listing that carries this op has no room for it,
+    # and the op's text names the field.
+    used_versions: list[int | str] = Field(default_factory=list, max_length=500)
     # The memory_keys the client put in front of the model (after any prompt cap); when
     # set, only memories_used keys in it earn credit, the rest are counted in
     # `undelivered`. Unset (null) bounds nothing; [] credits nothing. At most 500 keys: a
@@ -185,9 +193,11 @@ class RunCompleteInput(BaseModel):
     weight: int = Field(default=1, ge=1, le=100)
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
-    # Key/values merged into the run's stored metadata; keys given here win, except
-    # `session_run`, which only the server writes (one sent is dropped), and `retain`,
-    # which the close sets to the retain mode it applied.
+    # Key/values merged into the run's stored metadata; keys given here win, except the
+    # server's own `session_run`, `retain` and `store_writes`. Only the server writes
+    # `session_run` (one sent is dropped), the close sets `retain` to the retain mode it
+    # applied, and it keeps `store_writes` in its shape with the caller as owner
+    # (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -199,6 +209,11 @@ class RunCompleteInput(BaseModel):
     # verified, promoted, locked, episodic and reflection rows are retained
     # whatever the mode. Never a tombstone.
     retain: Literal["", "keep", "demote", "expire"] = ""
+
+    @field_validator("used_versions")
+    @classmethod
+    def _decimal(cls, v: list[int | str]) -> list[int | str]:
+        return [version_number(entry) for entry in v]
 
 
 class RunCompleteOutput(BaseModel):
@@ -244,13 +259,17 @@ class RunRetractCreditInput(BaseModel):
 
     Name exactly one of `run_id` and `since`; `until` goes with `since`. Each label
     (`used`, `evidence`, `harm`) gets an event of the opposite count, so the totals net to
-    what they were before it and the ledger keeps both."""
+    what they were before it and the ledger keeps both. With
+    retention_memory_usage_events_days above 0, only labels credited in its last N - 1
+    days are found: a window that starts earlier cancels the part inside them."""
 
     org: str
     namespace: str
     # The run whose credit to cancel ("" = none; set it or `since`, not both): the
     # caller's own labels on it, or every principal's for an admin of the namespace, who
-    # also reaches a run with labels but no ledger row there.
+    # also reaches a run with labels but no ledger row there. A run with no ledger row
+    # whose labels all left the usage retention answers as missing; one with a row
+    # answers with nothing retracted.
     run_id: str = Field(default="", max_length=128)
     # Start of the window (UTC), from the start of its second, at most 30 days before
     # `until`; set it or `run_id`, not both: the caller's own labels credited at or after
@@ -307,6 +326,9 @@ class RunRow(ProjectedRow):
     grade_ref: str = ""
     graded_at: str = ""
     memories_used: list[str] = Field(default_factory=list)
+    # The version the client named beside each key of `memories_used`, in the same
+    # order, as decimal text ("0" = none named); empty when the report named no version.
+    used_versions: list[str] = Field(default_factory=list)
     memories_written: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
@@ -552,6 +574,10 @@ class RunRelianceItem(BaseModel):
     revisions: list[RunRelianceRevision] = Field(default_factory=list)
     # The newest receipt of the item, ISO UTC; empty for `not_recorded`.
     last_served_at: str = ""
+    # The version the report named for the item, as decimal text: the client's claim,
+    # among `revisions` only for `reported_and_served`. Empty when the report named no
+    # version, and on a `returned` item.
+    reported_version: str = ""
     # With `include_content`: what the item says today. Null without it.
     now: RunRelianceNow | None = None
 
@@ -562,15 +588,17 @@ class RunRelianceOutput(BaseModel):
     found: bool
     # One entry per item: `returned` (served, not reported), `reported` (the client's
     # claim, for an item the record holds), `reported_and_served` (the claim names a
-    # served revision), `not_recorded` (reported, no record: not a mismatch). Reported
-    # items first, in the order reported; then the others, last served first.
+    # version the record holds for the item), `not_recorded` (reported, no record: not a
+    # mismatch). Reported items first, in the order reported; then the others, last
+    # served first.
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
-    # most recently, 500 recorded items in all (200 with `include_content`), and the 32
-    # highest recorded (content hash, version) pairs of each. A version read with and
-    # without its hash is two pairs, and a receipt that names no revision is one: an
-    # item past its 32 pairs can list fewer than 32 versions, or every version the
-    # record holds. `keys` reaches an item a cut answer left out.
+    # most recently, 500 recorded items in all (200 with `include_content`), and 32
+    # recorded (content hash, version) pairs of each: those of the version its report
+    # names, then the highest. A version read with and without its hash is two pairs,
+    # and a receipt that names no revision is one: an item past its 32 pairs can list
+    # fewer than 32 versions, or every version the record holds. `keys` reaches an item
+    # a cut answer left out.
     truncated: bool = False
     # What the answer covers and every reason it may be incomplete: a run with no
     # receipt is never `complete`, so an empty list is not read as "nothing was served".
@@ -603,13 +631,13 @@ class RunListInput(BaseModel):
     ] = "started_desc"
     # Only runs whose goal, run id or agent holds this text, in any case; "" is no filter.
     q: str = Field(default="", max_length=200)
-    # The Runs page folds runs that neither relied on nor wrote a memory.
-    # Folding on the client, after `limit`, can leave a chatty consumer's page
-    # empty: its newest runs are all hollow while filled runs sit further
-    # back. `with`
-    # keeps only runs with a relied-on or written memory, `without` only the
-    # hollow ones, "" (default) every run. It is a WHERE clause, so `limit`
-    # counts the rows the caller will actually see.
+    # The Runs page folds runs that neither relied on nor wrote a memory, unless they
+    # went off the record. Folding on the client, after `limit`, can leave a chatty
+    # consumer's page empty: its newest runs are all hollow while filled runs sit
+    # further back. `with` keeps only runs with a relied-on or written memory or an
+    # off-the-record mark (`metadata.off_record`), `without` only the rest, ""
+    # (default) every run. It is a WHERE clause, so `limit` counts the rows the
+    # caller will actually see.
     memory_activity: Literal["", "with", "without"] = ""
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.

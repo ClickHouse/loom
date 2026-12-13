@@ -378,9 +378,7 @@ async def _read_and_keep(
     ended = await read(str(key[-1]))
     if _forgets_of(key) != forgets:
         return ended  # a write here overtook the read: the next check reads afresh
-    left = settings.grant_cache_ttl_seconds - (time.monotonic() - started)
-    if left > 0:
-        _ENDED.put(key, ended, ttl_s=left)
+    _ENDED.put(key, ended, started=started)
     return ended
 
 

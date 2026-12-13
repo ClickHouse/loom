@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -188,6 +188,7 @@ function FactList({
       <ul ref={listRef} className="space-y-1">
         {shown.map((f) => {
           const rel = relationLabel(f.relation);
+          const deleted = f.sources.filter((sref) => sref.status === "deleted").length;
           const link = (e: string) => (
             <Link
               component="button"
@@ -228,20 +229,24 @@ function FactList({
                     <Icon name="warning" size="xs" color="var(--color-warn)" aria-hidden="true" /> stale —{" "}
                     {f.sources.length} source row
                     {f.sources.length === 1 ? "" : "s"}, none active
+                    {deleted > 0 && ` · ${deleted} deleted`}
                   </span>
                 ) : f.sources.length > 0 ? (
                   <span className="flex items-center gap-1 min-w-0">
                     {f.sources.slice(0, 2).map((sref) => (
-                      <Chip
-                        key={sref.memory_key}
-                        label={sref.memory_key}
-                        mono
-                        outline
-                        tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
-                        ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
-                        onClick={() => onOpenMemory(sref.memory_key)}
-                        className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
-                      />
+                      <Fragment key={sref.memory_key}>
+                        <Chip
+                          label={sref.memory_key}
+                          mono
+                          outline
+                          tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
+                          ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
+                          onClick={() => onOpenMemory(sref.memory_key)}
+                          className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
+                        />
+                        {/* The struck key alone does not say why: a deleted memory is named. */}
+                        {sref.status === "deleted" && <span className="shrink-0">deleted</span>}
+                      </Fragment>
                     ))}
                     {f.sources.length > 2 && <span>+{f.sources.length - 2}</span>}
                   </span>
@@ -544,7 +549,8 @@ export function Inspector({
             walks from it
           </li>
           <li>
-            a typed fact with no active row left is marked <span className="text-warn">stale</span>
+            a typed fact with no active row left is marked <span className="text-warn">stale</span>; a source whose
+            memory was deleted is labeled deleted
           </li>
           <li>the outline under the picture reads the same tree by keyboard</li>
         </ul>

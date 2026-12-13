@@ -155,3 +155,25 @@ async def test_pin_with_kept_tags_reads_decided_after_unpin(
         await _call(a, "memory.unpin", memory_key="test_run")
         after = await _call(a, "memory.get", memory_key="test_run")
         assert (after["pinned"], after["stage"]) == (False, "decided")
+
+
+@pytest.mark.asyncio
+async def test_revised_tags_read_decided(control_plane_url, mint_test_token) -> None:
+    """The adoption's write: a revision of the idea's row with `adopted_tags` as its tags
+    is a second version of the same row, which reads decided."""
+    async with await _agent(control_plane_url, mint_test_token) as a:
+        tags = [*CAPTURED, "decision:proposed"]
+        await _plant(a, "test_run", HEDGED, tags)
+        idea = await _call(a, "memory.get", memory_key="test_run")
+        assert idea["stage"] == "undecided"
+        await _call(
+            a,
+            "memory.update_by_id",
+            memory_id=idea["memory_id"],
+            value=IDEA,
+            tags=memory_stage.adopted_tags(tags, ["user"]),
+        )
+        history = await _call(a, "memory.history", memory_key="test_run")
+        got = await _call(a, "memory.get", memory_key="test_run")
+        assert len(history["rows"]) == 2 and got["memory_id"] == idea["memory_id"]
+        assert (got["value"], got["said_by"], got["stage"]) == (IDEA, "mixed", "decided")

@@ -165,7 +165,7 @@ EXEMPT_WRITERS = {
     "server/router/orgs.py": {
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
-        ("update", "UPDATE", "loom_router.org_directory"): 3,
+        ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
@@ -206,7 +206,10 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/vector_index_ddl.py": {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
-    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 6},
+    "server/core/vectors/index/state.py": {
+        ("sql", "INSERT INTO", "{t}"): 5,
+        ("write_layered_sql", "INSERT INTO", "{t}"): 1,
+    },
     # Each namespace's Postgres write stamp, only ever raised.
     "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -278,7 +281,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("create_snapshot", "CREATE TABLE", "loom.{names.snapshot}"): 1,
         ("complete_snapshot", "ALTER TABLE", "loom.{names.snapshot}"): 1,
         ("discard_snapshot", "DROP TABLE", "loom.{names.snapshot}"): 1,
-        ("snapshot_query_running", "CREATE TABLE", "loom.{names.snapshot}"): 1,
+        ("create_snapshot", "INSERT INTO", "loom.{names.snapshot}"): 1,
     },
     "server/insights/store/provider_target.py": {
         ("ensure_target", "CREATE TABLE", "loom.{names.target}"): 1,
@@ -388,6 +391,10 @@ MIGRATION_WRITERS = {
     # The owner claim's columns.
     "schemas/router_migrations/007_org_owner_claim.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 4,
+    },
+    # When an org was suspended.
+    "schemas/router_migrations/008_org_suspension.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 1,
     },
 }
 

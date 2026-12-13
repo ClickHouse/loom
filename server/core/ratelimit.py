@@ -101,33 +101,45 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # Knowledge reads other than search, query and a citation check: a document, a listing, a
 # job's status. A dashboard page or an agent polling an ingest issues several in a row,
 # which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
-# would then refuse the namespace's next write. knowledge.inspect and
-# knowledge.schema_checks.list stay in knowledge.add: each reads the whole namespace, so
-# the tight bucket bounds it. Every op named here is `read_only` except six that change
-# nothing and read above the viewer floor: the three knowledge.suites reads (admin),
-# knowledge.corrections.get and knowledge.corrections.list (writer), and
-# knowledge.source.worker_resources, which reads at the writer floor; a person pages and
-# searches an account several times in a row, and the worker channel's four slots bound
-# each call.
+# would then refuse the namespace's next write. knowledge.inspect,
+# knowledge.schema_checks.list and knowledge.dedup_list stay in knowledge.add: each reads
+# the whole namespace (knowledge.dedup_list groups every live document, and on request
+# every live chunk, by content hash), so the tight bucket bounds it. Every op named here
+# is `read_only` except twelve that change nothing. Nine are idempotent and read above
+# the viewer floor: the three knowledge.suites reads, knowledge.gaps.list,
+# knowledge.query_history.list and knowledge.source.worker_profiles (admin);
+# knowledge.corrections.get and knowledge.corrections.list (writer); and
+# knowledge.source.worker_resources (writer), where a person pages and searches an
+# account several times in a row, and the worker channel's four slots bound each call.
+# Three are not idempotent, so that an answer is never replayed: knowledge.reports.list
+# (viewer), knowledge.source.push_status (admin) and
+# knowledge.source.worker_assign_preview (admin). With the preview here, a dialog that
+# previews before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.dataset_get",
         "knowledge.formats",
+        "knowledge.gaps.list",
         "knowledge.get",
         "knowledge.ingest_status",
         "knowledge.list",
         "knowledge.outline",
+        "knowledge.query_history.list",
         "knowledge.reads",
         "knowledge.reports.get",
+        "knowledge.reports.list",
         "knowledge.schema_checks.get",
         "knowledge.source.inspect",
         "knowledge.source.list",
         "knowledge.source.live",
         "knowledge.source.parse_links",
+        "knowledge.source.push_status",
         "knowledge.source.worker_accounts",
+        "knowledge.source.worker_assign_preview",
         "knowledge.source.worker_capabilities",
+        "knowledge.source.worker_profiles",
         "knowledge.source.worker_resources",
         "knowledge.suites.get",
         "knowledge.suites.list",
@@ -523,8 +535,8 @@ class Limiter:
         # an attempt, on the limiter's clock. This process's own record under both
         # backends, rebuilt from traffic: it sizes a share and admits nothing by itself.
         self._group_seen: dict[tuple[str, ...], dict[str, float]] = {}
-        # Unusable override rows already warned about, said once per row.
-        self._unusable_warned: set[tuple[str, tuple[str, ...], str]] = set()
+        # Override rows already warned about (skipped or raised), said once per row.
+        self._warned_rows: set[tuple[str, tuple[str, ...], str]] = set()
         # Host-shared table. Resolved lazily from settings on
         # first use and re-resolved when the governing settings change, so a
         # test that flips them gets the backend it asked for.
@@ -586,20 +598,30 @@ class Limiter:
         limit changed."""
         from server.core import runtime_overrides as ro
 
+        def warn_once(kind: str, k: tuple[str, ...], v: Any, note: str) -> None:
+            row = (kind, k, repr(v))
+            if row not in self._warned_rows:
+                self._warned_rows.add(row)
+                log.warning("rate limiter: override %s %s (%r): %s", kind, k, v, note)
+
         def limits(kind: str) -> dict[tuple[str, str], Limit]:
             out: dict[tuple[str, str], Limit] = {}
             for k, v in snapshot.get(kind, {}).items():
                 try:
                     lim = Limit(float(v["capacity"]), float(v["rate"]))
-                    if len(k) == 2 and lim.capacity > 0 and lim.rate >= 0:
-                        out[(k[0], k[1])] = lim
-                        continue
+                    usable = len(k) == 2 and lim.capacity > 0 and lim.rate >= 0
                 except (KeyError, TypeError, ValueError):
-                    pass
-                row = (kind, k, repr(v))
-                if row not in self._unusable_warned:
-                    self._unusable_warned.add(row)
-                    log.warning("rate limiter: override %s %s unusable (%r); skipped", kind, k, v)
+                    usable = False
+                if not usable:
+                    warn_once(kind, k, v, "unusable; skipped")
+                    continue
+                if lim.capacity < 1:
+                    # A call costs one token, so a smaller bucket would refuse every call.
+                    # An N-1 replica, or an earlier release, can store one; it applies at
+                    # one token so the row still throttles.
+                    warn_once(kind, k, v, "capacity below the one token a call costs; raised to 1")
+                    lim = Limit(1.0, lim.rate)
+                out[(k[0], k[1])] = lim
             return out
 
         ns, org = limits(ro.RATELIMIT_NAMESPACE), limits(ro.RATELIMIT_ORG)

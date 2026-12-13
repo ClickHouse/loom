@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from .catalog import EVALUATION_ID
+
 SCHEMA = 1
 # The correction turn the agent receives, one bullet per violated convention.
 CORRECTION_HEADER = "Before this is done, please fix these in your change:"
@@ -42,6 +44,24 @@ ReplacementState = Literal["unstated", "carried", "current", "stale"]
 
 class ConventionError(ValueError):
     """A conventions file or a qualification input the study refuses."""
+
+
+class ConventionsMissing(ConventionError):
+    """The evaluation profile has no conventions file, so it cannot run the study."""
+
+
+def conventions_path(root: Path, evaluation: str) -> Path:
+    """`evals/<evaluation>/conventions.json` under the checkout, or ConventionsMissing
+    with the one line every caller prints before anything costs money."""
+    if not isinstance(evaluation, str) or not EVALUATION_ID.fullmatch(evaluation):
+        raise ConventionsMissing("Select a published evaluation id")
+    path = Path(root) / "examples/software_factory/evals" / evaluation / "conventions.json"
+    if path.is_symlink() or not path.is_file():
+        raise ConventionsMissing(
+            f"evals/{evaluation}/conventions.json not found; the corrections study needs "
+            "a profile with conventions (flask has one)"
+        )
+    return path
 
 
 @dataclass(frozen=True)

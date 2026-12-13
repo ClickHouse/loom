@@ -21,6 +21,7 @@ from pydantic import (
     StrictBool,
     ValidatorFunctionWrapHandler,
     WrapValidator,
+    field_validator,
     model_serializer,
     with_config,
 )
@@ -44,6 +45,10 @@ class SearchInput(BaseModel):
     agent: str = "-"
     # The question, searched in every plane at once.
     query: str = Field(min_length=1)
+    # An exact phrase every conversation hit must hold, such as an error string; the
+    # conversation section then lists the turns holding it, newest first, and a leading
+    # home fact withholds none of them. The other sections ignore it.
+    phrase: str | None = Field(default=None, min_length=1, max_length=200)
     # At most this many hits per section (1-100); tracker search caps it at 50,
     # duplicate checks at 10.
     top_k: int = Field(default=5, ge=1, le=100)
@@ -79,9 +84,24 @@ class SearchInput(BaseModel):
     # sources are not run. Send it on every page call. Not combinable with `bodies: "unit"`
     # or a time field.
     reviewed_only: bool = False
+    include_scoped: bool = Field(
+        default=False,
+        description=(
+            "True also returns memories kept for one session, branch or person, each "
+            "labelled; pass true when the user refers to this task, session or branch; "
+            "default false leaves them out."
+        ),
+    )
     # A `memory.next_page` handle from an earlier answer, to read the memory leg's next page;
     # empty = the first page.
     page: str = Field(default="", max_length=120)
+
+    @field_validator("phrase")
+    @classmethod
+    def _blank_phrase_is_none(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return v.strip() or None
 
 
 class LiveSearchHit(BaseModel):

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -11,6 +11,7 @@ from server.memory.app.projections import (
     _repair_contradictory_triples,
     write_entity_edges,
 )
+from server.memory.domain.graph_quality import triple_start
 
 # The repair's transaction time, in whole seconds as ClickHouse stores it.
 _T = datetime(2026, 9, 12, 10, 0, 0)
@@ -312,6 +313,81 @@ async def test_undated_single_valued_fact_orders_by_arrival(_declared) -> None:
     _, qparams = ch.query_all_calls[0]
     assert qparams["subjects"] == ["task-1"] and qparams["relations"] == ["status"]
     assert isinstance(repairs[0].valid_to, datetime)
+
+
+@pytest.mark.asyncio
+async def test_an_ended_value_with_no_start_does_not_close_a_value_that_began_before_it(
+    _declared,
+) -> None:
+    """ "User lived in London until 2023-06-01", written after "User lives in Paris" from
+    2026-05-01: London has no start, so it sits a second before its end, older than
+    Paris, and closes its own row. Fails when London sits at its arrival and closes the
+    current Paris."""
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "subject": "user",
+                "relation": "live_in",
+                "object": "paris",
+                "valid_from": datetime(2026, 5, 1),
+                "valid_to": None,
+                "seen_at": _SEEN_BEFORE,
+            },
+        ]
+    )
+    london = {
+        "subject": "user",
+        "relation": "live_in",
+        "object": "london",
+        "valid_from": None,
+        "valid_to": datetime(2023, 6, 1),
+    }
+    repairs = await _repair_contradictory_triples(_bulk_input(), [london], ch=ch, at=_T)
+    assert [(r.old_object, r.new_object) for r in repairs] == [("london", "paris")]
+
+
+def test_a_new_triple_with_no_start_starts_before_an_end_that_had_passed() -> None:
+    """The start a new triple takes in its relation's order: its `valid_from`; else, for
+    one whose end had passed when it was seen, a second before that end; else none, and
+    it starts when seen. Fails when an end still to come dates the triple, which keeps
+    the older value open until then, or when an ended triple starts at its arrival."""
+    end, seen = datetime(2026, 3, 1), datetime(2026, 12, 12)
+    assert triple_start(datetime(2025, 1, 1), end, seen) == datetime(2025, 1, 1)
+    assert triple_start(None, end, seen) == datetime(2026, 2, 28, 23, 59, 59)
+    assert triple_start(None, end, end) == datetime(2026, 2, 28, 23, 59, 59)
+    assert triple_start(None, None, seen) is None
+    assert triple_start(None, datetime(2027, 3, 1), seen) is None
+    assert triple_start(None, datetime(2027, 3, 1, tzinfo=UTC), seen) is None
+
+
+@pytest.mark.asyncio
+async def test_a_value_with_no_start_that_has_not_ended_closes_the_old_one_now(_declared) -> None:
+    """ "task-1 is blocked until 2027-03-01", with no start, holds now: it is ordered by its
+    arrival and closes the open value at once. Fails when its future end dates it, which
+    leaves both values current until then."""
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "subject": "task-1",
+                "relation": "status",
+                "object": "in progress",
+                "valid_from": datetime(2026, 9, 3),
+                "valid_to": None,
+                "seen_at": _SEEN_BEFORE,
+            },
+        ]
+    )
+    blocked = {
+        "subject": "task-1",
+        "relation": "status",
+        "object": "blocked",
+        "valid_from": None,
+        "valid_to": datetime(2027, 3, 1),
+    }
+    repairs = await _repair_contradictory_triples(_bulk_input(), [blocked], ch=ch, at=_T)
+    assert [(r.old_object, r.valid_to) for r in repairs] == [("in progress", _T)]
 
 
 @pytest.mark.asyncio

@@ -27,8 +27,9 @@ class CompilerSetup(unittest.TestCase):
             self.assertIn("https://nodejs.org/dist/v22.23.4/", pins["node_url"])
             self.assertTrue(setup.CONVERTER.is_file())
 
-    def test_nine_revisions_share_only_the_authored_dependency_environment(self):
+    def test_authored_revisions_share_only_the_authored_dependency_environment(self):
         lock = setup._read(setup.LOCK)
+        locked = len(lock["tasks"])
         dependency = lock["tasks"][-1]["task_id"]
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)
@@ -51,10 +52,11 @@ class CompilerSetup(unittest.TestCase):
                 )
                 tasks[key] = dict(image=images[dependency]["image"])
             rows = setup.compiler_revisions(assets, dict(fixtures=fixtures, tasks=tasks))
-            self.assertEqual(len(rows), 9)
-            self.assertEqual(len({row["base_commit"] for row in rows}), 9)
+            # One row per locked task, then each authored fixture's revisions A and B.
+            self.assertEqual(len(rows), locked + 6)
+            self.assertEqual(len({row["base_commit"] for row in rows}), locked + 6)
             self.assertEqual(sum(row["revision"] == "A" for row in rows), 3)
-            self.assertEqual({row["dependency_task_id"] for row in rows[3:]}, {dependency})
+            self.assertEqual({row["dependency_task_id"] for row in rows[locked:]}, {dependency})
             selected = setup.compiler_revisions(
                 assets, dict(fixtures=fixtures, tasks=tasks), task_ids=frozenset({"authored-0"})
             )

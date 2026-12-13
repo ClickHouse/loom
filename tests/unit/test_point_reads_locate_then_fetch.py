@@ -162,8 +162,8 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
             self.params.append(params)
             if _selects_value(sql):
                 return [
-                    {"memory_id": "m", "version": 7, "value": "v7"},
-                    {"memory_id": "m", "version": 5, "value": "v5"},
+                    {"memory_id": "m", "version": 7, "value": "v7", "value_json": "{}"},
+                    {"memory_id": "m", "version": 5, "value": "v5", "value_json": '{"a":1}'},
                 ]
             return [
                 {"memory_id": "m", "version": 7, "confidence": 1.0, "created_at": "t7"},
@@ -172,7 +172,11 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
 
     ch = _Hist([], [])
     rows = await memory_repo.list_history(_IDENT, "k", limit=8, ch=ch, scope=WHOLE_NAMESPACE)
-    assert [(r.version, r.value) for r in rows] == [(7, "v7"), (5, "v5")]
+    # The JSON column rides with the text: the two give the value a version serves.
+    assert [(r.version, r.value, r.value_json) for r in rows] == [
+        (7, "v7", "{}"),
+        (5, "v5", '{"a":1}'),
+    ]
     listing, values = ch.sqls
     assert (
         not _selects_value(listing)
@@ -181,6 +185,7 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
     )
     assert (
         "version IN {vs:Array(UInt64)}" in values
+        and "toString(value_json) AS value_json" in values
         and ch.params[1] is not None
         and ch.params[1]["vs"] == [7, 5]
     )

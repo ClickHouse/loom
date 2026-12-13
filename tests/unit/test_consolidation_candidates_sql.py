@@ -11,6 +11,7 @@ import pytest
 
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
+from server.memory.domain import fact_scope
 from server.memory.domain.entity_sentinels import (
     NONE_SENTINEL,
     PARSE_FAILED_SENTINEL,
@@ -201,3 +202,35 @@ def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
     # The rows are there to be read: the one beside them that nothing holds is answered.
     (read,) = _candidates(*held, free, ids=(*ids, _DOG_NAME), keys=(*keys, "free"))
     assert (read["memory_key"], read["memory_id"]) == ("free", _DOG_NAME)
+
+
+def _tags(values: list[str]) -> str:
+    return "[" + ", ".join(f"'{t}'" for t in values) + "]"
+
+
+def test_a_scoped_row_never_joins_a_cluster() -> None:
+    """A session, branch and person row beside an everywhere row of one vector and one
+    entity. Fails when the statement answers a scoped row: the summary is written at
+    session '-' with the union of its members' tags, so the everywhere row would come
+    back scoped, and a scoped row would outlive its session or branch."""
+    scoped_tags = {
+        "scope:session": ["scope:session", "lineage:abc"],
+        "scope:branch": ["scope:branch", "repo:0a1b2c3d4e", "branch:feat/x"],
+        "scope:person": ["scope:person", "person:0123456789abcdef"],
+    }
+    assert set(scoped_tags) == set(fact_scope.SCOPE_TAGS)
+    ids = tuple(f"{n}0000000-0000-4000-8000-000000000000" for n in range(1, 4))
+    # Provenance alone keeps a row a candidate.
+    everywhere = _row(
+        "everywhere", 100, _ONES, ["bowie"], _DOG_NAME, tags=_tags(["branch:feat/x", "lineage:abc"])
+    )
+    scoped = [
+        _row(f"k_{i}", 200 + i, _ONES, ["bowie"], memory_id, tags=_tags(tags))
+        for i, (memory_id, tags) in enumerate(zip(ids, scoped_tags.values(), strict=True))
+    ]
+    rows = _candidates(everywhere, *scoped)
+    assert [r["memory_key"] for r in rows] == ["everywhere"]
+    assert all(len(c) < 2 for c in consolidate._cluster_rows(rows, _THRESHOLD))
+    # An apply that names the scoped rows, as a preview made before they were scoped did.
+    keys = tuple(f"k_{i}" for i in range(len(ids)))
+    assert _candidates(everywhere, *scoped, ids=ids, keys=keys) == []

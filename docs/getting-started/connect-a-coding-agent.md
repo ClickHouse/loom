@@ -16,8 +16,10 @@ only, so for a namespace of another org, or where nobody can sign up, an operato
 their token (`loom mint-token`). Install the plugin or MCP entry below; the next
 session can recall what an agent saved. What the Claude Code and Codex plugins send to
 Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
-is off by default; the namespace owner turns it on with the **Record conversations**
-switch on the dashboard's Conversations page, or with `conversation.set_logging`. To run a
+is off by default. In a namespace that is yours alone you turn it on yourself: the
+plugin's `record_sessions` option (or `loom install --record-sessions`) does it once, or the
+**Record conversations** switch on the dashboard's Conversations page; a shared
+namespace's admin turns it on there or with `conversation.set_logging`. To run a
 server yourself, start with the [quickstart](quickstart.md); to have your agent install a
 pinned release and prove it works, give it the latest release's
 `https://github.com/ClickHouse/loom/releases/latest/download/agent-setup.txt` ([Set up
@@ -49,7 +51,9 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   the sessions it wrote itself, not the ones your sign-in or your other machines wrote.
   Make a **My coding agent** token instead; the Claude Code plugin says so once at session
   start ("Loom: this token writes as itself, so in _namespace_ it finds only the sessions
-  it wrote.").
+  it wrote."), and a session search that finds nothing there answers "Only this token's
+  sessions are searched in _namespace_: it writes as itself. A "My coding agent" token
+  searches all of yours."
 
 <a id="claude-code"></a>
 

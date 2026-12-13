@@ -1,4 +1,5 @@
-"""The manual clock moves only when told and records every sleep; `idle_time` runs a loop on it."""
+"""The manual clock moves only when told and records every sleep; `idle_time` runs a loop
+on it; installed as the process clock, it leaves the org directory of a unit test readable."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import time
 
 import pytest
 
+from server.core import org_registry
 from tests.unit.clock_fake import ManualClock, idle_time
 
 
@@ -61,3 +63,14 @@ def test_idle_time_moves_only_while_every_task_waits_and_restores_the_loop() -> 
         with idle_time(loop, ManualClock()):
             runner.run(busy_then_waiting())
         assert "time" not in vars(loop) and "select" not in vars(loop._selector)
+
+
+async def test_a_pass_under_a_manual_clock_reads_the_org_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the unit fixture leaves the org directory copy's first read due on the
+    process clock alone: a manual clock reads lower, the read never comes due, and a
+    worker pass that gets no list of refused orgs takes no org's work."""
+    monkeypatch.setattr(time, "monotonic", ManualClock().monotonic)
+    assert org_registry.gates_locally()
+    assert await org_registry.work_refused() == []

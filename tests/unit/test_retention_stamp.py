@@ -195,8 +195,20 @@ async def test_an_insert_into_a_stamped_table_without_a_stamper_refuses(
 
 
 def test_the_stamped_tables_are_the_managed_tables_but_the_audit_log() -> None:
-    managed = {t.table for t in retention_overrides.TARGETS}
+    managed = {t.table for t in retention_overrides.TARGETS if t.per_namespace}
     assert retention_stamps.STAMPED_TABLES == managed - {"loom.audit_log"}
+
+
+async def test_the_usage_events_take_no_stamps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One global window: no stamp to backfill or read, and an insert with no stamper
+    registered sends no stamp column."""
+    table = "loom.memory_usage_events"
+    assert not retention_overrides.namespace_retention_applies(table)
+    assert retention_overrides.stamp_targets(table, frozenset({table})) == frozenset()
+    monkeypatch.setattr(retention_stamps, "_stamper", None)
+    rows = [{"org": "o", "namespace": "n"}]
+    await retention_stamps.stamp_rows(None, table, rows)
+    assert rows == [{"org": "o", "namespace": "n"}]
 
 
 def test_namespace_retention_follows_the_authority(monkeypatch: pytest.MonkeyPatch) -> None:

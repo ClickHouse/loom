@@ -105,6 +105,11 @@ Ask, in order — and write only what earns a "yes":
 5. Did I discover something non-obvious that cost real effort to find?
 6. Did I write anything above as an inference that is now confirmed? (Raise
    `confidence`, drop the "Inferred" prefix.)
+7. Scoped notes: list them with
+   `loom_op memory.list {"tags": ["scope:session", "scope:branch"], "agent": "*", "user_id": "*", "session_id": "*", "limit": 20}`;
+   name the ones from this task to the user and ask whether any should apply
+   everywhere; on yes call
+   `loom_op memory.apply_everywhere {"namespace": "<namespace>", "memory_key": "<key>", "agent": "*"}`.
 
 Then, where the server offers it, call `namespace.validate` for the
 namespace you wrote to and act on findings that name your keys (a
@@ -123,6 +128,45 @@ passes; `info` findings never block. A sibling hook (`loom-namespace-health`) au
 the first stop with one line only when a finding is critical; it is not
 about your keys but about how the namespace is being used — answer it by
 running `/loom-optimize`, not by rewriting rows by hand.
+
+A memory served with `(out of date: …)` names a PR or issue that has since merged or closed.
+If the reply's legend says a line with `by=` is a teammate's and this line names a writer
+(`by=`, or `by <name>` in the head of a pre-edit block line), tell the user and change
+nothing; say that its writer, or a namespace admin in the dashboard's Memory inspector, can
+update it. Otherwise ask the user once per session, for all of them together, whether to
+update, delete or keep each: before you would rely on one, or else in the same end-of-task
+message as this review, never as a separate question. Act only on the answer:
+`loom_memory_update`, `loom_memory_delete`, or, on a keep, `loom_op memory.verify` with the
+`memory_id` and the `content_sha256` from `loom_memory_get` (as `if_match_sha256`) and
+`actor: "process:you"` (a Loom with sign-in takes the actor from your token and ignores this
+one). To list every out-of-date memory in the namespace, call `loom_op memory.health` with
+`events_only: true` and read `staleness.event_flagged_rows` (`by` names each writer).
+
+## Review: memories waiting for review
+
+With capture review on, memories Loom learns from the user's sessions wait for their OK.
+Loom offers a round at most once a session; run one whenever the user asks ("review Loom
+memories" or a clear request), as many as they ask for, never on a bare "yes". Helper (run it
+in the same Bash call as each command below):
+`LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/null | sort -V | tail -1)}"; LW="${LR%/}/bin/loom-memories-waiting.mjs"; LN="${LR%/}/bin/loom-node"`
+
+1. `sh "$LN" "$LW" list --json`. Say its `empty` or `unavailable` line if set; else its `header`.
+2. Show the rows numbered, one line each: `text`, then `(note)` when set. Then `legend` and
+   `sensitive` when set. Never show refs or hashes.
+3. Suggest a decision per number with a few words of why. Drop status lines, task-only notes
+   and ideas nobody adopted. Keep a rule only when the repository confirms it (check the
+   file it names), the user said it, or it recurred; never keep a `said=assistant` row on
+   its own word. When a row complements the one it replaces, suggest a merging edit; of
+   rows replacing the same memory, keep or edit at most one. End with: Reply "ok" to apply
+   that, "ok, but keep 4" to change one, "2: <new text>" to rewrite one, or "later".
+4. Wait for the user's reply; never apply without it. "ok" is your suggestion; a reply
+   naming only changes ("keep 4") means "ok, but keep 4": say so. "later" applies nothing.
+   Ask once if unclear.
+5. Pipe the decisions to `sh "$LN" "$LW" apply` (shape: `apply --help`), step 3 as
+   `suggested`; relay its line. After "run list again", list and show again.
+
+"undo" runs `… undo`; "hold Loom memories" `… on`; "stop holding Loom memories" `… off`.
+Relay what they print. Let a Loom line the user ignores pass.
 
 ## The gate: verify before you claim, and say so when you cannot
 
@@ -192,6 +236,14 @@ governed fact. Your own fact: update it.
 - A document: `target_kind: "document"`, `target_key` (the hit's
   `source_uri`) and, from `knowledge.get` of it, `target_doc_id` (`doc_id`)
   and `target_version` (`revision`).
+- A search that found nothing usable shows `Request id: <id>` in its text
+  and `request_id` in its result.
+- When the person confirms the knowledge should exist, file a report:
+  `kind: "missing"`, the `problem`, the namespace the search read, and
+  `search` holding that `request_id`, the `op` and the `abstain_code`,
+  `term_leg` and `retrieval_risk` the result showed. For `loom_search` the
+  op is `search.query` and the fields are the memory section's.
+- Send no query text in `search`.
 - `problem`: what is wrong, in the person's words. `suggested_correction`
   is optional. `run_id` only for a run filed in that namespace.
 - A report changes nothing: still save what the person stated as their own

@@ -1,6 +1,6 @@
-"""The refs leg of the code-link pass: the PRs and issues each memory's text names, kept
-current with that text in loom.memory_event_refs (docs/architecture/memory-architecture.md,
-"Memories made stale by an event").
+"""The refs leg of the code-link pass: the PRs, issues and branches each memory's text
+names, kept current with that text in loom.memory_event_refs
+(docs/architecture/memory-architecture.md, "Memories made stale by an event").
 
 `code_links.link_memories` hands every memory it links to `extract_org` too, so refs ride
 the link worker's queue and its backfill. `event_backfill` reads every memory that may
@@ -20,8 +20,9 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_reads import Cursor
 from server.code.domain.index.remote import repo_tag
-from server.code.domain.index.repos import derived_once
+from server.code.domain.index.repos import derived_once, repo_for_namespace
 from server.core import org_registry
 from server.core.ch import query_tag
 from server.core.hashing import hash_text
@@ -35,12 +36,13 @@ from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as store
 from server.settings import settings
 
-# Not settings: the event backfill's pages a pass, and the seconds they may take.
+# The event backfill's pages a pass, each of LOOM_MEMORY_CODE_LINKS_BATCH rows.
 _BACKFILL_PAGES = 10
+# not a setting: the pages and the batch set the pace; this cuts a slow pass short
 _BACKFILL_S = 10.0
-# Not a setting: how long after the backfill finishes the one queue catch-up starts, and
-# how far past that finish it reads (a rollout of up to an hour).
-_CATCH_UP_AFTER_S = 3600
+# How long after the backfill finishes the one queue catch-up starts, and how far past
+# that finish it reads.
+_CATCH_UP_AFTER_S = 3600  # not a setting: the table's rolling-upgrade rule states the hour
 _QUERY_TAG = "worker.memory_code_links.event_refs"
 
 
@@ -186,22 +188,31 @@ def _still_hold(old: list[dict[str, Any]], inputs: str, refs: dict[tuple[str, st
 def _resolve(org: str, cns: str, tag: str, found: list[Found]) -> dict[tuple[str, str], Found]:
     """(code namespace, ref) -> the ref, for each ref the memory names. In an indexed
     repository (`cns`) a ref is stored under it, or under the repository a full URL names
-    when this org indexes that one (a URL to another repository is left out). A memory of
-    a repository not indexed here keeps its plain numbers under its `repo:` tag, which
-    never mark and tell coverage that its memories name a PR or issue. A cued mention wins
-    when one item is named twice."""
+    when this org indexes that one (a URL to another repository is left out); a branch
+    is left out when it is the trunk's own, where work lands. A memory of a repository
+    not indexed here keeps its plain numbers under its `repo:` tag, which never mark and
+    tell coverage that its memories name a PR or issue. A cued mention wins when one item
+    is named twice."""
+    names_branch = any(not f.ref.isdigit() for f in found)
+    trunk_branch = _trunk_branch(org, cns) if cns and names_branch else ""
     resolved: dict[tuple[str, str], Found] = {}
     for f in found:
         if cns:
             where = code.namespace_for_tags(org, [repo_tag(f.url_repo)]) if f.url_repo else cns
         else:
             where = tag if not f.url_repo and f.ref.isdigit() else ""
-        if not where:
+        if not where or f.ref == trunk_branch:
             continue
         earlier = resolved.get((where, f.ref))
         if earlier is None or not earlier.cue:
             resolved[(where, f.ref)] = f
     return resolved
+
+
+def _trunk_branch(org: str, cns: str) -> str:
+    """The branch the trunk code namespace `cns` indexes; '' when no entry indexes it."""
+    cfg = repo_for_namespace(org, cns)
+    return cfg.git_branch if cfg is not None else ""
 
 
 def _written_at(
@@ -260,7 +271,7 @@ async def event_backfill(
     the queue delivers only what is written after a build starts extracting. An hour
     after the scan finishes, re-read the queue once (`_catch_up`). A newer build's scan
     is left alone."""
-    cursor = link_pass.Cursor[dict[str, Any]]("event_backfill", {})
+    cursor = Cursor[dict[str, Any]]("event_backfill", {}, namespace=code.MEMORY_CURSOR_NS)
     eb = EventBackfill.from_json(await cursor.read())
     if eb.cue_version > CUE_VERSION:
         return

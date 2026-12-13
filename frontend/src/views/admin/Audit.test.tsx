@@ -166,6 +166,22 @@ describe("Audit rows", () => {
     ).toBeTruthy();
   });
 
+  it("describes a restates_flagged event", async () => {
+    const flagged = (count: number) =>
+      `{"memory_id":"s1","memory_key":"staging_deploy_day","count":${count},"flagged":[],"already":[]}`;
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        row("process:loom", flagged(1), "memory.restates_flagged"),
+        row("human:ana", flagged(3), "memory.restates_flagged"),
+      ],
+    });
+    render(<Audit />);
+    expect(
+      await screen.findByText('Flagged 1 memory that restates the replaced value of "staging_deploy_day"'),
+    ).toBeTruthy();
+    expect(screen.getByText('Flagged 3 memories that restate the replaced value of "staging_deploy_day"')).toBeTruthy();
+  });
+
   it("does not count a retirement the re-read could not confirm as done", async () => {
     const unsure = '{"memory_id":"m2","unconfirmed":"true"}';
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({

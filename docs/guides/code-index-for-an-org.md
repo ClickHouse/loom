@@ -159,8 +159,25 @@ as `viewer`). With `approval`, a maintainer answers each request (`grants.approv
 route; its row is stored in ClickHouse and holds after a restart. It does not make an
 index org-readable.
 
+## Group the repositories that call each other
+
+A repository group names the indexed repositories of the org that belong together, such
+as the services that call each other. A maintainer of every member creates it on the
+Repositories page (**New group** under the repositories), or from a terminal:
+
+```bash
+loom repo-group set checkout --member code-orders --member code-billing
+```
+
+What a group holds, who sees and edits one, and its limits are in
+[repository groups](../features/code-index/repository-groups.md). With a group,
+`code.callers` and `code.impact` also list the call sites in its other repositories:
+[find callers in other repositories](find-callers-across-repositories.md).
+
 ## Related
 
+- [Repository groups](../features/code-index/repository-groups.md)
+- [Find who calls this across our repositories](find-callers-across-repositories.md)
 - [Adding repositories](../features/code-index/repositories.md) and
   [who can read](../features/code-index/repositories.md#who-can-read)
 - [Tokens and grants](tokens-and-grants.md)

@@ -204,10 +204,13 @@ class PastTimeItem(BaseModel):
     verdict: Verdict | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
-    # When the version's content starts to hold.
+    # When the version's content starts to hold; null when it held from an unknown time
+    # until its `valid_to` (no stated start, and its anchor and first write not before
+    # that end).
     valid_from: datetime | None = None
     # Where `valid_from` came from: `stated` by the writer, the time the text is
-    # `anchor`ed to, or the key's `first_write`.
+    # `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would
+    # have come from.
     valid_basis: StartBasis | None = None
     # What happened to the key after the version served: `current` (its content and
     # status are still the key's), `changed`, or `deleted`.
@@ -225,6 +228,23 @@ class PastTimeItem(BaseModel):
 
 
 PAST_TIME_ITEM_FIELDS: tuple[str, ...] = tuple(PastTimeItem.model_fields)
+
+
+# A memory's scope fields (`fact_scope`) and the value each is left off the wire at: an
+# unscoped row's payload is unchanged.
+_SCOPE_WIRE_DEFAULTS: dict[str, str] = {
+    "fact_scope": "everywhere",
+    "fact_branch": "",
+    "fact_scope_label": "",
+}
+
+
+def without_unscoped_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """`data` without the scope fields that hold their defaults."""
+    for name, default in _SCOPE_WIRE_DEFAULTS.items():
+        if data.get(name, default) == default:
+            data.pop(name, None)
+    return data
 
 
 def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:

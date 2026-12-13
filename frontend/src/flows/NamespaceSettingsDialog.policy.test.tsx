@@ -60,6 +60,9 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const body = JSON.parse(init.body) as Partial<NamespaceInfo>;
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
+  // The dialog's SQL read access line, from a server without the operation: no line.
+  if (path === "/v1/insights.sql_access")
+    return answer({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   if (held) await held;
   if (refusal) return answer({ detail: refusal }, refusalStatus);

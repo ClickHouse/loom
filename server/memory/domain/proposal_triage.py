@@ -13,7 +13,9 @@ from typing import Any
 
 # The closed set a result's `code` is drawn from: "" for a decided key, else why the key
 # is left as it is. `not_proposed` words its sentence with the status the row holds, and
-# `checks_required` with the suite and what its checks say (`checks_reason`).
+# `checks_required` with the suite and what its checks say (`checks_reason`). A writer
+# that decides in a namespace that is its own decides only the session memories it wrote
+# (`not_writer`), and a reopen names a rejected proposal (`not_rejected`).
 CHECKS_REQUIRED = "checks_required"
 NOT_FOUND = "not_found"
 NOT_PROPOSED = "not_proposed"
@@ -23,6 +25,8 @@ AMBIGUOUS = "ambiguous"
 NOT_INDEPENDENT = "not_independent"
 PROPOSER_UNKNOWN = "proposer_unknown"
 VALUE_REFUSED = "value_refused"
+NOT_WRITER = "not_writer"
+NOT_REJECTED = "not_rejected"
 
 REASONS: dict[str, str] = {
     NOT_FOUND: "no memory holds this key",
@@ -34,6 +38,11 @@ REASONS: dict[str, str] = {
         "no proposer is recorded, so it cannot be accepted; reject it and propose it again"
     ),
     VALUE_REFUSED: "the value is refused by an earlier deletion; delete the proposal",
+    NOT_WRITER: (
+        "here a writer decides only the session memories it wrote; an administrator decides "
+        "the rest"
+    ),
+    NOT_REJECTED: "no rejected proposal holds this key",
 }
 
 Head = Mapping[str, Any]

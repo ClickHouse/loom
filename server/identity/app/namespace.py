@@ -996,12 +996,13 @@ class _Ownership:
 async def _ownership(org: str, namespace: str, row: dict[str, Any]) -> _Ownership:
     """Whether the namespace is the caller's own and, if not, whether a "My coding agent"
     token of this token's person would be; and, in an own namespace whose recording is
-    off with no stored change time, whether anybody ever set the switch."""
+    off with no stored change time, whether anybody ever set the switch. A soft-deleted
+    namespace is nobody's own, as `check_may_set_logging` reads it."""
     from server.auth.context import current_auth
     from server.auth.own_namespace import caller_owns, creator_owns
 
     auth = current_auth()
-    owner = str(row.get("owner_email") or "")
+    owner = str(row.get("owner_email") or "") if row.get("active") else ""
     if not await caller_owns(org, namespace, owner, auth):
         return _Ownership(
             own=False,

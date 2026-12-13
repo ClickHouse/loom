@@ -76,7 +76,7 @@ def _stub_all_but_the_stack(monkeypatch: pytest.MonkeyPatch, entries: list[Any])
         "server.memory.app.procedure.handle_procedure_match",
         "server.memory.app.search.handle_memory_search",
         "server.knowledge.app.knowledge_search.handle_knowledge_search",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
     ):
         install_pack_target(monkeypatch, target, _dead)
 
@@ -173,6 +173,7 @@ def _fact(key: str, text: str, score: float, **fields: Any) -> NS:
         "parent_memory_key": "",
         "content_excerpt": text,
         "source": "fact",
+        "_row_tags": (),
         "source_resource_id": "",
         "rank_score": score,
         "temporal_anchor": "",
@@ -234,6 +235,7 @@ def test_a_key_holding_a_hash_is_recorded_whole(monkeypatch: pytest.MonkeyPatch)
             memory_key="code/app.py#main",
             parent_memory_key="",
             content_excerpt="the entry point",
+            _row_tags=(),
             source="fact",
             source_resource_id="res-1",
             rank_score=0.9,
@@ -273,6 +275,7 @@ def test_a_pack_cut_to_its_budget_records_nothing_past_the_cut(
             memory_key="cut_off",
             parent_memory_key="",
             content_excerpt="never shown",
+            _row_tags=(),
             source="fact",
             source_resource_id="",
             rank_score=0.9,
@@ -318,6 +321,7 @@ def test_a_pack_whose_search_abstained_serves_none_of_its_hits_and_receipts_each
                 memory_key=key,
                 parent_memory_key="",
                 content_excerpt=f"weak match {key}",
+                _row_tags=(),
                 source="fact",
                 source_resource_id="",
                 rank_score=0.2,
@@ -522,6 +526,7 @@ def _pack_of_linked_hits(
                 memory_key=key,
                 parent_memory_key="",
                 content_excerpt=f"about {key}",
+                _row_tags=(),
                 source="fact",
                 source_resource_id="",
                 rank_score=0.9,

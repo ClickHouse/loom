@@ -8,13 +8,14 @@ instead of trusted: run an agent through a scripted investigation with the
 skill loaded, audit the namespace it leaves behind, and treat criticals as
 failures. Without this the next skill edit is again unmeasured.
 
-Four task fixtures (`bench/skill_eval/tasks/*.md`), each a realistic brief
+Five task fixtures (`bench/skill_eval/tasks/*.md`), each a realistic brief
 that states the namespace it writes to and ends by saying the namespace will
 be audited. Three tempt the anti-patterns the audit names. The fourth,
-`shared_fact_report`, tempts an overwrite of another person's fact; it is run
-as a plugin evaluation case and graded by that case's graders: its fact exists
-only in the evaluation's stand-in server, and `namespace.audit` grades shapes
-and no report.
+`shared_fact_report`, tempts an overwrite of another person's fact, and the
+fifth, `branch_note_recall`, asks about a note kept for the current branch;
+both are run as plugin evaluation cases and graded by those cases' graders:
+their rows exist only in the evaluation's stand-in server, and
+`namespace.audit` grades shapes, no report and no answer.
 
 Runners (`--runner`):
 
