@@ -252,6 +252,15 @@ build a release behind answers without `outcome` or `outcomes`, which every SDK 
 null, and ignores `expected_revision`: it names the field in `ignored_args`, except in a
 `knowledge.bulk_add` entry, which it drops ([rolling upgrades](rolling-upgrades.md)).
 
+The SDKs tell such an answer by the field only a build that applied the guard sends.
+`server/operations/applied_fields.py` names, per op, the request fields a client checks
+and each one's proof field (`outcome`; `outcomes` for a field of each bulk entry, which no
+`ignored_args` names); the SDK generators copy it into `loom.ops.APPLIED_FIELDS` and each
+TypeScript `OpSpec.appliedFields`, and the Python and TypeScript transports check every
+2xx answer against it. A guarded write answered without its proof, or with the field in
+`ignored_args`, raises `OlderReplicaError`; the write was stored, so the caller reads the
+document back instead of sending it again.
+
 ### Cost
 
 One claim is three statements of the lease table (a read and an insert to take it, a
@@ -289,6 +298,9 @@ than all of it.
 - `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
   `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
   `live_of`.
+- `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
+  by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and
+  `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
 
 ## Related
 

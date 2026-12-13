@@ -198,6 +198,16 @@ An answer to a request with a time field that carries no `coverage` throws
 served today's state, as an older build does during a rolling upgrade. The error is
 retryable.
 
+A write that sends `expected_revision` (`knowledge.add`, `knowledge.upsert`,
+`knowledge.delete`, `knowledge.update_metadata`, or a `knowledge.bulk_add` entry) stores
+only over that live revision and answers `outcome`: `conflict` stored nothing
+([concurrent edits](../features/knowledge.md#concurrent-edits)). An answer that shows a
+field the call sent was not applied throws `NotAppliedError` (`fields`, `field` the first,
+`stored`, code `NOT_APPLIED`), and `OlderReplicaError`, its subclass with code
+`GUARD_NOT_APPLIED`, for `expected_revision`: a server a release behind stored the write
+without the check, so read the document back. `notApplied(answer, sent)` returns the sent
+fields an answer names in `ignored_args`.
+
 ### Files
 
 `loom.knowledge` also sends a file for the server's extractor to parse
@@ -408,6 +418,9 @@ the server sent):
   was cut off, or a `TimeoutError` for a call that got no answer in time) is `dependency`
   and retryable only on an idempotent op;
 - a 2xx whose body is not JSON (`INVALID_RESPONSE`) is `internal`;
+- a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
+  `dependency`, retryable only when the call stored nothing: another replica may know the
+  field, but a write was already made without it;
 - a `baseUrl` fetch cannot send to (not an http(s) URL, or with credentials in it) is
   refused when the transport is built, with an `input` `LoomError`, not retryable;
 - an error raised before sending is `dependency` and retryable when a service the SDK

@@ -85,6 +85,12 @@ file rules" in `reference.md` for removing a wrong one.
   was written: check the code before relying on it, then `memory.update` it.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
+- To change a document, send the `revision` your `knowledge.get` returned as
+  `expected_revision` (`0` creates only; a document read at `revision` 0 has no
+  number yet: write it once without the field). `outcome: conflict` stored
+  nothing: read it again and redo your edit on what it holds now. `unchanged`
+  means it already held your text. An answer without `outcome` came from an
+  older replica that skipped the check: read the document back.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
   acting on it, and never rewrite it as decided yourself. The user decides it
   by pinning it.

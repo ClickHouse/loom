@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, Optional, Required, TypedDict, Union
 
 __all__ = [
+    "APPLIED_FIELDS",
     "OPS",
     "OP_NAMES",
     "PAST_TIME_OPS",
@@ -6947,6 +6948,18 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         "coverage",
     ),
     "skill.get": (("known_as_of",), "coverage"),
+}
+
+
+# Each op whose request fields a client checks were applied: per field, the answer
+# field only a server that applied it sends ('': only `ignored_args` tells). A field
+# of each `entries` item is written `entries[].<name>`.
+APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    "knowledge.add": {"expected_revision": "outcome"},
+    "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
+    "knowledge.delete": {"expected_revision": "outcome"},
+    "knowledge.update_metadata": {"expected_revision": "outcome"},
+    "knowledge.upsert": {"expected_revision": "outcome"},
 }
 
 

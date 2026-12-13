@@ -1,14 +1,15 @@
-"""The coding-agent plugin's own defaults and its skills' receipt, conflict and
-problem-report text, against the server they talk to.
+"""The coding-agent plugin's own defaults and its skills' receipt, conflict,
+document-guard and problem-report text, against the server they talk to.
 
 The plugin holds three of the server's constants on its side, to save a request
 the server would refuse or store empty; its `loom-memory` skill tells an agent
-how to read a `memory.set` receipt and how to report a fact that is not its to
-change; its `loom-memory` and `loom-mentor` skills say who settles a
-conflict and through which call; its prompt-recall hook keeps the server's
-label legend by the label words it knows; and its README repeats the docs'
-paragraph on undecided memories. The server is the reference for each: a test
-reads the plugin's file and the server's model, setting, MCP routing or page.
+how to read a `memory.set` receipt, how to write a document over the revision it
+read, and how to report a fact that is not its to change; its `loom-memory` and
+`loom-mentor` skills say who settles a conflict and through which call; its
+prompt-recall hook keeps the server's label legend by the label words it knows;
+and its README repeats the docs' paragraph on undecided memories. The server is
+the reference for each: a test reads the plugin's file and the server's model,
+setting, MCP routing or page.
 """
 
 from __future__ import annotations
@@ -18,8 +19,13 @@ import re
 from pathlib import Path
 from typing import get_args
 
-from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetOutput,
+    KnowledgeUpsertInput,
+    KnowledgeUpsertOutput,
+)
 from server.knowledge.api.models_reports import KnowledgeReportSearch
+from server.knowledge.domain.write_outcome import Outcome
 from server.memory.api.models_bulk import _Message
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
@@ -44,6 +50,8 @@ _FIELD = re.compile(r"([a-z_]+)(?:: (\w+))?")
 # when and how: the same in every copy of the skill and on the agent instructions page.
 REPORT_OP = "knowledge.reports.submit"
 REPORT_TITLE = "Reporting a problem with knowledge that is not yours to change"
+# The heading of the reference passage on writing a document over the revision read.
+GUARD_TITLE = "Changing a document someone else may change"
 INSTRUCTIONS_PAGE = ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
 # The copies of the memory skill's reference: the Codex plugin's, the one a client
 # installs without a plugin, and the one the MCP transport serves.
@@ -347,6 +355,45 @@ def test_the_report_section_has_one_title_in_every_copy() -> None:
     assert not missing, f"no heading {heading!r} in: {missing}"
     skill = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
     assert f'"{REPORT_TITLE}" in `reference.md`' in skill
+
+
+def _guard_passages() -> dict[str, str]:
+    """Each copy's passages on writing a document over the revision read: the
+    `SKILL.md` bullet and the reference section."""
+    copies = {"the plugin": SKILL, **{w: p.parent for w, p in REFERENCE_COPIES.items()}}
+    found: dict[str, str] = {}
+    for where, folder in copies.items():
+        skill = (folder / "SKILL.md").read_text(encoding="utf-8")
+        bullet = re.search(r"^- To change a document,.*?(?=^- )", skill, re.DOTALL | re.MULTILINE)
+        assert bullet, f"{where}: SKILL.md has no bullet on changing a document"
+        found[f"{where}, SKILL.md"] = bullet.group(0)
+        found[f"{where}, reference.md"] = _section(folder / "reference.md", GUARD_TITLE)
+    return found
+
+
+def test_memory_skill_names_the_document_guard() -> None:
+    """Fails when a copy of the memory skill does not tell an agent to send
+    `expected_revision`, or names a field the document write and read ops do not have,
+    an op the registry lacks, or an `outcome` value no write answers: an agent that
+    follows it sends a guard the server ignores, or waits for an answer that never
+    comes, and overwrites what someone wrote since its read."""
+    fields = (
+        set(KnowledgeUpsertInput.model_fields)
+        | set(KnowledgeUpsertOutput.model_fields)
+        | set(KnowledgeGetOutput.model_fields)
+    )
+    outcomes = set(get_args(Outcome))
+    for where, text in _guard_passages().items():
+        tokens = re.findall(r"`([^`]+)`", text)
+        assert "expected_revision" in tokens, f"{where} does not name expected_revision"
+        for token in tokens:
+            if value := re.fullmatch(r"outcome: (\w+)", token):
+                assert value.group(1) in outcomes, f"{where}: `{token}`"
+            elif _OP_NAME.fullmatch(token):
+                assert token in OPERATIONS_BY_NAME, f"{where}: `{token}`"
+            elif _WORD.fullmatch(token):
+                assert token in fields | outcomes, f"{where}: `{token}`"
+    assert "expected_revision" in KnowledgeUpsertInput.model_fields
 
 
 def test_the_team_rule_sentence_agrees_with_the_member_rule() -> None:

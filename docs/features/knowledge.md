@@ -3447,6 +3447,64 @@ guarded write answers `conflict` instead. The checks above for a write a delete 
 cover such a write. How the claim is held and the guard checked:
 [living documents](../architecture/living-documents.md#concurrent-writes).
 
+The Python and TypeScript SDKs check every answer: a write that sent `expected_revision`
+answered without `outcome`, or a `knowledge.bulk_add` whose entry sent it answered without
+`outcomes`, raises `OlderReplicaError`, a `NotAppliedError` with code
+`GUARD_NOT_APPLIED`, `fields` `["expected_revision"]` and `stored` true. The write was
+stored without the check: read the document back and compare it with what you meant to
+write, rather than send it again. A write that sent no `expected_revision` raises nothing
+([Python](../reference/python-sdk.md#errors),
+[TypeScript](../reference/typescript-sdk.md#errors)).
+
+A read-modify-write loop redoes its edit on whatever landed first. An upsert replaces the
+title, tags and metadata whole, so it sends the ones it read. A document at revision 0 has
+no number yet, so the loop writes it once without `expected_revision`:
+
+```python
+from loom import Agent
+
+
+async def append_line(bot: Agent, source_uri: str, line: str) -> int:
+    """Append a line to a live document; return the revision that holds it."""
+    while True:
+        doc = await bot.knowledge.get(source_uri)
+        answer = await bot.knowledge.upsert(
+            f"{doc['content']}{line}\n",
+            source_uri=source_uri,
+            title=doc["title"],
+            tags=doc["tags"],
+            metadata=doc["metadata"],
+            expected_revision=doc["revision"] or None,
+        )
+        if answer["outcome"] != "conflict":
+            return answer["revision"]
+```
+
+```ts
+import type { LoomClient } from "@clickhouse/loom";
+
+async function appendLine(
+  loom: LoomClient,
+  scope: { org: string; namespace: string },
+  source_uri: string,
+  line: string,
+) {
+  for (;;) {
+    const doc = await loom.knowledge.get({ ...scope, source_uri });
+    const answer = await loom.knowledge.upsert({
+      ...scope,
+      source_uri,
+      content: `${doc.content}${line}\n`,
+      title: doc.title ?? "",
+      tags: doc.tags ?? [],
+      metadata: doc.metadata ?? {},
+      expected_revision: doc.revision || undefined,
+    });
+    if (answer.outcome !== "conflict") return answer.revision;
+  }
+}
+```
+
 ### How long a replaced version is kept
 
 A replaced version's chunks stay in `loom.chunks`, listed as retired in

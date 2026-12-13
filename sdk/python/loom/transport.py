@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from loom._logging import logger, redact_headers, redact_secret
+from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.credentials import StoredLogin
@@ -716,6 +717,8 @@ class Transport:
 
         Raises:
             RateLimited: On a 429 past the pacing budget (see `Transport`).
+            NotAppliedError: On a 2xx answer that shows a field the payload sent
+                was not applied (`OlderReplicaError` for `expected_revision`).
             LoomError: Any other failure, after the policy's retries.
         """
         require_automatic_allowed(self.session_protection)
@@ -908,6 +911,7 @@ class Transport:
                 continue
             result = self._result(op_path, resp, echoed, call.sent, elapsed_ms)
             _require_coverage(op_path, payload, result.data, echoed)
+            check_applied(op_path.rsplit("/", 1)[-1], payload, result.data, request_id=echoed)
             return result
 
     def _result(
