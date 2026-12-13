@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 METRICS = ROOT / "server" / "observability" / "metrics_gauges.py"
+RULES = ROOT / "deploy" / "helm" / "loom" / "rules" / "workers.rules.yaml"
 
 INVARIANT_GAUGES = {
     "loom.integrity.divergent_entities": "divergent_entities",
@@ -142,9 +143,8 @@ ABOVE_ZERO_ON_ORDINARY_DATA = {
     "loom.integrity.tombstone_status_drift",
     "loom.integrity.active_past_valid_to",
 }
-# Left out too: the relink pass that counts these links them.
+# Left out too: the relink pass that counts these also links them, so the next pass reads 0.
 FIXED_BY_THEIR_PASS = {"loom.integrity.graph_facts_unlinked"}
-RULES = ROOT / "deploy" / "helm" / "loom" / "rules" / "workers.rules.yaml"
 
 
 def test_descriptions_say_what_ordinary_data_reads() -> None:
@@ -164,7 +164,7 @@ def test_descriptions_say_what_ordinary_data_reads() -> None:
         assert expected in block, f"{gauge}'s description must say {expected!r}"
 
 
-def test_the_alert_rule_reads_every_gauge_that_should_be_0() -> None:
+def test_the_alert_rule_reads_exactly_the_gauges_that_should_be_0() -> None:
     """A gauge that reads above 0 on ordinary data would keep the rule firing, and an
     invariant whose gauge it leaves out would break with no alert."""
     (group,) = yaml.safe_load(RULES.read_text(encoding="utf-8"))["groups"]
