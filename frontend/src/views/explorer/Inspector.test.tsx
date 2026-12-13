@@ -246,6 +246,15 @@ describe("Inspector hints", () => {
       "with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it.",
     );
   });
+
+  it("says what a bracketed type is on a selected edge's rows too", async () => {
+    mount({ selection: { kind: "edge", parent: "logical", child: "mergetree" } });
+    const about = await screen.findByRole("button", { name: "About Rows behind this edge" });
+    act(() => about.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "The facts between logical and mergetree, in both directions. An entity with an accepted entity type has it after its name, in brackets.",
+    );
+  });
 });
 
 describe("Inspector failed reads", () => {
