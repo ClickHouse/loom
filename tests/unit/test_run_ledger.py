@@ -381,8 +381,8 @@ def test_truncated_metadata_keeps_the_session_run(env) -> None:
 
 def test_truncated_metadata_keeps_the_off_record_mark(env) -> None:
     """Fails when metadata past the limit drops a coding plugin's off-the-record mark: the
-    run would then fold as hollow on the Runs page and an import of its session would no
-    longer see that it went off the record. Only the shapes the plugin sends are kept."""
+    run would then fold as hollow on the Runs page. Only the shapes the plugin sends are
+    kept."""
     _, _, h = env
     mark = {"off_record": True, "off_record_spans": 2}
     end = {**mark, "session_end_reason": "exit", "notes": "x" * h._METADATA_LIMIT}

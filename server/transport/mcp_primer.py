@@ -645,15 +645,16 @@ _PLUGIN_CODE_SENTENCE = (
 )
 
 
-# The plugin's prompt hook answers a `loom:` switch it applied with a line that starts
-# `Loom:` or `Loom could not`. With no such line the hook did not run (Codex runs a
-# plugin hook only once it is trusted), so the switch was not applied when the agent
-# answers.
+# The plugin's prompt hook answers every `loom:` switch that reaches the agent with text
+# that starts `Loom:` or `Loom could not`, under Codex after a lead that asks the agent to
+# relay it. No such text means the hook did not run: Codex runs a plugin hook only once it
+# is trusted, and a plugin older than the switches answers none. The words follow the
+# loom-switch skill body.
 _PLUGIN_SWITCH_SENTENCE = (
-    " If the user types a `loom:` switch (off-record, on-record, no-recall) and no line "
-    'from Loom answers it in this context (one starting "Loom:" or "Loom could not"), it '
-    "did not take effect: say so and point them to the host's hook trust screen "
-    "(`/hooks`)."
+    " If the user types a `loom:` switch (off-record, on-record, no-recall) and Loom has "
+    'not answered it in this context with text starting "Loom:" or "Loom could not", it '
+    "did not take effect: say so; the hooks may be untrusted (`/hooks`) or the plugin is "
+    "too old."
 )
 
 

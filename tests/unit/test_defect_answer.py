@@ -11,6 +11,7 @@ import pytest
 
 from server.memory.app.loom_search import answer_first as af
 from server.memory.app.loom_search import tracker_leg as tl
+from server.memory.domain import fact_quality
 from server.tracker.domain import defect_answer as da
 
 
@@ -233,6 +234,20 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
 def test_a_switch_answer_quoted_back_is_loom_output(marker: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": f"[assistant] {marker} …"}]}}
     assert da.drop_loom_output(payload) == 1
+
+
+def test_a_reply_that_relays_a_switch_answer_is_dropped_with_its_answer() -> None:
+    """Under Codex, and in the skill form under Claude Code, the agent starts its reply to
+    `loom: no-recall fix the bug` with the switch's answer, and the plugin sends the reply
+    as written. Pins what the coding-session control page says: search drops the chunk
+    and the hit, the answer to the prompt included."""
+    chunk = (
+        "[user] fix the bug [assistant] Loom: recall and file context skipped for this "
+        "prompt; memories shown earlier stay in context. The bug is an off-by-one in the "
+        "page cursor: it skips the last row of each page."
+    )
+    assert fact_quality.chunk_junk_class(chunk) == "loom_output"
+    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == 1
 
 
 @pytest.mark.parametrize(

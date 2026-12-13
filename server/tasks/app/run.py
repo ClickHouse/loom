@@ -133,8 +133,8 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     a deferred extraction inserts under the run later takes, `session_run` in its
     session-run form, which ties a run to the reads of the session it was opened in, and
     a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
-    run.list never folds the run and an import skips its session. Every other key goes,
-    `role` and `recalled_keys` included, which the server also reads from the row."""
+    run.list never folds the run. Every other key goes, `role` and `recalled_keys`
+    included, which the server also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
     # A begin stores the client's own `retain`, of any size: only a mode is kept.
     if meta.get(RETAIN) in run_retention.RETAIN_MODES:

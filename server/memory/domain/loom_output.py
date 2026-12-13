@@ -26,7 +26,8 @@ LOOM_OUTPUT_RE = re.compile(
     # The nearest rows' header (server and plugin)
     r"nearest reported issues, below the related line|"
     # The off-the-record switches: their answers to the person and the agent, the
-    # start notices and primer line, the tool hold and `loom: help`
+    # start notices and primer line, the tool hold and `loom: help`. An agent reply that
+    # relays an answer before answering the rest of the prompt goes with it.
     r"Loom: off the record|Loom: still off the record|Loom: back on the record|"
     r"Loom: recall and file context skipped|Loom: no-recall not applied|"
     r"is not a switch; nothing changed|Off the record: not sent to Loom|"
