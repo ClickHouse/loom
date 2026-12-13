@@ -523,6 +523,10 @@
               "body",
               "options"
             ],
+            "session_timeline": [
+              "body",
+              "options"
+            ],
             "setting_facts": [
               "body",
               "options"

@@ -649,6 +649,22 @@ export interface MemoryFindingRef {
   remedy: string;
 }
 
+/** A namespace's postings, the stored term counts of each chunk: how far the worker that
+ *  fills them is. `none`: the worker has not looked at the namespace yet. A search ranks
+ *  the namespace from them once they are complete, and from chunk text until then. */
+export interface PostingsState {
+  state: "none" | "filling" | "complete";
+  /** Chunk rows of the postings, one a chunk that holds postings, of the versions not retired. */
+  chunk_rows: number;
+  /** Chunks search ranks: live, with text and a vector under the server's embedding model. */
+  rankable_chunks: number;
+  checked_at: string | null;
+  filled_by_last_check: number;
+  orphans_found_by_last_check: number;
+  /** Set until the worker deletes the postings for a requested reset. */
+  reset_requested_at: string | null;
+}
+
 /** A section the server could not read is null (or empty) and named in `skipped`. */
 export interface KnowledgeInspection {
   org: string;
@@ -671,6 +687,8 @@ export interface KnowledgeInspection {
     unembedded: number | null;
     by_model: Array<{ model: string; live: number; embedded: number }>;
   };
+  /** Absent from a replica that does not report it during a rolling upgrade. */
+  postings?: PostingsState | null;
   /** `refs`: the exact field, citation format, command, op and tag the definition names. */
   decisions: { definition: string; refs?: string[]; all_documents: DocumentDecisions | null };
   listed: InspectDocument[];

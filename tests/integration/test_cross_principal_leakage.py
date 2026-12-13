@@ -205,6 +205,7 @@ _CODE_PLANE_UNPROBED = {
     # Seeded and probed by the agent-use tests below.
     "code.agent_use",
     "code.agent_sessions",
+    "code.session_timeline",
     "code.ask",
     "code.callers",
     "code.callees",
@@ -9954,3 +9955,117 @@ def test_agent_use_shows_aggregates_and_only_own_sessions(
                 out = r.json()
                 assert out["empty_reason"] == "no_readable_repositories", out
                 assert out.get("rows", []) == [] and out.get("sessions", []) == []
+
+
+def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Alice's session timeline, by its id and by her run's, is read by Alice and by a
+    maintainer of the repository, each beside Alice's calls that named no session. Bob, a
+    writer of the same repository, gets for her session id and her run id the answer of a
+    session that does not exist; his own timeline's lane holds his call that named no
+    session and none of hers; a token of another org reads nothing."""
+    org = os.environ.get("LOOM_CODE_ORG") or pytest.skip("LOOM_CODE_ORG unset: no code repo")
+    ns = os.environ.get("LOOM_CODE_NAMESPACE") or pytest.skip("LOOM_CODE_NAMESPACE unset")
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="leak-code-admin")
+    listed = _post(control_plane_url, admin, "code.repos", {"org": org})
+    if listed.status_code != 200 or ns not in listed.text:
+        pytest.skip(f"the server lists no code namespace {ns!r}")
+    canary, tag = _canary(), uuid.uuid4().hex[:8]
+    alice = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"alice-{canary}")
+    maintainer = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "writer"], subject=f"leak-tl-admin-{tag}"
+    )
+    # Bob is new to each run, so his lane holds only this run's calls.
+    bob = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"leak-tl-bob-{tag}")
+    alice_session, bob_session = f"sess-{tag}", f"bob-{tag}"
+    started = int(time.time() * 1000) - 60_000
+    path = f"src/{canary}.py"
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(started, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(started + 1000)])
+
+    def refused_call(token: str, session: str) -> None:
+        # A code call pydantic refuses still leaves its trace row: a step of its session.
+        headers = {"Authorization": f"Bearer {token}"}
+        if session:
+            headers["X-Loom-Conversation-Id"] = session
+        body = {"org": org, "namespace": ns, "query": canary, "top_k": 0}
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            assert c.post("/v1/code.search", json=body, headers=headers).status_code == 422
+
+    refused_call(alice, alice_session)
+    refused_call(alice, "")
+    refused_call(bob, "")
+    # After the calls, so each session's span holds its person's calls that named none.
+    ended = int(time.time() * 1000)
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
+    run_id = f"run-{tag}"
+    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
+    r = _post(
+        control_plane_url,
+        alice,
+        "run.begin",
+        {**begun, "run_id": run_id, "session_id": alice_session},
+    )
+    assert r.status_code == 200, r.text
+
+    def timeline(token: str, **kw: Any) -> httpx.Response:
+        body = {"org": org, "since_hours": 1, **kw}
+        return _post(control_plane_url, token, "code.session_timeline", body)
+
+    def whole(token: str, steps: int, **kw: Any) -> dict[str, Any]:
+        """The timeline once its steps and its lane's call are written."""
+
+        def ready() -> dict[str, Any] | None:
+            r = timeline(token, **kw)
+            assert r.status_code == 200, r.text
+            out = dict(r.json())
+            return out if len(out["steps"]) == steps and out["unattributed"] else None
+
+        return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
+
+    own = whole(alice, 3, session_id=alice_session)
+    assert (own["own"], own["session_id"], len(own["unattributed"])) == (True, alice_session, 1)
+    assert [s["kind"] for s in own["steps"]] == ["local", "code_call", "local"]
+    assert own["steps"][0]["path"] == path
+    by_maintainer = whole(maintainer, 3, session_id=alice_session)
+    assert (by_maintainer["own"], by_maintainer["actor"]) == (False, own["actor"])
+    assert len(by_maintainer["unattributed"]) == 1
+    by_run = whole(maintainer, 3, run_id=run_id)
+    assert by_run["session_id"] == alice_session
+
+    mine = whole(bob, 2, session_id=bob_session)
+    assert mine["own"] is True and len(mine["unattributed"]) == 1
+    assert canary not in json.dumps(mine), f"Bob's timeline shows Alice's: {mine}"
+
+    def missing(token: str, **kw: Any) -> dict[str, Any]:
+        r = timeline(token, **kw)
+        assert r.status_code == 200, r.text
+        assert canary not in r.text, f"a hidden session's answer shows it: {r.text}"
+        return dict(r.json())
+
+    hidden = missing(bob, session_id=alice_session)
+    unknown = missing(bob, session_id=f"sess-{uuid.uuid4().hex[:8]}")
+    assert (hidden["empty_reason"], hidden["steps"], hidden["unattributed"]) == (
+        "no_such_session",
+        [],
+        [],
+    )
+    assert {**hidden, "session_id": ""} == {**unknown, "session_id": ""}
+    hidden_run = missing(bob, run_id=run_id)
+    assert hidden_run == missing(bob, run_id=f"run-{uuid.uuid4().hex[:8]}")
+    assert hidden_run["session_id"] == "" and alice_session not in json.dumps(hidden_run)
+    # Compared with hers, Bob's own timeline lists nothing of Alice's.
+    compared = missing(bob, session_id=bob_session, compare_with=alice_session)
+    assert compared["compare"] is None, compared
+
+    carol = mint_test_token(
+        org=unique_org("leak-timeline"), namespaces=["*"], roles=["admin"], subject="carol"
+    )
+    for body in ({"org": org, "session_id": alice_session}, {"session_id": alice_session}):
+        r = _post(control_plane_url, carol, "code.session_timeline", {"since_hours": 1, **body})
+        assert r.status_code in (200, 403), r.text
+        assert canary not in r.text
+        if r.status_code == 200:
+            assert r.json()["steps"] == [] and r.json()["unattributed"] == []

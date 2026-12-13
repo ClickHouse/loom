@@ -9,7 +9,10 @@ sweep's reads and its fill, the read of the versions whose chunks are gone, and 
 what knowledge.search's ranked lexical leg reads of a namespace whose postings are
 complete: the ranking, the keys of the ranked ids, the statement that orders one tie
 group by distance, and the count of chunk rows a search compares with the namespace's
-chunks before it trusts the postings."""
+chunks before it trusts the postings. Last, it holds what a report of the postings
+reads (`knowledge.inspect`, `loom lexical-postings-status`), whose two counts are the
+ones a search compares, built from the same fragments, and the `terms_reset` row,
+which `loom lexical-postings-reset` alone writes."""
 
 from __future__ import annotations
 
@@ -29,21 +32,29 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index.state import STATE_WRITE_SETTINGS, age_ms_sql, write_layered_sql
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.chunk_terms import (
+    CHECKED_AT,
     CHUNK_ROWS,
     COMPLETE,
     FILL_SECONDS,
+    FILLING,
+    NOT_ACCESS_LIST_SQL,
+    PHASE_RESET,
     TERM_ROWS,
     TERMS,
     TERMS_RESET,
     TERMS_TIMES,
+    UNCHECKED,
     VERSION_ID_SQL,
     VIEW_FILTER_SQL,
+    WITH_TEXT_SQL,
+    WITH_VECTOR_SQL,
     Cursor,
     TermsState,
     terms_state,
     version_id_sql,
     view_select_sql,
 )
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import lexical
 
 log = logging.getLogger(__name__)
@@ -419,19 +430,32 @@ async def materialize_length(*, ch: _CHClient | None = None) -> bool:
 # --- The ranked lexical leg of knowledge.search (`app.lexical_leg`) ---
 
 _IN_NAMESPACES = "org = {org:String} AND namespace IN {nss:Array(String)}"
-# No version of those namespaces retired under the request's model. The subquery reads
-# the stored id of each of their supersession rows, 8 bytes a row, and nothing else.
-_NOT_RETIRED = (
-    "version_id NOT IN (SELECT version_id FROM loom.chunk_supersessions "
-    f"WHERE {_IN_NAMESPACES} AND embedding_model = {{model:String}})"
-)
-# Each namespace's chunk rows of versions that are not retired: a search ranks a
-# namespace from its postings only when this is not below the namespace's live chunks
-# (`app.bm25`, which reads it beside them).
-CHUNK_ROWS_HELD = (
-    "SELECT namespace, count() AS chunk_rows FROM loom.chunk_terms "
-    f"WHERE {_IN_NAMESPACES} AND {CHUNK_ROWS} AND {_NOT_RETIRED} GROUP BY namespace"
-)
+
+
+def _not_retired(scope: str) -> str:
+    """No version of the namespaces of `scope` retired under the request's model. The
+    subquery reads the stored id of each of their supersession rows, 8 bytes a row, and
+    nothing else."""
+    return (
+        "version_id NOT IN (SELECT version_id FROM loom.chunk_supersessions "
+        f"WHERE {scope} AND embedding_model = {{model:String}})"
+    )
+
+
+def chunk_rows_held(scope: str) -> str:
+    """Each namespace's chunk rows of versions that are not retired, over the namespaces
+    of `scope`: a search ranks a namespace from its postings only when this is not below
+    the namespace's rankable chunks (`app.bm25`, which reads it beside them). A row is
+    counted as stored, so one a second fill wrote counts twice until a merge."""
+    return (
+        "SELECT namespace, count() AS chunk_rows FROM loom.chunk_terms "
+        f"WHERE {scope} AND {CHUNK_ROWS} AND {_not_retired(scope)} GROUP BY namespace"
+    )
+
+
+# Both over the namespaces a search binds as `nss`.
+_NOT_RETIRED = _not_retired(_IN_NAMESPACES)
+CHUNK_ROWS_HELD = chunk_rows_held(_IN_NAMESPACES)
 # The key of each ranked id, from its chunk row: the rows of loom.chunks are read at it.
 KEYS = (
     "SELECT version_id, chunk_idx, namespace, source_uri, doc_version FROM loom.chunk_terms "
@@ -578,4 +602,118 @@ async def group_nearest(
         """,
         params=lexical._without(params, "top_k") | {"bits": int(bits), "places": int(places)},
         **lexical.text_index_settings(where),
+    )
+
+
+# --- What a report reads, and the reset an operator asks for ---
+
+# A reset whose delete of the postings is still to come: one newer than the reset the
+# `terms` row names, or the one that row waits to delete for.
+_RESET_PENDING = (
+    "reset != 0 AND (reset != JSONExtractUInt(terms_detail, 'reset') "
+    f"OR (terms = '{FILLING}' AND JSONExtractString(terms_detail, 'phase') = '{PHASE_RESET}'))"
+)
+_IN_ORG = "org = {org:String}"
+# The namespaces of the org that hold a chunk of the model: the scope of the liveness
+# predicate of a read of the whole org.
+_ORG_NAMESPACES = (
+    "WITH (SELECT groupUniqArray(toString(namespace)) FROM loom.chunks "
+    f"WHERE {_IN_ORG} AND embedding_model = {{model:String}}) AS namespace_set "
+)
+
+
+def _postings_sql(scope: str, live: str, names: str = "") -> str:
+    """One row per namespace of `scope` that holds a rankable chunk, a chunk row or a
+    row of either slot, the largest first. `live` is the liveness predicate of that
+    scope and `names` the WITH clause that computes the namespaces it reads, if any.
+
+    The two counts are the ones a search compares before it ranks a namespace from its
+    postings (`domain.chunk_terms.text_ranking_reason`), each from the definition the
+    search's corpus read uses (`app.bm25`): `rankable_chunks` are the live chunks of the
+    model with text and a vector, and `chunk_rows` is `chunk_rows_held` over the scope.
+    They differ from the search's in one way: a chunk of an access list's namespace is
+    not counted, since the view writes no postings of it and its namespace is never
+    complete. The statement also answers a namespace that holds no such chunk, which
+    the search's read leaves out. Neither count reads chunk text: a text is tested by
+    its length.
+
+    The time and counts of the last check are read from the `terms` row's `detail` as
+    the worker wrote them, and the time only from a row that holds the counts: the row
+    of a sweep under way or of a reset keeps the time and not the counts."""
+    rankable = (
+        f"{names}SELECT toString(namespace) AS namespace, count() AS rankable_chunks "
+        f"FROM loom.chunks WHERE {scope} AND embedding_model = {{model:String}} AND {live} "
+        f"AND {WITH_TEXT_SQL} AND {WITH_VECTOR_SQL} AND {NOT_ACCESS_LIST_SQL} GROUP BY namespace"
+    )
+    stored = f"SELECT toString(namespace) AS namespace, chunk_rows FROM ({chunk_rows_held(scope)})"
+    state = (
+        f"SELECT namespace, anyIf(value, slot = '{TERMS}') AS terms, "
+        f"anyIf(detail, slot = '{TERMS}') AS terms_detail, "
+        f"anyIf(toUnixTimestamp64Milli(written_at), slot = '{TERMS_RESET}') AS reset "
+        f"FROM loom.chunk_vector_state FINAL WHERE {scope} "
+        f"AND slot IN ('{TERMS}', '{TERMS_RESET}') GROUP BY namespace"
+    )
+    return (
+        f"SELECT namespace, if(terms IN ('{FILLING}', '{COMPLETE}'), terms, '{UNCHECKED}') "
+        "AS state, chunk_rows, rankable_chunks, if(JSONHas(terms_detail, 'checked'), "
+        f"parseDateTime64BestEffortOrNull(JSONExtractString(terms_detail, '{CHECKED_AT}'), "
+        "3, 'UTC'), NULL) AS checked_at, "
+        "JSONExtractUInt(terms_detail, 'checked', 'missing') AS filled_by_last_check, "
+        "JSONExtractUInt(terms_detail, 'checked', 'suspects') AS orphans_found_by_last_check, "
+        f"if({_RESET_PENDING}, fromUnixTimestamp64Milli(reset, 'UTC'), NULL) "
+        "AS reset_requested_at "
+        f"FROM (SELECT namespace, rankable_chunks, chunk_rows FROM ({rankable}) AS held "
+        f"FULL JOIN ({stored}) AS stored USING (namespace)) AS counted "
+        f"FULL JOIN ({state}) AS state USING (namespace) "
+        "ORDER BY rankable_chunks DESC, namespace SETTINGS join_use_nulls = 0"
+    )
+
+
+# One namespace, bound as the one element of `nss`, and every namespace of the org.
+POSTINGS = _postings_sql(_IN_NAMESPACES, live_chunk_sql(namespaces="nss", model="model"))
+ORG_POSTINGS = _postings_sql(
+    _IN_ORG, live_chunk_sql(namespace_set="namespace_set", model="model"), _ORG_NAMESPACES
+)
+# The namespace's `terms_reset` row, newer than the one it holds: the worker answers a
+# reset whose version differs from the one its `terms` row names.
+WRITE_TERMS_RESET = write_layered_sql("loom.chunk_vector_state", TERMS_RESET)
+
+
+async def postings(
+    org: str, namespace: str | None, *, model: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What a report says of the postings of one namespace, or of every namespace of
+    the org for None, the largest first: its state (`filling`, `complete`, or `none`
+    with no `terms` row), the two counts a search of `model` compares (its rankable
+    chunks and its chunk rows of versions that are not retired), the last check's time
+    and counts, and the time of a reset whose delete is still to come. No row for a
+    namespace that holds none of them. It reads now what a search keeps for a while, so
+    it can lead the search. The read of a whole org takes the limit of the sweep's
+    reads."""
+    client = ch or _default_client()
+    params = {"org": org, "model": model}
+    if namespace is not None:
+        return await client.query_all(POSTINGS, params=params | {"nss": [namespace]})
+    with statement_timeout(FILL_SECONDS):
+        return await client.query_all(ORG_POSTINGS, params=params, settings=READ_SETTINGS)
+
+
+async def request_terms_reset(
+    org: str, namespace: str, *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """Ask for the namespace's postings to be deleted and written again: one
+    `terms_reset` row, newer than the one the namespace holds. It deletes nothing; the
+    worker reads the row at its next pass."""
+    await (ch or _default_client()).execute(
+        WRITE_TERMS_RESET,
+        params={
+            "org": org,
+            "ns": namespace,
+            "value": "",
+            "detail": "{}",
+            "keep": [],
+            "stamp": [],
+            "actor": actor,
+        },
+        settings=STATE_WRITE_SETTINGS,
     )

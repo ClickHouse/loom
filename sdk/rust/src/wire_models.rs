@@ -2195,6 +2195,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("code.session_timeline", true, true, &["org"], &[]),
     ("policy.set", true, false, &["namespace", "org"], &[]),
     ("policy.list", true, true, &["namespace", "org"], &[]),
     ("policy.delete", true, false, &["namespace", "org"], &[]),
@@ -18871,6 +18872,220 @@ impl CodeSearchInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TimelineStepKind {
+    #[serde(rename = "code_call")]
+    CodeCall,
+    #[serde(rename = "local")]
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TimelineStep {
+    pub kind: TimelineStepKind,
+    pub ts: String,
+    pub namespace: String,
+    pub repo: String,
+    #[serde(default = "default_timeline_step_op")]
+    pub op: String,
+    #[serde(default = "default_timeline_step_query")]
+    pub query: String,
+    #[serde(default = "default_timeline_step_query_hidden")]
+    pub query_hidden: bool,
+    #[serde(default = "default_timeline_step_route")]
+    pub route: String,
+    #[serde(default = "default_timeline_step_returned_paths")]
+    pub returned_paths: Vec<String>,
+    #[serde(default = "default_timeline_step_returned_ids")]
+    pub returned_ids: Vec<String>,
+    #[serde(default = "default_timeline_step_result_count")]
+    pub result_count: Integer,
+    #[serde(default = "default_timeline_step_abstain")]
+    pub abstain: bool,
+    #[serde(default = "default_timeline_step_origin")]
+    pub origin: String,
+    #[serde(default = "default_timeline_step_trace_run_id")]
+    pub trace_run_id: String,
+    #[serde(default = "default_timeline_step_tool")]
+    pub tool: String,
+    #[serde(default = "default_timeline_step_path")]
+    pub path: String,
+    #[serde(default = "default_timeline_step_start_line")]
+    pub start_line: Integer,
+    #[serde(default = "default_timeline_step_end_line")]
+    pub end_line: Integer,
+    #[serde(default = "default_timeline_step_decision")]
+    pub decision: String,
+    #[serde(default = "default_timeline_step_reason")]
+    pub reason: String,
+    #[serde(default = "default_timeline_step_follow")]
+    pub follow: String,
+    #[serde(default = "default_timeline_step_event_id")]
+    pub event_id: String,
+    #[serde(default = "default_timeline_step_follows")]
+    pub follows: String,
+    #[serde(default = "default_timeline_step_outcome")]
+    pub outcome: String,
+    #[serde(default = "default_timeline_step_only_here")]
+    pub only_here: bool,
+    #[serde(default = "default_timeline_step_redacted")]
+    pub redacted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TouchedSet {
+    #[serde(default = "default_touched_set_paths")]
+    pub paths: Vec<String>,
+    #[serde(default = "default_touched_set_symbols")]
+    pub symbols: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompareBlock {
+    pub session_id: String,
+    pub only_here: TouchedSet,
+    pub only_there: TouchedSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeSessionTimelineOutput {
+    pub session_id: String,
+    pub client: String,
+    pub actor: String,
+    #[serde(default = "default_code_session_timeline_output_own")]
+    pub own: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub first_ts: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub last_ts: Option<String>,
+    pub steps: Vec<TimelineStep>,
+    #[serde(default = "default_code_session_timeline_output_next_cursor")]
+    pub next_cursor: String,
+    pub total_steps: Integer,
+    pub truncated: bool,
+    pub unattributed: Vec<TimelineStep>,
+    #[serde(default = "default_code_session_timeline_output_compare")]
+    pub compare: Option<CompareBlock>,
+    #[serde(default = "default_code_session_timeline_output_empty_reason")]
+    pub empty_reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeSessionTimelineInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub client: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub since_hours: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub compare_with: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for CodeSessionTimelineInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CodeSessionTimelineInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            session_id: None,
+            run_id: None,
+            client: None,
+            since_hours: None,
+            compare_with: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn client(mut self, client: impl Into<String>) -> Self {
+        self.client = Some(client.into());
+        self
+    }
+    pub fn since_hours(mut self, since_hours: impl Into<Integer>) -> Self {
+        self.since_hours = Some(since_hours.into());
+        self
+    }
+    pub fn compare_with(mut self, compare_with: impl Into<String>) -> Self {
+        self.compare_with = Some(compare_with.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeSessionTimelineOutput>, crate::CallFailure> {
+        client.call("code.session_timeline", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeSettingFactsOutput {
@@ -33265,6 +33480,36 @@ pub struct ChunkTotals {
     pub by_model: Vec<ChunkModelCount>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PostingsStateState {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "filling")]
+    Filling,
+    #[serde(rename = "complete")]
+    Complete,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PostingsState {
+    #[serde(default = "default_postings_state_state")]
+    pub state: PostingsStateState,
+    #[serde(default = "default_postings_state_chunk_rows")]
+    pub chunk_rows: Integer,
+    #[serde(default = "default_postings_state_rankable_chunks")]
+    pub rankable_chunks: Integer,
+    #[serde(default = "default_postings_state_checked_at")]
+    pub checked_at: Option<String>,
+    #[serde(default = "default_postings_state_filled_by_last_check")]
+    pub filled_by_last_check: Integer,
+    #[serde(default = "default_postings_state_orphans_found_by_last_check")]
+    pub orphans_found_by_last_check: Integer,
+    #[serde(default = "default_postings_state_reset_requested_at")]
+    pub reset_requested_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionStage {
@@ -33612,6 +33857,8 @@ pub struct KnowledgeInspectOutput {
     pub computed_at: String,
     pub documents: DocumentTotals,
     pub chunks: ChunkTotals,
+    #[serde(default = "default_knowledge_inspect_output_postings")]
+    pub postings: Option<PostingsState>,
     pub decisions: DecisionTotals,
     #[serde(default = "default_knowledge_inspect_output_listed")]
     pub listed: Vec<InspectDocument>,
@@ -86373,6 +86620,90 @@ fn default_code_search_output_partial() -> bool {
 fn default_code_search_output_partial_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_session_timeline_output_own() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_timeline_step_op() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_query() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_query_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_timeline_step_route() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_returned_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_timeline_step_returned_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_timeline_step_result_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_timeline_step_abstain() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_timeline_step_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_trace_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_tool() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_start_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_timeline_step_end_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_timeline_step_decision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_follow() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_event_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_follows() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_timeline_step_only_here() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_timeline_step_redacted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_session_timeline_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_touched_set_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_touched_set_symbols() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_session_timeline_output_compare() -> Option<CompareBlock> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_session_timeline_output_empty_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_setting_facts_output_verdict() -> String {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
@@ -88345,6 +88676,30 @@ fn default_chunk_totals_unembedded() -> Option<Integer> {
 }
 fn default_chunk_totals_by_model() -> Vec<ChunkModelCount> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_postings_state_state() -> PostingsStateState {
+    serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_postings_state_chunk_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_rankable_chunks() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_checked_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_postings_state_filled_by_last_check() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_orphans_found_by_last_check() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_reset_requested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_inspect_output_postings() -> Option<PostingsState> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_totals_refs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

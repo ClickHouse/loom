@@ -7,8 +7,8 @@ hook decided about each local read or search it checked, and writes a row per ev
 the principal of the token and, on a trace row, whether an agent's tool or a hook called.
 This page explains how the server derives each value, what the three tables hold, how
 query text is stored, how the adoption report (`code.agent_use`) reads outcomes from the
-rows and whom it shows them to, how an erasure reaches the rows, and what a rolling
-upgrade changes.
+rows, how a session's timeline (`code.session_timeline`) orders them, whom each read shows
+them to, how an erasure reaches the rows, and what a rolling upgrade changes.
 
 ## Identity on a code call
 
@@ -149,6 +149,12 @@ the `follow` enum's values: `re_ran` over `worked_around` over `followed` over `
   namespace, client and week of the first follow-up; the answer's trace row is not read.
   A hook answer's follow-up is never read as `fell_back`.
 
+`code.session_timeline` applies the same rules to one session's rows in Python
+(`server/code/domain/session_timeline.py`), on the steps it shows: a hook answer takes its
+strongest follow-up event, at least `followed` when the agent itself called the named op
+from the answer's second to 600 seconds after it, and a code call that is not a hook's
+lookup takes the strongest follow-up naming its trace, `followed` or `fell_back`.
+
 **Net tokens saved.** Per answer: the local result it replaced (`tokens`), less the
 answer's size (`answer_tokens`) and the tokens of the reads that followed it up
 (`followed` and `worked_around`), floored at 0. An answer the agent re-ran or worked
@@ -224,6 +230,30 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   refused with its own 422 code.
 - A hook event or code call with no session (`session_id = '-'`) is in no listed session
   and in no session count of the report.
+- `code.session_timeline` (`server/code/app/session_timeline.py`) reads one session
+  across the caller's readable code namespaces. It first finds the namespaces the session
+  has rows on, among the readable ones (org-wide past 1,000 of them, then intersected),
+  and every statement that returns rows carries the same predicate as the session list.
+  A session the caller sees no row of answers `no_such_session`, as does a run whose
+  rows name no session on a namespace the caller reads (`authz.row_in_scope`): the
+  answer is the same whether the run is missing or not the caller's, and names no
+  session. Query text is chosen in SQL by the same predicate (`_CALL_COLUMNS`), so the
+  text of a call the caller may not read never leaves ClickHouse.
+- The timeline's lane holds the calls of the session's person that named no session
+  (`session_id = '-'`) in the session's time span: for the caller's own session, the
+  caller's calls on any namespace it reads; for another person's, that person's calls on
+  the namespaces the caller maintains. The lane is never merged into the steps: an
+  unattributed call may belong to another session of the same person.
+- The timeline merges the two tables at the second, code calls first, then events by
+  their id, whose first 12 hex digits are the event's milliseconds, and keeps the first
+  5,000 steps. The whole answer is cached for 30 seconds per caller, reach, session and
+  window, unless a read degraded, and its cursor is an offset into it bound to the
+  filters and to page 1's window. The order is the same for the same rows, so a timeline
+  rebuilt over the same rows pages at the same steps. The window bounds rows by `ts`,
+  though, and a code hook posts its events in batches, so a timeline rebuilt after the
+  cache entry expired can hold events stored since page 1 and repeat or skip a step at a
+  page edge. Bounding by `ingested_at` would not fix it: copies of a re-posted event
+  differ in `ingested_at`, and `FINAL` keeps the last one.
 
 ## Erasure
 
@@ -299,6 +329,10 @@ when to file such an erasure again.
   `net_saved_group`, `build_notes`), `server/code/domain/agent_use_cursor.py`
   (`encode_keyset`, `decode_keyset`), `server/code/store/index/agent_use.py`
   (`AgentUseMixin`: the report's statements and `session_list`)
+- `server/code/app/session_timeline.py` (`handle_code_session_timeline`),
+  `server/code/domain/session_timeline.py` (`merge`, `compare`, `run_window`),
+  `server/code/domain/agent_use_cursor.py` (`encode_offset`, `decode_offset`),
+  `server/tasks/store/runs.py` (`run_sessions`)
 - `server/erasure/store/steps_ledgers.py` (`delete_code_search_trace_by_user`),
   `server/erasure/app/saga_steps.py` (`_step_delete_code_search_trace_by_user`)
 

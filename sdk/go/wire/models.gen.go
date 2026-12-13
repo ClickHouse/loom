@@ -2828,6 +2828,39 @@ type CodeSearchOutput struct {
 	PartialReason          *string                       `json:"partial_reason,omitempty"`
 }
 
+// CodeSessionTimelineInput is the request to code.session_timeline.
+type CodeSessionTimelineInput struct {
+	Org         *string `json:"org,omitempty"`
+	SessionID   *string `json:"session_id,omitempty"`
+	RunID       *string `json:"run_id,omitempty"`
+	Client      *string `json:"client,omitempty"`
+	SinceHours  *int64  `json:"since_hours,omitempty"`
+	CompareWith *string `json:"compare_with,omitempty"`
+	Limit       *int64  `json:"limit,omitempty"`
+	Cursor      *string `json:"cursor,omitempty"`
+}
+
+// CodeSessionTimelineOutput is the response from code.session_timeline.
+type CodeSessionTimelineOutput struct {
+	IgnoredArgs  *[]string              `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string     `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                  `json:"mirrored,omitempty"`
+	Degraded     *[]string              `json:"degraded,omitempty"`
+	SessionID    string                 `json:"session_id"`
+	Client       string                 `json:"client"`
+	Actor        string                 `json:"actor"`
+	Own          *bool                  `json:"own,omitempty"`
+	FirstTs      *string                `json:"first_ts"`
+	LastTs       *string                `json:"last_ts"`
+	Steps        []TimelineStep         `json:"steps"`
+	NextCursor   *string                `json:"next_cursor,omitempty"`
+	TotalSteps   int64                  `json:"total_steps"`
+	Truncated    bool                   `json:"truncated"`
+	Unattributed []TimelineStep         `json:"unattributed"`
+	Compare      Optional[CompareBlock] `json:"compare,omitempty"`
+	EmptyReason  *string                `json:"empty_reason,omitempty"`
+}
+
 // CodeSettingFactsInput is the request to code.setting_facts.
 type CodeSettingFactsInput struct {
 	Org          *string `json:"org,omitempty"`
@@ -3340,6 +3373,13 @@ type CollectionMoveOutput struct {
 	Namespace   string             `json:"namespace"`
 	Parent      string             `json:"parent"`
 	Moved       bool               `json:"moved"`
+}
+
+// CompareBlock is a model used by Loom operations.
+type CompareBlock struct {
+	SessionID string     `json:"session_id"`
+	OnlyHere  TouchedSet `json:"only_here"`
+	OnlyThere TouchedSet `json:"only_there"`
 }
 
 // ConflictBacklog is a model used by Loom operations.
@@ -7558,25 +7598,26 @@ type KnowledgeInspectInput struct {
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
 type KnowledgeInspectOutput struct {
-	IgnoredArgs    *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored       *bool               `json:"mirrored,omitempty"`
-	Degraded       *[]string           `json:"degraded,omitempty"`
-	Org            string              `json:"org"`
-	Namespace      string              `json:"namespace"`
-	ComputedAt     string              `json:"computed_at"`
-	Documents      DocumentTotals      `json:"documents"`
-	Chunks         ChunkTotals         `json:"chunks"`
-	Decisions      DecisionTotals      `json:"decisions"`
-	Listed         *[]InspectDocument  `json:"listed,omitempty"`
-	ListedComplete *bool               `json:"listed_complete,omitempty"`
-	Findings       *[]DocumentFinding  `json:"findings,omitempty"`
-	Coverage       ReportCoverage      `json:"coverage"`
-	Ingestions     IngestionTotals     `json:"ingestions"`
-	Extraction     ExtractionTotals    `json:"extraction"`
-	IngestFindings *[]IngestFinding    `json:"ingest_findings,omitempty"`
-	MemoryFindings *[]MemoryFindingRef `json:"memory_findings,omitempty"`
-	Skipped        *[]string           `json:"skipped,omitempty"`
+	IgnoredArgs    *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                   `json:"mirrored,omitempty"`
+	Degraded       *[]string               `json:"degraded,omitempty"`
+	Org            string                  `json:"org"`
+	Namespace      string                  `json:"namespace"`
+	ComputedAt     string                  `json:"computed_at"`
+	Documents      DocumentTotals          `json:"documents"`
+	Chunks         ChunkTotals             `json:"chunks"`
+	Postings       Optional[PostingsState] `json:"postings,omitempty"`
+	Decisions      DecisionTotals          `json:"decisions"`
+	Listed         *[]InspectDocument      `json:"listed,omitempty"`
+	ListedComplete *bool                   `json:"listed_complete,omitempty"`
+	Findings       *[]DocumentFinding      `json:"findings,omitempty"`
+	Coverage       ReportCoverage          `json:"coverage"`
+	Ingestions     IngestionTotals         `json:"ingestions"`
+	Extraction     ExtractionTotals        `json:"extraction"`
+	IngestFindings *[]IngestFinding        `json:"ingest_findings,omitempty"`
+	MemoryFindings *[]MemoryFindingRef     `json:"memory_findings,omitempty"`
+	Skipped        *[]string               `json:"skipped,omitempty"`
 }
 
 // KnowledgeListEntry is a model used by Loom operations.
@@ -14380,6 +14421,17 @@ type PolicySetOutput struct {
 	Change      *[]string          `json:"change,omitempty"`
 }
 
+// PostingsState is a model used by Loom operations.
+type PostingsState struct {
+	State                   *string          `json:"state,omitempty"`
+	ChunkRows               *int64           `json:"chunk_rows,omitempty"`
+	RankableChunks          *int64           `json:"rankable_chunks,omitempty"`
+	CheckedAt               Optional[string] `json:"checked_at,omitempty"`
+	FilledByLastCheck       *int64           `json:"filled_by_last_check,omitempty"`
+	OrphansFoundByLastCheck *int64           `json:"orphans_found_by_last_check,omitempty"`
+	ResetRequestedAt        Optional[string] `json:"reset_requested_at,omitempty"`
+}
+
 // Precision is a model used by Loom operations.
 type Precision struct {
 	RecordClock *string `json:"record_clock,omitempty"`
@@ -17611,6 +17663,36 @@ type TaxonomyEntry struct {
 	Count int64  `json:"count"`
 }
 
+// TimelineStep is a model used by Loom operations.
+type TimelineStep struct {
+	Kind          string    `json:"kind"`
+	Ts            string    `json:"ts"`
+	Namespace     string    `json:"namespace"`
+	Repo          string    `json:"repo"`
+	Op            *string   `json:"op,omitempty"`
+	Query         *string   `json:"query,omitempty"`
+	QueryHidden   *bool     `json:"query_hidden,omitempty"`
+	Route         *string   `json:"route,omitempty"`
+	ReturnedPaths *[]string `json:"returned_paths,omitempty"`
+	ReturnedIds   *[]string `json:"returned_ids,omitempty"`
+	ResultCount   *int64    `json:"result_count,omitempty"`
+	Abstain       *bool     `json:"abstain,omitempty"`
+	Origin        *string   `json:"origin,omitempty"`
+	TraceRunID    *string   `json:"trace_run_id,omitempty"`
+	Tool          *string   `json:"tool,omitempty"`
+	Path          *string   `json:"path,omitempty"`
+	StartLine     *int64    `json:"start_line,omitempty"`
+	EndLine       *int64    `json:"end_line,omitempty"`
+	Decision      *string   `json:"decision,omitempty"`
+	Reason        *string   `json:"reason,omitempty"`
+	Follow        *string   `json:"follow,omitempty"`
+	EventID       *string   `json:"event_id,omitempty"`
+	Follows       *string   `json:"follows,omitempty"`
+	Outcome       *string   `json:"outcome,omitempty"`
+	OnlyHere      *bool     `json:"only_here,omitempty"`
+	Redacted      *bool     `json:"redacted,omitempty"`
+}
+
 // TopPath is a model used by Loom operations.
 type TopPath struct {
 	Namespace    string `json:"namespace"`
@@ -17618,6 +17700,12 @@ type TopPath struct {
 	Answers      int64  `json:"answers"`
 	ReRan        int64  `json:"re_ran"`
 	WorkedAround int64  `json:"worked_around"`
+}
+
+// TouchedSet is a model used by Loom operations.
+type TouchedSet struct {
+	Paths   *[]string `json:"paths,omitempty"`
+	Symbols *[]string `json:"symbols,omitempty"`
 }
 
 // TrackerAnswerInput is the request to tracker.answer.

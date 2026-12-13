@@ -727,6 +727,58 @@ its administrator may set `hnsw`. The index needs the `knowledge_vector_index` w
 and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
 oldest release Loom runs on.
 
+### Check the vector indexes at cell scale
+
+`scripts/gates/p1h_check.py` reads a cell's vector index numbers from ClickHouse and judges
+each against its pass line. Run its document half (`--documents`) on a cell before it takes
+its first org, once a test load has built document indexes of the size the cell will hold
+(`hnsw` set on namespaces of at least `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunks, each
+build `ready`) and run document searches over them that reach every replica: (c) judges the
+misses of those searches on each replica that holds graph parts, so on a cell with no ready
+document index, or with such a replica that has no read since its start or in the window,
+the run exits 2, which says only that the cell cannot be measured yet. Run the whole check
+on a cell whose memory index is on, after a day of traffic, before setting
+`LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other cells. Like the recall
+tool above, it runs from a clone at the deployed version with the deployment's `LOOM_*`
+environment and sends only reads. It reads each system table on every replica of
+`LOOM_CH_CLUSTER`, and every replica must answer; a server that does not know the cluster is
+read alone, and the run says so.
+
+```bash
+uv run python -P -m scripts.gates.p1h_check --documents
+uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job <job>
+```
+
+| Check                                      | What it reads                                                                                                                                                                                                                                                 | Pass line                                                                                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                          | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
+| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed                 | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
+| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds failed with `cache_too_small` | no replica misses more than once per graph part since its start, and no `cache_too_small` build                                     |
+| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                          | none: recorded                                                                                                                      |
+
+`--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
+misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
+it holds plus the parts with a graph that the window's part events name; one whose cache
+drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
+each replica's reads from its start, and says so for one that started within the window; a
+replica that holds graph parts and has no read since its start or in the window leaves (c)
+not measured. The bytes each cache holds are printed, not judged: a loaded graph weighs more
+than its bytes on disk, and an outdated part's graph stays held until ClickHouse removes the
+part. The build's `cache_too_small` check counts the bytes on disk, so it can call ready a
+graph the cache cannot hold: (c) then fails on its misses, and the cell needs a larger
+`vector_similarity_index_cache_size`. Under the Postgres authority, each failed index insert
+in (b) left a delivery owed to the delivery worker. In (d), the build that answers an
+erasure begins within 900 s of it (two passes to the worker's deadline and an interval), and
+the one that answers a purge within an audit period more; when the newest build began later
+than that, the window's end is reported as unknown.
+
+The logs are read over the last 24 hours (`--hours`). The tool exits 0 when every check
+passed or was recorded, 1 when one failed, and 2 when one could not be measured: nothing to
+judge in the window (no ready index, no merge into 51,100 rows, no read on a replica that
+holds graphs), no `--prometheus` for (d) or a Prometheus that did not answer, or a read that
+failed. A failed (b) means the cell's merges cost other than the measured law: size the
+cell's ClickHouse from the figures it printed before turning the memory index on.
+
 ### Log retention
 
 ClickHouse records each statement in `system.query_log` and its server log in

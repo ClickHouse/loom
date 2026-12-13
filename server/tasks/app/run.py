@@ -383,6 +383,13 @@ async def active_session_runs(org: str, run_id: str) -> list[RunLedgerRow]:
         return await runs_store.active_runs_by_id(get_client(), org, run_id)
 
 
+async def run_sessions(org: str, run_id: str) -> list[runs_store.RunSession]:
+    """The sessions `run_id` ran in within `org`: one row per namespace it was begun in, at
+    most 16, in (namespace, session) order. Unchecked: the caller decides which of their
+    namespaces it may read."""
+    return await runs_store.run_sessions(get_client(), org, run_id)
+
+
 async def close_session_run(org: str, run_id: str, *, reason: str) -> bool:
     """Complete every active row of an implicit session run; False when none is."""
     closed = False

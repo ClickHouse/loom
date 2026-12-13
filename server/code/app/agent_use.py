@@ -11,7 +11,6 @@ SCOPE_TOO_LARGE naming how to narrow it, never a partial answer. A report is cac
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import math
 import time
@@ -39,6 +38,7 @@ from server.code.domain.clients import REPORT_CLIENTS
 from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index import CodeRepo
 from server.code.store.index.agent_use import ROW_CAP
+from server.core.background import gather_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.datetimes import utc_now
@@ -210,7 +210,8 @@ def visible_sessions(scope: Scope, reach: CodeReach) -> Literal["all", "own"]:
     return "all" if scope.seen and reach.admin.issuperset(scope.seen) else "own"
 
 
-def _digest(names: Iterable[str]) -> str:
+def names_digest(names: Iterable[str]) -> str:
+    """A cache key's stand-in for a set of names: a revoked grant changes it."""
     return hashlib.sha256("\x1f".join(sorted(names)).encode()).hexdigest()
 
 
@@ -248,13 +249,7 @@ async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
         repo.has_rows_before(q),
         repo.has_own_rows(q, own) if own else _zero(),
     )
-    try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(s) for s in statements]
-    except ExceptionGroup as e:
-        first = e.exceptions[0]
-        raise first from first.__cause__  # its own cause, not the group
-    return _Read(*(t.result() for t in tasks))
+    return _Read(*await gather_or_cancel(*statements))
 
 
 _EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)
@@ -282,8 +277,8 @@ async def handle_code_agent_use(input: CodeAgentUseInput) -> CodeAgentUseOutput:
         key = (
             org,
             label_actor(),
-            _digest(reach.readable),
-            _digest(reach.admin),
+            names_digest(reach.readable),
+            names_digest(reach.admin),
             input.named_namespace,
             input.branch.strip(),
             input.repo_group.strip(),

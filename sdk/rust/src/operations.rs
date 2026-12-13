@@ -7581,6 +7581,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeAgentSessionsOutput>, crate::CallFailure> {
         self.call("code.agent_sessions", &request, options).await
     }
+    /// Call `code.session_timeline`.
+    pub async fn code_session_timeline(
+        &self,
+        request: crate::CodeSessionTimelineInput,
+    ) -> Result<crate::CodeSessionTimelineOutput, crate::Error> {
+        self.code_session_timeline_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.session_timeline` with per-request options and metadata.
+    pub async fn code_session_timeline_with_options(
+        &self,
+        request: crate::CodeSessionTimelineInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeSessionTimelineOutput>, crate::CallFailure> {
+        self.call("code.session_timeline", &request, options).await
+    }
     /// Call `policy.set`.
     pub async fn policy_set(
         &self,

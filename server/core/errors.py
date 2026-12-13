@@ -142,24 +142,26 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`)
-    cannot be read as one this op issued: start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
+    `code.session_timeline`) cannot be read as one this op issued: start again without a
+    cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
 
 
 class CursorVersionUnknownError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`) was
-    issued in a form this build does not read: start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
+    `code.session_timeline`) was issued in a form this build does not read: start again
+    without a cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
 
 
 class CursorFiltersChangedError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`) was
-    issued for another query or other filters: send the ones it was made with, or start
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
+    `code.session_timeline`) was made for another query or filters: send those, or start
     again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
