@@ -674,6 +674,10 @@ async def test_count_only_answers_the_namespace_policy(monkeypatch):
         "policy": {"mode": "auto", "min_passes": 3, "max_fails": 0, "reject_after_fails": 2},
         # A count is not a page: it carries no cursor.
         "next_cursor": "",
+        # Only a count of `mine` answers the capture review counts.
+        "expiring_3d": 0,
+        "corrected_7d": 0,
+        "capture_ttl_days": 0,
     }
 
 

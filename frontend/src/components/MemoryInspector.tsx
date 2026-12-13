@@ -37,6 +37,7 @@ import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
+  applyEverywhere,
   getMemory,
   isSingleUser,
   setMemory,
@@ -63,6 +64,7 @@ import { AgentBadge } from "./AgentBadge";
 import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
+import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
 import { RevisionCompare } from "./RevisionCompare";
@@ -73,6 +75,7 @@ import { SkeletonText } from "./Skeleton";
 import { Alert, Chip, ExternalLink, fieldError, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
 import { CopyButton } from "./CopyButton";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
+import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -269,6 +272,7 @@ export function MemoryInspector({
   const [provenance, setProvenance] = useState<MemoryProvenance | null>(null);
   const [evidence, setEvidence] = useState<MemoryEvidenceItem[] | null>(null);
   const [evidenceCut, setEvidenceCut] = useState(false);
+  const [evidenceLinksUnread, setEvidenceLinksUnread] = useState(false);
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
@@ -501,6 +505,7 @@ export function MemoryInspector({
     setProvenance(null);
     setEvidence(null);
     setEvidenceCut(false);
+    setEvidenceLinksUnread(false);
     setLinks(null);
     inspection.current += 1;
     shown.current = shownAs(identity, memoryKey);
@@ -591,6 +596,7 @@ export function MemoryInspector({
             if (fresh()) {
               setEvidence(r.items ?? []);
               setEvidenceCut(r.truncated);
+              setEvidenceLinksUnread((r.degraded ?? []).some((n) => n.startsWith(EVIDENCE_LINKS_UNREAD)));
             }
           })
           .catch(() => {
@@ -685,6 +691,7 @@ export function MemoryInspector({
     (!whoami ? ACCESS_LOADING : person ? null : whoami.authenticated === false ? NO_PERSON_HERE : PERSON_ONLY);
   // The actor the server records for that attestation (`memory.verify`).
   const attester = whoami?.authenticated === false ? "human:you" : `human:${whoami?.subject ?? ""}`;
+  const applyEverywhereReason = why("memory.apply_everywhere");
   // Who a suite's hold tells to record results and offers the suite's page: an administrator
   // of the memory's namespace, when the pages show that namespace.
   const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
@@ -977,6 +984,30 @@ export function MemoryInspector({
       toast("Unlocked", "ok");
     } catch (e) {
       toastError("Unlock failed", e);
+      return;
+    }
+    await reread();
+  };
+
+  // A memory kept for one session, branch or person made to apply everywhere, as a new
+  // version; the toast's Undo gives it back the scope it had.
+  const onApplyEverywhere = async (undo = false, row: MemoryDetail | null = detail) => {
+    if (!row?.memory_id || applyEverywhereReason) return;
+    try {
+      const r = await applyEverywhere(identity.org, row.memory_id, {
+        undo,
+        ifMatchSha256: undo ? undefined : (row.content_sha256 ?? undefined),
+      });
+      if (r.applied && undo) toast(`Back to ${scopeWords(r.scope_after, row)}.`, "ok");
+      else if (r.applied) {
+        toast("Applies everywhere now.", "ok", {
+          action: { label: "Undo", run: () => void onApplyEverywhere(true, row) },
+        });
+      } else toast(APPLY_EVERYWHERE_REASONS[r.reason] ?? "This memory is no longer live", "info");
+    } catch (e) {
+      const said = applyEverywhereRefusal(e);
+      if (said) toast(said, "error");
+      else toastError(undo ? "Undo failed" : "Apply everywhere failed", e);
       return;
     }
     await reread();
@@ -1286,6 +1317,12 @@ export function MemoryInspector({
           reason: stewardReason,
           onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
         },
+        factScopeOf(detail) !== "everywhere" && {
+          label: "Apply everywhere",
+          icon: "globe",
+          reason: applyEverywhereReason,
+          onSelect: () => void onApplyEverywhere(),
+        },
         { label: "Copy to…", icon: "folder-open", reason: copyReason, onSelect: handOff(() => setCopyOpen(true)) },
         detail.lock_mode
           ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
@@ -1353,6 +1390,7 @@ export function MemoryInspector({
     moreItems.map((i) => i.reason),
     menuId,
   );
+  const scopeText = detail?.found ? scopeBadge(detail) : "";
 
   return (
     <Dialog.Root
@@ -1400,6 +1438,7 @@ export function MemoryInspector({
               </Dialog.Title>
               <LifecycleBadge status={detail?.status} pinned={!!detail?.pinned} />
               {detail?.stage === "undecided" && <UndecidedBadge />}
+              {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -1523,10 +1562,11 @@ export function MemoryInspector({
                   <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
                     <Row label="Type" value={detail.memory_type || "—"} mono />
                     {/* A procedure an agent saved is a memory; the ones packaged as folders
-                        are skills, listed on their own page. */}
+                        are skills, listed on their own page. Its text can start one. */}
                     {detail.memory_type === "procedural" && (
                       <dd className="col-start-2 text-xs text-text-muted">
                         A procedure saved as a memory. <SkillsLink>See the skills this server holds</SkillsLink>
+                        <MemoryDraftStart identity={identity} memoryKey={memoryKey} detail={detail} />
                       </dd>
                     )}
                     {detail.char_limit != null && (
@@ -1767,7 +1807,22 @@ export function MemoryInspector({
                     <SectionEmpty>No source turn is linked to this memory.</SectionEmpty>
                   ) : (
                     <>
-                      <EvidenceList items={evidence} />
+                      <EvidenceList
+                        items={evidence}
+                        linksUnread={evidenceLinksUnread}
+                        onOpenTurn={(threadId, msgId) =>
+                          setSourceThread({
+                            thread_id: threadId,
+                            namespace: identity.namespace,
+                            focusMsgId: msgId || undefined,
+                          })
+                        }
+                      />
+                      {evidenceLinksUnread && (
+                        <p className="mt-2 text-xs text-text-muted">
+                          The conversation links could not be read. Reopen the memory to try again.
+                        </p>
+                      )}
                       {evidenceCut && (
                         <p className="mt-2 text-xs text-text-muted">The first {evidence.length} turns.</p>
                       )}
@@ -2640,6 +2695,9 @@ function lockTip(detail: MemoryDetail): string {
   return parts.join(" · ");
 }
 
+// The `degraded` note of a memory.evidence answer whose conversation links were not read.
+const EVIDENCE_LINKS_UNREAD = "memory.evidence: turn_links_unread";
+
 const EVIDENCE_SCOPE: Record<MemoryEvidenceItem["scope"], string> = {
   cited: "Cited",
   lexical: "Matched",
@@ -2648,20 +2706,56 @@ const EVIDENCE_SCOPE: Record<MemoryEvidenceItem["scope"], string> = {
   other: "Other",
 };
 
-/** The source turns behind a memory (memory.evidence): who said it, when, and the span. */
-function EvidenceList({ items }: { items: MemoryEvidenceItem[] }) {
+/** The source turns behind a memory (memory.evidence): who said it, when, and the span,
+ *  and the recorded turn it opens, or why there is none. */
+function EvidenceList({
+  items,
+  linksUnread,
+  onOpenTurn,
+}: {
+  items: MemoryEvidenceItem[];
+  /** The server could not read the conversation links: no item says why it has none. */
+  linksUnread: boolean;
+  onOpenTurn: (threadId: string, msgId: string) => void;
+}) {
   return (
     <ul className="space-y-2">
-      {items.map((e) => (
-        <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
-          <div className="flex items-center gap-2 text-text-muted">
-            <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
-            <span>{e.role}</span>
-            {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
-          </div>
-          <p className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">{e.span || e.content}</p>
-        </li>
-      ))}
+      {items.map((e) => {
+        const textId = `evidence-${e.evidence_id}`;
+        return (
+          <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
+            <div className="flex items-center gap-2 text-text-muted">
+              <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
+              <span>{e.role}</span>
+              {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
+            </div>
+            <p id={textId} className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">
+              {e.span || e.content}
+            </p>
+            {e.recorded && e.thread_id ? (
+              <Link
+                component="button"
+                size="sm"
+                className="mt-1"
+                aria-describedby={textId}
+                onClick={() => onOpenTurn(e.thread_id ?? "", e.msg_id ?? "")}
+              >
+                {e.msg_id ? "Open turn" : "Open session"}
+              </Link>
+            ) : (
+              // One text for an unrecorded, deleted or unreadable session, so it never says
+              // which. The server sends no `recorded` for a sessionless turn, a memory or an
+              // unreadable evidence row.
+              e.recorded === false &&
+              !linksUnread && (
+                <p className="mt-1 text-text-muted">
+                  Not in Conversations for you: the session was not recorded, was deleted, or is outside your access.
+                </p>
+              )
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -3003,6 +3097,25 @@ function UndecidedBadge() {
       <IconButton icon="info-in-circle" size="sm" label="About undecided" tooltip={UNDECIDED_TIP} />
     </span>
   );
+}
+
+/** What an apply everywhere that wrote nothing says, by the answer's reason. */
+const APPLY_EVERYWHERE_REASONS: Partial<Record<string, string>> = {
+  not_scoped: "This memory already applies everywhere.",
+  nothing_to_undo: "Nothing to undo: the memory's last change was not an apply everywhere.",
+  history_behind: "The memory's history is not caught up yet; try again in a few seconds.",
+};
+
+/** What a refused apply everywhere says, or null for an error the toast words itself. */
+function applyEverywhereRefusal(e: unknown): string | null {
+  if (!(e instanceof ApiError)) return null;
+  if (e.status === 404) return "Apply everywhere is not on this server yet; try again after the upgrade.";
+  if (e.status !== 409) return null;
+  if (e.code === "PRECONDITION_FAILED") return "This memory changed since it was read; reload it.";
+  if (e.code === "PINNED_CONFLICT")
+    return "A pinned memory says otherwise. Edit or unpin it first, then apply everywhere.";
+  if (e.code === "EXPIRED") return "This memory has expired; nothing was changed.";
+  return `Not changed: ${e.serverMessage || e.message}`;
 }
 
 /** One More-menu item: `reason` is why the caller's role cannot use it, if it cannot. */

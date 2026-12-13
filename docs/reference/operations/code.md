@@ -1008,6 +1008,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `chunks_embedded` | `int` | Live chunks that carry an embedding vector. |
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
 | `event_coverage` | `EventCoverage \| None` | Whether memories that name this repository's PRs and issues are checked for being out of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes. |
+| `groups` | `list[str]` | The repository groups holding this namespace (code.repo_group.list), in name order. |
 
 ## `code.map`
 
@@ -1441,6 +1442,59 @@ A maintainer sets the trackers this repository reads (records of issues, PRs, te
 | `effective_within_s` | `int` | Seconds within which every process re-reads the links. |
 | `not_covering` | `list[str]` | Linked trackers that do not list this repository (they read only the repositories they name, so they answer nothing here), and the sentence that says so |
 | `warning` | `str` | One clause per `not_covering` tracker naming the repositories it reads, and one naming the registered branches that read these links too; '' when neither. |
+
+## `code.repo_group.delete`
+
+A maintainer (admin) of every member deletes a repository group.
+
+`POST /v1/code.repo_group.delete` · not served over MCP · role `viewer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `repo_group` | `str` | required | The name of the group to delete. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo_group` | `str` | The name of the deleted group. |
+| `deleted` | `bool` | True once the group is deleted; a name no live group has answers 404 instead. |
+| `members` | `list[str]` | The members the group held, in stored order, so it can be set again. |
+
+## `code.repo_group.list`
+
+The repository groups the caller can see: those with a member the caller reads.
+
+`POST /v1/code.repo_group.list` · MCP `loom_code_repo_group_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `member` | `str` | `''` | '' = every group the caller can see; else the groups holding this code namespace. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `groups` | `list[RepoGroup]` | Sorted by name. |
+
+## `code.repo_group.set`
+
+A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 16 code namespaces of one org.
+
+`POST /v1/code.repo_group.set` · not served over MCP · role `viewer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `repo_group` | `str` | required | The group's name: lowercase letters, digits and `-`, starting with a letter or a digit, at most 63 characters. |
+| `members` | `list[str]` | required | Code namespaces of the org, in the order replies list them; duplicates are dropped. |
+| `description` | `str` | `''` | What the group is for, at most 280 characters; it replaces the stored one, and '' (the default) leaves the group without one. |
+| `if_version` | `int \| None` | `None` | The version the caller read: 0 creates only, a version replaces only that version, and None (the default) replaces whatever is stored. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `group` | `RepoGroup` | The group as written: the caller reads and maintains every member. |
+| `created` | `bool` | True when no live group had the name (a deleted group's name counts as free). |
+| `added` | `list[str]` | Members this call added, in the order they were sent. |
+| `removed` | `list[str]` | Members this call removed, in the order they were stored. |
 
 ## `code.repos`
 

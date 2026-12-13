@@ -155,6 +155,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo_group.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repos": (
         "sdk_method",
         "plugin_hook",
@@ -810,6 +822,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.append_batch": ("sdk_method",),
     "memory.apply": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.apply_everywhere": (
         "sdk_method",
         "dashboard",
     ),

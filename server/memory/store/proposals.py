@@ -104,6 +104,95 @@ async def count_pending(
     return int((rows[0] if rows else {}).get("n") or 0)
 
 
+async def count_captures(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    *,
+    prefix: str,
+    tags: list[str],
+    keys: list[str],
+    scope: ReadFilters,
+    captures_of: str,
+    expiring_before: int,
+) -> tuple[int, int]:
+    """(waiting, expiring) over the captures a `mine` listing holds (`captures_of` as
+    `_pending`): every one that matches, and those last written before the epoch second
+    `expiring_before` (`capture_review.expiring_before`), which the expiry rule drops
+    within 3 days. One statement; `status = 'proposed'` lets the status index prune."""
+    where, params = _pending(
+        org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope, captures_of=captures_of
+    )
+    params["expiring_before"] = int(expiring_before)
+    rows = await ch.query_all(
+        f"""
+        SELECT count() AS waiting,
+               countIf(updated_at < toDateTime({{expiring_before:UInt32}})) AS expiring
+        FROM loom.memory FINAL
+        WHERE {where}
+        """,
+        params=params,
+    )
+    row = rows[0] if rows else {}
+    return int(row.get("waiting") or 0), int(row.get("expiring") or 0)
+
+
+async def count_deleted_captures(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    captures_of: str,
+    since: int,
+) -> int:
+    """The captures a `mine` listing covers (`captures_of` as `_pending`, any status)
+    that were deleted at or after the epoch second `since`. A tombstone keeps any status,
+    so no status index prunes: it reads the namespace's rows, or one actor's."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "since": int(since)}
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "tombstoned_at >= toDateTime({since:UInt32})",
+        CAPTURE_SQL,
+    ]
+    if captures_of:
+        where.append("actor = {me:String}")
+        params["me"] = captures_of
+    where.extend(scope_where(scope, params))
+    rows = await ch.query_all(
+        f"""
+        SELECT count() AS n
+        FROM loom.memory FINAL
+        WHERE {" AND ".join(where)}
+        """,
+        params=params,
+    )
+    return int((rows[0] if rows else {}).get("n") or 0)
+
+
+async def capture_queue(
+    ch: _CHClient, org: str, namespace: str, actor: str, *, limit: int
+) -> tuple[list[dict[str, Any]], int]:
+    """The oldest-written `limit` captures `actor` keeps waiting in the namespace, oldest
+    first, and how many it keeps waiting in all: each with its key, stored hash and `at`
+    (`updated_at` in epoch seconds). The window count runs before the LIMIT, so the total
+    counts every one. Under FINAL: the expiry rule decides on each row's newest version."""
+    rows = await ch.query_all(
+        f"""
+        SELECT memory_key, content_sha256, toUnixTimestamp(updated_at) AS at,
+               count() OVER () AS total
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND actor = {{actor:String}}
+          AND status = 'proposed' AND tombstoned_at IS NULL AND {CAPTURE_SQL}
+        ORDER BY updated_at, memory_id
+        LIMIT {{n:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "actor": actor, "n": int(limit)},
+    )
+    return rows, int(rows[0]["total"]) if rows else 0
+
+
 async def locate_pending(
     ch: _CHClient,
     org: str,
@@ -126,8 +215,9 @@ async def locate_pending(
     when a row is written again, so a row keeps its place between two reads. Each comes
     without its text: the key, the id (`mid`), the version, the stored hash, agent,
     `user_id`, `session_id`, actor, type, sensitivity, tags, `created`, `conflict_with`,
-    the namespace in its lineage (`copied_from`), `source_trace` and `source_class`.
-    `captures_of` and `visible_to` as `_pending`."""
+    the namespace in its lineage (`copied_from`), `source_trace`, `source_class` and
+    `updated` (`updated_at` in epoch seconds, a capture's expiry clock). `captures_of`
+    and `visible_to` as `_pending`."""
     where, params = _pending(
         org,
         namespace,
@@ -148,7 +238,8 @@ async def locate_pending(
         SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent,
                user_id, session_id, actor, memory_type, sensitivity, tags,
                toString(created_at) AS created, conflict_with,
-               cross_promoted_from_namespace AS copied_from, source_trace, source_class
+               cross_promoted_from_namespace AS copied_from, source_trace, source_class,
+               toUnixTimestamp(updated_at) AS updated
         FROM loom.memory FINAL
         WHERE {where}
         ORDER BY created_at {direction}, memory_id {direction}

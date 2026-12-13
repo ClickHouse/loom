@@ -1300,6 +1300,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
         ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        # The namespace an apply everywhere names with a key: an unverified verdict marks.
+        ("server/memory/app/apply_everywhere.py", "_resolve", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
@@ -1325,6 +1327,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A requested run of a copy rule is made and answered either way; this picks
         # whether the counts of its source namespace are shown.
         ("server/memory/app/copy_rules.py", "_run_on_request", never),
+        # A repository group is listed either way; this picks whether its maintainer
+        # flag is set.
+        ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's

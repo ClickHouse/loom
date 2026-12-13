@@ -23644,6 +23644,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "repo-group": {
+     "prog": "loom repo-group",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -23732,7 +23756,8 @@
     "worklist": "loom worklist",
     "memory": "loom memory",
     "namespace": "loom namespace",
-    "instructions": "loom instructions"
+    "instructions": "loom instructions",
+    "repo-group": "loom repo-group"
    },
    "choices_help": [
     {
@@ -24152,7 +24177,7 @@
     },
     {
      "dest": "memory",
-     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`).",
+     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere (`loom memory --help`).",
      "metavar": "memory"
     },
     {
@@ -24164,6 +24189,11 @@
      "dest": "instructions",
      "help": "Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`).",
      "metavar": "instructions"
+    },
+    {
+     "dest": "repo-group",
+     "help": "List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`).",
+     "metavar": "repo-group"
     }
    ]
   }

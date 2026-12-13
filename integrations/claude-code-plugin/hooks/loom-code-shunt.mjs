@@ -22,7 +22,8 @@
 //
 // The code rules run while planeEnabled("code") and LOOM_CODE_SHUNT are on;
 // the issue search asks the tracker, which also needs planeEnabled("memory")
-// (lib/tracker-shunt.mjs).
+// (lib/tracker-shunt.mjs). Neither runs off the record or for a tool call of
+// a `loom: no-recall` prompt (lib/session-switches.mjs): the native tool runs.
 //
 // Output: the client's allow output (nothing, for Claude Code and Codex), one
 // `deny` whose reason carries the index's answer, or the tool input replaced.
@@ -65,8 +66,12 @@ process.stdout.on("error", () => process.exit(0));
 setTimeout(() => finish(allow), DEADLINE_MS);
 
 async function main() {
+  const payload = await readStdinObject();
+  const { noRecallNow, offView } = await import("../lib/session-switches.mjs");
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "PreToolUse")) return finish(allow);
   const adapter = await import(ADAPTERS[client]);
-  const call = adapter.parse(await readStdinObject());
+  const call = adapter.parse(payload);
   if (!call) return finish(adapter.ALLOW_OUTPUT);
   const ctx = { deadline: START + DEADLINE_MS, segments: [] };
   if (call.kind === "shell") {

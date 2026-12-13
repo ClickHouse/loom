@@ -39,6 +39,9 @@ import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } fr
 import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+// The send gate is imported, never looked up, so no request can leave before it exists.
+import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
+import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
 /** The cached round trip to the hooks' server; null without one, also for an
@@ -1000,6 +1003,9 @@ export async function requestJson(
   url,
   { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
+  // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
+  const blocked = sendBlocked(url, body);
+  if (blocked) return blocked;
   try {
     const res = await fetchImpl(url, {
       method,
@@ -1385,6 +1391,8 @@ export function runHookMain(main) {
     shared.mains.push({ main, script: shared.script, waitMs: shared.waitMs });
     return;
   }
+  // Codex runs a plugin hook only once it is trusted: the status check reads these marks.
+  noteHookRan(basename(process.argv[1] || ""), process.argv[2] || "", hookClient());
   Promise.resolve()
     .then(main)
     .then((answer) => {
@@ -1473,6 +1481,9 @@ export function attributeHook(payload) {
   _hookPromptHeaders = Object.fromEntries(
     Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
   );
+  armSendGate(payload);
+  // The status check compares Codex's tool hold with the Loom tool calls that ran.
+  noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
   return payload;
 }
 
@@ -1481,7 +1492,8 @@ export function attributeHook(payload) {
  *  on a payload readStdinText drops. Scripts that share a process share one
  *  parse: each gets an object of its own whose values are the others' too,
  *  and none changes them. Also sets the attribution headers (conversation,
- *  prompt, tool call, hook event) that this process's requests carry. */
+ *  prompt, tool call, hook event) that this process's requests carry, and
+ *  arms the send gate of a session off the record. */
 export function readStdinJson() {
   if (!shared) return readStdinText().then(parsePayload).then(attributeHook);
   shared.payload ??= parsePayload(shared.raw);

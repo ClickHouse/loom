@@ -2140,7 +2140,8 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     and the comparison undriven. Then the history that gives each key the floor of its
     graded counts and the counts read with it, and the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
-    sessions that hold a run."""
+    sessions that hold a run. Last, the reads of capture review: the counts of a `mine`
+    listing and a writer's queue of waiting captures, which the expiry pass reads."""
     from server.knowledge.store import conversations
     from server.memory.app import proposals
     from server.memory.store import learnings
@@ -2173,6 +2174,46 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=mine_only(NS), ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
+    await store.count_captures(
+        ch,
+        ORG,
+        NS,
+        prefix=prefix,
+        tags=tags,
+        keys=keys,
+        scope=scope,
+        captures_of=AGENT,
+        expiring_before=1_700_000_000,
+    )
+    await store.count_deleted_captures(
+        ch, ORG, NS, scope=scope, captures_of=AGENT, since=1_700_000_000
+    )
+    await store.capture_queue(ch, ORG, NS, AGENT, limit=90)
+
+
+async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The evidence rows `memory.evidence` reads with the thread and turn each names, then,
+    under the whole namespace, the caller's session reach and the live turns of those
+    threads in it."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceInput
+    from server.memory.app import evidence_turns
+
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    )
+    inp = MemoryEvidenceInput(org=ORG, namespace=NS, agent=AGENT, memory_key="k1")
+    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
+
+
+_EVIDENCE_TURN_ROWS = rows_by_substring(
+    {
+        "FROM loom.memory_evidence": [
+            {"eid": _UUID, "role": "user", "content": "x", "ev_session": "t1", "turn_id": "m1"}
+        ],
+    }
+)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2525,6 +2566,15 @@ def cases() -> list[Case]:
                 "order": ("newest", "oldest"),
                 "cursor": (False, True),
             },
+        )
+    )
+    out.append(
+        Case(
+            "memory_evidence_turns",
+            "server.memory.app.evidence_turns",
+            _memory_evidence_turns,
+            {"scope": ("namespace", "own_session")},
+            rows=_EVIDENCE_TURN_ROWS,
         )
     )
     out.append(

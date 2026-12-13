@@ -217,3 +217,48 @@ def test_served_json() -> None:
     # a JSON text an excerpt cut short is served as it is
     assert served_label.served_json('"Redis sidecar, floated by the user', cut) == '"Redis sidecar'
     assert served_label.served_json("", cut) == ""
+
+
+def test_scope_labels() -> None:
+    scope = served_label.scope_label
+    assert scope("session", here=True) == "(this session only)"
+    assert scope("session", here=False, written="12 Dec") == "(applies to: session of 12 Dec)"
+    assert scope("session", here=False) == "(applies to: another session)"
+    assert scope("branch", here=True, branch="feat/x") == "(branch feat/x only)"
+    assert scope("branch", here=False) == "(applies to one branch)"
+    assert scope("person", here=True, owner_is_caller=True, owner="dana") == "(applies to you)"
+    assert scope("person", here=False, owner="dana") == "(applies to dana)"
+    assert scope("person", here=False) == "(applies to one person)"
+    assert scope("everywhere", here=True) == ""
+
+
+def test_label_precedence() -> None:
+    """Out of date wins over the scope; an undecided row's label carries its scope, so the
+    legend still says to ask before acting on it, and the plugin's label lead reads it."""
+    here = served_label.scope_label("session", here=True)
+    elsewhere = served_label.scope_label("session", here=False, written="12 Dec")
+    assert served_label.label("decided", "", scope=here) == here
+    assert served_label.label("", "", scope="") == ""
+    said = served_label.label("undecided", "assistant", scope=here)
+    assert said == "(undecided, said=assistant, this session only)"
+    assert served_label.label("undecided", "", scope=elsewhere) == (
+        "(undecided, applies to: session of 12 Dec)"
+    )
+    assert served_label.label("undecided", "", out_of_date="renamed", scope=here) == (
+        "(out of date: renamed)"
+    )
+    # No legend part for the scope: the words explain themselves.
+    assert served_label.legend([here]) == ""
+    assert served_label.legend([said]) == served_label.legend(["(undecided, said=assistant)"])
+    assert re.fullmatch(r"\((?:undecided|out of date:)[^()]*\)", said)
+
+
+def test_label_text_strips_parens_quotes_controls() -> None:
+    owner = 'Dana (ops) "lead"\n[admin]\x07  x'
+    shown = served_label.label_text(owner, 64)
+    assert shown == "Dana ops lead admin x"
+    label = served_label.scope_label("person", here=False, owner=owner)
+    # The plugin's label lead reads up to the first closing parenthesis: there is one.
+    assert re.fullmatch(r"\([^()]*\)", label)
+    assert served_label.label_text("a" * 100, 64) == "a" * 64
+    assert served_label.scope_label("person", here=False, owner="()") == "(applies to one person)"

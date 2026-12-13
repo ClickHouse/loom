@@ -263,6 +263,13 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Only memory another person verified.",
                     },
+                    "include_scoped": {
+                        "type": "boolean",
+                        "description": (
+                            "Also memories kept for one session, branch or person; true "
+                            "when the user means this task, session or branch."
+                        ),
+                    },
                     "known_as_of": {
                         "type": "string",
                         "description": "ISO time: answer from what was recorded by then.",
@@ -1019,7 +1026,12 @@ def _memory_section_lines(
     shown = mem_hits[:top_k]
     events = [h.get("event") or {} for h in shown]
     labels = [
-        served_label.line_label(h.get("stage") or "", h.get("said_by") or "", event)
+        served_label.line_label(
+            h.get("stage") or "",
+            h.get("said_by") or "",
+            event,
+            scope=h.get("fact_scope_label") or "",
+        )
         for h, event in zip(shown, events, strict=True)
     ]
     writers = [str(event.get("writer") or "") for event in events]
