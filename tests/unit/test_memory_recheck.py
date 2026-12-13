@@ -1057,6 +1057,40 @@ async def test_memory_update_answers_its_own_rollout_refusal_as_a_retryable_503(
 
 
 @pytest.mark.asyncio
+async def test_memory_update_by_id_answers_its_rollout_refusal_as_a_retryable_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.update_by_id answers the refusal of its revision's commit, which
+    stored nothing, as a 503 its caller must not send again. The op is idempotent, so the
+    transports keep the refusal's own class and no handler mark is needed."""
+    from server.memory.api.ops_crud import memory_update_by_id
+    from server.memory.store import pg_publish
+    from tests.unit.test_procedure_contention import _answered
+
+    async def owner_ns(*args: Any, **kw: Any) -> str:
+        return "ns"
+
+    async def head(memory_id: str, **kw: Any) -> Any:
+        return _row()
+
+    async def refused(*args: Any, **kw: Any) -> Any:
+        raise pg_publish.RecheckRefusedFirstWrite("an older process serves", retry_after_s=30)
+
+    monkeypatch.setattr(mu, "get_client", lambda: None)
+    monkeypatch.setattr("server.memory.app.id_namespace.namespace_for_id", owner_ns)
+    monkeypatch.setattr("server.memory.store.get_by_id", head)
+    monkeypatch.setattr(mu, "_update_live_row", refused)
+    update = MemoryUpdateByIdInput(
+        org="o", memory_id=str(_row().memory_id), recheck_after_seconds=_WEEK
+    )
+    with pytest.raises(pg_publish.RecheckRefusedFirstWrite) as raised:
+        await mu.handle_memory_update_by_id(update)
+    status, body = _answered(raised.value, memory_update_by_id)
+    assert (status, body["code"], body["retry_after_s"]) == (503, "OVERLOADED", 30)
+    assert body["retryable"] is True
+
+
+@pytest.mark.asyncio
 async def test_the_revisions_own_commit_raises_the_refusal_of_a_first_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
