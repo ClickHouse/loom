@@ -1893,6 +1893,28 @@ async def test_a_current_tier_on_a_host_without_the_clone_keeps_the_owed_deletio
 
 
 @pytest.mark.asyncio
+async def test_a_current_tier_whose_retire_fails_keeps_the_owed_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The key is emptied after the retire: a retire that fails leaves it, and the
+    watermark, for the next pass to retire again."""
+    state = {"git_head": _T, w.WATERMARK: _T, w.DELETED_SINCE: json.dumps([_B])}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["a/gone.go"]))
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta",
+        AsyncMock(side_effect=RuntimeError("apply failed")),
+    )
+    with pytest.raises(RuntimeError, match="apply failed"):
+        await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert json.loads(state[w.DELETED_SINCE]) == [_B] and state[w.WATERMARK] == _T
+    assert repo.writes == []
+
+
+@pytest.mark.asyncio
 async def test_a_batch_commit_the_checkout_lacks_leaves_its_deletions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
