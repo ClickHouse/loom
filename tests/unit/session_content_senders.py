@@ -155,7 +155,7 @@ def _chain(node: ast.AST) -> list[str]:
 
 
 def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
-    tree = ast.parse(text)
+    tree = ast.parse(text, filename=path)
     nodes = list(ast.walk(tree))
     if path in {"server/cli/_ingest_http.py", "sdk/python/loom/memory.py"}:
         entry_names = {"post_turn"} if path.endswith("_ingest_http.py") else {"_SetCoalescer"}
@@ -167,8 +167,7 @@ def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
         ]
         if not entries:
             raise ValueError(
-                f"automatic sender entry point not found in {path}: "
-                + ", ".join(sorted(entry_names))
+                "automatic sender entry point not found: " + ", ".join(sorted(entry_names))
             )
         nodes = [child for entry_node in entries for child in ast.walk(entry_node)]
     parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
