@@ -132,16 +132,21 @@ export async function removeKnowledgeSource(
   });
 }
 
+/** Records a sync request. `acceptAbsent`: the request also accepts the loss of the copies
+ *  an assigned source's held retirement keeps, which takes a turn that lists every
+ *  document, so `full` is sent true whatever it says. A server a release behind names
+ *  `accept_absent` in the answer's `ignored_args` and records a plain full request. */
 export async function syncKnowledgeSourceNow(
   id: Ns,
   name: string,
   full: boolean,
+  acceptAbsent = false,
 ): Promise<KnowledgeSourceSyncNowResult> {
   return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
     org: id.org,
     namespace: id.namespace,
     name,
-    full,
+    ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
   });
 }
 

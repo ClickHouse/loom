@@ -41,6 +41,17 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its copies were last removed because its connection
    *  had not been verified within the deployment's bound; "" = never. */
   copies_expired_at?: string;
+  /** Only on an assigned source: when a turn that lists every document last completed its
+   *  listing; "" when none has, and while one has started and not completed. Absent from
+   *  an older server. */
+  last_full_at?: string;
+  /** Only on an assigned source: how many copies its last full listing no longer named
+   *  and did not retire, because they were more than the share one turn may retire; 0
+   *  when none is held. Absent from an older server. */
+  absent_held?: number;
+  /** With `absent_held` above 0: the copies the source held when that listing was
+   *  measured; 0 otherwise. Absent from an older server. */
+  copies?: number;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
@@ -105,8 +116,9 @@ export interface KnowledgeSource {
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
-   *  refreshed and retired, a registration's selection is edited and an assigned source's
-   *  assignment is edited by the subject that assigned it (`sourceActions`). */
+   *  refreshed and retired, a registration's selection is edited, and the subject that
+   *  assigned an assigned source edits its assignment and accepts the loss of the copies
+   *  a held retirement keeps (`sourceActions`). */
   credential_mode: string;
   /** Who connected a connected source, as the server answers its verified owner and the
    *  place's administrators; "" or absent to anyone else. */
@@ -246,6 +258,17 @@ export function withheldSourcesWords(counts: CopyCounts | null | undefined): str
   return n === 1 ? "1 source has withheld copies" : `${n} sources have withheld copies`;
 }
 
+/** What the Sources toggle adds to its name while sources hold a retirement: "1 holds a
+ *  retirement". It counts the listed sources whose row draws the held line, an assigned
+ *  source with `absent_held` above 0, so the mark and the rows agree; "" at zero. */
+export function absentHeldSourcesWords(
+  sources: readonly Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by" | "sync">[],
+): string {
+  const n = sources.filter((s) => isAssignedSource(s) && absentHeldLine(s.sync) !== "").length;
+  if (n <= 0) return "";
+  return n === 1 ? "1 holds a retirement" : `${n} hold a retirement`;
+}
+
 /** The line above a namespace's sources: how many are silent and how many lost their
  *  copies this week, each sentence only when its count is above zero; "" when both are
  *  zero or the server sent no counts. */
@@ -325,6 +348,9 @@ export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies
   /** The earliest time the source's turn starts, which it does within a minute of it; ""
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
   starts_after?: string;
+  /** The request fields the server that answered did not read: one a release behind
+   *  names `accept_absent` here and records a plain full request. */
+  ignored_args?: string[];
 }
 
 /** What `knowledge.source.update` answers a pause or a resume of a worker source. */
@@ -659,16 +685,53 @@ const BLOCKED_LINE: Record<string, string> = {
   tool_not_allowed: "This connection is not allowed for this agent.",
 };
 
-/** The documents an assigned source's last turn left out because one of Loom's own limits
- *  was reached, one line per limit; none when it imported everything it listed. */
+/** Why an assigned source's turn `failed`, by the reason its worker subject reported. A
+ *  map, so a reason that happens to name an object member (`toString`) has no sentence. */
+const FAILED_REASON = new Map([
+  ["rate_limited", "The source limited how often Loom may ask."],
+  ["upstream_unavailable", "The source did not answer."],
+  ["timeout", "The source took too long to answer."],
+  ["protocol", "The source answered in a form Loom could not read."],
+  ["internal", "Loom failed while it synced."],
+]);
+
+/** The documents an assigned source's last turn left out, one line per cause: the source
+ *  is at its document limit, or the model gateway refused their embedding call; none when
+ *  it imported everything it listed. */
 export function notImported(sync: KnowledgeSourceSync, maxDocuments = 0): string[] {
-  const docs = (n: number) => `${n} ${n === 1 ? "document" : "documents"} not imported`;
+  const docs = (n: number) => `${documentsWord(n)} not imported`;
   const overCap = sync.unconverted_reasons.over_cap ?? 0;
   const overBudget = sync.unconverted_reasons.over_budget ?? 0;
   const lines: string[] = [];
   if (overCap) lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
-  if (overBudget) lines.push(`${docs(overBudget)}: the namespace's document budget is spent.`);
+  if (overBudget)
+    lines.push(
+      `${docs(overBudget)}: the embedding budget is spent, so the model gateway refused ${overBudget === 1 ? "it" : "them"}.`,
+    );
   return lines;
+}
+
+/** "1 document" / "12 documents". */
+function documentsWord(n: number): string {
+  return `${n} ${n === 1 ? "document" : "documents"}`;
+}
+
+/** The badge of an assigned source whose last full listing dropped more copies than one
+ *  turn may retire, and the label of that state in the source's details. */
+export const RETIREMENT_HELD = "Retirement held";
+
+/** What an assigned source's row says while a retirement is held: how many copies its
+ *  last full listing no longer named, of how many, that they stay searchable, and what
+ *  releases them. "" when none is held, and for a server that sends no count. */
+export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">): string {
+  const held = sync.absent_held ?? 0;
+  if (!(held > 0)) return "";
+  const copies = sync.copies ?? 0;
+  const one = held === 1;
+  const what = copies > 0 ? `${held} of ${copies} documents` : documentsWord(held);
+  return one
+    ? `${what} is no longer listed at the source. Loom kept it, because a listing that drops this many at once is not trusted. It stays searchable until a full sync lists it again or someone accepts the loss.`
+    : `${what} are no longer listed at the source. Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.`;
 }
 
 /** What an assigned source's row says while its copies are gone because nobody verified
@@ -705,22 +768,36 @@ export function copiesWithheld(sync: KnowledgeSourceSync, createdAt: string, now
   return `${withheld}: not verified since ${since}. Deleted on ${deleted} unless the worker verifies them.`;
 }
 
-/** What an assigned source's row says when its turns arrive less often than a copy bound;
- *  "" when they do not, and for a word this build does not know. */
-export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound">): string {
-  if (sync.outside_bound === "withhold")
-    return "Turns arrive less often than the bound: its copies will be withheld between turns.";
-  if (sync.outside_bound === "delete")
-    return "Turns arrive less often than the bound: its copies will be deleted between turns.";
-  return "";
+/** A measured gap between two turns as one whole figure, rounded to the nearest: minutes
+ *  (at least 1) below an hour, hours below two days, days from there. The unit follows
+ *  the rounded figure, so 3,570 seconds read "1 hour", never "60 minutes". */
+function gapWords(seconds: number): string {
+  const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  const minutes = Math.max(Math.round(seconds / 60), 1);
+  if (minutes < 60) return count(minutes, "minute");
+  const hours = Math.round(seconds / 3600);
+  return hours < 48 ? count(hours, "hour") : count(Math.round(seconds / 86_400), "day");
+}
+
+/** What an assigned source's row says when its turns arrive less often than a copy bound,
+ *  with the gap between its turns when the server measured one; "" when they do not, and
+ *  for a word this build does not know. */
+export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound" | "verified_gap_seconds">): string {
+  const then = sync.outside_bound === "withhold" ? "withheld" : sync.outside_bound === "delete" ? "deleted" : "";
+  if (!then) return "";
+  const gap = sync.verified_gap_seconds ?? 0;
+  const turns = gap > 0 ? `Turns arrive about every ${gapWords(gap)}, less often` : "Turns arrive less often";
+  return `${turns} than the bound: its copies will be ${then} between turns.`;
 }
 
 /** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
  *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
  *  `error` and no reason left a note and reads "Synced with a note", whatever the text
- *  says. An
+ *  says; one that left neither and holds a retirement reads "Retirement held", with
+ *  `absentHeldLine` as its tip, where it would read "Synced". An
  *  assigned source's status says who acts next: nobody (`importing`, `failed`), or a
- *  person where the account was connected or the source was assigned. `withheld` is an
+ *  person where the account was connected or the source was assigned. Its failed turn
+ *  says why it failed, by its `reason`, and when it is retried. `withheld` is an
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
  *  its own remedy keeps its badge. */
@@ -752,8 +829,12 @@ export function syncBadge(
       const limits = notImported(sync, maxDocuments);
       if (limits.length) return { text: "Synced with a note", tone: "warn", tip: limits.join(" ") };
       if (cut) return { text: "Incomplete", tone: "warn", tip: cut };
-      if (!sync.error) return { text: "Synced", tone: "ok", tip: "The last sync read every changed document." };
-      return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
+      if (sync.error) return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
+      // The turn ended ok and wrote no error, and copies of documents the source no
+      // longer lists stay in search: the row must not read "Synced".
+      const held = absentHeldLine(sync);
+      if (held) return { text: RETIREMENT_HELD, tone: "warn", tip: held };
+      return { text: "Synced", tone: "ok", tip: "The last sync read every changed document." };
     }
     case "provider_removed":
       return {
@@ -779,15 +860,15 @@ export function syncBadge(
               : "The stored credential no longer works: rotate it.",
       };
     case "failed":
-      // An assigned source's failure carries its reason, and its worker subject retries it.
+      // An assigned source's failure carries its reason, and its worker subject retries
+      // it. A reason of a later server is shown as it was sent.
       if (sync.reason) {
         const next = listTimeTitle(sync.next_due_at);
-        // Only a rate limit is a cut: a turn that failed for another cause keeps its tip.
-        const limited = sync.reason === "rate_limited" ? cut : "";
+        const why = FAILED_REASON.get(sync.reason) ?? `The sync failed (${sync.reason}).`;
         return {
           text: "Sync failed",
           tone: "danger",
-          tip: limited || `Retried by itself${next ? `, next at ${next}` : ""}.`,
+          tip: `${why} Retried by itself${next ? `, next at ${next}` : ""}.`,
         };
       }
       return {
@@ -1253,7 +1334,7 @@ export interface SourceCaller {
 
 /** One item of a worker source's row menu. `reason`: why it cannot be used now. */
 export interface SourceAction {
-  action: "edit-assignment" | "edit-selection" | "pause" | "resume" | "sync" | "retire";
+  action: "edit-assignment" | "edit-selection" | "pause" | "resume" | "sync" | "accept-absent" | "retire";
   reason?: string;
 }
 
@@ -1268,9 +1349,15 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
   return kind === "assigned" ? `Paused by ${s.managed_by}` : "Paused";
 }
 
+/** Why a caller cannot accept the loss of the copies a held retirement keeps: the server
+ *  takes it only from the subject that assigned the source and from a platform admin. */
+export function acceptAbsentOnly(managedBy: string): string {
+  return `Only ${managedBy}, who assigned this source, or a platform administrator can accept the loss.`;
+}
+
 /** The items a worker source's row offers this caller, in menu order; none for any other
- *  source and for a caller with no standing on it. It decides only what to offer: the
- *  server authorizes each call and its refusal is shown.
+ *  source, and for a caller with no standing on a source that holds no retirement. It
+ *  decides only what to offer: the server authorizes each call and its refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
  *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
  *    that owner alone, Edit selection first, when the entry carries the registration's
@@ -1280,7 +1367,10 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
  *    assignment first with the admin role (the server refuses everyone else, a platform
  *    admin included), then Pause with the writer role and Resume with the admin role, as
  *    the server asks of each; Sync now to any writer; Retire to that subject or a platform
- *    admin.
+ *    admin. While it holds a retirement (`sync.absent_held` above 0), Accept the loss
+ *    after Sync now, to every caller, a reader included: usable by that subject and a
+ *    platform admin, unless the source is paused or its access withdrawn, and listed with
+ *    who can accept for anyone else. A server that sends no count offers none.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
  *    worker row the server reads as neither kind carries none, and is only removed.
@@ -1304,14 +1394,55 @@ export function sourceActions(
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
   const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
+  const held = kind === "assigned" && (s.sync.absent_held ?? 0) > 0;
+  // The acceptance asks no role of the browser: the server admits who may retire the source.
+  const acceptReason = registrant || caller.platformAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
   return [
     ...(registrant && caller.admin ? [{ action: "edit-assignment" } as const] : []),
     ...(edits ? [{ action: "edit-selection" } as const] : []),
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
+    ...(held ? [{ action: "accept-absent", ...(acceptReason ? { reason: acceptReason } : {}) } as const] : []),
     ...retire,
   ];
 }
+
+/** The row menu's item that accepts the loss of the copies a held retirement keeps. */
+export const ACCEPT_ABSENT_LABEL = "Accept the loss…";
+/** The button that sends the acceptance. */
+export const ACCEPT_ABSENT_SUBMIT = "Accept and sync";
+/** What follows a refusal that recorded nothing. */
+export const NOTHING_CHANGED = "Nothing was changed.";
+/** What the dialog says when the server that answered did not read `accept_absent`: it
+ *  recorded a plain full request, which retires no held copy. */
+export const ACCEPT_ABSENT_IGNORED =
+  "This server is a release behind: it requested a full sync and did not accept the loss. Try again after the upgrade.";
+
+/** The title of the dialog that accepts the loss: how many copies go. */
+export function acceptAbsentTitle(sync: Pick<KnowledgeSourceSync, "absent_held">): string {
+  return `Accept the loss of ${documentsWord(sync.absent_held ?? 0)}?`;
+}
+
+/** What accepting does, under the title: how many copies the source's last full listing
+ *  no longer names, of how many when the server says, and what the full sync does to them. */
+export function acceptAbsentDescription(
+  name: string,
+  sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">,
+): string {
+  const held = sync.absent_held ?? 0;
+  const copies = sync.copies ?? 0;
+  const lost = copies > 0 ? `${held} of its ${copies} documents` : documentsWord(held);
+  return `The last full listing of ${name} no longer names ${lost}. Accepting requests a full sync that retires every copy the source no longer lists. Retired copies leave search. If the source lists a document again, a later sync imports it again.`;
+}
+
+/** The toast after the server took the acceptance. The answer's `copies` word reads
+ *  `kept`, which holds only until the turn runs, so it is not worded here. */
+export function acceptAbsentRequested(name: string): string {
+  return `Full sync requested for ${name}. Copies the source no longer lists are retired when it runs.`;
+}
+
+/** The label before the time a source's last full listing completed, in its details. */
+export const LAST_FULL_LISTING = "Last full listing";
 
 // A map, so a word that happens to name an object member has no sentence.
 const COPIES_WORDS = new Map([

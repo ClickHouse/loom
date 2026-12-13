@@ -18,9 +18,8 @@ const ACCESS_RULE = {
   limits: ["groups_not_expanded", "link_shares_not_read"],
 };
 
-// These fixtures exercise browser wiring and ordinary-user permissions. They do not
-// qualify provider consent, ingestion, extraction or provider-permission mirroring.
-async function installConnectedSource(page: Page) {
+/** Signs the page in as an ordinary writer of the Research collection. */
+async function installWriter(page: Page) {
   await installApi(page, {
     viewer: true,
     savedNamespace: "bench",
@@ -42,15 +41,6 @@ async function installConnectedSource(page: Page) {
     ],
     knowledgeSources: [],
   });
-  const state = {
-    connected: true,
-    added: false,
-    complete: false,
-    refusedCheck: false,
-    consentCalls: 0,
-    accountReads: 0,
-    sourceCalls: [] as { path: string; body: Record<string, unknown> }[],
-  };
   await page.route("**/v1/whoami", (route) =>
     route.fulfill({
       json: {
@@ -63,6 +53,21 @@ async function installConnectedSource(page: Page) {
       },
     }),
   );
+}
+
+// These fixtures exercise browser wiring and ordinary-user permissions. They do not
+// qualify provider consent, ingestion, extraction or provider-permission mirroring.
+async function installConnectedSource(page: Page) {
+  await installWriter(page);
+  const state = {
+    connected: true,
+    added: false,
+    complete: false,
+    refusedCheck: false,
+    consentCalls: 0,
+    accountReads: 0,
+    sourceCalls: [] as { path: string; body: Record<string, unknown> }[],
+  };
   await page.route("**/v1/connection.list", (route) => {
     state.accountReads++;
     const body: unknown = route.request().postDataJSON();
@@ -163,6 +168,59 @@ function sourceRow(complete: boolean) {
       unconverted_reasons: {},
       skipped: 0,
       error: "",
+    },
+  };
+}
+
+/** A source the signed-in subject assigned to a worker subject, whose last full listing no
+ *  longer named 12 of its 40 copies: the retirement is held. The list answers it, and each
+ *  sync request's body is kept. */
+async function installHeldSource(page: Page) {
+  await installWriter(page);
+  const state = { syncBodies: [] as Record<string, unknown>[] };
+  await page.route("**/v1/knowledge.source.*", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const raw: unknown = route.request().postDataJSON();
+    if (!isRecord(raw)) throw new Error("Expected a source request body");
+    if (path.endsWith(".list")) {
+      return route.fulfill({ json: { sources: [heldSourceRow()], enabled: true, accepts_sources: true } });
+    }
+    if (path.endsWith(".sync_now")) {
+      state.syncBodies.push(raw);
+      return route.fulfill({ json: { name: "handbook", enabled: true, copies: "kept" } });
+    }
+    return route.fulfill({ status: 400, json: { detail: "Unexpected source operation in this flow." } });
+  });
+  return state;
+}
+
+function heldSourceRow() {
+  return {
+    name: "handbook",
+    kind: "mcp",
+    credential_mode: "worker",
+    access: "namespace",
+    config: {},
+    items: [{ id: "space-1" }],
+    created_by: SUBJECT,
+    created_at: "2026-01-01T00:00:00Z",
+    worker_subject: "sa:docs-sync",
+    managed_by: SUBJECT,
+    paused: false,
+    sync: {
+      requested_at: "",
+      last_synced_at: "2026-01-02T00:01:00Z",
+      status: "ok",
+      documents_seen: 28,
+      changed: 0,
+      removed: 0,
+      unconverted: 0,
+      unconverted_reasons: {},
+      skipped: 0,
+      error: "",
+      absent_held: 12,
+      copies: 40,
+      last_full_at: "2026-01-02T00:01:00Z",
     },
   };
 }
@@ -377,6 +435,48 @@ for (const width of [1400, 375]) {
       }
       expect(state.accountReads).toBeGreaterThanOrEqual(3);
       expect(state.consentCalls).toBe(0);
+    });
+
+    test("the subject that assigned a source reads a held retirement and accepts the loss", async ({ page }) => {
+      const state = await installHeldSource(page);
+      await page.goto(`/library?collection=${DESTINATION}`);
+      // The closed section's toggle already says a source holds a retirement.
+      await page.getByRole("button", { name: "Sources (1): 1 holds a retirement", exact: true }).click();
+      const rows = page.getByRole("list", { name: "Document sources" });
+      await expect(rows).toContainText("Retirement held");
+      await expect(rows).toContainText("12 of 40 documents are no longer listed at the source.");
+      expect(await violations(page)).toEqual([]);
+
+      const actions = rows.getByRole("button", { name: "Actions for handbook", exact: true });
+      const accept = page.getByRole("menuitem", { name: "Accept the loss…", exact: true });
+      const dialog = page.getByRole("dialog", { name: "Accept the loss of 12 documents?", exact: true });
+      await actions.click();
+      await expect(accept).toBeVisible();
+      await accept.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText(
+        "The last full listing of handbook no longer names 12 of its 40 documents. Accepting requests a full sync that retires every copy the source no longer lists.",
+      );
+      // The opening focus is on Cancel, never on the action that retires copies.
+      await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+      await checkLayout(page, dialog, width);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(actions).toBeFocused();
+      expect(state.syncBodies).toEqual([]);
+
+      await actions.click();
+      await accept.click();
+      await dialog.getByRole("button", { name: "Accept and sync", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(state.syncBodies).toHaveLength(1);
+      expect(state.syncBodies[0]).toMatchObject({
+        org: "dev",
+        namespace: DESTINATION,
+        name: "handbook",
+        full: true,
+        accept_absent: true,
+      });
     });
   });
 }

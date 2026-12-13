@@ -266,12 +266,13 @@ goes to the store it was typed for.
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
-| Worker source                         | Caller                                               | Items                                                                                                                                |
-| ------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| A source worker's registration        | Its owner with the writer role, or a namespace admin | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                  |
-| A source assigned to a worker subject | The subject that assigned it                         | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
-| A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                                                             |
-| A source assigned to a worker subject | A platform admin                                     | Retire                                                                                                                               |
+| Worker source                         | Caller                                                              | Items                                                                                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin                | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                     |
+| A source assigned to a worker subject | The subject that assigned it                                        | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire    |
+| A source assigned to a worker subject | Any other writer of the namespace                                   | Sync now                                                                                                                                |
+| A source assigned to a worker subject | A platform admin                                                    | Retire                                                                                                                                  |
+| A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or a platform admin can choose; anyone else sees it listed with the reason |
 
 The owner of a source worker's registration, with the writer role, also gets **Edit
 selection**, first in the menu, when the list entry carries `worker.source_id`
@@ -281,7 +282,8 @@ namespace admin who is not the owner does not: the server answers that preview `
 ([a source assigned to a worker subject](#a-source-assigned-to-a-worker-subject)), and
 the list stops offering it once a review finds that the server knows no preview.
 
-Anyone else gets no menu, and a place that takes no new source offers Retire alone.
+Anyone else gets no menu, except on an assigned source that holds a retirement, where
+every reader gets that one item. A place that takes no new source offers Retire alone.
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
