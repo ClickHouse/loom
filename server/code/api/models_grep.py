@@ -39,7 +39,7 @@ GrepText = Annotated[str, Field(min_length=2, max_length=1000)]
 RELATED_GREP_CONTEXT_LINES = 6
 
 
-class CodeGrepInput(_CodeIdentity, _ResultLessons, _NamedNamespace):
+class CodeGrepInput(_NamedNamespace, _ResultLessons):
     """Literal or regex search of indexed source with enclosing symbols and coverage.
 
     Literal by default; regex=True switches to RE2.

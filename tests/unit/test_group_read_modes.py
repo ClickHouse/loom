@@ -16,7 +16,8 @@ was asked, how many ran at once and how the reads it sends would be sent.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
@@ -27,17 +28,25 @@ from server.code.api.models_grep import CodeGrepInput, CodeGrepOutput
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import CodeSymbolInput, CodeSymbolOutput
 from server.code.app import grep as grep_mod
-from server.code.app import groups, repos
+from server.code.app import groups, repos, result_lessons
 from server.code.app import presence as cp
 from server.code.app import search_fanout as fo
 from server.code.app.search import handler as h
 from server.code.app.symbol import symbol as hy
 from server.code.domain.repo_groups import GroupRecord
+from server.code.domain.scope import (
+    apply_code_scope,
+    current_code_scope,
+    reset_code_scope,
+    set_code_scope,
+)
 from server.code.domain.units import CodeUnit
 from server.code.store import repo_groups as store
 from server.core import ch as ch_mod
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
+from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
 
@@ -173,6 +182,24 @@ def _grep(**kw: Any) -> CodeGrepInput:
     return CodeGrepInput(pattern="price_order", org=ORG, **kw)
 
 
+@contextmanager
+def _code_scope(namespace: str) -> Iterator[None]:
+    """The MCP connection's code scope (`X-Loom-Code-Scope`) names `namespace` of ORG."""
+    token = set_code_scope(f"{ORG}/{namespace}")
+    try:
+        yield
+    finally:
+        reset_code_scope(token)
+
+
+def _search_over_mcp(**arguments: Any) -> CodeSearchInput:
+    """A code.search as `tools/call` validates it: the connection's code scope fills an
+    absent namespace, and the org with it, before validation."""
+    arguments = {"query": "how are orders priced", **arguments}
+    apply_code_scope("code.search", arguments, current_code_scope())
+    return CodeSearchInput.model_validate(arguments)
+
+
 def _fanned(monkeypatch: pytest.MonkeyPatch, single: _Single) -> list[dict[str, Any]]:
     """Route the search handler's fan-out to `single`; each call's namespaces and group."""
     real, seen = fo.fan_out, []
@@ -246,7 +273,7 @@ async def test_a_namespace_outside_the_group_is_refused_once_the_group_is_read()
             await h.handle_code_search(_search(repo_group="checkout", namespace="code-other"))
     assert str(e.value.message) == (
         "code.search: namespace 'code-other' is not a member of repository group 'checkout'; "
-        "pass a member or leave namespace empty"
+        "pass one of its members as namespace"
     )
     # A caller who cannot read every member learns that, not who the members are.
     with acting_as(PARTIAL), pytest.raises(AuthInsufficientError) as refused:
@@ -271,6 +298,26 @@ async def test_the_named_member_leads_and_the_transports_default_does_not(
     assert {s["group"] for s in seen} == {"checkout"}
     # The members run as plain single-namespace searches: no group, no list.
     assert all(c.repo_group == "" and c.namespaces == [] for c in single.calls)
+
+
+async def test_the_connections_code_scope_leads_only_when_it_is_a_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    single = _Single(_search_answer)
+    seen = _fanned(monkeypatch, single)
+    with acting_as(READER):
+        # A checkout outside the group fills `namespace` on every call; it is passed over.
+        with _code_scope("code-other"):
+            await h.handle_code_search(_search_over_mcp(repo_group="checkout"))
+            # A namespace the arguments name is still checked.
+            with pytest.raises(ValidationError, match="'code-svc-05' is not a member"):
+                await h.handle_code_search(
+                    _search_over_mcp(org=ORG, repo_group="checkout", namespace=MEMBERS[5])
+                )
+        with _code_scope(MEMBERS[2]):
+            await h.handle_code_search(_search_over_mcp(repo_group="checkout"))
+    assert seen[0]["namespaces"] == list(MEMBERS[:3])
+    assert seen[1]["namespaces"] == [MEMBERS[2], MEMBERS[0], MEMBERS[1]]
 
 
 async def test_a_group_with_one_indexed_member_left_is_the_single_search_on_it(
@@ -430,6 +477,29 @@ async def test_presence_over_a_group_answers_per_member_and_is_priced_as_one(
         cp.grep_presence(_grep(mode="presence", namespaces=list(MEMBERS[:2])), single)
     )
     assert shape == ""
+
+
+# ---- lessons -------------------------------------------------------------------
+
+
+async def test_a_group_search_through_its_op_reads_no_lessons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No default code namespace: a lessons read scoped by the request's empty `namespace`
+    # would fail, and note `enrichment_skipped`.
+    monkeypatch.setattr(settings, "code_namespace", "")
+    monkeypatch.setattr(settings, "code_result_lessons", True)
+    single = _Single(_search_answer)
+    _fanned(monkeypatch, single)
+    degradations.begin()
+    with acting_as(READER):
+        out = await OPERATIONS_BY_NAME["code.search"].handler(_search(repo_group="checkout"))
+    assert [u.namespace for u in out.results] == list(MEMBERS[:3])
+    assert out.lessons == []
+    assert not [note for note in degradations.current() if "enrichment_skipped" in note]
+    # A group with one indexed member left searches it alone, and reads none either.
+    alone = _search(repo_group="one-left")
+    assert result_lessons.search_paths(alone, _search_answer(MEMBERS[0])) == []
 
 
 # ---- the MCP listing -----------------------------------------------------------

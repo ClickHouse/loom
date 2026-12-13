@@ -18,6 +18,7 @@ from server.auth.authz import scope_refusal
 from server.auth.context import current_auth
 from server.code.app.search_fanout import fanout_cap
 from server.code.domain.repo_groups import EDIT_OPS, GroupRecord, audit_members, refusal_text
+from server.code.domain.scope import current_code_scope
 from server.code.store import repo_groups as store
 from server.core.errors import NotFoundError, ValidationError
 from server.core.ttl_cache import TtlCache
@@ -114,21 +115,23 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
 async def scope_of(inp: Any, *, op: str) -> tuple[str, list[str]]:
     """(org, members) of a read given `repo_group`: the group's indexed members once the
     caller reads every one (`authorize`), led by the namespace the request named, which
-    must be a member. Authorization runs before the membership check, so a caller never
+    must be a member. The MCP connection's code scope fills a namespace the call left
+    out (`apply_code_scope`), so that namespace leads when it is a member and is passed
+    over otherwise. Authorization runs before the membership check, so a caller never
     learns the members of a group it cannot use."""
     if inp.namespaces:
         raise ValidationError(f"{op}: repo_group and namespaces are exclusive; pass one")
     org = org_of(inp.org)
     members = await authorize(org, inp.repo_group, op=op)
     lead = inp.named_namespace
-    if not lead:
+    if lead in members:
+        return org, [lead, *(m for m in members if m != lead)]
+    if not lead or current_code_scope() == (org, lead):
         return org, members
-    if lead not in members:
-        raise ValidationError(
-            f"{op}: namespace {lead!r} is not a member of repository group "
-            f"{inp.repo_group.strip()!r}; pass a member or leave namespace empty"
-        )
-    return org, [lead, *(m for m in members if m != lead)]
+    raise ValidationError(
+        f"{op}: namespace {lead!r} is not a member of repository group "
+        f"{inp.repo_group.strip()!r}; pass one of its members as namespace"
+    )
 
 
 async def listed_members(org: str, rows: Iterable[tuple[str, str]]) -> frozenset[str]:

@@ -39,7 +39,7 @@ class _CodeIdentity(BaseModel):
     consumer: str = ""
 
 
-class _NamedNamespace(BaseModel):
+class _NamedNamespace(_CodeIdentity):
     """Keeps `namespace` as the request named it. The transport fills an absent
     `namespace` with the code plane's default only after validation
     (`gates.with_target`), so a read given `repo_group` leads with the member the caller
@@ -49,7 +49,7 @@ class _NamedNamespace(BaseModel):
 
     @model_validator(mode="after")
     def _keep_named_namespace(self) -> Self:
-        self._named_namespace = present(getattr(self, "namespace", "")) or ""
+        self._named_namespace = present(self.namespace) or ""
         return self
 
     @property

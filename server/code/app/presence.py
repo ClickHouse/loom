@@ -5,9 +5,8 @@ verdict per release branch, not a ranked merge: the rank interleave code.search 
 wrong answer to it, and one single-namespace call per branch is eight round trips for one question.
 `code.symbol` with `presence: true` and `code.grep` with `mode: "presence"` take a `namespaces`
 list, authorize every entry first (fail closed, the fan-out gate), run the single-namespace op once
-per namespace concurrently under the fan-out deadline, and return one row per namespace with a
-verdict. A `repo_group` stands for its members, authorized by `groups.scope_of`; at most
-`fanout_cap()` namespaces run at once, the rest waiting inside the same deadline:
+per namespace, at most `fanout_cap()` at once, under the fan-out deadline, and return one row per
+namespace with a verdict:
 
 - `present`  — the namespace answered with a definition (symbol) or a
   matching file (grep); the row carries the first hit's path and span.
@@ -18,6 +17,9 @@ verdict. A `repo_group` stands for its members, authorized by `groups.scope_of`;
 - `unknown`  — the namespace did not answer: past the deadline, an error,
   no index watermark, or a `path_prefix` outside its indexed prefixes.
   `reason` says which. An unknown is never folded into absent.
+
+A `repo_group` stands for its members, up to 16, authorized by `groups.scope_of`; the ones past
+`fanout_cap()` wait for a slot inside the same deadline.
 
 The presence call writes no trace row of its own: each per-namespace call
 goes through the ordinary handler and keeps its trace row and its memo.

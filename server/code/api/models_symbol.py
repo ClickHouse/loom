@@ -104,7 +104,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
 # ============================================================
 
 
-class CodeSymbolInput(_CodeIdentity, _NamedNamespace):
+class CodeSymbolInput(_NamedNamespace):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole

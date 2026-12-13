@@ -38,7 +38,7 @@ from server.operations.base import MCP_HIDDEN
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_CodeIdentity, _ResultLessons, _NamedNamespace):
+class CodeSearchInput(_NamedNamespace, _ResultLessons):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first (`route` says which path answered). A long one (a pasted issue
     # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest

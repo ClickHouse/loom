@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.auth.jwt import mint_token
 from server.code.api.models_repo_groups import (
     CodeRepoGroupDeleteInput,
     CodeRepoGroupListInput,
@@ -343,8 +344,56 @@ async def test_a_group_read_runs_on_every_member_over_http(
     assert outside.status_code == 422, outside.text[:300]
     assert outside.json()["detail"]["message"] == (
         "code.search: namespace 'code-ledger' is not a member of repository group "
-        "'checkout'; pass a member or leave namespace empty"
+        "'checkout'; pass one of its members as namespace"
     )
+
+
+@pytest.mark.slow
+async def test_a_token_scoped_to_the_members_reads_the_group_naming_one(
+    org: str, control_plane_url: str
+) -> None:
+    # The transport checks a scoped token on `namespace` before the handler reads the
+    # group (with none named, on the deployment's default code namespace, or 400
+    # IDENTITY_INCOMPLETE when there is none), so the read names a member.
+    await _register(org, *MEMBERS)
+    await repo_groups.handle_code_repo_group_set(
+        CodeRepoGroupSetInput(org=org, repo_group="checkout", members=list(MEMBERS))
+    )
+    token = mint_token(
+        subject="test-suite",
+        org=org,
+        namespaces=list(MEMBERS),
+        roles=["viewer"],
+        ns_roles=dict.fromkeys(MEMBERS, "viewer"),
+        ttl_seconds=600,
+    )
+    body = {"org": org, "namespace": MEMBERS[1], "query": "orders", "repo_group": "checkout"}
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, timeout=30.0, headers={"Authorization": f"Bearer {token}"}
+    ) as c:
+        # Within 30 s each the server reads the new registry rows and the org's groups.
+        deadline = time.monotonic() + 75
+        while (r := await c.post("/v1/code.search", json=body)).status_code == 404:
+            assert time.monotonic() < deadline, r.text[:300]
+            await asyncio.sleep(1)
+        assert r.status_code == 200, r.text[:300]
+        fanout = r.json()["fanout"]
+        assert (fanout["repo_group"], fanout["namespaces"]) == (
+            "checkout",
+            [MEMBERS[1], MEMBERS[0]],
+        )
+        presence = await c.post(
+            "/v1/code.symbol",
+            json={
+                "org": org,
+                "namespace": MEMBERS[0],
+                "name": "Order",
+                "presence": True,
+                "repo_group": "checkout",
+            },
+        )
+    assert presence.status_code == 200, presence.text[:300]
+    assert [row["namespace"] for row in presence.json()["presence"]] == list(MEMBERS)
 
 
 async def _audit_subjects(org: str, op: str) -> list[dict[str, Any]]:
