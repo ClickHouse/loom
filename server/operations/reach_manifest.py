@@ -1365,6 +1365,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "org.set_retention": ("sdk_method",),
+    "org.sso.delete": ("sdk_method",),
+    "org.sso.get": ("sdk_method",),
+    "org.sso.set": ("sdk_method",),
     "org.update": (
         "sdk_method",
         "dashboard",

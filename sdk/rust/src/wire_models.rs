@@ -1549,6 +1549,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
     ("org.retention", true, false, &["org"], &[]),
+    ("org.sso.set", true, false, &["org"], &[]),
+    ("org.sso.get", true, false, &["org"], &[]),
+    ("org.sso.delete", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -70392,6 +70395,224 @@ impl OrgSetRetentionInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgRetentionOutput>, crate::CallFailure> {
         client.call("org.set_retention", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSsoDeleteOutput {
+    pub deleted: bool,
+    pub takes_effect_within_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSsoDeleteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub connection_id: String,
+}
+impl OrgSsoDeleteInput {
+    pub fn new(connection_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            connection_id: connection_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgSsoDeleteOutput>, crate::CallFailure> {
+        client.call("org.sso.delete", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSsoConnection {
+    pub connection_id: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub email_domains: Vec<String>,
+    pub jit_role: String,
+    pub admin_group: String,
+    pub enabled: bool,
+    pub version: Integer,
+    pub serving: bool,
+    pub not_serving_reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSsoOutput {
+    pub org: String,
+    pub connections: Vec<OrgSsoConnection>,
+    pub takes_effect_within_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSsoGetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgSsoGetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgSsoGetInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgSsoOutput>, crate::CallFailure> {
+        client.call("org.sso.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgSsoSetInputJitRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSsoSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub connection_id: Option<String>,
+    pub issuer: String,
+    pub client_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub client_secret: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub email_domains: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub jit_role: Option<OrgSsoSetInputJitRole>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub admin_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub enabled: Option<bool>,
+}
+impl std::fmt::Debug for OrgSsoSetInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgSsoSetInput")
+            .field("org", &self.org)
+            .field("connection_id", &self.connection_id)
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("email_domains", &self.email_domains)
+            .field("jit_role", &self.jit_role)
+            .field("admin_group", &self.admin_group)
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
+}
+impl OrgSsoSetInput {
+    pub fn new(issuer: impl Into<String>, client_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            connection_id: None,
+            issuer: issuer.into(),
+            client_id: client_id.into(),
+            client_secret: None,
+            email_domains: None,
+            jit_role: None,
+            admin_group: None,
+            enabled: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn connection_id(mut self, connection_id: impl Into<String>) -> Self {
+        self.connection_id = Some(connection_id.into());
+        self
+    }
+    pub fn client_secret(mut self, client_secret: impl Into<String>) -> Self {
+        self.client_secret = Some(client_secret.into());
+        self
+    }
+    pub fn email_domains(
+        mut self,
+        email_domains: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.email_domains = Some(email_domains.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn jit_role(mut self, jit_role: OrgSsoSetInputJitRole) -> Self {
+        self.jit_role = Some(jit_role);
+        self
+    }
+    pub fn admin_group(mut self, admin_group: impl Into<String>) -> Self {
+        self.admin_group = Some(admin_group.into());
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = Some(enabled);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgSsoOutput>, crate::CallFailure> {
+        client.call("org.sso.set", &self, options).await
     }
 }
 

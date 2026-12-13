@@ -193,6 +193,56 @@ Set the org's default retention.
 | `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
 | `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 
+## `org.sso.delete`
+
+`POST /v1/org.sso.delete` · MCP `loom_org_sso_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose connections these are: the caller's own. |
+| `connection_id` | `str` | required | The connection's id, as org.sso.set answered it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted` | `bool` | Whether the connection was there. |
+| `takes_effect_within_s` | `float` | Seconds within which every process stops using it. |
+
+## `org.sso.get`
+
+`POST /v1/org.sso.get` · MCP `loom_org_sso_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose connections these are: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the connections belong to. |
+| `connections` | `list[OrgSsoConnection]` | The org's connections. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+
+## `org.sso.set`
+
+`POST /v1/org.sso.set` · MCP `loom_org_sso_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose connections these are: the caller's own. |
+| `connection_id` | `str` | `''` | The connection to change; empty creates one. |
+| `issuer` | `str` | required | The identity provider's issuer URL (https, at a public host); its /.well-known/openid-configuration must name the same issuer. |
+| `client_id` | `str` | required | The client id registered at the provider. |
+| `client_secret` | `str` | `''` | The client's secret; required to create, empty keeps the stored one. |
+| `email_domains` | `list[str]` | *(computed)* | Domains a first sign-in's verified email must be at to get an account; empty admits every domain. |
+| `jit_role` | `Literal['viewer', 'writer']` | `'writer'` | The role a sign-in through the connection carries; default writer. |
+| `admin_group` | `str` | `''` | The provider group (an exact `groups` entry) whose members sign in as the org's admin; empty names none. |
+| `enabled` | `bool` | `True` | Whether the connection signs the org's people in; at most one is enabled. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the connections belong to. |
+| `connections` | `list[OrgSsoConnection]` | The org's connections. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+
 ## `org.update`
 
 At its version: rename an org's display name, reissue its owner claim, revoke an org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate the org.

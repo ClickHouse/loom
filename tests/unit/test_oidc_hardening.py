@@ -13,8 +13,9 @@ from typing import Any
 import httpx
 import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
-from server.auth import login, oauth, oidc, sso_links
+from server.auth import issuer_keys, login, oauth, oidc, sso_links
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore
 
@@ -27,12 +28,12 @@ _ISS = "https://idp.example.com"
 def _no_password_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
     """No password account names the signed-in email unless a test says so."""
 
-    async def none(email: str) -> list[dict[str, Any]]:
+    async def none(email: str, **kw: Any) -> list[dict[str, Any]]:
         return []
 
     monkeypatch.setattr(sso_links, "unlinked_accounts", none)
 
-    async def no_links(email: str) -> list[tuple[str, str]]:
+    async def no_links(email: str, **kw: Any) -> list[tuple[str, str]]:
         return []
 
     monkeypatch.setattr(sso_links, "reaching", no_links)
@@ -74,7 +75,7 @@ async def test_discovery_naming_another_issuer_is_refused(monkeypatch: pytest.Mo
     )
     with pytest.raises(ValueError, match="discovery issuer"):
         await oidc._discover()
-    assert oidc._discovery_cache == {}
+    assert len(oidc._discovery_cache) == 0
 
 
 async def test_discovery_tolerates_a_trailing_slash(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,22 +83,23 @@ async def test_discovery_tolerates_a_trailing_slash(monkeypatch: pytest.MonkeyPa
     assert (await oidc._discover())["jwks_uri"] == _ISS + "/k"
 
 
-def test_one_jwk_client_per_jwks_uri(monkeypatch: pytest.MonkeyPatch) -> None:
-    built: list[str] = []
+async def test_one_fetch_per_jwks_uri(monkeypatch: pytest.MonkeyPatch) -> None:
+    fetched: list[tuple[str, dict[str, str]]] = []
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = {**jwt.algorithms.ECAlgorithm.to_jwk(key.public_key(), as_dict=True), "kid": "k1"}
 
-    class _Client:
-        def __init__(self, uri: str, timeout: int, headers: dict[str, str], **_: Any) -> None:
-            built.append(uri)
-            assert headers == {}  # no back-channel base set: the issuer's own address
+    async def read(url: str, tenant: bool, headers: dict[str, str]) -> dict[str, Any]:
+        fetched.append((url, headers))
+        return issuer_keys.keys_of({"keys": [public]})
 
-        def get_signing_key_from_jwt(self, token: str) -> Any:
-            return type("K", (), {"key": "k"})()
-
-    monkeypatch.setattr(oidc, "PyJWKClient", _Client)
-    oidc._jwk_clients.clear()
+    monkeypatch.setattr(issuer_keys, "_read", read)
+    issuer_keys.clear()
+    token = jwt.encode({"sub": "s"}, key, algorithm="ES256", headers={"kid": "k1"})
     for _ in range(3):
-        assert oidc.signing_key("https://idp/jwks", "t") == "k"
-    assert built == ["https://idp/jwks"]
+        assert await oidc.signing_key(oidc.env(), "https://idp/jwks", token) is not None
+    # No back-channel base set: the issuer's own address.
+    assert fetched == [("https://idp/jwks", {})]
+    issuer_keys.clear()
 
 
 _PENDING = {
@@ -154,7 +156,7 @@ async def test_an_unverified_email_is_refused_at_the_callback(
     async def exchange(**kw: Any) -> dict[str, str]:
         return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
-    async def verify(token: str, *, nonce: str) -> dict[str, Any]:
+    async def verify(token: str, *, nonce: str, **kw: Any) -> dict[str, Any]:
         return {"email": "a@x.io", "email_verified": "false"}
 
     denied: list[str] = []
@@ -184,7 +186,7 @@ async def test_an_unverified_email_is_refused_at_the_callback(
 async def test_only_invalid_grant_ends_a_session_at_refresh(
     monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any], refused: bool
 ) -> None:
-    async def token_request(form: dict[str, str]) -> dict[str, Any]:
+    async def token_request(form: dict[str, str], p: Any = None) -> dict[str, Any]:
         response = httpx.Response(status, json=body, request=httpx.Request("POST", "https://idp"))
         raise httpx.HTTPStatusError("refused", request=response.request, response=response)
 
@@ -198,7 +200,7 @@ async def test_only_invalid_grant_ends_a_session_at_refresh(
 async def test_a_malformed_refresh_answer_is_the_idps_fault_not_a_success(
     monkeypatch: pytest.MonkeyPatch, body: Any
 ) -> None:
-    async def discover() -> dict[str, Any]:
+    async def discover(p: Any = None) -> dict[str, Any]:
         return {"token_endpoint": "https://idp.example/token"}
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -250,13 +252,13 @@ async def test_only_a_callback_the_idp_vouched_for_writes_and_only_once(
     async def exchanged(**kw: Any) -> dict[str, str]:
         return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
-    async def verified(token: str, *, nonce: str) -> dict[str, Any]:
+    async def verified(token: str, *, nonce: str, **kw: Any) -> dict[str, Any]:
         return {"email": "nobody@x.io", "email_verified": True}
 
     async def emit(event_type: str, **kw: Any) -> str:
         return ""
 
-    async def no_account(email: str) -> None:
+    async def no_account(email: str, **kw: Any) -> None:
         return None
 
     monkeypatch.setattr(oidc, "exchange_code", exchanged)
@@ -375,7 +377,7 @@ async def test_only_a_callback_refused_before_the_idp_exchange_keeps_its_cookie(
     async def exchanged(**kw: Any) -> dict[str, str]:
         return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
-    async def verified(token: str, *, nonce: str) -> dict[str, Any]:
+    async def verified(token: str, *, nonce: str, **kw: Any) -> dict[str, Any]:
         return {"email": "a@x.io", "email_verified": True}
 
     async def keeper_away(key: str, expires_at: int) -> bool:
@@ -396,12 +398,14 @@ async def test_only_a_callback_refused_before_the_idp_exchange_keeps_its_cookie(
         oauth, "_failed_callbacks_by_address", oauth.Attempts("oidc.failed_callback", 1, 900)
     )
     for away_error in (
-        jwt.PyJWKClientConnectionError("jwks down"),
+        issuer_keys.KeysUnavailable("jwks down"),
         httpx.ConnectError("discovery down"),
         ConnectionResetError("reading the keys"),
     ):
 
-        async def keys_away(token: str, *, nonce: str, error: Exception = away_error) -> Any:
+        async def keys_away(
+            token: str, *, nonce: str, error: Exception = away_error, **kw: Any
+        ) -> Any:
             raise error
 
         monkeypatch.setattr(oidc, "verify_id_token", keys_away)

@@ -450,7 +450,7 @@ class _Namespaces:
         ]
         if "contact_email = {ident:String}" not in sql:
             return []
-        if "AND org = {org:String}" in sql:
+        if "org = {org:String}" in sql:
             rows = [r for r in rows if r["org"] == params["org"]]
         return rows
 
@@ -488,7 +488,9 @@ def test_a_password_signs_in_to_the_host_org_account(
         finally:
             org_host.unbind(bound)
 
-    assert asyncio.run(login.resolve_user_credentials("alice@example.com", "same"))[1] == "beta"
+    # Off an org host a sign-in names its org.
+    named = login.resolve_user_credentials("alice@example.com", "same", org="beta")
+    assert asyncio.run(named)[1] == "beta"
     assert sign_in("acme")[1] == "acme"
     assert sign_in("gamma") is None
     assert unknown == ["same"]  # timed as an unknown account
@@ -627,8 +629,12 @@ def test_a_refresh_at_the_org_host_outlives_its_issuer_turning_off(
     _, form = _code()
     c = _client()
     refresh = c.post("/oauth/token", data=form).json()["refresh_token"]
+
     # As when the org's own sign-in is switched off: the own host signs in for it now.
-    monkeypatch.setattr(org_host, "is_issuer", lambda org: False)
+    async def not_issuer(org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(org_host, "is_issuer", not_issuer)
     assert c.get("/.well-known/oauth-authorization-server").status_code == 404
     r = c.post(
         "/oauth/token",
@@ -684,6 +690,60 @@ def test_under_env_oidc_the_mcp_challenge_names_the_org_host_metadata() -> None:
     assert OWN in _oauth_challenge_header(request)
 
 
+@pytest.fixture
+def acme_connection(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """acme serves its own sign-in connection; beta has none."""
+    from server.auth import org_connections
+
+    connection = org_connections.Connection(
+        org="acme",
+        connection_id="c-1",
+        issuer="https://idp.acme.example",
+        client_id="acme-client",
+        client_secret_sealed="",
+        email_domains=(),
+        jit_role="writer",
+        admin_group="",
+        enabled=True,
+        version=1,
+    )
+
+    async def serving(org: str) -> Any:
+        return connection if org == "acme" else None
+
+    async def sso_only(org: str) -> bool:
+        return settings.oauth_login_provider == "oidc" or org == "acme"
+
+    monkeypatch.setattr(org_connections, "serving", serving)
+    monkeypatch.setattr(org_connections, "sso_only", sso_only)
+    return connection
+
+
+@pytest.mark.usefixtures("env_oidc", "acme_connection")
+def test_under_env_oidc_an_org_host_with_its_own_connection_is_its_issuer() -> None:
+    meta = _client().get("/.well-known/oauth-authorization-server").json()
+    assert meta["issuer"] == ACME and meta["authorization_endpoint"] == f"{ACME}/oauth/authorize"
+    prm = _client().get("/.well-known/oauth-protected-resource").json()
+    assert prm["authorization_servers"] == [ACME]
+    # beta has none: the own host signs it in, as before.
+    beta = _client(f"https://beta.{SUFFIX}").get("/.well-known/oauth-protected-resource").json()
+    assert beta["authorization_servers"] == [OWN]
+
+
+@pytest.mark.usefixtures("acme_connection")
+def test_a_password_sign_in_is_refused_in_an_org_with_its_own_connection(
+    namespaces: _Namespaces,
+) -> None:
+    body = {"identifier": "alice@example.com", "password": "same"}
+    refused = _client().post("/v1/auth/login", json=body)
+    assert refused.status_code == 404 and "PASSWORD_LOGIN_SSO" in refused.text
+    assert namespaces.reads == []  # refused before any account is read
+    beta = _client(f"https://beta.{SUFFIX}").post("/v1/auth/login", json=body)
+    assert beta.status_code == 200 and beta.json()["org"] == "beta"
+    named = _client(OWN).post("/v1/auth/login", json=body | {"org": "acme"})
+    assert named.status_code == 404
+
+
 # ── flows that finish on the own host ─────────────────────────────────────
 def test_connected_accounts_start_on_the_own_host() -> None:
     from server.core.errors import register_exception_handler
@@ -728,7 +788,6 @@ CENSUS = {
     "server/auth/oauth.py:prm_metadata": "b",
     "server/auth/oauth.py:dashboard_sso": "c",
     "server/auth/oauth.py:_oidc_callback_url": "c",
-    "server/auth/oauth.py:start_oidc_login": "c",
     "server/auth/oauth.py:_offer_link": "c",
     "server/auth/oauth.py:token": "b",
     "server/auth/device.py:device_authorization": "b",

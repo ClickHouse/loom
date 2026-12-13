@@ -136,6 +136,27 @@ describe("TokenGate", () => {
     expect(loginWithPassword).toHaveBeenCalledTimes(1);
   });
 
+  it("sends the org a sign-in names, and none on an org host, which names its own", async () => {
+    vi.mocked(loginWithPassword).mockReturnValue(new Promise(() => undefined));
+    const { unmount } = render(<TokenGate onLogin={() => undefined} />);
+    await userEvent.type(screen.getByLabelText("Email or namespace"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Org"), " acme ");
+    await userEvent.type(screen.getByLabelText("Password"), "a-password{Enter}");
+    expect(loginWithPassword).toHaveBeenLastCalledWith("alice@example.com", "a-password", "acme");
+    unmount();
+
+    window.__LOOM_HOST_ORG = "acme";
+    try {
+      render(<TokenGate onLogin={() => undefined} />);
+      expect(screen.queryByLabelText("Org")).toBeNull();
+      await userEvent.type(screen.getByLabelText("Email or namespace"), "bob@example.com");
+      await userEvent.type(screen.getByLabelText("Password"), "a-password{Enter}");
+      expect(loginWithPassword).toHaveBeenLastCalledWith("bob@example.com", "a-password", "");
+    } finally {
+      delete window.__LOOM_HOST_ORG;
+    }
+  });
+
   it("sends one self-signup when Enter is pressed again while the first is in flight", async () => {
     vi.mocked(selfSignup).mockReturnValue(new Promise(() => undefined));
     render(<TokenGate onLogin={() => undefined} />);

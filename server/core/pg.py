@@ -102,6 +102,8 @@ class PostgresRefusedError(LoomServerError):
 
     def __init__(self, e: BaseException) -> None:
         self.sqlstate: str | None = getattr(e, "sqlstate", None) or None
+        # For a caller that answers a broken unique key by which key it is.
+        self.constraint: str = getattr(e, "constraint_name", None) or ""
         named = [
             f"{part} {value}"
             for part in ("constraint", "table", "column")

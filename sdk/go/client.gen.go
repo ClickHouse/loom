@@ -3500,6 +3500,30 @@ type OrgSetRetentionInput = wire.OrgSetRetentionInput
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = wire.OrgSetRetentionOutput
 
+// OrgSsoConnection is a model used by Loom operations.
+type OrgSsoConnection = wire.OrgSsoConnection
+
+// OrgSsoDeleteInput is the request to org.sso.delete.
+type OrgSsoDeleteInput = wire.OrgSsoDeleteInput
+
+// OrgSsoDeleteOutput is the response from org.sso.delete.
+type OrgSsoDeleteOutput = wire.OrgSsoDeleteOutput
+
+// OrgSsoGetInput is the request to org.sso.get.
+type OrgSsoGetInput = wire.OrgSsoGetInput
+
+// OrgSsoGetOutput is the response from org.sso.get.
+type OrgSsoGetOutput = wire.OrgSsoGetOutput
+
+// OrgSsoOutput is a model used by Loom operations.
+type OrgSsoOutput = wire.OrgSsoOutput
+
+// OrgSsoSetInput is the request to org.sso.set.
+type OrgSsoSetInput = wire.OrgSsoSetInput
+
+// OrgSsoSetOutput is the response from org.sso.set.
+type OrgSsoSetOutput = wire.OrgSsoSetOutput
+
 // OrgUpdateInput is the request to org.update.
 type OrgUpdateInput = wire.OrgUpdateInput
 
@@ -10461,6 +10485,35 @@ func (s OrgService) SetRetention(ctx context.Context, retentionDays int64, opts 
 	return callOperation[OrgSetRetentionOutput](s.client, ctx, "org.set_retention", in)
 }
 
+// SsoDelete calls org.sso.delete.
+// Use WithInput to supply additional request fields.
+func (s OrgService) SsoDelete(ctx context.Context, connectionID string, opts ...Option[OrgSsoDeleteInput]) (*OrgSsoDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.ConnectionID = connectionID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgSsoDeleteOutput](s.client, ctx, "org.sso.delete", in)
+}
+
+// SsoGet calls org.sso.get.
+// Use WithInput to supply additional request fields.
+func (s OrgService) SsoGet(ctx context.Context, opts ...Option[OrgSsoGetInput]) (*OrgSsoGetOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgSsoGetOutput](s.client, ctx, "org.sso.get", in)
+}
+
+// SsoSet calls org.sso.set.
+func (s OrgService) SsoSet(ctx context.Context, in OrgSsoSetInput) (*OrgSsoSetOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgSsoSetOutput](s.client, ctx, "org.sso.set", in)
+}
+
 // Update calls org.update.
 func (s OrgService) Update(ctx context.Context, in OrgUpdateInput) (*OrgUpdateOutput, error) {
 	return callOperation[OrgUpdateOutput](s.client, ctx, "org.update", in)
@@ -12271,6 +12324,9 @@ var operationPolicies = map[string]operationPolicy{
 	"org.retention":                          {idempotent: true, readOnly: false},
 	"org.set_model_calls":                    {idempotent: true, readOnly: false},
 	"org.set_retention":                      {idempotent: true, readOnly: false},
+	"org.sso.delete":                         {idempotent: true, readOnly: false},
+	"org.sso.get":                            {idempotent: true, readOnly: false},
+	"org.sso.set":                            {idempotent: true, readOnly: false},
 	"org.update":                             {idempotent: true, readOnly: false},
 	"policy.check":                           {idempotent: true, readOnly: true},
 	"policy.decisions":                       {idempotent: true, readOnly: true},
