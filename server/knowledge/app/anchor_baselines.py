@@ -20,7 +20,6 @@ from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Definition, bare_name, cited_fingerprint, resolve
 from server.code.domain.declaration import fingerprint_version
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import caller_text
 from server.knowledge.app.anchor_subject import DocumentAnchors, Edit
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, tombstones, version_after
@@ -72,7 +71,7 @@ async def _baseline(subject: DocumentAnchors, r: AnchorRow, head: str, version: 
     except code.ParseFailed as e:
         where = f"{subject.org}/{subject.cns}"
         log.warning("document anchors: baseline %s did not parse: %s", where, e)
-        subject.result.errors.append(f"baseline {where}: did not parse: {caller_text(e)}")
+        subject.result.errors.append(f"baseline {where}: did not parse")
         return None
     if fields is None:
         return None

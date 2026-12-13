@@ -130,12 +130,11 @@ async def test_a_definition_not_found_at_the_anchored_commit_is_unresolved(
 async def test_a_file_that_does_not_parse_stays_owed(
     subject: DocumentAnchors, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The pass's errors count the row by the failure's kind; the log names the file and
-    carries the parser's text."""
+    """The pass's errors count the row; the log names the file and carries the parser's text."""
     _files(subject).files[(WROTE, "src/billing.py")] = code.ParseFailed("src/billing.py", "bad")
     with caplog.at_level(logging.WARNING, logger=anchor_baselines.log.name):
         assert await anchor_baselines._baseline(subject, _owed(), HEAD, "v2") is None
-    assert subject.result.errors == [f"baseline {ORG}/{CNS}: did not parse: ParseFailed"]
+    assert subject.result.errors == [f"baseline {ORG}/{CNS}: did not parse"]
     assert [r.getMessage() for r in caplog.records if r.name == anchor_baselines.log.name] == [
         f"document anchors: baseline {ORG}/{CNS} did not parse: src/billing.py: bad"
     ]
