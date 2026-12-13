@@ -56,13 +56,17 @@ from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
-LEASE_TTL_S = 900  # one pass checks a repository at a time; outlives the pass budget
-DIRTY_GRACE_S = 120  # a write's version may be this far behind the probe's clock
-CATCH_UP_BATCH = 1_000  # uncovered rows a pass rechecks per repository
+# one pass checks a repository at a time
+LEASE_TTL_S = 900  # not a setting: the takeover wait once a holder dies; a pass renews its lease
+DIRTY_GRACE_S = 120  # not a setting: a clock margin, how far a write's version may trail the probe
+# uncovered rows a pass rechecks per repository
+CATCH_UP_BATCH = 1_000  # not a setting: bounds one catch-up; the next pass takes the rest
 REPO_SLICE_S = 20  # not a setting: seconds a repository's baselines and catch-up may take
-PENDING_SWEEP_S = 86_400  # how often automatic pending names are expired
-RESCAN_S = 3_600  # a repository holding anchors is scanned at least this often
-REPOSITORY_ROWS_MAX = 200  # repositories `workers.status` lists
+# how often automatic pending names are expired
+PENDING_SWEEP_S = 86_400  # not a setting: the expiry it brings is counted in whole days
+# a repository holding anchors is scanned at least this often
+RESCAN_S = 3_600  # not a setting: the backstop of the scans a moved head or a write's stamp brings
+REPOSITORY_ROWS_MAX = 200  # not a setting: bounds the repositories one `workers.status` lists
 _STATE_KEYS = (
     "git_head",
     CHECKED_MARK,
