@@ -253,10 +253,10 @@ deleted after the point and provisioned again before the reconcile keeps the wor
 of the restored copy, whose accounts answer `reconnect` because their tokens are deleted
 at the worker.
 
-No step completes or undoes a person's account link that was in flight in the restored
-copy: its row counts as an account row, so after a ClickHouse restore it is an account
-Postgres holds, after a Postgres restore a deleted owner's is deleted again with the
-owner's other rows, and any other is left for the `worker_account_link_sweep` worker,
+No step completes or undoes a person's account link whose row Postgres holds in flight,
+restored or not: its row counts as an account row, so after a ClickHouse restore it is an
+account Postgres holds, after a Postgres restore a deleted owner's is deleted again with
+the owner's other rows, and any other is left for the `worker_account_link_sweep` worker,
 which undoes a link past its deadline once the workers run
 ([worker account stores](../architecture/mcp-source-worker-boundary.md#worker-account-stores)).
 
