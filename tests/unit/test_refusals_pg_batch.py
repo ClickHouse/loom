@@ -117,6 +117,7 @@ async def test_the_batch_sends_a_fixed_number_of_statements(
             # An erasure of u07's: in both of u07's probes.
             _holds("erased_identity", "u07"),
             _holds("erased_identity", "u07", "anchor", 10),
+            # A point deletion of u07's, which the candidates match.
             _holds("identity", "u07"),
         ],
         candidates=lambda _args: [
