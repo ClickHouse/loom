@@ -18,6 +18,7 @@
 
 import { contentText, envSwitch, extractFiles, git, redactHead, resolveToken } from "./loom-client.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
+import { startsRunner } from "./test-gate.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 
 export const MAX_EVENTS = 3000;
@@ -82,21 +83,37 @@ export function outputPointers(text) {
 const CHECK_SUMMARY =
   /^(?:(?:Tests\s+)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?)(?:(?:,| \|) \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*|no tests ran)(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Found \d+ errors?\.|Success: no issues found in \d+ source files?|Found \d+ errors? in \d+ files? \(checked \d+ source files?\))$/i;
 const VERIFICATION = "verification: ";
+// unittest ends a run with two lines: `Ran 3 tests in 0.2s`, then `OK` or
+// `FAILED (failures=1)`. Neither line alone says a test run ended.
+const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*\))?$/gm;
+// What failed, in the runner's words: pytest's summary lines and unittest's
+// headers, else pytest's `E` lines.
+const FAILING = /^(?:FAILED|ERROR) [^\s(]|^(?:FAIL|ERROR): \S/;
+const REASON = /^E {2,}\S/;
+
+// A session that edits and tests in one command leads it with the edit: the
+// check is the command from its first line that starts a runner.
+// ponytail: line by line, so a script line that names a runner starts the part early; the text is cut either way.
+function runnerPart(command) {
+  const lines = command.split("\n");
+  const at = lines.findIndex((line) => startsRunner(line));
+  return at > 0 ? lines.slice(at).join("\n") : command;
+}
 
 function recordVerification(call, text, ts, ref, out) {
   if (!call.command) return;
   // Every summary line of the output's end, in order: a command that runs
   // two checks must not report the second's pass over the first's failure.
-  const summary = text
-    .slice(-4000)
-    .split(/\r?\n/)
-    .map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""))
-    .filter((line) => CHECK_SUMMARY.test(line))
-    .join("; ");
-  if (summary) {
-    const verification = `${VERIFICATION}${clip(call.command, 220)} — ${clip(summary, 160)}`;
-    out.push({ kind: "note", text: verification, ts, ref });
-  }
+  const tail = text.slice(-4000);
+  const lines = tail.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
+  const summary = [...lines.filter((line) => CHECK_SUMMARY.test(line)), ...(tail.match(UNITTEST) || [])].join("; ");
+  if (!summary) return;
+  // A count of failures sends the next session to run the tests again; their
+  // names and messages do not.
+  const named = lines.filter((line) => FAILING.test(line));
+  const failing = (named.length ? named : lines.filter((line) => REASON.test(line))).slice(0, 3);
+  const result = [clip(summary, 160), ...failing.map((line) => clip(line, 120))].join("; ");
+  out.push({ kind: "note", text: `${VERIFICATION}${clip(runnerPart(call.command), 220)} — ${result}`, ts, ref });
 }
 
 function todoNote(input) {
