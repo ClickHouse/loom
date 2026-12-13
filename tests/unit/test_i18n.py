@@ -13,6 +13,7 @@ import subprocess
 import sys
 import types
 from collections import Counter
+from typing import NamedTuple
 
 import pytest
 
@@ -29,12 +30,22 @@ def test_page_requests_reconstruct_the_anchored_source(source: str) -> None:
     assert "\n".join(t.english_requests(text)) == t.anchor_headings(text, Counter())
 
 
-def _code(span: str, quotes: int = 0) -> str:
+class _Span(NamedTuple):
+    """A code span as Markdown reads it: the lines the pipeline's span must start on, the
+    block-quote depth whose markers Markdown dropped from it, and its code."""
+
+    first: int
+    last: int
+    depth: int
+    code: str
+
+
+def _code(span: str, depth: int = 0) -> str:
     # Whitespace collapsed, as the translation check compares code. markdown-it drops up to
-    # `quotes` block-quote markers, at any indent, from a span's later lines, and unescapes \|
-    # in a table cell.
-    span = re.sub(rf"\n(?:[ \t]*>[ \t]?){{0,{quotes}}}", "\n", span)
-    return " ".join(span.replace("\\|", "|").split())
+    # `depth` block-quote markers, at any indent, from a span's later lines, and in a table
+    # cell takes a backslash off any run before a pipe: both sides drop the whole run.
+    span = re.sub(rf"\n(?:[ \t]*>[ \t]?){{0,{depth}}}", "\n", span)
+    return " ".join(re.sub(r"\\+\|", "|", span).split())
 
 
 def _first_mispaired_line(text: str) -> int | None:
@@ -51,28 +62,30 @@ def _first_mispaired_line(text: str) -> int | None:
     without_fences = "\n".join(
         " " * len(s) if fenced else s for s, fenced in chunks.outside_fences(text)
     )
-    # Both maskings keep every newline in place, so one table gives a line for either.
+    # Both maskings keep every newline in place, so one list of newline offsets gives a line
+    # for either.
     newlines = [m.start() for m in re.finditer("\n", text)]
-    first = []
+    reported = []
     for masked in ("".join(without_code_blocks), without_fences):
-        lines, markdown, quotes = masked.split("\n"), [], 0
+        lines, depth = masked.split("\n"), 0
+        markdown: list[_Span] = []
         for token in tokens:
-            quotes += {"blockquote_open": 1, "blockquote_close": -1}.get(token.type, 0)
+            depth += {"blockquote_open": 1, "blockquote_close": -1}.get(token.type, 0)
             # Markdown pairs nothing in a code or HTML block; the pipeline pairs what is unmasked.
             if token.type in {"fence", "code_block", "html_block"}:
                 block = "\n".join(lines[slice(*token.map)])
                 for m in chunks.CODE_SPAN.finditer(block):
                     line = token.map[0] + 1 + block.count("\n", 0, m.start())
-                    markdown.append((line, line, 0, m[2]))
+                    markdown.append(_Span(line, line, 0, m[2]))
             children = list(token.children or [])
             while children:
                 child = children.pop(0)
                 children[:0] = child.children or []  # an image's alt text holds its own spans
                 if child.type == "code_inline":
-                    markdown.append((token.map[0] + 1, token.map[1], quotes, child.content))
+                    markdown.append(_Span(token.map[0] + 1, token.map[1], depth, child.content))
                 elif child.type == "html_inline":
                     markdown += [
-                        (token.map[0] + 1, token.map[1], quotes, m[2])
+                        _Span(token.map[0] + 1, token.map[1], depth, m[2])
                         for m in chunks.CODE_SPAN.finditer(child.content)
                     ]
         for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), markdown):
@@ -80,36 +93,75 @@ def _first_mispaired_line(text: str) -> int | None:
             if (
                 want
                 and at
-                and want[0] <= at <= want[1]
-                and _code(got[2], want[2]) == _code(want[3])
+                and want.first <= at <= want.last
+                and _code(got[2], want.depth) == _code(want.code)
             ):
                 continue
-            first.append(min(n for n in (at, want[0] if want else None) if n))
+            reported.append(min(n for n in (at, want.first if want else None) if n))
             break
-    return min(first, default=None)
+    return min(reported, default=None)
 
 
 @pytest.mark.parametrize(
     ("text", "line"),
     [
-        ("| A | B |\n| --- | --- |\n| `a` | Use a ```mermaid block. |\n| `b` | x |\n", 3),
-        ("| A | B |\n| --- | --- |\n| `w` | z |\n| `x` | Use a ``` block, then `y`. |\n", 4),
-        ("Use ``` here and\n`a` there.\n\nSee `b`.\n", 1),
-        ("- `a` and ```\n- `b`\n", 1),
-        ("Text `a`.\n\n    x = `\n\nMore `b` and `c`.\n", 3),
-        ("- `a\n  <summary>` b\n", 1),
-        ("```\na ` b\n\nc\n```\n\nText `d`.\n", None),
-        ("See `a`.\n\n```` ``` ```` is not a fence.\n\nThen `b`.\n", 3),
-        ("!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n", None),
-        ("![The `x` panel](a.png) and <!-- `y` --> then `z`.\n", None),
-        ("Use `` `a` `` and `b\n  c` here.\n", None),
-        ("> Use `a\n> b` here.\n\n> > `c\n> > d` and `e\n>     >= f`\n", None),
-        ("Use `x\n    >= y` here.\n", None),
-        ("    x = `\n\nStray ` here.\n\nThen `b`.\n", 1),
-        ("[`x`]: /url\n\nSee [`x`].\n", 1),
-        ("<div>\n~~~\n</div>\n\nStray ` here.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n", 5),
-        ("<div>\n~~~\n</div>\n\nUse `x`.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n", 5),
-        ("Type \\`x\\` to quote.\n", 1),
+        pytest.param(
+            "| A | B |\n| --- | --- |\n| `a` | Use a ```mermaid block. |\n| `b` | x |\n",
+            3,
+            id="stray-pairs-across-a-table-row",
+        ),
+        pytest.param(
+            "| A | B |\n| --- | --- |\n| `w` | z |\n| `x` | Use a ``` block, then `y`. |\n",
+            4,
+            id="stray-pairs-inside-its-own-last-row",
+        ),
+        pytest.param(
+            "Use ``` here and\n`a` there.\n\nSee `b`.\n", 1, id="stray-in-a-wrapped-paragraph"
+        ),
+        pytest.param("- `a` and ```\n- `b`\n", 1, id="stray-before-a-tight-list-item"),
+        pytest.param(
+            "Text `a`.\n\n    x = `\n\nMore `b` and `c`.\n", 3, id="backtick-in-indented-code"
+        ),
+        pytest.param("- `a\n  <summary>` b\n", 1, id="continuation-line-read-as-html"),
+        pytest.param(
+            "See `a`.\n\n```` ``` ```` is not a fence.\n\nThen `b`.\n",
+            3,
+            id="line-only-the-translation-check-takes-for-a-fence",
+        ),
+        pytest.param(
+            "<div>\n~~~\n</div>\n\nStray ` here.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n",
+            5,
+            id="stray-only-the-chunker-masking-reaches",
+        ),
+        pytest.param(
+            "<div>\n~~~\n</div>\n\nUse `x`.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n",
+            5,
+            id="hidden-span-whose-code-repeats-later",
+        ),
+        pytest.param(
+            "    x = `\n\nStray ` here.\n\nThen `b`.\n", 1, id="earlier-line-of-the-two-maskings"
+        ),
+        pytest.param("[`x`]: /url\n\nSee [`x`].\n", 1, id="reference-definition-label"),
+        pytest.param("Type \\`x\\` to quote.\n", 1, id="escaped-backticks"),
+        pytest.param("```\na ` b\n\nc\n```\n\nText `d`.\n", None, id="lone-backtick-in-a-fence"),
+        pytest.param(
+            "!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n",
+            None,
+            id="admonition-html-comment-and-escaped-pipe",
+        ),
+        pytest.param("| `a\\\\|b` |\n| --- |\n", None, id="backslash-run-before-a-pipe-in-a-cell"),
+        pytest.param(
+            "![The `x` panel](a.png) and <!-- `y` --> then `z`.\n",
+            None,
+            id="image-alt-text-and-inline-html",
+        ),
+        pytest.param("Use `` `a` `` and `b\n  c` here.\n", None, id="padded-and-wrapped-spans"),
+        pytest.param(
+            "> Use `a\n> b` here.\n\n> > `c\n> > d` and `e\n>     >= f`\n",
+            None,
+            id="spans-wrapped-in-block-quotes",
+        ),
+        pytest.param("Use `x\n    >= y` here.\n", None, id="wrapped-line-starting-with-gt"),
     ],
 )
 def test_mispaired_backticks_are_found_at_their_first_line(text: str, line: int | None) -> None:
