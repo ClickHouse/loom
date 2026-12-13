@@ -104,9 +104,20 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "stamp like lang_ruby.py; rows arrive by `loom code backfill --languages csharp "
         "--embed`"
     ),
+    "lang_kotlin.py": (
+        "Kotlin types, functions, call sites, supertypes and import candidates — a lane "
+        "module outside the stamp like lang_ruby.py; rows arrive by `loom code backfill "
+        "--languages kotlin --embed`"
+    ),
+    "lang_swift.py": (
+        "Swift types, protocols, extensions, members, call sites, constructions and "
+        "inheritance clauses — a lane module outside the stamp like lang_csharp.py; rows "
+        "arrive by `loom code backfill --languages swift --embed`"
+    ),
     "lane_tree.py": (
-        "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py): "
-        "declarations and reference sites; its rows arrive with its lanes' backfills"
+        "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
+        "lang_kotlin.py, lang_swift.py): declarations, reference sites and include "
+        "specifiers; its rows arrive with its lanes' backfills"
     ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "
@@ -275,6 +286,24 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "decorator and registration routers become `http_route` facet rows, dispatched from "
         "ingest.py; a stamp heal cannot add facets to rows that never carried them, so route "
         "files are re-chunked by `loom code backfill --paths-file`"
+    ),
+    "contract_facets.py": (
+        "the contract facts of a file (HTTP client calls, IDL definitions and references, "
+        "package manifests and imports) as facet rows, dispatched from ingest_chunks.py; a "
+        "stamp heal cannot add facets to rows that never carried them, so files gain them "
+        "by `loom code backfill --contract-facets`"
+    ),
+    "http_calls.py": (
+        "HTTP client call sites as `http_call` facets for TypeScript, JavaScript, Python "
+        "and Go, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
+    ),
+    "idl_keys.py": (
+        "protobuf, Thrift and GraphQL definition and reference keys as `idl_def` / `idl_ref` "
+        "facets, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
+    ),
+    "package_keys.py": (
+        "published package manifests and package imports as `pkg_export` / `pkg_import` "
+        "facets, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
     ),
     "name_scope.py": (
         "which repo-wide candidates a call site may bind to, by language class: "

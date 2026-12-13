@@ -18,16 +18,25 @@
 //       read the revision named by a dashboard handoff link
 //   node loom-brief.mjs save [KEY] < sections.json
 //       save sections you wrote (goal, status, decisions, …)
+//
+// While the session it runs in is off the record (its client's MCP project
+// context names the session, lib/mcp-project.mjs), or no session record can
+// be read, every command prints the tool hold's line and exits 3. With no
+// session found it cannot tell, and runs.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { durableRootState } from "../lib/durable-state.mjs";
 import { git as gitIn, postBounded, resolveScope, resolveServerUrl, resolveToken } from "../lib/loom-client.mjs";
+import { sessionProject } from "../lib/mcp-project.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { ago, autoBriefKey, briefCheckout } from "../lib/session-brief.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { sessionView } from "../lib/session-lineage.mjs";
+import { T_HOLD } from "../lib/session-switches.mjs";
 
 const TIMEOUT_MS = 30000;
 const LIST_LIMIT = 20;
@@ -197,8 +206,20 @@ export function parseHandoffLink(link, serverUrl, org) {
   return { namespace, key, revision, snapshot, commit };
 }
 
+/** Whether the session this runs in is off the record, or cannot be told on. */
+async function refusesOffRecord() {
+  if (durableRootState() === "unreadable") return true;
+  const session = (await sessionProject({ waitMs: 0 }))?.session;
+  return Boolean(session) && sessionView(session).off;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (await refusesOffRecord()) {
+    process.stdout.write(`${T_HOLD}\n`);
+    process.exitCode = 3;
+    return;
+  }
   // The server the hooks save briefs on: under Claude Code's plugin the endpoint
   // the last SessionStart saved, which this shell's variables do not carry. Set
   // first, so an agent's token is exchanged there too.

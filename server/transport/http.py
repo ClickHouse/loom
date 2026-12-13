@@ -48,7 +48,12 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.memory.domain.request_repo import set_request_client, set_request_repo
+from server.memory.domain.request_repo import (
+    set_request_branch,
+    set_request_client,
+    set_request_lineage,
+    set_request_repo,
+)
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
@@ -201,12 +206,12 @@ def _resolve_personal(
 
 
 def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
-    """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer,
-    which its budget counts; `handler` the handler's own part of it; `ch` is the ClickHouse
-    time the work bag summed from every statement's summary, with the statement count and
-    bytes read in its description; `pg` is the time of the statements on pooled Postgres
-    connections, with their count. Absent bag → `app` (and `handler`) alone. Never
-    raises."""
+    """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
+    `handler` the handler's own part of it; `provider` its waits on model providers, which
+    its budget leaves out of `app`; `ch` is the ClickHouse time the work bag summed from
+    every statement's summary, with the statement count and bytes read in its description;
+    `pg` is the time of the statements on pooled Postgres connections, with their count.
+    Absent bag → `app` (and `handler`) alone. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
@@ -214,6 +219,8 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
         from server.core.request_work import current
 
         bag = current()
+        if bag is not None and bag.provider_wait_ms:
+            parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
             size = f"{mb:.1f} MB" if mb >= 1 else f"{bag.ch_read_bytes / 1e3:.0f} kB"
@@ -637,6 +644,10 @@ async def _bind_context_and_policy(
     # the repository's instruction file already carries for that client is not served.
     set_request_repo(request.headers.get("X-Loom-Repo"))
     set_request_client(request.headers.get("X-Loom-Client"))
+    # And their line of work: a memory scoped to a session or a branch is served on
+    # the automatic surfaces only on that line.
+    set_request_lineage(request.headers.get("X-Loom-Lineage"))
+    set_request_branch(request.headers.get("X-Loom-Branch"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.

@@ -168,6 +168,7 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "defer",
         "valid_at",
         "proposed",
+        "expire_offered_before",
     }
 )
 

@@ -46,11 +46,14 @@ import {
   CuratorDraftPanel,
   DRAFT_NEEDS_PERSON,
   DRAFT_NOT_READ,
+  REWRITTEN_AND_RESOLVED,
+  RewrittenFact,
   useFactResolves,
   type FactResolve,
 } from "./CuratorDraftReview";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
+import { restateNoteOf, restateOf, useRestates } from "./restates";
 import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
@@ -585,6 +588,9 @@ export function ReviewQueue() {
 // ─── Conflicts panel ───────────────────────────────────────────────────
 
 const CONFLICT_PAGE = 50;
+// Why a restater whose `conflict_with` the read scope cut offers no decision.
+const CUT_PEER_REASON =
+  "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
 const EMPTY_CONFLICT_BACKLOG: ConflictBacklog = {
   pending_judgement: { plugin_captured: 0, caller_written: 0, unknown: 0 },
   resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 0 },
@@ -628,6 +634,8 @@ function ConflictsPanel({
   // them: the refetch runs through the namespace-keyed effect, so a reply that lands after
   // a namespace switch is dropped.
   const [reload, setReload] = useState(0);
+  // The rows flagged for restating a value another row replaced: read with the queue.
+  const restates = useRestates(identity.org, identity.namespace, reload);
   const rowsOnlyReload = useRef<number | null>(null);
   const resolverGeneration = useRef(0);
   const resolverLive = useRef<() => boolean>(() => false);
@@ -1055,12 +1063,32 @@ function ConflictsPanel({
     }
   };
 
-  const peerId = current.conflict_with?.[0];
+  // A row whose one open conflict is that it restates a replaced value is decided against
+  // the row that replaced it, which the resolve leaves as it is. One with another open
+  // conflict keeps the generic decisions, with the restatement as a note, and side B is
+  // that other conflict, which the resolve writes: a loaded peer that names the row back,
+  // else the first it names that is not the replacing row. `conflict_with` also keeps
+  // the settled and retired peers, often first. A note row whose `conflict_with` the read
+  // scope cut, with no loaded peer naming it back, shows no side B: the open conflict may
+  // be the cut peer, which a decision would write unseen, so none is offered here.
+  const restate = restateOf(current, restates, rows);
+  const note = restate ? null : restateNoteOf(current, restates);
+  const open = note
+    ? current.conflict_with?.find((id) =>
+        rows.some((p) => p.memory_id === id && p.conflict_with.includes(current.memory_id)),
+      )
+    : undefined;
+  const cut = note !== null && !open && current.conflict_with_hidden === true;
+  const peerId =
+    restate?.successorId ??
+    open ??
+    (cut ? undefined : (current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0]));
+  const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the rows on hand.
   const held = total === null ? null : Math.max(total, rows.length);
 
   const decide = async (decision: ResolveDecision) => {
-    if (resolveReason) return;
+    if (decideReason) return;
     const myVisit = visit.current;
     const myQueue = queueKey;
     setBusy(true);
@@ -1229,6 +1257,17 @@ function ConflictsPanel({
       )}
       {bulkOutcome}
       <Panel>
+        {restate && (
+          <p className="m-0 mb-3 text-sm">
+            This memory restates the replaced value of <strong>{restate.successorKey}</strong>.
+          </p>
+        )}
+        {note && (
+          <p className="m-0 mb-3 text-sm">
+            This memory also restates the replaced value of <strong>{note.successorKey}</strong>.{" "}
+            {cut ? "It names a memory outside your read scope." : "Deciding it here clears that flag too."}
+          </p>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
           <Side
             label="A · this memory"
@@ -1239,7 +1278,13 @@ function ConflictsPanel({
             createdAt={current.created_at}
             sensitive={current.sensitivity === "high"}
           />
-          <PeerSide rows={rows} peerId={peerId} />
+          <PeerSide
+            rows={rows}
+            peerId={peerId}
+            label={
+              restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
+            }
+          />
         </div>
         <TextAreaField
           label="Reason for the decision"
@@ -1250,8 +1295,11 @@ function ConflictsPanel({
           placeholder="Optional — recorded in the audit trail"
           rows={3}
         />
-        {/* conflicts.propose_revision reads no high row, so a sensitive conflict gets none. */}
-        {current.sensitivity !== "high" && <RevisionHint key={current.memory_id} memoryId={current.memory_id} />}
+        {/* conflicts.propose_revision reads no high row, so a sensitive conflict gets none; a
+            restatement is kept or removed, not revised. */}
+        {current.sensitivity !== "high" && !restate && (
+          <RevisionHint key={current.memory_id} memoryId={current.memory_id} />
+        )}
         <div className="mt-4 flex items-center justify-end gap-2 flex-wrap">
           <Button
             type="empty"
@@ -1265,27 +1313,58 @@ function ConflictsPanel({
           >
             Skip
           </Button>
-          <Unavailable reason={resolveReason}>
-            <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
-              Allow both
-            </Button>
-          </Unavailable>
-          <Unavailable reason={resolveReason}>
-            <Button
-              type="secondary"
-              htmlType="button"
-              iconLeft="cross"
-              onClick={() => decide("contract")}
-              disabled={busy}
-            >
-              Drop A
-            </Button>
-          </Unavailable>
-          <Unavailable reason={resolveReason}>
-            <Button type="primary" htmlType="button" iconLeft="check" onClick={() => decide("revise")} disabled={busy}>
-              Keep A
-            </Button>
-          </Unavailable>
+          {restate ? (
+            // No revise: with no peer flagged against A it would only clear the flag, which
+            // allow does and also keeps the pair from being flagged again.
+            <>
+              <Unavailable reason={decideReason}>
+                <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
+                  Both still hold
+                </Button>
+              </Unavailable>
+              <Unavailable reason={decideReason}>
+                <Button
+                  type="primary"
+                  htmlType="button"
+                  iconLeft="cross"
+                  onClick={() => decide("contract")}
+                  disabled={busy}
+                >
+                  Remove this restatement
+                </Button>
+              </Unavailable>
+            </>
+          ) : (
+            <>
+              <Unavailable reason={decideReason}>
+                <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
+                  Allow both
+                </Button>
+              </Unavailable>
+              <Unavailable reason={decideReason}>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  iconLeft="cross"
+                  onClick={() => decide("contract")}
+                  disabled={busy}
+                >
+                  Drop A
+                </Button>
+              </Unavailable>
+              <Unavailable reason={decideReason}>
+                <Button
+                  type="primary"
+                  htmlType="button"
+                  iconLeft="check"
+                  onClick={() => decide("revise")}
+                  disabled={busy}
+                >
+                  Keep A
+                </Button>
+              </Unavailable>
+            </>
+          )}
         </div>
       </Panel>
 
@@ -1470,7 +1549,12 @@ function QueueTable({
 // One read of learnings: a list as long as this may hold more.
 const LEARNINGS_READ = 50;
 const LEARNING_STATUSES: readonly LearningStatus[] = ["pending", "promoted", "rejected"];
-const STATUS_LABEL: Record<LearningStatus, string> = { pending: "Pending", promoted: "Promoted", rejected: "Rejected" };
+// A rewritten draft is listed with the rejected ones: its own text was not accepted.
+const STATUS_LABEL: Record<LearningStatus, string> = {
+  pending: "Pending",
+  promoted: "Promoted",
+  rejected: "Rejected or rewritten",
+};
 
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
@@ -1631,24 +1715,34 @@ function LearningsPanel({
     if (closing && drafts.get(r.candidate_id)?.content_sha256 !== r.content_sha256) setReload((n) => n + 1);
   };
 
-  // `resolve`: the report an accepted draft answers, resolved with the fact in a second
-  // call once the review is written. The report is the one the reviewed draft names, so an
-  // answer of the review that names none still resolves it. Answers whether the decision
-  // was written.
-  const decide = async (id: string, decision: "promote" | "reject", approvedSha256?: string, resolve?: FactResolve) => {
+  // `resolve`: the report an accepted or rewritten draft answers, resolved with the fact in a
+  // second call once the review is written. The report is the one the reviewed draft names,
+  // so an answer of the review that names none still resolves it. `value`: the text of a
+  // rewrite. Answers whether the decision was written.
+  const decide = async (
+    id: string,
+    decision: "promote" | "reject" | "rewrite",
+    approvedSha256?: string,
+    resolve?: FactResolve,
+    value?: string,
+  ) => {
     if (reviewReason) return false;
     try {
       const scope = { org: identity.org, namespace: identity.namespace };
+      // A rewrite stores no reason of the reviewer's: the closed draft names the fact.
+      if (decision === "rewrite") await reviewLearning(scope, id, decision, "", approvedSha256, value);
       // The hash goes only with a draft's acceptance: it names the text the reviewer read.
-      if (approvedSha256) await reviewLearning(scope, id, decision, reason[id] || "", approvedSha256);
+      else if (approvedSha256) await reviewLearning(scope, id, decision, reason[id] || "", approvedSha256);
       else await reviewLearning(scope, id, decision, reason[id] || "");
     } catch (e) {
       toastError("Failed", e);
       return false;
     }
-    // The acceptance stands whatever the resolve answers: a resolve that fails is a notice.
-    if (!resolve) toast(decision === "promote" ? "Promoted" : "Rejected", "ok");
-    else if (await resolves.send(resolve)) toast(ACCEPTED_AND_RESOLVED, "ok");
+    const rewritten = decision === "rewrite";
+    // The decision stands whatever the resolve answers: a resolve that fails is a notice.
+    if (!resolve) toast(rewritten ? "Rewritten" : decision === "promote" ? "Promoted" : "Rejected", "ok");
+    else if (await resolves.send({ ...resolve, rewritten }))
+      toast(rewritten ? REWRITTEN_AND_RESOLVED : ACCEPTED_AND_RESOLVED, "ok");
     setReload((n) => n + 1);
     return true;
   };
@@ -1706,12 +1800,13 @@ function LearningsPanel({
                   onReason={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
                   reviewReason={reviewReason}
                   personReason={personReason}
-                  onDecide={(decision, report) =>
+                  onDecide={(decision, report, value) =>
                     decide(
                       r.candidate_id,
                       decision,
-                      decision === "promote" ? r.content_sha256 : undefined,
+                      decision === "reject" ? undefined : r.content_sha256,
                       report && { ...report, key: r.memory_key, agent: r.agent ?? "" },
+                      value,
                     )
                   }
                 />
@@ -1788,7 +1883,8 @@ function LearningsPanel({
                 )}
                 {status !== "pending" && (
                   <div className="mt-1 text-sm text-text-muted">
-                    {status === "promoted" ? "Promoted" : "Rejected"}
+                    {/* What was decided: a rewritten draft is listed with the rejected ones. */}
+                    {r.decision === "rewritten" ? "Rewritten" : status === "promoted" ? "Promoted" : "Rejected"}
                     {r.decided_at && (
                       <>
                         {" "}
@@ -1796,6 +1892,7 @@ function LearningsPanel({
                       </>
                     )}
                     {r.decided_by && <> by {r.decided_by}</>}
+                    {r.decision === "rewritten" && r.memory_id && <RewrittenFact memoryId={r.memory_id} />}
                   </div>
                 )}
               </Panel>
@@ -2238,7 +2335,15 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
 /** The peer a conflict names by id: its own key and value, from the queue when the peer
  *  is conflicted there too, else read by id. Until then (or when the id reads nothing)
  *  the card names the peer by its id only. */
-function PeerSide({ rows, peerId }: { rows: ConflictRow[]; peerId?: string }) {
+function PeerSide({
+  rows,
+  peerId,
+  label = "B · conflicting peer",
+}: {
+  rows: ConflictRow[];
+  peerId?: string;
+  label?: string;
+}) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
   const [fetched, setFetched] = useState<{ id: string; row: MemoryById | null } | null>(null);
@@ -2259,11 +2364,11 @@ function PeerSide({ rows, peerId }: { rows: ConflictRow[]; peerId?: string }) {
   const read = fetched && fetched.id === peerId ? fetched.row : null;
   const peer = listed ?? read;
   if (!peer) {
-    return <Side label="B · conflicting peer" memKey="—" value={null} version={null} peerId={peerId} />;
+    return <Side label={label} memKey="—" value={null} version={null} peerId={peerId} />;
   }
   return (
     <Side
-      label="B · conflicting peer"
+      label={label}
       memKey={peer.memory_key}
       value={peer.value}
       version={peer.version}
@@ -2302,9 +2407,11 @@ function Side({
         {sensitive ? (
           <span className="text-text-muted">{SENSITIVE_READ_BY_KEY}</span>
         ) : value == null ? (
-          <span className="text-text-muted">
-            Peer: <span className="font-mono">{peerId?.slice(0, 12)}…</span>
-          </span>
+          peerId && (
+            <span className="text-text-muted">
+              Peer: <span className="font-mono">{peerId.slice(0, 12)}…</span>
+            </span>
+          )
         ) : (
           truncate(formatValue(value), 200)
         )}

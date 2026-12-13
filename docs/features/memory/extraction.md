@@ -974,6 +974,32 @@ as before.
   listed and counted for its own writer only
   ([proposals](./writing.md#proposals)).
 
+#### Expiry and the cap
+
+A waiting session memory does not wait forever. Before a capture held for review writes,
+the writer's own waiting session memories in the namespace are checked, oldest first:
+
+- **Offered and left.** A capture sends `expire_offered_before`, the time its writer was
+  last offered a review in an earlier session; a memory last written before it was
+  offered. An offered memory older than `memory_capture_proposal_ttl_days` (default 14)
+  is rejected with the reason `expired`. The clock is `updated_at`, which a reopen moves
+  to now, so a memory brought back waits a whole period again. A memory that was never
+  offered never expires.
+- **The cap.** Past `memory_capture_proposal_cap` (default 30) offered memories, the
+  oldest are rejected as `backlog`. Past three times the cap, counting the facts the
+  batch adds, the oldest of all waiting memories are rejected as `backlog`, offered or
+  not.
+- **Sent alone.** `expire_offered_before` without `proposed`, as after review is turned
+  off while memories still wait, runs the same check and then serves the batch's facts as
+  usual. Like `proposed`, it applies only in a namespace that is the caller's own and is
+  named in `ignored_args` elsewhere.
+
+Each rejection's audit row names `process:capture_review`, never the writer, and
+`loom.memory_drops` counts it under the stage `capture_review`. A text rejected as
+`expired` or `backlog` is proposed again when a later session says it. When the check
+cannot run, the memories stay waiting, the capture writes as usual, and the answer's
+degradations name `capture_expiry_skipped`. Both settings apply to the whole deployment.
+
 ## Operator extraction policy
 
 An org admin can say once what extraction never stores, for the whole org or for one
@@ -1199,18 +1225,19 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 
 ### Request fields
 
-| Field                          | Effect                                                                                                                                                                 |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `messages`                     | 1–400 turns: `role`, `content`, optional `timestamp` (anchors facts to the turn) and `name` (speaker).                                                                 |
-| `last_messages`                | Up to 20 earlier turns, shown for context and not re-extracted.                                                                                                        |
-| `observation_date`             | `YYYY-MM-DD` anchor for relative dates. Unset: `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` (`request_time`, today UTC).                                             |
-| `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                                               |
-| `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                                            |
-| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                                               |
-| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                                                         |
-| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                                               |
-| `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                            |
-| `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)). |
+| Field                          | Effect                                                                                                                                                                     |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messages`                     | 1–400 turns: `role`, `content`, optional `timestamp` (anchors facts to the turn) and `name` (speaker).                                                                     |
+| `last_messages`                | Up to 20 earlier turns, shown for context and not re-extracted.                                                                                                            |
+| `observation_date`             | `YYYY-MM-DD` anchor for relative dates. Unset: `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` (`request_time`, today UTC).                                                 |
+| `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                                                   |
+| `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                                                |
+| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                                                   |
+| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                                                             |
+| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                                                   |
+| `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                |
+| `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).     |
+| `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)). |
 
 ### Response fields
 
@@ -1232,7 +1259,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 - `adopted`: stored undecided memories this capture's user turns decided, each revised
   into a new version ([adoption](#a-users-decision-adopts-a-stored-idea)).
 - `ignored_args`: request fields not applied: unknown keys, `agent_learnings=true`
-  while the setting is off, and `proposed` in a namespace that is not the caller's own.
+  while the setting is off, and `proposed` and `expire_offered_before` in a namespace that
+  is not the caller's own.
 - `stage_ms`: wall time per stage (`step.<step_id>`, `bulk.<phase>`).
 - `observation_date_source`: `caller`, `request_time` or empty.
 - `stubbed_fields`: typed-record fields written as null after validation retries.

@@ -750,7 +750,8 @@ the `source_trace` a write carried and does not verify that the text came from i
 `not_recorded` is a row with no trace. `none` is a kind with nothing Loom can look up
 (`extracted`, `observed`, `consolidated`, `app`, `other`), or a trace that names no id.
 `readable` means the caller can read every id of `refs`: a conversation with a live
-message, a review candidate, a run, both sessions of a contrast, or a document of the
+message in the caller's [session reach](../../architecture/security.md#session-reach), a
+review candidate, a run, both sessions of a contrast, or a document of the
 namespace. `unavailable` means at least one cannot be read. A source that does not
 exist and one the caller may not read are that one state, and it serves no id, so the
 answer confirms neither. A private review candidate is `unavailable` to everyone but the
@@ -841,7 +842,10 @@ answer (`curator_draft`, [drafted answers](../../architecture/curator.md#drafted
 A drafted answer is not a proposal: `memory.proposals` does not list it and no read
 serves it. A person who administers the namespace accepts it with `learnings.review`
 and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
-becomes a fact with that reviewer as its `actor`.
+becomes a fact with that reviewer as its `actor`. With `decision: "rewrite"` and
+`value` the same person stores their own text in place of the draft's: the fact is
+`asserted` by the reviewer, cites the draft's document, and the draft is closed
+without its text being served ([the review](../../architecture/curator.md#the-review)).
 
 ### Have your coding agent ask before it saves
 
@@ -1014,6 +1018,15 @@ sign-in, every session memory there. Each proposal of a `mine` page carries
 `kept_tags`, the tags a keep writes, so a script that edits a memory instead of keeping
 it as it is sends them with its `memory.set`. A cursor of a `mine` listing pages only
 for the caller that asked for it.
+
+A `mine` listing also says what the expiry rule drops soon
+([expiry and the cap](./extraction.md#expiry-and-the-cap)). Send `offered_before`, the
+time the caller was last offered a review: with `count_only` the answer adds
+`expiring_3d`, the memories it counts that were last written before then and are dropped
+within 3 days, and on a page each of those proposals carries `expiring`. With `count_only`
+and `corrected`, the answer adds `corrected_7d`, the session memories it covers that were
+deleted in the last 7 days. Every `mine` answer carries `capture_ttl_days`, the
+deployment's `memory_capture_proposal_ttl_days`.
 
 A session memory waits for its own writer's review. In a namespace that is not the
 caller's own, the listing, its `count_only` total, its `same_text_keys` and the

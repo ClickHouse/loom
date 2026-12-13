@@ -141,6 +141,7 @@ def test_name_status_records_with_two_paths_are_split() -> None:
     [
         (lambda: gitrepo.ls_tree("/g", "a" * 40), 1),
         (lambda: gitrepo.ls_tree_blobs("/g", "a" * 40), 1),
+        (lambda: gitrepo.ls_tree_modes("/g", "a" * 40), 1),
         (lambda: gitrepo.diff_files("/g", "a" * 40, "b" * 40), 2),
         (lambda: gitrepo.diff_name_only("/g", "a" * 40, "b" * 40), 2),
     ],

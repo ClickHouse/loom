@@ -28,11 +28,18 @@ export interface ReplayThread {
   thread_id: string;
   namespace: string;
   hit?: ConversationHit;
+  /** The turn to open at, by msg_id (a memory's evidence): read up to FOCUS_PAGES pages to
+   *  reach it, then highlighted. */
+  focusMsgId?: string;
   /** The name its opener shows (`threadTitle`), until the thread's own detail lands. */
   knownTitle?: string;
 }
 
 export const UNTITLED_THREAD = "Untitled thread";
+
+// The pages, the first included, the replay reads on its own to reach the turn it opens at;
+// past them, Load more reads on.
+const FOCUS_PAGES = 5;
 
 /** What a thread is called: its title, else the first thing the user said
  *  in it, flattened to one line; "" when neither is known, which a caller shows as
@@ -148,7 +155,8 @@ function ReasoningDisclosure({ text }: { text: string }) {
  * messages, rendered as a chat transcript with role chips, and "Load more" walks the rest
  * via conversation.list. Conversations opens it on a thread row or a search hit; the
  * memory drawer opens it over itself on "View source conversation" (with `actions`, an
- * "Open in Conversations" link). A new `thread` object reads the thread again; null closes.
+ * "Open in Conversations" link), or at a turn from the memory drawer's Evidence. A new
+ * `thread` object reads the thread again; null closes.
  */
 export function ThreadReplayDialog({
   identity,
@@ -171,9 +179,9 @@ export function ThreadReplayDialog({
   const [threadMemories, setThreadMemories] = useState<MemoryListEntry[]>([]);
   // How many memories the thread produced in all: the panel reads the first 20.
   const [threadMemoriesTotal, setThreadMemoriesTotal] = useState(0);
-  // When a thread is opened from a search hit, scroll to + highlight that message.
-  // The turn a search hit names: its id and the start of its text, since two agents' turns
-  // in one thread can share an id.
+  // When a thread is opened at a search hit or at the turn a memory's evidence names, scroll
+  // to + highlight that message. A search hit's turn is its id and the start of its text,
+  // since two agents' turns in one thread can share an id.
   const [highlight, setHighlight] = useState<{ msgId: string; excerpt: string } | null>(null);
   // Cursor for the next page of messages (conversation.list). Null
   // means "no more" — either we've walked to the end or the initial
@@ -181,6 +189,8 @@ export function ThreadReplayDialog({
   // when this is set.
   const [moreCursor, setMoreCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  // Pages of the open thread read so far, the first included.
+  const [pagesRead, setPagesRead] = useState(0);
   // The open thread's reads (detail, memories, "Load more"); aborted when another thread
   // opens, the dialog closes or its opener unmounts, so thread A's answers never land
   // under thread B.
@@ -192,6 +202,7 @@ export function ThreadReplayDialog({
     setThreadDetail(null);
     setMoreCursor(null);
     setLoadingMore(false);
+    setPagesRead(0);
     setThreadMemories([]);
     setThreadMemoriesTotal(0);
     setLoadError(null);
@@ -203,8 +214,15 @@ export function ThreadReplayDialog({
     const ctl = new AbortController();
     threadReads.current = ctl;
     const { signal } = ctl;
-    const { thread_id, namespace, hit } = thread;
-    setHighlight(hit ? { msgId: hit.msg_id, excerpt: hit.content_excerpt } : null);
+    const { thread_id, namespace, hit, focusMsgId } = thread;
+    // A turn opened by id alone matches its first message with that id.
+    setHighlight(
+      hit
+        ? { msgId: hit.msg_id, excerpt: hit.content_excerpt }
+        : focusMsgId
+          ? { msgId: focusMsgId, excerpt: "" }
+          : null,
+    );
     setThreadLoading(true);
     // What durable memories did this conversation produce? (provenance link)
     listMemories({ ...identity, namespace }, 20, {
@@ -231,6 +249,7 @@ export function ThreadReplayDialog({
         setThreadDetail(d);
         // More turns follow: conversation.list pages on from the cursor get issued.
         setMoreCursor(d.next_cursor ?? null);
+        setPagesRead(1);
       } catch (e) {
         if (signal.aborted) return;
         setLoadError(e);
@@ -252,7 +271,7 @@ export function ThreadReplayDialog({
     return m ? turnId(m) : null;
   }, [highlight, threadDetail]);
 
-  // Scroll to the turn a search hit pointed at, once the thread loads.
+  // Scroll to the turn a search hit or a memory's evidence pointed at, once it loads.
   useEffect(() => {
     if (!highlightedTurn) return;
     const t = setTimeout(
@@ -274,7 +293,8 @@ export function ThreadReplayDialog({
     focusTurn.current = null;
   }, [threadDetail]);
 
-  const loadMoreMessages = async () => {
+  /** The next page, on Load more or (`opening`) toward the turn the replay opens at. */
+  const loadMoreMessages = async (opening = false) => {
     const reads = threadReads.current;
     if (!reads || !thread || !threadDetail || !moreCursor || loadingMore) return;
     const { signal } = reads;
@@ -295,16 +315,28 @@ export function ThreadReplayDialog({
       });
       const next = r.next_cursor;
       setMoreCursor(next);
+      setPagesRead((n) => n + 1);
       // The last page removes Load more; its focus moves to the transcript, at the first
-      // turn the page brought, if any.
-      if (!next) focusTurn.current = r.rows.length > 0 ? turnId(r.rows[0]) : "";
+      // turn the page brought, if any. A page read on opening moves no focus.
+      if (!next && !opening) focusTurn.current = r.rows.length > 0 ? turnId(r.rows[0]) : "";
     } catch (e) {
       if (signal.aborted) return;
       toastError("Load more failed", e, { read: true });
+      // A failed read on opening ends the seek, so the replay does not retry on its own;
+      // the note shows, and Load more retries.
+      if (opening) setPagesRead(FOCUS_PAGES);
     } finally {
       if (!signal.aborted) setLoadingMore(false);
     }
   };
+
+  // The turn the replay opens at is not loaded yet: read on, as Load more does, until it is
+  // or FOCUS_PAGES pages are in.
+  const seekingFocus = !!thread?.focusMsgId && !thread.hit && !highlightedTurn && !!moreCursor;
+  useEffect(() => {
+    if (seekingFocus && !loadingMore && pagesRead > 0 && pagesRead < FOCUS_PAGES) void loadMoreMessages(true);
+    // `loadMoreMessages` reads the state these name.
+  }, [seekingFocus, loadingMore, pagesRead]);
 
   return (
     <Modal
@@ -376,6 +408,11 @@ export function ThreadReplayDialog({
         {!threadLoading && threadDetail && threadDetail.found && threadDetail.messages.length === 0 && (
           <div className="text-center text-sm text-text-muted py-12">Thread exists but contains no messages.</div>
         )}
+        {seekingFocus && pagesRead >= FOCUS_PAGES && (
+          <p role="status" className="mb-2 text-sm text-text-muted">
+            The turn this memory came from is further down: use Load more.
+          </p>
+        )}
         {!threadLoading && threadDetail && threadDetail.messages.length > 0 && (
           <section
             ref={transcriptRef}
@@ -411,7 +448,12 @@ export function ThreadReplayDialog({
             })}
             {moreCursor && (
               <div className="pt-3 flex justify-center">
-                <BusyButton type="secondary" htmlType="button" busy={loadingMore} onClick={loadMoreMessages}>
+                <BusyButton
+                  type="secondary"
+                  htmlType="button"
+                  busy={loadingMore}
+                  onClick={() => void loadMoreMessages()}
+                >
                   {`Load more (${threadDetail.msg_count - threadDetail.messages.length} remaining)`}
                 </BusyButton>
               </div>

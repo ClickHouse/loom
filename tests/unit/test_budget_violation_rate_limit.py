@@ -70,6 +70,7 @@ async def test_emit_budget_violation_writes_one_row_with_the_suppressed_count(
             namespace="n",
             agent="a",
             elapsed_ms=900,
+            loom_ms=900,
             budget_ms=600,
         )
     assert len(rows) == 1 and rows[0]["event_type"] == "budget.violated"
@@ -82,6 +83,7 @@ async def test_emit_budget_violation_writes_one_row_with_the_suppressed_count(
         namespace="n",
         agent="a",
         elapsed_ms=900,
+        loom_ms=900,
         budget_ms=600,
     )
     assert len(rows) == 2 and rows[1]["suppressed_since_last"] == 4

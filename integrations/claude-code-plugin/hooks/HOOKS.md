@@ -147,6 +147,51 @@ reads each client's own field names through that client's adapter
 (`lib/adapters/<client>.mjs`; for Claude Code and Codex, `tool_name`,
 `tool_input`, `session_id` and `cwd`) and maps no other spellings onto them.
 
+## Off the record
+
+A person types `loom: off-record` as a prompt's first line (or runs the
+user-only `loom-switch` skill) to keep the rest of the session out of Loom,
+`loom: on-record` to resume, `loom: no-recall` to answer one prompt without
+recall or file context, and `loom: help`. Under Claude Code `loom-record`
+applies the switch before anything else reads the session and blocks a
+prompt that is only a switch with the person's answer; under Codex and the
+generic wiring `loom-session-switch` does, first at each prompt, and tells
+the agent to reply with the answer (`lib/session-switches.mjs`).
+
+- **State.** One record per session under `~/.loom/state/sessions/`
+  (`lib/session-lineage.mjs`, `lib/durable-state.mjs`): the off spans
+  `[start, end)`, the session it was forked from and the time before which
+  its history was copied. SessionStart writes it: a fork of an off session
+  starts off, a fork of an unknown one never sends its copied history, and a
+  `/clear` of an off session stays off, through the client's MCP project
+  context file (`lib/mcp-project.mjs`), which every start publishes. A
+  record that cannot be read is off. An off switch whose record cannot be
+  written holds the session off through `$TMPDIR/loom-offhold-<12 hex>.hold.json`
+  for as long as the temp directory keeps it, and says so.
+- **The send gate.** Every request goes through `requestJson`, which, while
+  the hook's session is off, sends only the run's mark: `run.begin` with the
+  goal `(off the record)` and no request, `run.complete` with no final
+  response and no recalled keys, both with `metadata.off_record: true`
+  (`lib/off-record-gate.mjs`). The hook that reads such a session's payload
+  sets `LOOM_GATE_OFF=1` in its environment, which the detached processes it
+  starts inherit. An agent-mode token renewal (a `POST` to `/oauth/token`,
+  in its own process) carries no session content and still runs.
+- **While off.** `loom-record` starts only the scripts the host waits for
+  that send nothing, a detached copy only at a prompt and at the end, for
+  the run's mark, and nothing before a compaction. `loom-tool-hold` denies
+  a Loom MCP tool call; `bin/loom-brief.mjs` refuses with the same line,
+  exit 3. Every other script returns before any request.
+- **After.** Every send keeps only what may leave: no turn whose time falls
+  in a span, no turn after an `off-record` line in the same input that no
+  span accounts for (a switch a prompt hook did not see, which is then kept
+  as a span), no compaction summary written over a span, no switch line. A
+  session that ever went off writes no working-memory note, sends no brief
+  window that touches a span and no repository rows at its end, and its runs
+  keep the mark.
+- **No recall.** A `loom: no-recall` prompt starts no prompt lookup, and its
+  tool calls get no file context or shunt until the next prompt; a first
+  prompt's recall is not spent. Typed alone, it covers the next prompt.
+
 ## Events, in firing order
 
 Timeouts are the host's default unless noted. "Output" is what the host
@@ -155,6 +200,7 @@ receives on stdout.
 | Event                                                         | Script                | Reads                                  | Output                                              | Side effects                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Off                                |
 | ------------------------------------------------------------- | --------------------- | -------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | SessionStart                                                  | loom-session-start    | cwd, session_id, source                | primer text, or JSON with a notice (below)          | memory.instructions_sync (new default-branch commit), context.pack, code.repos/index_status/map, task.counts, namespace.get, conflicts.list (count only), session.brief_list, collection.list; the needs-attention markers under ~/.loom/state/ and the notice throttle in the tmp dir; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file; at a new session's start, the session's state for the command conventions, which a resume removes          | `LOOM_INJECT_CONTEXT=false`        |
+| UserPromptSubmit, first, under Codex and the generic wiring   | loom-session-switch   | prompt, session_id, cwd                | JSON additionalContext                              | none: applies a `loom:` switch to the session record and tells the agent to reply with its line (Off the record, below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | none                               |
 | UserPromptSubmit                                              | loom-record           | the payload                            | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                                                                                                                                                                                                                                                                                                                                                                                                          | each script's own                  |
 | UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id                | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state                                                                                                                                                                                                                                                                           | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                              | loom-prompt-rows      | prompt, cwd, session_id                | its context                                         | for a bug report, one memory.get each for the test cost row (with a test report), the command conventions row and the command cost row, unless the session keeps the row; no request for any other prompt                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_TEST_REPORT=off`             |
@@ -164,6 +210,7 @@ receives on stdout.
 | PreToolUse Read\|Grep, and Bash for a command that runs `gh`  | loom-code-shunt       | tool_name, tool_input, cwd             | JSON permission decision                            | code.repos; one code.outline, code.symbol or tracker.duplicate_check before a deny; deny text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_CODE_SHUNT=off`              |
 | PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | session_id, tool_name, tool_input, cwd | JSON updatedInput                                   | none: reads the test cost row the session's prompt kept; gives a call that runs that file whole the timeout the line names, where a call can ask for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_TEST_REPORT=off`             |
 | PreToolUse Edit\|Write\|MultiEdit\|NotebookEdit               | loom-file-context     | tool_input, session_id, agent_id       | JSON additionalContext                              | memory.for_file, unless this agent context was shown the file in the last 30 min                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_FILE_CONTEXT=off`            |
+| PreToolUse loom tools                                         | loom-tool-hold        | tool_name, session_id                  | JSON permission decision                            | none: denies a Loom tool call while the session is off the record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | none                               |
 | PostToolUse Read\|Grep\|Bash, in loom-record                  | loom-file-context     | tool_*, cwd, session_id, agent_id      | JSON additionalContext                              | memory.for_file for each file of the checkout the call read that this agent context has not been shown: at most three per call, 40 per session                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response               | JSON additionalContext                              | none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_MENTOR_HINTS=off`            |
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript            | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_BLAST_RADIUS=off`            |
@@ -287,9 +334,11 @@ record: the run and its usage counters.
 | loom-session-brief    | memory                                                                                                                      |
 | loom-session-memory   | memory                                                                                                                      |
 | loom-session-start    | memory (pack, tag, task, brief, collections, recording and attention lines, command conventions state); code (scope, map)   |
+| loom-session-switch   | ledger: applies a switch to the session record and sends nothing                                                            |
 | loom-test-gate        | code                                                                                                                        |
 | loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                 |
 | loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost |
+| loom-tool-hold        | ledger: reads the session record and sends nothing                                                                          |
 | loom-usage            | ledger                                                                                                                      |
 | loom-validate-gate    | memory                                                                                                                      |
 | loom-working-memory   | memory                                                                                                                      |
@@ -474,7 +523,12 @@ in.
   (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); for
   a wiring whose MCP entry may list the
   conversation tools, the recording line, which states the owner's Record
-  conversations switch; and a once-a-day notice when
+  conversations switch (off: `# Loom: full transcripts are not recorded for
+<namespace>; turns kept for memories are still searched.`, then not to call
+  the conversation tools itself); where the client applies switches (not
+  Cline), the switches line, which tells the agent to give a person who asks
+  it not to save or recall something `loom: off-record` or `loom: no-recall`
+  to type; and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not
@@ -488,10 +542,13 @@ in.
   lines state what is and name no command; they say nothing of what a prompt
   gets, so they hold whatever `prompt_pack` and `prompt_context` say. The
   status check's `pointers` line says why a prompt does or does not get
-  pointers. The hook prints nothing with
-  `LOOM_CODE_MAP=false` or in memory mode and no other part to show, and in
+  pointers. Where the memory plane runs and the client applies switches,
+  the switches line is printed at every start: a model asked not to save
+  something loads no skill that names them. The hook prints nothing where no
+  part has anything to show: in code mode with `LOOM_CODE_MAP=false` or in
   the plugin's own session in an indexed checkout whose connection carries
-  the checkout (the next entry). The repository lookup is one `code.repos`
+  the checkout (the next entry), and under Cline in memory mode with no
+  other part. The repository lookup is one `code.repos`
   and one `code.index_status` for the session: the MCP headers helper
   starts beside this hook, and whichever of the two asks second waits for
   the first's answer in the shared cache, or takes it when it is a few
@@ -649,7 +706,9 @@ in.
   turns), else `fake_embedding: true` (session search by meaning). Each is
   printed at most once a week per server, org and namespace, and the
   conflicts line sooner when the count rose; a count back at zero starts
-  over. The notice, the first due by priority: a shared namespace that
+  over. The notice, the first due by priority: a start that could keep no
+  record of a session continuing an off-the-record one, at every such start;
+  a shared namespace that
   records everyone's sessions (`namespace.get` answers recording on and
   `own: false`), once on this machine and again after each turn-on, which
   stamps a later `conversation_logging_set_at`; the personal-token notice,
@@ -658,7 +717,8 @@ in.
   `own_with_personal_token: true`), and once more, naming `record_sessions`,
   when that option is turned on; with `record_sessions` on in a shared
   namespace, once, that its admin sets its recording; then the review notice
-  for conflicted rows, at most once a day unless the count changed. A server
+  for conflicted rows, at most once a day unless the count changed; last, once
+  on this machine whatever the server or namespace, the `loom:` switches. A server
   that answers no `own` shows none of the first three. Under Claude Code's plugin
   the notice is the hook's `systemMessage` and the primer its
   `additionalContext`; without a notice the hook prints plain text. Under
@@ -887,6 +947,28 @@ in.
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
+  A prompt with a history cue (`HISTORY_CUE_RE` in `lib/prompt-pack.mjs`: "why
+  did we", "what did we decide about", "last time", "in a previous session",
+  "have we tried" and their kin; "why did I" and "the last time" are none)
+  also asks for `conversations`, the past-session turns that hold its words,
+  with `include_conversations` and `history_cue: true`, on at most three
+  prompts a session, the first included (a counter in the session's tmp
+  state). Its query is the prompt's request text (`searchQuery`) without the
+  cue phrases. Under `first` a later prompt with a cue asks for
+  `conversations` alone; under `on` a cue past the third asks for the memory
+  planes only. A prompt without a cue never asks for past turns, in any mode,
+  nor does one of cue phrases alone, which leaves no word to search. A cue
+  qualifies the prompt for recall as a memory question does, and its
+  file-linked records come whole; the code pointers and
+  `loom-prompt-rows` read it as any other prompt. The turns are taken when
+  `section_meta.conversations.lexical_hits` is above 0 (the server's
+  word gate, whatever memory's confidence; an older server sends no count and
+  no turns are added), and follow the memory planes inside the same block,
+  under their own tag (`episodic.conversations`): the section's header line,
+  then whole turn lines in the pack's order while the text stays within the
+  cap, none the session has seen (its refs join the seen list). With no room
+  for one turn line the header is left out too. The three-plane cap counts
+  the memory planes only.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -1423,6 +1505,19 @@ they had already run; none had the flag on its first <program> run.` The
   checkout. The line needs a Claude Code session on a POSIX host, with or
   without the test report.
 
+- **loom-session-switch.** Codex and the generic wiring: applies a prompt's
+  `loom:` switch to the session record. Codex cannot block a prompt, so the
+  answer goes to the agent as context: the agent's line, then "Reply with
+  this line, word for word, and nothing else" (a prompt that is only a
+  switch) or "Start your reply with this line" (one with more text), then
+  the person's line. While a session is off, every other prompt tells the
+  agent not to call the Loom tools: Codex runs the tool hold only once it is
+  trusted, and the generic wiring has none.
+- **loom-tool-hold.** Claude Code and Codex: denies a Loom MCP tool call
+  while the session is off the record, or no session record can be read,
+  with "Off the record: not sent to Loom. …". Under Codex the status check
+  warns when a Loom tool ran (a PostToolUse hook marks it) and the hold has
+  not run since.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
@@ -2447,7 +2542,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   scratchpad block.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
   sends at most 50 turns per Stop from its byte cursor; the rest follows at
-  the next Stop. With the owner's Record conversations switch cached off it
+  the next Stop. In a checkout with a remote each append carries
+  `metadata: {"repo": "<id>"}`, the id of the session's `repo:<id>` tag. With the owner's Record conversations switch cached off it
   sends nothing and moves the cursor past the window. Without a parseable
   transcript it posts the turn journal's rows plus `last_assistant_message`.
 - **loom-session-brief.** Reads the transcript from its byte cursor (the
@@ -2456,7 +2552,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   identifiers) and posts them to session.brief_save through the flusher; the
   server revises auto/<project>/<branch>. The cursor moves before the post
   and the flusher restores it if the save fails. A first save needs a user
-  ask plus an edit or a dozen events. Recording off skips the window.
+  ask plus an edit or a dozen events. Recording off skips the window, and so
+  does a window that touches an off-the-record span; its switch lines are
+  never sent, and an `off-record` line in it that no span accounts for is
+  kept as one first, or, where that cannot be written, holds the cursor.
 - **loom-session-memory.** Hands the session's user prompts and assistant
   text (the last 8 MB of the transcript, else the turn journal) to
   memory.set_from_messages(defer=true) in windows, through the flusher; the

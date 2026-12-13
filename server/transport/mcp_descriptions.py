@@ -679,6 +679,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use after memory.get_by_id when you need to amend a specific "
         "version of a memory without racing concurrent writers."
     ),
+    "memory.apply_everywhere": (
+        "Make a memory that applies only to one session, branch or person apply "
+        "everywhere, as a new version; undo=true restores the scope it removed. Use when "
+        "the user asks for a scoped note to hold everywhere."
+    ),
     "memory.bulk_set": (
         "Write many memories in one call (batch of memory.set). Use only "
         "for genuine bulk imports (ingesting a snapshot, migrating from "
@@ -1374,8 +1379,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "once, and keep your own notes in working_memory instead."
     ),
     "conversation.get": (
-        "Fetch a full conversation transcript by id. Use when the user "
-        "asks about a specific past conversation."
+        "Fetch a past conversation by thread_id, or the turns around a search hit's "
+        "`ref` (`window` turns each side)."
     ),
     "conversation.import": (
         "Import one historical chat turn with its original timestamp and `imported` provenance."
@@ -1436,7 +1441,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "where that bot's reads find it for every user; rejecting keeps the "
         "candidate as rejected. A curator's draft is promoted only by a human admin "
         "who passes approved_sha256, the content_sha256 learnings.list served, and "
-        "becomes a namespace fact; once decided it takes no other decision."
+        "becomes a namespace fact; with decision=rewrite and value that admin stores "
+        "their own text as the fact, with the draft's citation, and the draft is "
+        "closed. Once decided it takes no other decision."
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
@@ -1446,8 +1453,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conflicts.resolve": (
         "Settle a conflict for one `memory_id`: `revise` keeps it and "
-        "tombstones its peers, `contract` tombstones it and reactivates "
-        "the peers, `allow` keeps all as distinct facts. Only memories "
+        "tombstones the peers flagged against it, `contract` tombstones it "
+        "and reactivates them, `allow` keeps it and them as distinct facts. Only memories "
         "`conflicts.list` shows are decided or changed. A locked memory "
         "is never tombstoned (423). Needs the namespace's admin; an agent "
         "of a workload trust also settles its own namespace. Where a user "

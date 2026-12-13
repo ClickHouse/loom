@@ -324,6 +324,10 @@ account** and **Disconnect** for the member's account on each
 row menu of a source worker's registration for its owner, open **What this server
 supports**: eight lines that each read Yes, No or Not known
 ([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
+A connected account there also offers **Add a source** wherever the section offers it: a
+dialog names the source, takes how it is read and its resources, typed or picked from
+the account's list, and adds it only after a preview
+([registering a worker source](knowledge.md#registering-a-worker-source)).
 
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
@@ -347,7 +351,8 @@ subject that assigned it, who pauses it with the writer role and resumes it with
 admin role, with Sync now for any writer and Retire for a platform admin.
 Each asks first and then says what the server answered of the stored copies. The owner
 of a source worker's registration, with the writer role, also gets **Edit selection**: a
-dialog lists the source's resource ids, previews how many resources a change adds,
+dialog lists the source's resource ids, which are typed or picked from the account's
+list, previews how many resources a change adds,
 removes and keeps and how many stored copies go, and saves only a previewed selection
 ([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
 The subject that assigned a source, with the admin role, also gets **Edit assignment**:
@@ -439,7 +444,8 @@ needs a person, or **Findings, opinions and drafts, uses a model**, under which 
 also asks the deployment's model whether each pending proposal fits the namespace's
 guide, and to draft an answer to a question people keep asking, or to an open
 missing-knowledge report, from a shared document that answers it. A drafted answer waits in the **Review queue** until an admin accepts
-it. Before that third mode is saved, the dialog says what is sent to the model
+it, rejects it or saves it in their own words with **Rewrite**
+([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)). Before that third mode is saved, the dialog says what is sent to the model
 provider, how much the curator's share of the namespace's daily cost cap allows in 24
 hours, and each thing the curator still needs, with what it is needed for and who can
 change it. Saving is allowed while some are missing. The pass runs only where the
@@ -701,6 +707,14 @@ name and description. A namespace's row also shows its namespace, its state (**P
 to its writers. Any other reader of the namespace sees its published skills, each as the
 revision that is served, and no draft. The Library's empty state and a procedural memory's
 drawer link to the page.
+
+A draft can also be started from memories. **Start a skill draft**, in the drawer of a
+procedural memory and on the **Startup budget** and **Pins to remove** cards of the Review
+queue's Curator tab, opens the editor of a new skill of the namespace on a text the server
+built from those memories, with each of them as the draft's evidence
+([start a draft from memories](skills.md#start-a-draft-from-memories)). The editor opens
+over the drawer or the tab, and nothing of a memory is put in the page's address. The
+control stays in view when it cannot be used, with the reason.
 
 The toolbar searches names and descriptions and shows the server's count of the skills that
 match: "73 skills", or "50 of 73 skills" while the list shows fewer than match. **Load
@@ -974,7 +988,9 @@ you publish the draft yourself.
 - When the skill's latest revision is not the one your text started from, nothing is
   stored: someone saved or deleted a revision in between, or a new skill's name is already
   held. The editor shows the latest revision beside your text to merge, and the next save
-  names it. With no revision left, the next save starts the skill as a new one.
+  names it. With no revision left, the next save starts the skill as a new one. A draft
+  started from memories keeps those memories as its evidence, and the editor says how many
+  entries the latest revision cites that the save leaves out.
 - A text saved on top of a revision keeps that skill's name: **Send for review** is off
   while the text names another skill.
 - A save the server refuses, such as a namespace at its limit of skills, shows the
@@ -2233,10 +2249,20 @@ check compares words; whether they support the answer is the reviewer's call. Th
 review can be done
 [without the dashboard](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person).
 
+**Rewrite** opens the field **Your text**, filled with the drafted answer. **Save
+rewrite** stores that text as the reviewer's own fact, citing the draft's document, and
+closes the draft, whose wording is not served. It is unavailable, with the reason,
+wherever **Accept** is, and while the text is blank, is the draft's own or is longer
+than 2,000 characters. A refusal is shown in the server's words and keeps the text. The
+filter **Rejected or rewritten** lists a rewritten draft as "Rewritten", with its time
+and who decided it, and **Open the fact**; a fact that can no longer be opened reads
+"The fact is no longer stored."
+
 While the report a draft answers is open or taken, the review shows the tick **Resolve
-the report with this fact**, on at first. With it on, **Accept** writes the fact and then
-resolves the report with it, and says "The draft is accepted and the report is
-resolved." When the resolve does not go through, the draft stays accepted and a notice
+the report with this fact**, on at first. With it on, **Accept** or **Save rewrite**
+writes the fact and then resolves the report with it, and says "The draft is accepted
+and the report is resolved." or "The draft is rewritten and the report is resolved."
+When the resolve does not go through, the draft stays accepted or rewritten and a notice
 at the top of the tab says why the report is still open, with **Open the report** and
 **Try again**, which reads the report again first
 ([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)).
@@ -2270,7 +2296,10 @@ fact was served on, and the readers and sessions it was served to, as counts: "S
 5 of 7 days to 4 readers in 9 sessions". It says the days alone for a fact whose readers
 were not counted, and when the readers of the namespace could not be counted the card
 says above its list that facts read by many readers are not listed. The key opens that fact in the drawer, where it is edited, pinned
-or unpinned; the tab itself writes nothing. Where more than one agent, user or session
+or unpinned. The tab changes no memory; a skill draft started from it is saved by the skill
+editor. **Start a skill draft** on **Startup budget** starts one from the namespace's pinned
+facts, and on **Pins to remove** from the facts that card lists
+([start a draft from memories](skills.md#start-a-draft-from-memories)). Where more than one agent, user or session
 holds a fact under the key, the drawer opens the one the finding lists. Under each key of
 **Needs a second look**, **Served revisions** opens the same fact with its
 [Served revisions](#served-revisions) section unfolded. A list holds at
@@ -2419,6 +2448,9 @@ routes serve the dashboard; they are not an integration surface.
   its row menu reads it, with the viewer role on the namespace.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
+- `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a
+  worker source's selection, reads it when it is opened, searched or paged, for the
+  person's own worker account, and keeps no answer.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

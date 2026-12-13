@@ -1352,6 +1352,11 @@ async def _step_bulk_write(
     state.premise_facts = len(premise_facts)
     if premise_facts:
         state.extracted_facts = [*state.extracted_facts, *premise_facts]
+    if state.propose or state.expire_before is not None:
+        # Once per extraction, before the write and its admission passes, also for a
+        # batch that extracted nothing. A served batch adds no waiting row.
+        n_new = len(state.extracted_facts) if state.propose else 0
+        await capture_review.expire(state.org, state.namespace, state.expire_before, n_new=n_new)
     if not state.extracted_facts and not forget_requests_from_messages(state.messages):
         return state
 

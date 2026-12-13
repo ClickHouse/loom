@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -167,7 +167,7 @@ async def _allowlisted_keys(org: str, namespace: str, my_key: str) -> dict[str, 
     return await _conflicts_repo.allowlisted_peers(org, namespace, my_key, ch=get_client())
 
 
-def _without_exempt(
+def without_exempt(
     rows: list[dict[str, Any]], allowlisted: Mapping[str, tuple[str, str]], new_value: str
 ) -> list[dict[str, Any]]:
     """`rows` without the candidates an allowed pair exempts (`pair_exempts`), judged a
@@ -591,7 +591,7 @@ async def check_on_commit(
         rows = [] if scope is None else await nearest_peer_rows(ch, params, scope)
     else:
         rows = await _scoped_and_pinned_peers(ch, params, scope)
-    rows = await _without_erased(org, namespace, rows)
+    rows = await without_erased(org, namespace, rows)
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
@@ -603,7 +603,7 @@ async def check_on_commit(
         if allowlisted_keys is not None
         else await _allowlisted_keys(org, namespace, memory_key)
     )
-    rows = _without_exempt(rows, allowlisted, new_value)
+    rows = without_exempt(rows, allowlisted, new_value)
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
@@ -1143,6 +1143,87 @@ def judged_write(
     )
 
 
+class FlaggedRestater(NamedTuple):
+    """A restater `mark_restaters` wrote: the hash `conflicts.list` serves for its value,
+    whether it already awaited a decision against another row, and the version and
+    `conflict_with` written."""
+
+    value_sha256: str
+    was_conflicted: bool
+    version: int
+    conflict_with: tuple[str, ...]
+
+
+class MarkedRestaters(NamedTuple):
+    # Restater id -> what its new version records.
+    flagged: dict[str, FlaggedRestater]
+    # Restaters flagged against the successor before: not written again.
+    already: list[str]
+    # The successor no longer held the judged hash when the mark read it: nothing written.
+    successor_moved: bool
+
+
+async def mark_restaters(
+    *,
+    org: str,
+    namespace: str,
+    successor_id: str,
+    successor_sha: str,
+    peer_values: Mapping[str, str],
+) -> MarkedRestaters:
+    """Flag each restater in `peer_values` (id -> the value it was judged by) `conflicted`
+    against the row that replaced the value it restates, one-sided: the restater names the
+    successor, and the successor is never written, so a resolve of the restater decides it
+    alone (`conflicts_ops._sides`). A restater that is retired, pinned, holds another value
+    by now, or is already flagged against the successor is left as it is; nothing is
+    written once the successor no longer holds `successor_sha` (`successor_moved`). The
+    caller holds each restater's key write lock (`restates`), so the restater is read and
+    written with no other locking writer between, and lands at its read version + 1."""
+    import server.memory.store as memory_repo
+
+    flagged: dict[str, FlaggedRestater] = {}
+    already: dict[str, None] = {}
+    held = False  # the successor's guard: `skip` sees the successor only once it held
+
+    def skip(row: Any) -> bool:
+        nonlocal held
+        mid = str(row.memory_id)
+        if mid == successor_id:
+            held = True
+            return True  # read with the restaters to learn whether its guard held
+        if row.status not in ("active", "conflicted") or row.pinned:
+            return True
+        if memory_repo.stored_value_text(row) != peer_values.get(mid):
+            return True  # revised since it was judged
+        if row.status == "conflicted" and successor_id in map(str, row.conflict_with):
+            already[mid] = None
+            return True
+        return False
+
+    def change(row: Any) -> dict[str, Any]:
+        version = int(row.version) + 1
+        named = tuple(dict.fromkeys([*map(str, row.conflict_with), successor_id]))
+        flagged[str(row.memory_id)] = FlaggedRestater(
+            sha256_value_json(memory_repo.stored_value_text(row)),
+            row.status == "conflicted",
+            version,
+            named,
+        )
+        return {"status": "conflicted", "conflict_with": list(named), "version": version}
+
+    written = await memory_repo.write_versions_by_ids(
+        org,
+        [*peer_values, successor_id],
+        change,
+        namespace=namespace,
+        skip=skip,
+        strong=True,
+        judged=True,
+        guard_sha256={successor_id: successor_sha},
+    )
+    return MarkedRestaters(flagged if written else {}, list(already), not held)
+
+
 async def peer_rows(
     *,
     org: str,
@@ -1170,7 +1251,7 @@ async def peer_rows(
     return await _scoped_and_pinned_peers(ch, params, _writer_scope(user_id))
 
 
-async def _without_erased(
+async def without_erased(
     org: str, namespace: str, rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The peers an erasure has not removed from the Postgres authority. ClickHouse still

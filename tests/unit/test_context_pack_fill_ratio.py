@@ -38,6 +38,7 @@ def _memories(n: int, width: int) -> Any:
                     namespace="ns",
                     memory_key=f"m{i}",
                     content_excerpt="x" * width,
+                    _row_tags=(),
                     source="fact",
                     source_resource_id="",
                     rank_score=0.9,

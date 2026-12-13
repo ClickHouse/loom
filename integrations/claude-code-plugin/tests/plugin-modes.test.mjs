@@ -19,6 +19,7 @@ import {
   recordSessions,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { LISTED, runSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -115,14 +116,16 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // and its session is told the tag.
   // The scope line is redundant there but may come when the headers helper's note
   // arrives after SessionStart's short wait for it (the helper waits for the
-  // context SessionStart publishes).
+  // context SessionStart publishes). A session with the memory plane also
+  // hears the switches.
+  const scopeLine =
+    /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n\n?/;
   for (const s of [both, unset, code]) {
     assert.equal(s.promptContext, "");
-    const scopeLine =
-      /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n$/;
-    assert.ok(s.startText === "" || scopeLine.test(s.startText), s.startText);
+    assert.equal(s.startText.replace(scopeLine, ""), s === code ? "" : `${SWITCHES_LINE}\n`, s.startText);
   }
-  assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
+  const tagLine = /^# Loom memory primer: Save memory about this repository[^\n]*\n\n/;
+  assert.equal(memory.startText.replace(tagLine, ""), `${SWITCHES_LINE}\n`, memory.startText);
   assert.equal(memory.promptContext, "");
 });
 

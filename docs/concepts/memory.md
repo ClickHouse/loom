@@ -863,8 +863,9 @@ The links are read where the code is:
   text up to a rename its link followed.
 - A memory that calls a PR or issue unfinished ("waiting on #4127") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or
-  keeps it with `memory.verify`. `memory.get` serves each PR and issue the text names as
-  `events`, with its state; `namespace.validate` lists the out-of-date memories as
+  keeps it with `memory.verify`, and so is one that calls work on a branch unfinished once a
+  PR from that branch merges. `memory.get` serves each PR, issue and branch the text names
+  as `events`, with its state; `namespace.validate` lists the out-of-date memories as
   `event_stale` and `memory.health` counts them, in the repositories the caller may read
   ([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 
@@ -889,7 +890,10 @@ index is a gauge, and a health warning when it lasts
 ### Memories made stale by a PR or issue
 
 A memory that calls a PR or issue unfinished ("waiting on #4127", "blocked by issue 12")
-is out of date once the item merges or closes after the text was written. Every read
+is out of date once the item merges or closes after the text was written. One that calls
+work on a branch unfinished ("in progress on branch feat/auth-tokens") is out of date once
+a PR from that branch merges after the text was written, and its label reads
+`(out of date: branch feat/auth-tokens merged in PR #4127 2026-12-09)`. Every read
 that serves it labels its line, for example `(out of date: PR #4127 merged 2026-12-09)`,
 under one legend line that says what the label asks: `memory.search` and its reader
 block, the `loom_search` text, `context.pack` (its startup listing, memories, decisions,
@@ -906,7 +910,8 @@ every memory is that user's and the legend never adds this.
 
 Only repositories Loom indexes with PR history, and that the caller may read, label a
 memory. A read that cannot reach the items in time serves its lines unlabelled and
-names `use_guidance: event_state_unknown` in `degraded`
+names `use_guidance: event_state_unknown` in `degraded`; one that cannot read the branches
+serves only the branch lines unlabelled and names `event_refs: branch_state_unknown`
 ([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 
 ### A memory's text after a rename

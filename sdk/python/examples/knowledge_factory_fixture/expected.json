@@ -498,7 +498,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "agent_runner"
+        "needs": "--agent-cmd"
       },
       "mcp_path": {
         "kind": "criterion",

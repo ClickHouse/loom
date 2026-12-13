@@ -40,6 +40,7 @@ when all of these hold:
 | One line of text, at most 400 characters, with no HTML comment                                         | `not_text`, `multi_line`, `too_long`, `has_html_comment` |
 | Not declined in review at its current text                                                             | `declined`                                               |
 | The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
+| Not [out of date](#out-of-date-memories): no PR or issue it waits on merged or closed since            | `out_of_date`                                            |
 
 The plan ranks the rules by the days they were served in the last two weeks, then by
 reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
@@ -62,7 +63,9 @@ line keeps its marker when a person rewords it: the file wins on wording. To fin
 rule came from, paste its marker into the search on the dashboard's Memories page.
 
 Added lines go in a learned section at the end of the file, before a trailing Loom setup
-block:
+block. Where the file holds a
+[generated block](../integrations/agent-instructions.md#one-source-for-every-client), the
+section goes above it wherever it sits, so the lesson lines stay above the copy:
 
 ```text
 <!-- loom:learned -->
@@ -74,7 +77,13 @@ block:
 The plan never edits a setup block (`<!-- loom:start` to `<!-- loom:end -->`), a code fence
 or an HTML comment block (a line that starts with `<!--` through the line that closes it).
 Claude Code strips a comment block, so a line inside one states no rule and its marker
-counts for nothing. Untouched lines keep their bytes, line ends and byte-order mark.
+counts for nothing. Nor does it edit a block `loom instructions sync` generated
+(`<!-- loom-sync: generated from …` to `<!-- loom-sync: end -->`): the client reads the
+copy, so its lines state rules and its markers count as they do outside it, and the
+learned section ends at its header, but a change to the copy goes into its source, then
+`loom instructions sync --apply`. A copied line the plan would rewrite, remove or mark is
+listed with `applied` false. Untouched lines keep their bytes, line ends and byte-order
+mark.
 
 ## What counts as already stated
 
@@ -115,6 +124,7 @@ looks at that memory:
 | Now said by the assistant alone                                                        | remove, `no longer a rule a person stated`        |
 | Now undecided                                                                          | remove, `no longer a decided rule`                |
 | No longer one line of text                                                             | remove, `no longer one line of text`              |
+| [Out of date](#out-of-date-memories)                                                   | remove, `out of date: PR #812 merged 2026-12-09`  |
 | Changed since the line was written, and active (not waiting for review or in conflict) | rewrite, `that memory changed since it was added` |
 | Otherwise                                                                              | leave the line                                    |
 
@@ -123,6 +133,28 @@ A reviewer who keeps a line Loom proposed to remove, or declines a rewrite, reco
 again. Only lines of the target are edited; a line in another loaded file is listed with
 `applied` false. A line filed under another user's memory, or whose marker names no memory
 the caller reads, is never touched.
+
+## Out-of-date memories
+
+A memory that calls a PR or issue unfinished ("waiting on #812") is
+[out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) once the item
+merges or closes after the text was written. The plan never adds such a memory: a named one
+is refused `out_of_date` with the label as its `detail`, `out of date: PR #812 merged
+2026-12-09`. A line Loom wrote earlier for one is removed with the same label as its
+`reason`. The plan reads one namespace's out-of-date memories in one call, and only from the
+repositories the caller may read: a caller who cannot read the repository's code namespace
+sees neither the refusal nor the label.
+
+When that read fails for a namespace (a server that has not read its repository list since
+it started, a storage error, or more event references than one read takes), the plan still
+answers. Nothing from that namespace is added, marked, rewritten or removed as out of date,
+while its other removals and the other namespaces go on. `unavailable` holds
+`unavailable: out-of-date check — <cause>; run the plan again in a minute (rules from <ns>
+were left out)`, a named memory from it is refused `out_of_date` with the detail
+`out-of-date check unavailable; run the plan again`, its candidates count in
+`scanned.other`, and `notes` holds `out_of_date_unread`. `loom-instructions plan --ci`
+exits 1 on that note and writes nothing, so a scheduled run leaves an open rules PR as it
+is; a plan in a checkout goes on and prints the line.
 
 ## Which file
 
@@ -270,9 +302,10 @@ An answer that adds nothing says why in `reason`:
 `updated` and `removed` can hold entries under any reason: the edits carry them.
 `unavailable` names a check the plan could not run, as `unavailable: <check> — <cause>;
 <fix>` or `partial: …`: the close-match check without an embedder, with the embedder down,
-or past 400 rule lines, and the repository scan when a namespace holds too many memories
-for it (then only memories named by full id are added: **Copy id** on a memory's panel in
-the Memories page copies it).
+or past 400 rule lines, the [out-of-date check](#out-of-date-memories) of a namespace, and
+the repository scan when a namespace holds too many memories for it (then only memories
+named by full id are added: **Copy id** on a memory's panel in the Memories page copies
+it).
 
 ## Limits
 
@@ -286,8 +319,9 @@ the Memories page copies it).
 | File lines compared            | the first 400 rule lines of the sent files, loaded files first         |
 | Codex                          | no rule added past 32 KiB, where Codex stops reading (`cut_at_32_kib`) |
 
-The plan adds the note `over_200_lines` when the file would pass 200 lines, and
-`over_32_kib` when an `AGENTS.md` for another client would pass 32 KiB.
+The plan adds the note `over_200_lines` when the file would pass 200 lines,
+`over_32_kib` when an `AGENTS.md` for another client would pass 32 KiB, and
+`out_of_date_unread` when it could not read a namespace's out-of-date check.
 
 ## Privacy
 

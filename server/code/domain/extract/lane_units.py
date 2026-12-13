@@ -18,8 +18,8 @@ grammar lanes get for free:
     when ambiguous or unknown.
 
 Outside the extractor stamp with the lane modules: neither `chunker.py` nor
-`edges_treesitter.py` changes for a new lane. That is why the Ruby and C# lanes,
-which have a grammar, take their chunks and edges from here too.
+`edges_treesitter.py` changes for a new lane. That is why the Ruby, C#, Kotlin and Swift
+lanes, which have a grammar, take their chunks and edges from here too.
 """
 
 from __future__ import annotations
@@ -49,13 +49,15 @@ OwnedSite = tuple[int, str, str, int]
 @dataclass(frozen=True)
 class SiteRule:
     """How one kind of site binds: the edge it records, the symbol kinds it may land on,
-    whether a repository-unique definition counts, and whether the caller's own definition
-    of the name makes a same-file one ambiguous."""
+    whether a repository-unique definition counts, whether the caller's own definition
+    of the name makes a same-file one ambiguous, and the kinds whose name wins on a rung
+    over the members under it (a class over the constructors named after it)."""
 
     edge_kind: str
     target_kinds: frozenset[str]
     allow_repo_wide: bool = True
     caller_counts: bool = False
+    prefer_kinds: frozenset[str] = frozenset()
 
 
 def dotted_scope(path: str) -> str:
@@ -352,6 +354,25 @@ def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
     return out
 
 
+def _single_target(
+    cands: list[tuple[str, str, str]], prefer: frozenset[str]
+) -> tuple[str, str, str] | None:
+    """The (symbol_id, qualified_name, kind) a site binds to on one rung: the one name
+    `cands` hold, or of several, the one name of a `prefer` kind when every other is a
+    member under it, after `::` or Java's `.` (a class and the constructors named after
+    it); None otherwise."""
+    names = {c[1] for c in cands}
+    if len(names) == 1:
+        return cands[0]
+    preferred = [c for c in cands if c[2] in prefer]
+    owner = {c[1] for c in preferred}
+    if len(owner) == 1:
+        inside = (f"{preferred[0][1]}::", f"{preferred[0][1]}.")
+        if all(n.startswith(inside) for n in names - owner):
+            return preferred[0]
+    return None
+
+
 def bind_sites(
     pf: ParsedFile,
     sites: Sequence[Site | OwnedSite],
@@ -365,8 +386,9 @@ def bind_sites(
     else the repository-unique candidate (`name_table`: bare name →
     [(symbol_id, qualified_name, kind)], already gated to the lane's
     language class) at `REPO_WIDE_CONFIDENCE` when the rule allows it,
-    else nothing. A site outside every definition binds from `top_level` when given (the
-    file's own unit), else records nothing, as do a name that stays
+    else nothing. Either rung settles a name of the rule's `prefer_kinds` over the members
+    under it (a class over its constructors). A site outside every definition binds from
+    `top_level` when given (the file's own unit), else records nothing, as do a name that stays
     ambiguous, a self-reference and a repeat of one (edge, source, target,
     line). An object the file's SQL creates is no target."""
     own = _lane_symbols(pf)
@@ -387,15 +409,13 @@ def bind_sites(
         if rule is None or src is None:
             continue
         mine = [
-            s
+            (s.id, s.qualified_name, s.kind)
             for s in local.get(name, [])
             if s.kind in rule.target_kinds
             and (rule.caller_counts or s.qualified_name != src.qualified_name)
         ]
-        if len({s.qualified_name for s in mine}) == 1:
-            to_id, to_qn, conf = mine[0].id, mine[0].qualified_name, 1.0
-        elif mine:
-            continue  # several same-file definitions: ambiguous
+        if mine:  # several same-file definitions do not fall through to the repository
+            hit, conf = _single_target(mine, rule.prefer_kinds), 1.0
         elif rule.allow_repo_wide:
             # nothing inherits from itself: `class Admin::User < ::User` names another User
             cands = [
@@ -405,13 +425,12 @@ def bind_sites(
                 and c[0] not in sql_ids
                 and not (rule.edge_kind == "inherits" and c[1] == src.qualified_name)
             ]
-            if len({c[1] for c in cands}) != 1:
-                continue
-            to_id, to_qn, conf = cands[0][0], cands[0][1], REPO_WIDE_CONFIDENCE
+            hit, conf = _single_target(cands, rule.prefer_kinds), REPO_WIDE_CONFIDENCE
         else:
             continue
-        if to_qn == src.qualified_name:
+        if hit is None or hit[1] == src.qualified_name:
             continue
+        to_id, to_qn = hit[0], hit[1]
         key = (rule.edge_kind, src.id, to_id, line)
         if key in seen:
             continue

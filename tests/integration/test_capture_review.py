@@ -2,7 +2,8 @@
 namespace is the writer's own: no read serves it, the writer's listing names it, a text
 the writer dropped is refused when captured again, and the same text captured in a later
 session folds into the waiting row. Elsewhere `proposed` is named in `ignored_args` and
-the capture is served.
+the capture is served. A capture offered for review and left past the TTL is dropped,
+and each writer's queue is capped.
 
 The extraction runs in this process, under the fake model answering one fact per
 `Note <key> reads <text>.`; reads and decisions go to the server. Skips without
@@ -10,8 +11,11 @@ LOOM_BASE_URL."""
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -107,11 +111,12 @@ async def _replay(space: _Space) -> int:
 def _waiting(space: _Space, n: int) -> dict[str, dict[str, Any]]:
     """The writer's listed captures by key, once it lists `n`."""
 
-    def listed() -> dict[str, dict[str, Any]] | None:
+    def listed() -> dict[str, Any] | None:
         page = space.mine(space.agent)
-        return {p["memory_key"]: p for p in page["proposals"]} if page["total"] == n else None
+        return page if page["total"] == n else None
 
-    return wait_until(listed, max_wait=15, description=f"{n} captures to be listed")
+    page = wait_until(listed, max_wait=15, description=f"{n} captures to be listed")
+    return {p["memory_key"]: p for p in page["proposals"]}
 
 
 def _served(space: _Space, **more: Any) -> set[str]:
@@ -314,3 +319,217 @@ async def test_a_keep_over_a_pinned_row_flags_it_and_lists_it_as_replaced_by_edi
     heads = await _rows(space, old, row["memory_id"])
     assert heads[row["memory_id"]]["status"] == "conflicted", heads
     assert (heads[old]["status"], heads[old]["pinned"]) == ("conflicted", 1), heads
+
+
+# The expiry rule. A capture is written over HTTP with `memory.set` from a session, as
+# the writer's token; a capture batch then runs in this process under the writer's actor,
+# with the expiry rule's clock moved forward (`days`), and extracts nothing unless it says
+# a `Note`, so only the expiry pass changes the queue.
+QUIET = "Nothing to note today."
+DAY = 86_400
+
+
+def _later(monkeypatch: pytest.MonkeyPatch, days: float) -> None:
+    """The expiry rule reads its clock `days` from now."""
+    from server.memory.app import capture_review
+
+    monkeypatch.setattr(capture_review, "now_seconds", lambda: int(time.time() + days * DAY))
+
+
+async def _batch(
+    space: _Space,
+    session: str,
+    *,
+    proposed: bool = True,
+    offered_before: datetime | None = None,
+    said: str = QUIET,
+) -> MemorySetFromMessagesOutput:
+    """A capture of `said` from `session` as the space's agent writes it."""
+    request = MemorySetFromMessagesInput(
+        **space.scope,
+        agent="a",
+        session_id=session,
+        proposed=proposed,
+        expire_offered_before=offered_before,
+        messages=[{"role": "user", "content": said}],
+    )
+    with pipeline_actor(WRITER):
+        return await handle_memory_set_from_messages(request)
+
+
+async def _states(space: _Space) -> dict[str, tuple[str, str]]:
+    """Each key's (status, rejection_reason) in the space, read from ClickHouse."""
+    rows = await get_client().query_all(
+        """
+        SELECT memory_key, toString(status) AS status, rejection_reason
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+        """,
+        params={"org": space.org, "ns": space.scope["namespace"]},
+    )
+    return {str(r["memory_key"]): (str(r["status"]), str(r["rejection_reason"])) for r in rows}
+
+
+def _two_captures(space: _Space) -> dict[str, str]:
+    """Two captures of the agent, waiting; their hashes by key."""
+    shas = {
+        "deploy_day": space.propose("deploy_day", "Deploys run on Tuesdays", space.agent),
+        "standup_time": space.propose("standup_time", "Standup moves to ten", space.agent),
+    }
+    _waiting(space, 2)
+    return shas
+
+
+def _after_both() -> datetime:
+    """An offer made after both captures were written: `updated_at` holds whole seconds."""
+    return datetime.now(UTC) + timedelta(seconds=1)
+
+
+@needs_own
+async def test_an_offered_capture_expires_at_the_ttl_and_one_never_offered_survives(
+    notes: None, space: _Space, connected: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a capture never offered for review expires however old, when an offered
+    one is dropped before the TTL, or when it waits on past it."""
+    _two_captures(space)
+    offer = _after_both()
+    _later(monkeypatch, days=20)
+    await _batch(space, "s2")
+    assert _waiting(space, 2), "never offered: both survive 20 days"
+    _later(monkeypatch, days=13)
+    await _batch(space, "s2", offered_before=offer)
+    assert _waiting(space, 2), "offered 13 days ago: both wait"
+    _later(monkeypatch, days=15)
+    await _batch(space, "s2", offered_before=offer)
+    _waiting(space, 0)
+    assert await _states(space) == {
+        "deploy_day": ("rejected", "expired"),
+        "standup_time": ("rejected", "expired"),
+    }
+
+
+@needs_own
+async def test_expiry_without_proposed(
+    notes: None, space: _Space, connected: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch sent with `expire_offered_before` and no `proposed` expires
+    nothing, holds its own facts, or reaches another writer's capture."""
+    space.propose("mine_old", "Deploys run on Tuesdays", space.agent)
+    space.propose("theirs_old", "Lunch is at noon", space.other)
+    _waiting(space, 1)
+    offer = _after_both()
+    _later(monkeypatch, days=15)
+    out = await _batch(space, "s2", proposed=False, offered_before=offer, said=SAID)
+    assert out.proposed == [] and {w.memory_key for w in out.written} == {KEPT, DROPPED}, out
+    assert out.ignored_args == [], out
+    assert _served(space, session_id="s2") == {KEPT, DROPPED}
+    states = await _states(space)
+    assert states["mine_old"] == ("rejected", "expired")
+    assert states["theirs_old"] == ("proposed", "")
+
+
+@needs_own
+async def test_rows_waiting_at_off_expire_after_ttl(
+    notes: None, space: _Space, connected: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when two captures held and never offered are not dropped once past the TTL
+    by a served batch whose `expire_offered_before` is later than both (a session that
+    began after review was turned off), or when the count still names them."""
+    _two_captures(space)
+    begun_after_off = _after_both()
+    _later(monkeypatch, days=15)
+    await _batch(space, "s2", proposed=False, offered_before=begun_after_off)
+    _waiting(space, 0)
+    count = space.mine(space.agent, count_only=True, offered_before=begun_after_off.isoformat())
+    assert (count["total"], count["expiring_3d"]) == (0, 0), count
+    assert {s for s, _ in (await _states(space)).values()} == {"rejected"}
+
+
+@needs_own
+async def test_the_cap_drops_the_oldest_offered_and_the_ceiling_the_oldest_of_all(
+    notes: None, space: _Space, connected: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a writer keeps more offered captures waiting than the cap, or more
+    captures of any kind than three times the cap once the batch's facts land."""
+    from server.memory.app import capture_review
+
+    for n in range(4):
+        space.propose(f"k{n}", f"Fact number {n}", space.agent)
+    _waiting(space, 4)
+    monkeypatch.setattr(capture_review.settings, "memory_capture_proposal_cap", 2)
+    # A day on, well inside the TTL: an offer made after the four, clamped to now, counts.
+    _later(monkeypatch, days=1)
+    await _batch(space, "s2", offered_before=_after_both())
+    _waiting(space, 2)
+    assert sorted(r for _, r in (await _states(space)).values()) == ["", "", "backlog", "backlog"]
+
+    # Cap 1, so a ceiling of 3: two waiting and two new facts make four, one too many.
+    monkeypatch.setattr(capture_review.settings, "memory_capture_proposal_cap", 1)
+    out = await _batch(space, "s3", said=SAID)
+    assert sorted(out.proposed) == sorted([KEPT, DROPPED]), out
+    waiting = _waiting(space, 3)
+    assert {KEPT, DROPPED} <= set(waiting)
+
+
+@needs_own
+async def test_the_counts_answer_what_waits_what_expires_and_what_was_deleted(
+    notes: None, space: _Space, connected: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `mine` count misses its waiting captures, counts as expiring a capture
+    the expiry rule keeps past 3 days, counts deleted captures without `corrected`, or
+    answers no TTL; or when a `mine` page marks other rows `expiring` than the count."""
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+
+    _two_captures(space)
+    space.propose("deleted", "The office closes at six", space.agent)
+    _waiting(space, 3)
+    deleted = space.call(
+        "memory.delete", {"agent": "a", "memory_key": "deleted", "session_id": "s1"}, space.agent
+    )
+    assert deleted, deleted
+    _waiting(space, 2)
+    count = space.mine(space.agent, count_only=True)
+    assert (count["total"], count["expiring_3d"], count["corrected_7d"]) == (2, 0, 0), count
+    assert count["capture_ttl_days"] == 14, count
+    corrected = space.mine(space.agent, count_only=True, corrected=True)
+    assert corrected["corrected_7d"] == 1, corrected
+
+    # In this process, with the listing's clock moved: 12 days after an offer made after
+    # both, each is dropped within 3 days; 10 days after, neither is.
+    offer = _after_both()
+    asked = {**space.scope, "mine": True, "offered_before": offer}
+    for days, expiring in ((12, 2), (10, 0)):
+        monkeypatch.setattr(
+            proposals_ops,
+            "_now",
+            lambda d=days: datetime.now(UTC).replace(tzinfo=None) + timedelta(days=d),
+        )
+        with pipeline_actor(WRITER):
+            counted = await proposals_ops.handle_memory_proposals(
+                MemoryProposalsInput(**asked, count_only=True)
+            )
+            page = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(**asked))
+        assert (counted.total, counted.expiring_3d) == (2, expiring), (days, counted)
+        assert sum(p.expiring for p in page.proposals) == expiring, days
+        assert page.capture_ttl_days == counted.capture_ttl_days > 0
+
+
+@needs_own
+async def test_a_reopened_capture_waits_a_whole_ttl_again(
+    notes: None, space: _Space, connected: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a capture reopened after an offer expires on that offer's strength: a
+    reopen moves `updated_at`, the expiry clock, to now."""
+    sha = space.propose("k", "Deploys run on Tuesdays", space.agent)
+    _waiting(space, 1)
+    r = space.decide("reject", {"k": sha}, space.agent)
+    assert r.status_code == 200 and r.json()["decided"] == 1, r.text[:400]
+    offer = _after_both()
+    await asyncio.sleep(2.1)
+    r = space.decide("reopen", {"k": sha}, space.agent)
+    assert r.status_code == 200 and r.json()["decided"] == 1, r.text[:400]
+    _waiting(space, 1)
+    _later(monkeypatch, days=20)
+    await _batch(space, "s2", offered_before=offer)
+    assert await _states(space) == {"k": ("proposed", "")}

@@ -144,7 +144,9 @@ class LocalEmbedder:
         same text at the same moment, and in a server process an inference holds
         every thread the process has (`onnx_threads`), so the second one waits for the
         first instead of running."""
-        vec, _ = await cached_embed(self._cache_model, text, self._embed_one, dim=self.dim)
+        vec, _ = await cached_embed(
+            self._cache_model, text, self._embed_one, dim=self.dim, remote=False
+        )
         return vec
 
     async def _embed_one(self, text: str) -> list[float]:

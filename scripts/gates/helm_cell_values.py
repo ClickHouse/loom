@@ -5,11 +5,11 @@ false the web pods clone no git mirror and every other Loom pod keeps the defaul
 settings file holds the cell's values, each a setting the build has (an unknown key would
 only be logged and ignored), with no bucket until the install names one, and the coded
 vector layout, the codes-first hold, payload clearing and the event ledgers' retention,
-which no other overlay sets; the entity extractor's sizes and the daily cost cap under the
-Postgres authority only, below a value settingsFile names; the restore runbook's env
-override of the clearing switch reaches every Loom pod; without the value no pod renders the
-mirror switches; and the chart refuses the value without workers pods, and the switches set
-anywhere beside it.
+which no other overlay sets; the entity extractor's and the embedding worker's sizes and the
+daily cost cap under the Postgres authority only, below a value settingsFile names; the
+restore runbook's env override of the clearing switch reaches every Loom pod; without the
+value no pod renders the mirror switches; and the chart refuses the value without workers
+pods, and the switches set anywhere beside it.
 
     python -m scripts.gates.helm_cell_values
 
@@ -66,14 +66,18 @@ CLEARING_SETTINGS = {
 }
 # The event ledgers' retention, in both modes; every other deployment keeps them forever.
 RETENTION_SETTINGS = {"retention_agent_events_days": 90}
-# Entity extraction at a cell's write rate and its cost cap (settingsFileWithPostgres):
-# under the Postgres authority only, so a ClickHouse-only cell keeps the defaults.
+# Entity extraction at a cell's write rate, re-embedding at a restore's and the cost cap
+# (settingsFileWithPostgres): under the Postgres authority only, so a ClickHouse-only cell
+# keeps the defaults.
 POSTGRES_SETTINGS = {
     "entity_extract_pass_rows": 2000,
     "entity_extract_call_rows": 20,
     "entity_extract_call_concurrency": 32,
     "entity_extract_interval_seconds": 1,
     "entity_extract_max_pass_seconds": 600,
+    "embedding_worker_batch_size": 4000,
+    "embedding_worker_concurrency": 4,
+    "embedding_worker_interval_seconds": 0,
     "default_daily_cost_cap_usd": 5,
 }
 CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"
@@ -142,16 +146,16 @@ def check_cell_settings(overlays: tuple[str, ...], *extra: str) -> None:
 
 def check_no_cell_only_settings(overlays: tuple[str, ...], what: str) -> None:
     """Without the cell overlay no render sets the vector layout, the hold, payload
-    clearing, the ledgers' retention or the extractor's sizes."""
+    clearing, the ledgers' retention or the extractor's and the embedding worker's sizes."""
     settings = yaml.safe_load(cell_settings_file(overlays, bucket=""))["settings"] or {}
     cell_only = VECTOR_SETTINGS | CLEARING_SETTINGS | RETENTION_SETTINGS | POSTGRES_SETTINGS
     assert not set(settings) & set(cell_only), (what, settings)
 
 
 def check_postgres_only_settings() -> None:
-    """The extractor's sizes and the cost cap reach the cell's settings file under the
-    Postgres authority, below a value settingsFile names, and never a ClickHouse-only
-    cell's."""
+    """The extractor's and the embedding worker's sizes and the cost cap reach the cell's
+    settings file under the Postgres authority, below a value settingsFile names, and never
+    a ClickHouse-only cell's."""
     settings = yaml.safe_load(cell_settings_file(CELL))["settings"]
     for key, want in POSTGRES_SETTINGS.items():
         assert settings.get(key) == want, ("cell", key, settings.get(key))
@@ -220,7 +224,7 @@ def main() -> None:
         )
     print(
         "cell values: only the workers pods clone git mirrors; the cell's settings exist; "
-        "the extractor's sizes are the Postgres cell's alone; "
+        "the extractor's and the embedding worker's sizes are the Postgres cell's alone; "
         "an env override stops payload clearing on every pod"
     )
 

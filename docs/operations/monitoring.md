@@ -798,7 +798,9 @@ that passes the endpoint's checks records one span with
 | `loom.call.caller_type`                                | Declared `agent`, `plugin`, `sdk` or `cli`; `worker` on a worker pass                  |
 | `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports                |
 | `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                               |
+| `loom.call.client`                                     | Declared client, any identifier (the plugins send `claude-code` and `codex`)           |
 | `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                                         |
+| `gen_ai.conversation.id`                               | The supplied conversation, under its OpenTelemetry GenAI name                          |
 | `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
 | `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 
@@ -813,7 +815,7 @@ made with a token whose org is `*` or empty has `loom.org` `-` until it is
 admitted; the request span of an MCP batch keeps `-`.
 
 HTTP callers send the fields as headers: `X-Loom-Call-Origin`,
-`X-Loom-Caller-Type`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
+`X-Loom-Caller-Type`, `X-Loom-Client`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
 `X-Loom-Conversation-Id`, `X-Loom-Prompt-Id`, `X-Loom-Tool-Call-Id`,
 `X-Loom-Benchmark-Run-Id`, `X-Loom-Benchmark-Case-Id` and
 `X-Loom-Benchmark-Variant`. An identifier is at most 128 ASCII letters,
@@ -848,18 +850,19 @@ unknown tool, or a call refused before its tool resolves, such as an
 unsupported protocol version. A `loom_op` catalog read is `loom_op.help`.
 
 A call span covers the call's gates, its handler and the rows written after it;
-op budgets count from the outermost ASGI layer to the handler's return. The
-request span adds response serialization and the request's tail writes, which
-is what a client waits for. Over HTTP the call span opens before the token
-check. Over MCP it opens when the endpoint dispatches a `tools/call` entry: a
-request the endpoint refuses before dispatching its entries (`mcp_endpoint` in
-`server/transport/mcp.py`: the bearer, the protocol header, the body, the batch
-size) records only its request span, with its HTTP status. A batch entry whose
-answer the endpoint replaces with "send this request individually" keeps the
-outcome of the call that ran. A call that fails with `error` or `timeout` sets
-the span status to `Error`. A `refusal` (bad input, auth, or capacity such as
-`OVERLOADED`) does not, so the error-rate panel leaves out load shedding. Count
-refusals by `loom.call.outcome`.
+op budgets count from the outermost ASGI layer to the handler's return, less the
+request's waits on model providers. The request span adds response serialization
+and the request's tail writes, which is what a client waits for. Over HTTP the
+call span opens before the token check. Over MCP it opens when the endpoint
+dispatches a `tools/call` entry: a request the endpoint refuses before
+dispatching its entries (`mcp_endpoint` in `server/transport/mcp.py`: the
+bearer, the protocol header, the body, the batch size) records only its request
+span, with its HTTP status. A batch entry whose answer the endpoint replaces
+with "send this request individually" keeps the outcome of the call that ran. A
+call that fails with `error` or `timeout` sets the span status to `Error`. A
+`refusal` (bad input, auth, or capacity such as `OVERLOADED`) does not, so the
+error-rate panel leaves out load shedding. Count refusals by
+`loom.call.outcome`.
 
 Provider and retrieval stages are children of the call span and keep their
 own measured usage; missing usage or price stays unknown.

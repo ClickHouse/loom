@@ -162,7 +162,9 @@ export async function listConversationThreads(
 // ===== Learnings =====
 
 export type LearningStatus = "pending" | "promoted" | "rejected";
-export type ReviewDecision = "promote" | "reject";
+export type ReviewDecision = "promote" | "reject" | "rewrite";
+/** What a review decided. A rewritten curator draft is listed under the status `rejected`. */
+export type ReviewOutcome = "promoted" | "rejected" | "rewritten";
 
 export interface LearningEntry {
   candidate_id: string;
@@ -196,6 +198,11 @@ export interface LearningEntry {
   decided_at: string | null;
   decided_by: string;
   decision_reason: string;
+  // What was decided, "" while pending: `rewritten` for a curator draft whose reviewer
+  // wrote the fact in their own text. Absent from a server a release behind.
+  decision?: "" | ReviewOutcome;
+  // The fact a rewritten curator draft left; "" otherwise.
+  memory_id?: string;
 }
 
 export async function listLearnings(
@@ -221,13 +228,19 @@ export async function reviewLearning(
   candidate_id: string,
   decision: ReviewDecision,
   reason: string = "",
-  // To accept a curator draft: the `content_sha256` its list row served.
+  // To accept or rewrite a curator draft: the `content_sha256` its list row served.
   approvedSha256?: string,
+  // To rewrite a curator draft: the reviewer's own text of the fact.
+  value?: string,
 ): Promise<{
   candidate_id: string;
   new_status: LearningStatus;
   promoted_to_shared: boolean;
   decided_at: string;
+  /** What was decided, and after a rewrite the fact written. A server one release behind
+   *  sends neither. */
+  decision?: ReviewOutcome;
+  memory_id?: string;
   /** For an accepted curator draft that answers a problem report: the report's id. A server
    *  one release behind sends none. */
   report_id?: string;
@@ -239,6 +252,7 @@ export async function reviewLearning(
     decision,
     reason,
     ...(approvedSha256 ? { approved_sha256: approvedSha256 } : {}),
+    ...(value ? { value } : {}),
   });
 }
 

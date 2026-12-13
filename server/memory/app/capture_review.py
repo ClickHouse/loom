@@ -1,7 +1,8 @@
 """Capture review: whether a namespace is the caller's own, whose captures (session
 memories waiting for review, `server.memory.domain.capture_review`) the `mine` listing
-holds there and who else sees them, which texts a writer dropped in review before, and
-which held rows a capture would replace.
+holds there and who else sees them, which texts a writer dropped in review before, which
+held rows a capture would replace, and which waiting captures a capture batch drops
+(`expire`).
 
 A capture sent with `proposed` in a namespace that is the caller's own waits for its
 writer's review (`extract.handler`), and there a writer keeps, drops and reopens the
@@ -15,20 +16,42 @@ those rows the same way (`peer_heads`)."""
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Mapping
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core.hashing import sha256_value
+from server.core.ch import get_client, query_tag
+from server.core.hashing import hash_text, sha256_value
 from server.core.ttl_cache import TtlCache
-from server.memory.domain.capture_review import HOPS, base_key, is_sibling, sibling_key
+from server.memory.app.provenance import writer_actor
+from server.memory.domain.capture_review import (
+    BACKLOG,
+    CEILING_FACTOR,
+    EXPIRED,
+    HOPS,
+    PROCESS_ACTOR,
+    Queued,
+    base_key,
+    epoch_seconds,
+    is_sibling,
+    one_key_each,
+    sibling_key,
+    to_reject,
+)
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.temporal_sql import VALUE_STATUSES
+from server.memory.store import proposals as proposals_repo
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
     from server.memory.api.models_bulk import _BulkSetEntry
     from server.memory.app.pipeline_state import WorkflowState
     from server.memory.store import MemoryRow
+
+log = logging.getLogger(__name__)
 
 # (org, namespace, credential id, subject) -> True. A False is never kept.
 _OWN: TtlCache[tuple[str, str, str, str], bool] = TtlCache(
@@ -81,10 +104,6 @@ async def rejected_before(ch: Any, input: Any, shas: list[str]) -> set[str]:
     """The hashes of `shas` the writing actor dropped in review before in the batch's
     namespace (`proposals.rejected_by`): such a text is not proposed again. Fail-open: an
     unread history proposes the text again, which its writer can drop again."""
-    from server.memory.app.provenance import writer_actor
-    from server.memory.store import proposals as proposals_repo
-    from server.observability import degradations
-
     try:
         return await proposals_repo.rejected_by(
             ch, input.org, input.namespace, writer_actor(), shas
@@ -194,3 +213,85 @@ async def peer_heads(
             if h.status not in VALUE_STATUSES and h.superseded_by
         } - set(heads)
     return heads
+
+
+def now_seconds() -> int:
+    """The clock the expiry rule reads, in epoch seconds."""
+    return int(time.time())
+
+
+async def expire(org: str, namespace: str, offered_before: datetime | None, *, n_new: int) -> None:
+    """Before a capture batch writes, drop the writing actor's waiting captures in the
+    namespace that the expiry rule rejects (`capture_review.to_reject`): offered ones past
+    the TTL (`expired`), the oldest offered past the cap, and the oldest of all past the
+    ceiling once the batch's `n_new` facts land (`backlog`). `offered_before` is the
+    latest earlier-session offer the batch sent (`expire_offered_before`).
+
+    Run once per extraction, never inside bulk_set's admission passes. Each rejection is
+    decided as the writer's own (only its captures can be picked) and audited under
+    `PROCESS_ACTOR`, never as the writer's drop. Fail-open: a failed pass leaves the rows
+    waiting and the capture still writes."""
+    writer = writer_actor()
+    if not writer:
+        # No writer to own the captures: picking by key could reach another writer's row.
+        return
+    cap = settings.memory_capture_proposal_cap
+    ttl_days = settings.memory_capture_proposal_ttl_days
+    try:
+        with query_tag("memory.capture_review.expire"):
+            ch = get_client()
+            # The ceiling reaches at most the oldest `CEILING_FACTOR * cap + n_new`.
+            rows, total = await proposals_repo.capture_queue(
+                ch, org, namespace, writer, limit=CEILING_FACTOR * cap + n_new
+            )
+            queue = [
+                Queued(str(r["memory_key"]), hash_text(r["content_sha256"]), int(r["at"]))
+                for r in rows
+            ]
+            picks = to_reject(
+                queue,
+                total,
+                now=now_seconds(),
+                offered_before=epoch_seconds(offered_before),
+                ttl_days=ttl_days,
+                cap=cap,
+                n_new=n_new,
+            )
+            await _reject(org, namespace, writer, picks, ch=ch)
+    except Exception as e:  # noqa: BLE001 — rows stay waiting; the capture still writes
+        degradations.partial("memory", "capture_expiry_skipped", e)
+        log.warning("capture review: expiry skipped for %s: %s", namespace, e)
+
+
+async def _reject(
+    org: str, namespace: str, writer: str, picks: list[tuple[Queued, str]], *, ch: Any
+) -> None:
+    """Reject each picked capture with its reason, by key and stored hash, one call per
+    group of distinct keys, and count each rejection in the drops ledger."""
+    from server.memory.app import proposals
+    from server.memory.app.conflicts_ops import forget_review_counts
+    from server.memory.app.drops import record_drop
+
+    if not picks:
+        return
+    # A writer-only decider picks only this writer's capture heads; `internal` lets a
+    # server pass reject without a person's grant.
+    decider = proposals.Decider(own_actor=writer, internal=True)
+    for reason in (EXPIRED, BACKLOG):
+        for group in one_key_each([q for q, why in picks if why == reason]):
+            results = await proposals.decide(
+                org,
+                namespace,
+                [q.key for q in group],
+                "reject",
+                actor=PROCESS_ACTOR,
+                decider=decider,
+                reason=reason,
+                approved_sha256={q.key: q.sha for q in group},
+                ch=ch,
+            )
+            for result in results:
+                if result.decided:
+                    record_drop(org, namespace, "capture_review", reason, item=result.memory_key)
+    # The Review queue badge counts proposals: its cached counts are stale now.
+    forget_review_counts(org, namespace)

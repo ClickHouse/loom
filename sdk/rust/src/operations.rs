@@ -822,6 +822,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemoryUpdateByIdOutput>, crate::CallFailure> {
         self.call("memory.update_by_id", &request, options).await
     }
+    /// Call `memory.apply_everywhere`.
+    pub async fn memory_apply_everywhere(
+        &self,
+        request: crate::MemoryApplyEverywhereInput,
+    ) -> Result<crate::MemoryApplyEverywhereOutput, crate::Error> {
+        self.memory_apply_everywhere_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.apply_everywhere` with per-request options and metadata.
+    pub async fn memory_apply_everywhere_with_options(
+        &self,
+        request: crate::MemoryApplyEverywhereInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryApplyEverywhereOutput>, crate::CallFailure> {
+        self.call("memory.apply_everywhere", &request, options)
+            .await
+    }
     /// Call `memory.verify`.
     pub async fn memory_verify(
         &self,
@@ -7380,6 +7399,60 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeCoverageUnwatchOutput>, crate::CallFailure> {
         self.call("code.coverage.unwatch", &request, options).await
+    }
+    /// Call `code.repo_group.list`.
+    pub async fn code_repo_group_list(
+        &self,
+        request: crate::CodeRepoGroupListInput,
+    ) -> Result<crate::CodeRepoGroupListOutput, crate::Error> {
+        self.code_repo_group_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo_group.list` with per-request options and metadata.
+    pub async fn code_repo_group_list_with_options(
+        &self,
+        request: crate::CodeRepoGroupListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoGroupListOutput>, crate::CallFailure> {
+        self.call("code.repo_group.list", &request, options).await
+    }
+    /// Call `code.repo_group.set`.
+    pub async fn code_repo_group_set(
+        &self,
+        request: crate::CodeRepoGroupSetInput,
+    ) -> Result<crate::CodeRepoGroupSetOutput, crate::Error> {
+        self.code_repo_group_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo_group.set` with per-request options and metadata.
+    pub async fn code_repo_group_set_with_options(
+        &self,
+        request: crate::CodeRepoGroupSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoGroupSetOutput>, crate::CallFailure> {
+        self.call("code.repo_group.set", &request, options).await
+    }
+    /// Call `code.repo_group.delete`.
+    pub async fn code_repo_group_delete(
+        &self,
+        request: crate::CodeRepoGroupDeleteInput,
+    ) -> Result<crate::CodeRepoGroupDeleteOutput, crate::Error> {
+        self.code_repo_group_delete_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo_group.delete` with per-request options and metadata.
+    pub async fn code_repo_group_delete_with_options(
+        &self,
+        request: crate::CodeRepoGroupDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoGroupDeleteOutput>, crate::CallFailure> {
+        self.call("code.repo_group.delete", &request, options).await
     }
     /// Call `policy.set`.
     pub async fn policy_set(

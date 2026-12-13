@@ -312,6 +312,7 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
             linked=linked[pr.number],
             issue_titles=[titles[n] for n in linked[pr.number] if titles.get(n)],
             target_branch=str(getattr(pr, "target_branch", "") or ""),
+            head_ref=str(getattr(pr, "head_ref", "") or ""),
         )
         for pr in prs
     ]

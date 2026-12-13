@@ -3,6 +3,7 @@
 // these, so they load with those views; their wire shapes stay in `api.ts`.
 import { LONG_CALL_MS, post } from "../api";
 import type {
+  ApplyEverywhereResult,
   CopyToResult,
   Identity,
   MemoryApplyBody,
@@ -50,6 +51,8 @@ export async function listMemories(
     instructionState?: "present" | "declined";
     // Only the memory a pasted instruction-file marker (`loom:<12 hex>.<8 hex>`) names.
     marker?: string;
+    // Only memories kept for one session, one branch or one person.
+    applies?: "session" | "branch" | "person";
     // A list at another time: the record time, the world time, and the cursor of the page
     // after the first. Such a list is in key order and takes no offset.
     knownAsOf?: string;
@@ -81,6 +84,7 @@ export async function listMemories(
       ...(opts.undecidedOnly ? { undecided_only: true } : {}),
       ...(opts.instructionState ? { instruction_state: opts.instructionState } : {}),
       ...(opts.marker ? { marker: opts.marker } : {}),
+      ...(opts.applies ? { applies: opts.applies } : {}),
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
       ...(opts.asOf ? { as_of: opts.asOf } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
@@ -256,8 +260,12 @@ const DECLARABLE_SOURCE_CLASSES = new Set(["derived", "external", "imported"]);
 
 /** The identity of a row read with `getMemory`, for a write back to that row:
  *  memory.get may answer with another agent's or session's row, and a write under
- *  the caller's identity would land on a second row beside it. */
-export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_id: string; session_id: string } {
+ *  the caller's identity would land on a second row beside it. A list row that carries
+ *  its writer gives the identity its read by key takes. */
+export function rowIdentity(
+  id: Identity,
+  row: Pick<MemoryDetail, "agent" | "user_id" | "session_id">,
+): Identity & { user_id: string; session_id: string } {
   return {
     ...id,
     agent: row.agent || id.agent,
@@ -312,6 +320,23 @@ export async function pinMemory(
   // A change to the value since the read answers 409 instead of being reverted.
   if (row.content_sha256) body.if_match_sha256 = row.content_sha256;
   return post<{ version: number; pinned: boolean }>("/v1/memory.pin", body);
+}
+
+/** Make a memory kept for one session, branch or person apply everywhere, as a new version,
+ *  or with `undo` give it back the scope that removed. `ifMatchSha256` is the hash of the
+ *  content the page shows: a memory changed since answers 409. A server a release behind
+ *  answers 404. */
+export async function applyEverywhere(
+  org: string,
+  memoryId: string,
+  opts: { undo?: boolean; ifMatchSha256?: string } = {},
+): Promise<ApplyEverywhereResult> {
+  return post<ApplyEverywhereResult>("/v1/memory.apply_everywhere", {
+    org,
+    memory_id: memoryId,
+    undo: !!opts.undo,
+    if_match_sha256: opts.ifMatchSha256 || undefined,
+  });
 }
 
 /** `id` may name the row's user and session (`rowIdentity`); they default to '-'. */

@@ -22,6 +22,7 @@ session memories it wrote. An automatic policy may reject, but cannot accept.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
@@ -65,6 +66,13 @@ class MemoryProposalsInput(BaseModel):
     # (namespace.get `own`), every capture in it for the single user or a person with
     # ADMIN on it; otherwise the captures the caller wrote. Default false.
     mine: bool = False
+    # With mine: when the caller was last offered a review, in an earlier session. With
+    # count_only, `expiring_3d` counts the waiting session memories last written before it
+    # that the expiry rule drops within 3 days; on a page, each such proposal has
+    # `expiring`. UTC; a later instant counts as now. None (the default): none is expiring.
+    offered_before: datetime | None = None
+    # With count_only and mine: also count `corrected_7d` (one more read). Default false.
+    corrected: bool = False
 
 
 class ProposalAdviceReason(BaseModel):
@@ -269,6 +277,9 @@ class MemoryProposal(BaseModel):
     # replace (another writer's, another key's, or a `by_edit` one). On any other
     # proposal: those of its `conflict_with` still live or waiting.
     flagged_total: int = 0
+    # With mine and offered_before: last written before it, and dropped by the expiry rule
+    # within 3 days.
+    expiring: bool = False
 
 
 class MemoryProposalsOutput(BaseModel):
@@ -282,6 +293,16 @@ class MemoryProposalsOutput(BaseModel):
     next_cursor: str = ""
     # The namespace's proposal policy: `mode` (manual / auto) and thresholds.
     policy: ProposalPolicy = Field(default_factory=ProposalPolicy)
+    # With count_only and mine: the waiting session memories `mine` counts that were last
+    # written before offered_before and are dropped by the expiry rule within 3 days. 0
+    # otherwise.
+    expiring_3d: int = 0
+    # With count_only, mine and corrected: the session memories `mine` covers that were
+    # deleted in this namespace in the last 7 days. 0 otherwise.
+    corrected_7d: int = 0
+    # With mine: the deployment's memory_capture_proposal_ttl_days, the days an offered
+    # session memory waits before it is dropped. 0 otherwise.
+    capture_ttl_days: int = 0
 
 
 class MemoryProposalDecideInput(BaseModel):

@@ -55,8 +55,8 @@ log = logging.getLogger(__name__)
 
 def _message_dict(m: Any) -> dict[str, Any]:
     """The wire message as the extractor and evidence writer see it. A per-message
-    `timestamp` rides along as an ISO string with minute precision; absent timestamps leave
-    the dict at {role, content}."""
+    `timestamp` rides along as an ISO string with minute precision, and a `msg_id` for the
+    evidence row only; absent ones leave the dict at {role, content}."""
     d: dict[str, Any] = {"role": m.role, "content": m.content}
     ts = getattr(m, "timestamp", None)
     if ts is not None:
@@ -64,6 +64,8 @@ def _message_dict(m: Any) -> dict[str, Any]:
     name = str(getattr(m, "name", "") or "").strip()
     if name:
         d["name"] = name
+    if getattr(m, "msg_id", ""):
+        d["msg_id"] = m.msg_id
     return d
 
 
@@ -611,15 +613,20 @@ async def _without_capture_review(
     input: MemorySetFromMessagesInput,
 ) -> tuple[MemorySetFromMessagesInput, list[str]]:
     """The request as capture review applies to it, and the fields it dropped. Capture
-    review holds a session's facts for their writer's review only in a namespace that is
-    the caller's own (`capture_review.own`, read for the bound token): elsewhere
-    `proposed` is dropped, so the capture is served as before and a deferred replay does
-    not carry it either."""
+    review holds a session's facts for their writer's review, and expires the writer's
+    waiting ones, only in a namespace that is the caller's own (`capture_review.own`,
+    read for the bound token): elsewhere `proposed` and `expire_offered_before` are
+    dropped, so the capture is served as before and a deferred replay does not carry
+    them either."""
     from server.memory.app import capture_review
 
-    if not input.proposed or await capture_review.own(input.org, input.namespace):
+    reviewed = input.proposed or input.expire_offered_before is not None
+    if not reviewed or await capture_review.own(input.org, input.namespace):
         return input, []
-    return input.model_copy(update={"proposed": False}), ["proposed"]
+    dropped = ["proposed"] if input.proposed else []
+    if input.expire_offered_before is not None:
+        dropped.append("expire_offered_before")
+    return input.model_copy(update={"proposed": False, "expire_offered_before": None}), dropped
 
 
 async def _set_from_messages(
@@ -721,6 +728,7 @@ async def _set_from_messages(
         rule_agent=rule_agent,
         agent_learnings=learnings_on,
         propose=input.proposed,
+        expire_before=input.expire_offered_before,
         **_extract_request_pins(input),
     )
     try:

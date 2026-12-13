@@ -47,6 +47,16 @@
   "js/constructs/src/cjs.js | calls | function": 1,
   "js/constructs/src/iife.js | calls | function": 1,
   "js/synthetic/lib/reply.js | calls | function": 3,
+  "kotlin/inventory/src/main/kotlin/Report.kt | calls | function": 2,
+  "kotlin/inventory/src/main/kotlin/Report.kt | includes | file": 2,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | calls | function": 6,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | includes | file": 2,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | inherits | interface": 1,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | calls | class": 3,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | inherits | class": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | class": 4,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | function": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | inherits | interface": 1,
   "lua/game/lib/vec.lua | calls | function": 1,
   "lua/game/scenes/menu.lua | calls | function": 4,
   "lua/game/scenes/menu.lua | includes | file": 1,
@@ -148,6 +158,17 @@
   "sql/views/rollup.sql | calls | column": 3,
   "sql/views/rollup.sql | calls | table": 4,
   "sql/views/rollup.sql | calls | view": 1,
+  "swift/notes/Sources/App/main.swift | calls | class": 1,
+  "swift/notes/Sources/App/main.swift | calls | function": 3,
+  "swift/notes/Sources/Notes/BaseStore.swift | calls | function": 1,
+  "swift/notes/Sources/Notes/Note.swift | calls | function": 2,
+  "swift/notes/Sources/Notes/Note.swift | inherits | interface": 1,
+  "swift/notes/Sources/Notes/Store.swift | calls | function": 3,
+  "swift/notes/Sources/Notes/Store.swift | calls | struct": 1,
+  "swift/notes/Sources/Notes/Store.swift | inherits | class": 1,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | class": 1,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | function": 2,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | struct": 1,
   "thrift/acme/machines.thrift | includes | file": 1,
   "thrift/acme/machines.thrift | inherits | interface": 1,
   "thrift/acme/machines.thrift | uses_type | enum": 2,
@@ -632,6 +653,65 @@
    "specifiers": [],
    "symbols": {
     "const": 1,
+    "function": 4
+   }
+  },
+  "kotlin/inventory/build.gradle.kts": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {}
+  },
+  "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 3
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/Report.kt": {
+   "facets": {},
+   "includes": [
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
+   "lang": "kotlin",
+   "symbols": {
+    "function": 1
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt": {
+   "facets": {},
+   "includes": [
+    "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 1,
+    "function": 5,
+    "interface": 1
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 6,
+    "function": 8,
+    "interface": 1,
+    "type": 1
+   }
+  },
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 2,
     "function": 4
    }
   },
@@ -1906,6 +1986,54 @@
     "view": 2
    }
   },
+  "swift/notes/Sources/App/main.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "function": 1
+   }
+  },
+  "swift/notes/Sources/Notes/BaseStore.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 4
+   }
+  },
+  "swift/notes/Sources/Notes/Note.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "enum": 1,
+    "function": 6,
+    "interface": 1,
+    "struct": 1,
+    "type": 1,
+    "type_extension": 1
+   }
+  },
+  "swift/notes/Sources/Notes/Store.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 7
+   }
+  },
+  "swift/notes/Tests/NotesTests/StoreTests.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 2
+   }
+  },
   "thrift/acme/machines.thrift": {
    "facets": {},
    "includes": [
@@ -2264,6 +2392,7 @@
   "go/sqlc/authors/postgresql/query.sql.go": 4,
   "java/src/main/java/com/acme/repo/CachedRepository.java": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java": 6,
+  "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": 1,
   "python/app/repository.py": 6,
   "python/imports/app/main.py": 4,
   "python/imports/pkg/impl.py": 1,
