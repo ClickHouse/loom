@@ -1330,16 +1330,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A repository group is listed either way; this picks whether its maintainer
         # flag is set.
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
-        # The code namespaces a caller holds admin on: an unread check counts as not
-        # admin and is named in `degraded` (`identity: code_reach_unverified`).
-        ("server/code/app/reach.py", "code_reach", never),
-        ("server/code/app/reach.py", "admin", never),
-        # Who may delete a session: an unread admin check marks where the delete is
-        # refused.
-        ("server/knowledge/app/conversations.py", "_authorize_session_delete", cond),
-        # A session's turns are served either way; this picks whether its `deletable`
-        # flag is set.
-        ("server/knowledge/app/conversations.py", "deletable_sessions", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's

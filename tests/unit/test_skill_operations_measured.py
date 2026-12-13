@@ -163,7 +163,6 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-status": Text(
         operation=_names("memory.get"),
     ),
-    "integrations/claude-code-plugin/skills/loom-switch": Text(),
     # The served copy drops the plugin's passages, and `code.repos` with them.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
@@ -261,7 +260,6 @@ MIRRORS: dict[str, str] = {
             "loom-session",
             "loom-setup",
             "loom-status",
-            "loom-switch",
         )
     },
     "server/transport/served_skills/loom-code": f"{_PLUGIN}/loom-code",

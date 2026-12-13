@@ -102,7 +102,7 @@ def drop_out_of_line(hits: list[Any], line: ServeLine, *, op: str, surface: str)
         degradations.partial(op, "fact_scope_unverified", f"{unread} hit(s) without tags")
     if dropped:
         hits[:] = kept
-        record_memory_drop(stage=fact_scope.DROP_STAGE, reason=surface, n=dropped)
+        record_memory_drop(stage="fact_scope", reason=surface, n=dropped)
     return dropped
 
 

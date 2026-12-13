@@ -235,7 +235,7 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
 | Total                                                             | 382            | 4             | 0      | 0          |
 
-28 skill texts are measured; 13 of them name no operation and have no row. 11 more folders are copies that answer the same names as a text above and are counted once.
+27 skill texts are measured; 12 of them name no operation and have no row. 10 more folders are copies that answer the same names as a text above and are counted once.
 
 A miss is looked for with the report's own two patterns, run over every line of the Markdown files, and one more pattern for a tool name behind a host's prefix. A name that also stands in a code span is answered and is no miss, and an operation a text describes without its name is not counted.
 

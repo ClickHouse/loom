@@ -52,7 +52,7 @@ def _turn(n: int, text: str = "the deploy failed with ECONNRESET") -> _Conversat
 
 
 def _home_fact() -> _MemorySearchHit:
-    hit = _MemorySearchHit(
+    return _MemorySearchHit(
         memory_key="deploy_rule",
         memory_type="semantic",
         content_excerpt="Deploys retry once on a connection reset.",
@@ -61,8 +61,6 @@ def _home_fact() -> _MemorySearchHit:
         rank_score=0.9,
         namespace=HOME,
     )
-    hit._row_tags = ()  # the leg read the row's tags: none, so it applies everywhere
-    return hit
 
 
 @pytest.fixture
