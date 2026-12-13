@@ -102,6 +102,12 @@ is `missing`. An anchor of any form that more than one scope repository holds is
 its anchors are `not_indexed`. Rows are anchored at the fetched tip the index pass
 published (`repo_scope.AnchorTarget.tip`), else at the indexed head.
 
+When the scope names a repository the writer cannot read, an anchor found in none of
+the repositories they read is stored refused in the first such repository (in none when
+no such one is configured), since it may be there, rather than `not_found` or `missing`
+in one they read. A row another writer resolved in that repository is kept as it is,
+whatever the writer changes in its section: they cannot see whether it still holds.
+
 A row is placed in its repository's code namespace at `(path, qualified_name)`: a
 resolved symbol at its definition, an unresolved one at `(path, '*')`, a file at its
 path, and a glob at its literal directory prefix under a class key (`#subtree:`,
@@ -150,9 +156,11 @@ warnings, and the next write parses again; a nested claim is raised.
 
 `knowledge.outline` reads the record and the live rows of the repositories it names, and
 serves code details (repository, path, name, lines, commits) only to a caller who reads
-the repository's trunk code namespace (`anchor_views`). Erasure deletes a namespace's
-rows with it, and a user's rows by whole key, so FINAL never serves an older version of
-a key whose newest one was the user's.
+the repository's trunk code namespace (`anchor_views`). Anchors are served in the text
+order of their sections, then by channel and declaration, never in the store's key
+order, which would differ between an unreadable repository and none. Erasure deletes a
+namespace's rows with it, and a user's rows by whole key, so FINAL never serves an older
+version of a key whose newest one was the user's.
 
 ## Following code
 

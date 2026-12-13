@@ -31,6 +31,7 @@ ORG = "acme"
 BILLING = Repository("0123456789", "acme/billing", "acme-billing")
 PRIVATE = Repository("abcdef0123", "acme/private", "acme-private")
 HEAD = "c" * 40
+PRIVATE_HEAD = "d" * 40
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 
 
@@ -52,8 +53,14 @@ class _World:
         ]
         self.files = {"src/billing.py", "src/refund.py", "src/a.py", "src/b.py"}
         self.indexed = {BILLING.code_namespace}  # the code namespaces holding defs and files
+        self.only: dict[str, str] = {}  # path -> the one indexed code namespace holding it
         self.records: dict[str, ParseRow] = {}
         self.rows: list[AnchorRow] = []
+
+    def holds(self, code_namespace: str, path: str) -> bool:
+        return (
+            code_namespace in self.indexed and self.only.get(path, code_namespace) == code_namespace
+        )
 
     def store(self, plan: anchoring.RevisionPlan) -> None:
         if plan.parse is not None:
@@ -77,17 +84,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         }
 
     async def candidates(org: str, ns: str, *, names: list[str]) -> list[Definition]:
-        return [d for d in w.defs if d.name in names] if ns in w.indexed else []
+        return [d for d in w.defs if d.name in names and w.holds(ns, d.path)]
 
     async def present(org: str, ns: str, paths: Sequence[str]) -> set[str]:
-        return set(paths) & w.files if ns in w.indexed else set()
+        return {p for p in set(paths) & w.files if w.holds(ns, p)}
 
     async def glob_hits(org: str, ns: str, globs: Sequence[tuple[str, str]]) -> set[int]:
         return {
             i
             for i, (prefix, re2) in enumerate(globs)
-            if ns in w.indexed
-            and any(f.startswith(prefix) and matches_re2(re2, f) for f in w.files)
+            if any(f.startswith(prefix) and matches_re2(re2, f) and w.holds(ns, f) for f in w.files)
         }
 
     async def records(org: str, ns: str, uris: Sequence[str]) -> dict[str, ParseRow]:
@@ -298,11 +304,11 @@ async def test_anchors_with_no_repository_scope_are_stored_unresolved(world: _Wo
     assert plan.outcome.warnings == [AnchorWarning("no_repository_scope")]
 
 
-async def test_a_document_with_no_repository_scope_never_reads_the_registry(
+async def test_a_document_with_no_repository_scope_looks_up_no_anchor_target(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def unread(org: str) -> dict[str, Repository]:
-        raise AssertionError("the registry is read for a document with no scope")
+        raise AssertionError("a repository is looked up for a document with no scope")
 
     monkeypatch.setattr(anchoring, "anchor_targets", repo_scope.anchor_targets)
     monkeypatch.setattr(anchoring, "repositories_by_id", unread)
@@ -447,6 +453,84 @@ async def test_an_anchor_found_in_several_repositories_warns_for_every_kind(
     at = T0 + timedelta(minutes=1)
     one = await _plan(retitled, reads=_reads(BILLING.code_namespace), prior=first, at=at)
     assert one.outcome.warnings == []
+
+
+async def test_a_writer_who_reads_some_scope_repositories_keeps_the_rows_of_the_others(
+    world: _World,
+) -> None:
+    """Rows a reader of both repositories resolved in the one the writer cannot read stay
+    as they are when the writer changes their section, never re-anchored at the other
+    repository's commit nor moved into it. A declaration found in no repository the
+    writer reads is refused, as it may be in the other, and the writer is answered what
+    a repository Loom does not know draws."""
+    world.indexed.add(PRIVATE.code_namespace)
+    world.heads[PRIVATE.repo_id] = PRIVATE_HEAD
+    world.defs.append(Definition("src/vault.py", "seal", "seal", start_line=1, end_line=4))
+    world.files.add("src/vault.py")
+    world.only["src/vault.py"] = PRIVATE.code_namespace
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    text = "# Guide\n\n## Vault\n\n<!-- loom:covers src/vault.py#seal src/vault.py -->\n\nSeal.\n"
+    first = _doc(text, namespace="docs", tags=tags)
+    reader = await _plan(first, reads=_reads(BILLING.code_namespace, PRIVATE.code_namespace))
+    world.store(reader)
+    resolved = {(r["state"], r["code_namespace"], r["checked_commit"]) for r in reader.anchors}
+    assert resolved == {("fresh", PRIVATE.code_namespace, PRIVATE_HEAD)}
+    edited = text.replace("Seal.", "Seal twice.") + "<!-- loom:covers #nowhere_found -->\n"
+    later = _doc(edited, namespace="docs", tags=tags, version=2)
+    at = T0 + timedelta(minutes=1)
+    plan = await _plan(later, reads=_reads(BILLING.code_namespace), prior=first, at=at)
+    assert [r for r in plan.anchors if r["tombstoned_at"] is not None] == []
+    rows = _by_declared(plan)
+    for declared in ("src/vault.py#seal", "src/vault.py"):
+        kept, theirs = rows[declared], _by_declared(reader)[declared]
+        assert {k: v for k, v in kept.items() if k not in ("section_sha256", "version")} == {
+            k: v for k, v in theirs.items() if k not in ("section_sha256", "version")
+        }
+    refused = rows["#nowhere_found"]
+    assert (refused["resolvable"], refused["reason"]) == (0, "repository_unknown")
+    assert (refused["repo_id"], refused["code_namespace"]) == (
+        PRIVATE.repo_id,
+        PRIVATE.code_namespace,
+    )
+    assert plan.outcome.warnings == []
+    world.records.clear()
+    world.rows.clear()
+    unknown_tags = [f"repo:{BILLING.repo_id}", "repo:0a1b2c3d4e"]
+    unknown = _doc(edited, namespace="docs", tags=unknown_tags)
+    assert (await _plan(unknown, reads=_reads(BILLING.code_namespace))).outcome == plan.outcome
+
+
+async def test_every_row_a_write_plans_carries_the_writers_actor(world: _World) -> None:
+    """A write that keeps the document's author (a metadata edit, a restore) records its
+    anchors and its parse in the name of whoever wrote."""
+    plan = await _plan(_doc(GUIDE, actor="bob"))
+    assert plan.parse is not None
+    assert {r["actor"] for r in plan.anchors} | {plan.parse["actor"]} == {"ada"}
+
+
+async def test_a_document_without_anchors_reads_no_stored_rows(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its record says it holds none and its text declares none; once the text declares
+    one, the stored rows are read, since a tombstone may hold the key."""
+    reads: list[Sequence[str]] = []
+    for_documents = document_anchors.for_documents
+
+    async def counted(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
+        reads.append(uris)
+        return await for_documents(org, ns, uris, **kw)
+
+    monkeypatch.setattr(document_anchors, "for_documents", counted)
+    first = _doc("# Guide\n\nPlain.\n")
+    world.store(await _plan(first))
+    plain = _doc("# Guide\n\nStill plain.\n", version=2)
+    plan = await _plan(plain, prior=first, at=T0 + timedelta(minutes=1))
+    assert plan.parse is not None and plan.anchors == []
+    assert reads == []
+    world.store(plan)
+    anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", version=3)
+    plan = await _plan(anchored, prior=plain, at=T0 + timedelta(minutes=2))
+    assert len(reads) == 1 and len(plan.anchors) == 1
 
 
 async def test_warnings_are_bounded(world: _World) -> None:

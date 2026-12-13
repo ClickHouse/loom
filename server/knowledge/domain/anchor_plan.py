@@ -2,9 +2,10 @@
 
 `to_resolve` says which declarations need the code index; `plan` merges what resolution
 found with the stored rows. A declaration in a section whose text did not change keeps
-its row untouched, whoever writes: its follow state and its marks stay. A changed
-section re-anchors its rows at the head, a removed declaration or section tombstones
-them, and each decision carries its cause for the marks that follow.
+its row untouched, whoever writes: its follow state and its marks stay, as does a row
+resolved in a scope repository the writer cannot read. A changed section re-anchors
+its rows at the head, a removed declaration or section tombstones them, and each
+decision carries its cause for the marks that follow.
 
 Pure: no I/O.
 """
@@ -107,6 +108,7 @@ class PlanInput:
     wanted: Sequence[Wanted]
     stored: Sequence[AnchorRow]  # the document's rows, tombstones included
     anchor_commit: Mapping[str, str]  # code namespace -> the commit re-anchored rows take
+    unread: frozenset[str]  # code namespaces of scope repositories the writer cannot read
 
 
 @dataclass(frozen=True)
@@ -140,13 +142,17 @@ def to_resolve(inp: PlanInput) -> Resolve:
     changed, those of a changed section, a document-level container whose sections
     changed (it follows the names they cite), refused ones (this writer may read their
     repository), and, on a text write, those never resolved. Otherwise a metadata write
-    in an unchanged scope resolves nothing."""
+    in an unchanged scope resolves nothing. A row resolved in a scope repository the
+    writer cannot read is never resolved again by them: they cannot see whether it
+    still holds, so it is kept as it is."""
     live = {r["anchor_key"]: r for r in inp.stored if r["tombstoned_at"] is None}
     changed = _changed(inp)
     context = inp.previous_scope != inp.scope
 
     def needs(w: Wanted) -> bool:
         p = live.get(w.anchor_key)
+        if p is not None and p["resolvable"] == 1 and p["code_namespace"] in inp.unread:
+            return False
         if p is None or context or w.section_key in changed or p["resolvable"] == 0:
             return True
         if w.section_key == DOCUMENT_KEY and p["def_kind"] == "container" and changed:

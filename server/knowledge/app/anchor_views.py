@@ -75,12 +75,15 @@ def served(
     rows: Sequence[AnchorRow], where: SectionLookup, readable: Collection[str]
 ) -> list[AnchorOut]:
     """The live `rows` as served to a caller who reads the code namespaces `readable`,
-    each section named by `where`."""
-    return [
-        _served(r, where, r["code_namespace"] in readable)
-        for r in rows
-        if r["tombstoned_at"] is None
-    ]
+    each section named by `where`, in text order of their sections, then by channel and
+    declaration. The store's order (code namespace, path, name, a key hashing the
+    document's address) would vary from one document to the next and tell a refused
+    row's repository."""
+    live = sorted(
+        (r for r in rows if r["tombstoned_at"] is None),
+        key=lambda r: (where.start(r["section_key"]), r["channel"], r["declared"]),
+    )
+    return [_served(r, where, r["code_namespace"] in readable) for r in live]
 
 
 def _warning_served(w: AnchorWarning, *, reads_scope: bool) -> AnchorWarningOut:

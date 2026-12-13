@@ -5,13 +5,14 @@ write, while a nested claim is raised."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
 
-from server.knowledge.app import anchoring, document_effects
+from server.knowledge.app import anchoring, code_readers, document_effects
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.source_claims import ClaimNested
@@ -158,16 +159,44 @@ async def test_a_failed_plan_defers_only_its_document_and_each_is_counted_by_out
 
 
 async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Every document of the wave answers no warning, and one log line names the cause."""
     _Planner().install(monkeypatch)
 
     async def refused(plans: Sequence[RevisionPlan]) -> None:
         raise ConnectionError("ClickHouse went away")
 
     monkeypatch.setattr(anchoring, "write_plans", refused)
-    outcomes = await document_effects.after_publish_many([_ctx(0), _ctx(1)])
-    assert outcomes == [AnchorOutcome(), AnchorOutcome()]
+    with caplog.at_level(logging.WARNING, logger=document_effects.log.name):
+        outcomes = await document_effects.after_publish_many([_ctx(i) for i in range(5)])
+    assert outcomes == [AnchorOutcome()] * 5
+    named = ", ".join(f"acme/docs/doc://d{i}.md" for i in range(3))
+    assert [r.getMessage() for r in caplog.records] == [
+        f"anchoring deferred for 5 documents ({named}): ConnectionError"
+    ]
+
+
+async def test_a_wave_asks_once_whether_the_writer_reads_a_code_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    RecordingCH().install(monkeypatch)
+    asked: list[str] = []
+
+    async def reach(org: str, namespace: str, role: object) -> bool:
+        asked.append(namespace)
+        return True
+
+    async def revision(row: DocumentRow, *, writer_reads: Any, **_: Any) -> RevisionPlan:
+        assert await writer_reads("acme-billing")
+        return _plan_of(row.source_uri)
+
+    monkeypatch.setattr(code_readers, "row_reach", reach)
+    monkeypatch.setattr(anchoring, "plan_revision", revision)
+    settings_type = type(document_effects.settings)
+    monkeypatch.setattr(settings_type, "auth_actually_required", lambda self: False)
+    await document_effects.after_publish_many([_ctx(i) for i in range(3)])
+    assert asked == ["acme-billing"]
 
 
 @pytest.mark.parametrize("where", ["plan", "insert"])

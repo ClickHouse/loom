@@ -53,6 +53,8 @@ _REPO_TAG = re.compile(r"repo:[0-9a-f]{10}")
 # owner/name or a code namespace. Anything else is no reference at all.
 _REPO_REF = re.compile(r"[\w.@:/+~-]{1,256}")
 _QUOTES = ('"', "'", "`")
+# A setup block's first line: the start marker, alone or with a note after a space.
+_SETUP_START_LINE = re.compile(rf"{re.escape(SETUP_START)}(?:[ \t][^\n]*)?-->")
 
 Channel = Literal["frontmatter", "inline", "automatic"]
 AnchorKind = Literal["symbol", "file", "glob"]
@@ -227,7 +229,7 @@ def _instruction_marker(line: str) -> bool:
     section's start, a setup block's ends, a rule's memory marker): no anchor and no
     typo, and the writer cannot drop it without breaking the instruction sync."""
     s = line.strip()
-    return s in (LEARNED, SETUP_END) or s.startswith(SETUP_START) or bool(MARKER_RE.fullmatch(s))
+    return s in (LEARNED, SETUP_END) or any(p.fullmatch(s) for p in (_SETUP_START_LINE, MARKER_RE))
 
 
 class _Declarations:

@@ -8,10 +8,11 @@ insert per table, anchors before parse records: the record is the next write's p
 revision, so it lands last. A metadata-only write in an unchanged scope plans nothing.
 
 Resolution reads only repositories the writer reads. A declaration in one the writer
-cannot read is stored refused (`resolvable = 0`). The record stores the warnings its rows
-draw, whoever resolved them; the write answers a writer who does not read every scope
-repository as an unknown repository would, so the rows another writer resolved there
-tell them nothing.
+cannot read is stored refused (`resolvable = 0`), as is one found in none they read when
+the scope names one they cannot read; a row another writer resolved there is kept. The
+record stores the warnings its rows draw, whoever resolved them; the write answers a
+writer who does not read every scope repository as an unknown repository would, so the
+rows another writer resolved there tell them nothing.
 """
 
 from __future__ import annotations
@@ -227,14 +228,30 @@ async def plan_revision(
     current = _current(org, row, rec, prior=prior, scope=scope, rules=rules, readable=readable)
     if current is not None and reads_scope:
         return _unchanged(row, current, decode_warnings(current["anchor_warnings"]))
-    parsed, stored = await asyncio.gather(
-        _parse(row, fm, inputs, rec, prior), _stored(org, row, rec, scope)
-    )
+    parsed, stored = await _parsed_and_stored(row, fm, inputs, rec, prior, scope)
     if current is not None:  # the record's warnings may name what this writer cannot read
         return _unchanged(row, current, _answered(parsed, stored, readable))
     return await _plan_parsed(
         row, parsed, stored, rec, targets, readable, rules, writer=writer, at=at, prior=prior
     )
+
+
+async def _parsed_and_stored(
+    row: DocumentRow,
+    fm: Frontmatter,
+    inputs: _ScopeInputs,
+    rec: ParseRow | None,
+    prior: DocumentRow | None,
+    scope: RepoScope,
+) -> tuple[ParsedDocument, list[AnchorRow]]:
+    """The parse and the stored rows it merges with. The rows are read beside the parse
+    when the record holds anchors, else only once the text declares some (a tombstone of
+    an earlier one may hold its key): a document without anchors costs no read."""
+    parse = _parse(row, fm, inputs, rec, prior)
+    if rec is not None and rec["explicit_anchors"]:
+        return await asyncio.gather(parse, _stored(row, rec, scope))
+    parsed = await parse
+    return parsed, (await _stored(row, rec, scope) if parsed.explicit else [])
 
 
 async def _parse(
@@ -272,16 +289,14 @@ def _code_namespaces(org: str, repo_ids: Sequence[str]) -> set[str]:
     return {by_id[rid].code_namespace for rid in repo_ids if rid in by_id}
 
 
-async def _stored(
-    org: str, row: DocumentRow, rec: ParseRow | None, scope: RepoScope
-) -> list[AnchorRow]:
+async def _stored(row: DocumentRow, rec: ParseRow | None, scope: RepoScope) -> list[AnchorRow]:
     """The document's stored rows, tombstones included, in every repository its previous
     record or its scope now names, and in none ('')."""
     ids = [*scope.repo_ids, *(rec["repo_ids"] if rec is not None else [])]
-    cns = _code_namespaces(org, ids) | {""}
+    cns = _code_namespaces(row.org, ids) | {""}
     with sequential_reads():
         found = await document_anchors.for_documents(
-            org, row.namespace, [row.source_uri], code_namespaces=sorted(cns)
+            row.org, row.namespace, [row.source_uri], code_namespaces=sorted(cns)
         )
     return found.get(row.source_uri, [])
 
@@ -332,7 +347,8 @@ async def _plan_parsed(
         if t.head
     }
     refused = [rid for rid in parsed.scope.repo_ids if rid not in readable]
-    inp = _plan_input(row, parsed, stored, rec, _anchor_commit(row, heads))
+    unread = frozenset(targets[rid].repository.code_namespace for rid in refused if rid in targets)
+    inp = _plan_input(row, parsed, stored, rec, _anchor_commit(row, heads), writer, unread)
     need = to_resolve(inp)
     wanted = {w.anchor_key for w in need.explicit}
     explicit = [d for d in parsed.explicit if d.anchor_key in wanted]
@@ -367,7 +383,11 @@ def _plan_input(
     stored: list[AnchorRow],
     rec: ParseRow | None,
     anchor_commit: Mapping[str, str],
+    writer: str,
+    unread: frozenset[str],
 ) -> PlanInput:
+    """What the merge reads; every version it writes carries `writer`, the actor of this
+    write."""
     live_rec = rec if rec is not None and rec["tombstoned_at"] is None else None
     previous = from_record(live_rec["sections"]) if live_rec is not None else []
     return PlanInput(
@@ -378,7 +398,7 @@ def _plan_input(
             "agent": row.agent,
             "user_id": row.user_id,
             "session_id": row.session_id,
-            "actor": row.actor,
+            "actor": writer,
         },
         sections=parsed.sections,
         previous_hashes={s.key: s.text_hash for s in previous},
@@ -393,6 +413,7 @@ def _plan_input(
         ],
         stored=stored,
         anchor_commit=anchor_commit,
+        unread=unread,
     )
 
 
@@ -407,9 +428,9 @@ async def _read_index(
     files = sorted({d.path for d in explicit if d.kind == "file"})
     globs = [(d.glob.prefix, d.glob.re2) for d in explicit if d.glob is not None]
     found, present, hits = await asyncio.gather(
-        memory_links.candidates(org, code_namespace, names=list(names)) if names else _none(),
-        memory_links.present_paths(org, code_namespace, files) if files else _nothing(),
-        memory_links.glob_hits(org, code_namespace, globs) if globs else _no_hits(),
+        memory_links.candidates(org, code_namespace, names=list(names)) if names else _ready([]),
+        memory_links.present_paths(org, code_namespace, files) if files else _ready(set()),
+        memory_links.glob_hits(org, code_namespace, globs) if globs else _ready(set()),
     )
     by_name: dict[str, list[Definition]] = {}
     defined: dict[str, set[str]] = {}
@@ -420,16 +441,9 @@ async def _read_index(
     return _Index(repo_id, code_namespace, head, by_name, defined, present, hits)
 
 
-async def _none() -> list[Definition]:
-    return []
-
-
-async def _nothing() -> set[str]:
-    return set()
-
-
-async def _no_hits() -> set[int]:
-    return set()
+async def _ready[T](value: T) -> T:
+    """`value`, in a gather slot whose read is not needed."""
+    return value
 
 
 def _index_names(parsed: ParsedDocument, explicit: Sequence[Declared]) -> list[str]:
@@ -452,9 +466,10 @@ async def resolve_anchors(
     targets: Mapping[str, AnchorTarget],
 ) -> list[AnchorRowIn]:
     """A row for each of `explicit`, resolved on the index of the scope repositories the
-    writer reads (`heads`: repo id -> the commit to anchor at). A declaration in a
-    repository the writer cannot read is stored refused; one in a scope with no
-    repository, or with no indexed one, unresolved with the reason."""
+    writer reads (`heads`: repo id -> the commit to anchor at). A declaration none of
+    them holds is stored refused when the scope names a repository the writer cannot
+    read, since it may be there; one in a scope with no repository, or with no indexed
+    one, unresolved with the reason."""
     if not explicit:
         return []
     names = _index_names(parsed, explicit)
@@ -494,6 +509,7 @@ class _Resolver:
         self.glob_at = {key: i for i, key in enumerate(globs)}
         self.indexes = indexes
         self.readable = readable
+        self.unread = [rid for rid in parsed.scope.repo_ids if rid not in readable]
         self.known = known  # repo id -> trunk code namespace, for the configured ones
         self.sections = {s.key: s for s in parsed.sections}
         # section key -> the bare names it anchors as symbols, which its file anchors do
@@ -541,17 +557,10 @@ class _Resolver:
         scope = self.parsed.scope
         if not scope.repo_ids:
             if scope.via == "frontmatter":  # a name no repository holds: refused, as unreadable
-                return {**r, "resolvable": 0, "reason": "repository_unknown"}
+                return self.refused(r)
             return {**r, "reason": "no_repository_scope"}
         if not self.readable:
-            first = next((rid for rid in scope.repo_ids if rid in self.known), "")
-            return {
-                **r,
-                "resolvable": 0,
-                "reason": "repository_unknown",
-                "repo_id": first,
-                "code_namespace": self.known.get(first, ""),
-            }
+            return self.refused(r)
         if not self.indexes:
             first = next(rid for rid in scope.repo_ids if rid in self.readable)
             return {
@@ -561,6 +570,18 @@ class _Resolver:
                 "code_namespace": self.known[first],
             }
         return self.found(d, r)
+
+    def refused(self, r: AnchorRowIn) -> AnchorRowIn:
+        """`r` refused, placed in the first configured scope repository the writer cannot
+        read, else in none."""
+        first = next((rid for rid in self.unread if rid in self.known), "")
+        return {
+            **r,
+            "resolvable": 0,
+            "reason": "repository_unknown",
+            "repo_id": first,
+            "code_namespace": self.known.get(first, ""),
+        }
 
     def matches(self, d: Declared, idx: _Index) -> list[Definition | None]:
         """The targets `d` names in one repository: definitions for a symbol, one entry
@@ -576,6 +597,8 @@ class _Resolver:
         if len(hits) > 1:  # in several repositories: none of them is the one
             return {**r, "reason": "ambiguous"}
         if not hits:
+            if self.unread:  # it may be in a scope repository the writer cannot read
+                return self.refused(r)
             r = _in(r, self.indexes[0])
             return {**r, "reason": "not_found"} if d.kind == "symbol" else {**r, "state": "missing"}
         idx, targets = hits[0]

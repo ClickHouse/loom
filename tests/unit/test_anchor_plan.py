@@ -93,6 +93,7 @@ def _input(
     previous_scope: tuple[str, ...] | None = ("0123456789",),
     text_changed: bool = False,
     anchor_commit: dict[str, str] | None = None,
+    unread: frozenset[str] = frozenset(),
 ) -> PlanInput:
     before = sections if previous is None else previous
     return PlanInput(
@@ -105,6 +106,7 @@ def _input(
         wanted=wanted,
         stored=stored,
         anchor_commit=anchor_commit or {},
+        unread=unread,
     )
 
 
@@ -159,6 +161,33 @@ def test_a_refused_row_and_a_changed_scope_resolve_again() -> None:
     assert to_resolve(_input(sections, [w], refused.rows)).explicit == (w,)
     moved_scope = _input(sections, [w], first.rows, scope=("abcdef0123",))
     assert to_resolve(moved_scope).explicit == (w,)
+
+
+def test_a_row_resolved_in_a_repository_the_writer_cannot_read_is_kept() -> None:
+    """Its section changed and the scope moved, but whoever cannot read the repository
+    cannot see whether it still holds: the row is kept, and only its section is
+    versioned. A refused row there is resolved again."""
+    sections, w, first = _first_write()
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` twice."), sections)
+    inp = _input(
+        edited,
+        [w],
+        first.rows,
+        previous=sections,
+        scope=("0123456789", "abcdef0123"),
+        unread=frozenset({CNS}),
+    )
+    assert to_resolve(inp).explicit == ()
+    (row,) = plan(inp, [], at=T1).rows
+    assert {k: v for k, v in row.items() if k not in ("section_sha256", "version")} == {
+        k: v for k, v in first.rows[0].items() if k not in ("section_sha256", "version")
+    }
+    refused = plan(
+        _input(sections, [w]),
+        [_resolved(w, sections, resolvable=0, reason="repository_unknown", state="unresolved")],
+        at=T0,
+    )
+    assert to_resolve(_input(sections, [w], refused.rows, unread=frozenset({CNS}))).explicit == (w,)
 
 
 def test_a_changed_section_reanchors_its_rows_and_keeps_their_mark() -> None:

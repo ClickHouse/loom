@@ -37,6 +37,7 @@ log = logging.getLogger("loom.knowledge.document_effects")
 
 EFFECTS_CONCURRENCY = 8  # not a setting: documents planned at once (index reads and CPU)
 WAVE_MAX = 100  # not a setting: documents one write wave inserts
+_LOGGED_URIS = 3  # not a setting: the documents one deferral log line names
 
 
 @dataclass(frozen=True)
@@ -70,16 +71,17 @@ def warnings_out(outcome: AnchorOutcome) -> list[AnchorWarningOut]:
     return [AnchorWarningOut.model_validate(w.as_json()) for w in outcome.warnings]
 
 
-def _writer_reads(ctx: WriteContext) -> WriterReads | None:
+def _writer_reads(org: str) -> WriterReads | None:
     """Whether the writer reads a code namespace: the principal's own access, also on a
-    deployment without authentication; None for a write no principal makes (a worker's),
-    which reads what its own rules allow."""
+    deployment without authentication, asked once per code namespace for a whole wave;
+    None for a write no principal makes (a worker's), which reads what its own rules
+    allow."""
     if current_auth() is not None or not settings.auth_actually_required():
-        return CodeReaders(ctx.org).reads
+        return CodeReaders(org).reads
     return None
 
 
-async def _plan(ctx: WriteContext, at: datetime) -> RevisionPlan:
+async def _plan(ctx: WriteContext, at: datetime, writer_reads: WriterReads | None) -> RevisionPlan:
     if ctx.row is None:
         return await anchoring.delete_plan(
             ctx.org, ctx.namespace, ctx.source_uri, writer=ctx.actor, at=at
@@ -87,16 +89,23 @@ async def _plan(ctx: WriteContext, at: datetime) -> RevisionPlan:
     return await anchoring.plan_revision(
         ctx.row,
         writer=ctx.actor,
-        writer_reads=_writer_reads(ctx),
+        writer_reads=writer_reads,
         at=at,
         prior=ctx.prior,
     )
 
 
-def _deferred(ctx: WriteContext, e: BaseException, ms: float) -> AnchorOutcome:
-    log.warning(
-        "anchoring deferred %s/%s/%s: %s", ctx.org, ctx.namespace, ctx.source_uri, type(e).__name__
-    )
+def _log_deferred(failed: Sequence[tuple[WriteContext, BaseException]]) -> None:
+    """One line for the documents of a wave whose anchoring is deferred: how many, the
+    first few and the causes."""
+    if not failed:
+        return
+    named = ", ".join(f"{c.org}/{c.namespace}/{c.source_uri}" for c, _ in failed[:_LOGGED_URIS])
+    causes = ", ".join(sorted({type(e).__name__ for _, e in failed}))
+    log.warning("anchoring deferred for %d documents (%s): %s", len(failed), named, causes)
+
+
+def _deferred(ms: float) -> AnchorOutcome:
     record_document_anchoring(outcome="deferred", ms=ms, rows_written=0)
     return AnchorOutcome()
 
@@ -119,8 +128,9 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     """Plan `ctxs` a few at a time, then insert their plans at once."""
     started = time.perf_counter()
     at = naive_utc_now_ms()
+    reads = {org: _writer_reads(org) for org in {c.org for c in ctxs}}
     plans = await bounded_gather(
-        EFFECTS_CONCURRENCY, [_plan(c, at) for c in ctxs], return_exceptions=True
+        EFFECTS_CONCURRENCY, [_plan(c, at, reads[c.org]) for c in ctxs], return_exceptions=True
     )
     for p in plans:
         # a nested claim is a bug to answer, never a deferral; cancellation stops the wave
@@ -136,12 +146,12 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
         raise
     except Exception as e:  # noqa: BLE001 — a published write's side effects must not fail it; the next parse repairs them
         ms = _ms_since(started)
-        return [_deferred(c, e, ms) for c in ctxs]
+        _log_deferred([(c, e) for c in ctxs])
+        return [_deferred(ms) for _ in ctxs]
     ms = _ms_since(started)
-    return [
-        _recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(c, p, ms)
-        for c, p in zip(ctxs, plans, strict=True)
-    ]
+    pairs = list(zip(ctxs, plans, strict=True))
+    _log_deferred([(c, p) for c, p in pairs if isinstance(p, BaseException)])
+    return [_recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(ms) for c, p in pairs]
 
 
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:

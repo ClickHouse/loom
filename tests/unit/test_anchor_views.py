@@ -20,7 +20,7 @@ from server.knowledge.domain.anchor_grammar import EXPLICIT_ANCHORS_MAX, AnchorR
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
-from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup
+from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.store.documents import DocumentRow
 
 BILLING = Repository("0123456789", "acme/billing", "acme-billing")
@@ -227,6 +227,21 @@ def test_tombstoned_rows_are_never_served() -> None:
     dead = _row("a2", DOCUMENT_KEY, "glob", "lib/**", tombstoned_at=T0)
     (served,) = anchor_views.served([live, dead], SectionLookup([]), readable=set())
     assert (served.anchor_key, served.coverage_only) == ("a1", "glob")
+
+
+def test_anchors_are_served_in_text_order_whatever_order_the_store_keeps() -> None:
+    """Sections in text order, then channel and declaration: never the store's order,
+    which hashes the document's address and leads with the repository."""
+    found = _recorded()
+    assert found.record is not None
+    where = SectionLookup(from_record(found.record["sections"]))
+    served = anchor_views.served(found.rows[::-1], where, readable=set())
+    assert [(a.section, a.declared) for a in served] == [
+        ("", "src/billing.py"),
+        ("Billing", "#charge"),
+        ("Billing", "#gone_away"),
+    ]
+    assert anchor_views.served(found.rows, where, readable=set()) == served
 
 
 async def test_an_outline_of_many_sections_is_served_in_linear_time(reads: set[str]) -> None:

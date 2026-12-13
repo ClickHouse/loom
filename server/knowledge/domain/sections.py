@@ -315,6 +315,12 @@ class SectionLookup:
         i = bisect_right(self._starts, offset) - 1
         return self._heads[i] if i >= 0 and offset < self._heads[i].end else None
 
+    def start(self, key: str) -> int:
+        """Where the section `key` starts in the text; -1 for the document level or a key
+        no section has."""
+        section = self._by_key.get(key)
+        return section.start if section is not None else -1
+
     def address(self, key: str) -> str:
         """How a person names the section `key`: its title when no other heading has it,
         else its path, with ` [n]` for the n-th sibling of one path. The preamble is

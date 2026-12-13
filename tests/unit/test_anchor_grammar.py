@@ -219,7 +219,7 @@ def test_text_warnings_name_the_entry_channel_and_section() -> None:
 def test_the_markers_loom_writes_into_an_instruction_file_draw_no_warning() -> None:
     """The setup block's ends, the learned section's start and a memory marker on a line
     of its own are blanked like any marker, and a file holding them is answered no
-    warning; a marker Loom does not write still is."""
+    warning; a marker Loom does not write still is, also one that starts like theirs."""
     text = (
         "# Agents\n\n<!-- loom:start (managed by Loom setup: edits here are overwritten) -->\n"
         "## Loom\n\nUse Loom.\n\n<!-- loom:end -->\n\n"
@@ -230,10 +230,9 @@ def test_the_markers_loom_writes_into_an_instruction_file_draw_no_warning() -> N
     parsed = _parse(text)
     assert (parsed.explicit, parsed.warnings) == ([], [])
     assert blank_markers(text).count("loom:") == 1  # the marker that ends a rule is text
-    typo = _parse(text + "<!-- loom:learn -->\n")
-    assert [(w.declared, w.detail) for w in typo.warnings] == [
-        ("<!-- loom:learn -->", "unknown_marker")
-    ]
+    typos = ["<!-- loom:learn -->", "<!-- loom:starts here -->", "<!-- loom:startx -->"]
+    typo = _parse(text + "".join(f"{t}\n" for t in typos))
+    assert [(w.declared, w.detail) for w in typo.warnings] == [(t, "unknown_marker") for t in typos]
 
 
 def test_a_covers_marker_with_no_entry_is_empty() -> None:
