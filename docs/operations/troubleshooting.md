@@ -200,8 +200,8 @@ lists the checks that prove a call reached the intended provider.
 - **Check:** `loom reembed --dry-run` counts off-model rows; `loom.search.top_similarity`
   shows the shift.
 - **Fix:** `loom reembed` ([maintenance](./maintenance.md#re-embed-and-re-extract)), then
-  re-baseline your alert on `loom.search.top_similarity`. With
-  `LOOM_ADAPTIVE_THRESHOLDS` on (the default) the similarity gates follow the new
+  re-baseline your alert on `loom.search.top_similarity` ([watch](monitoring.md#watch)).
+  With `LOOM_ADAPTIVE_THRESHOLDS` on (the default) the similarity gates follow the new
   embedder after the boot probe; `loom recalibrate` reruns it immediately.
 
 ### A write is missing from search, or was not stored

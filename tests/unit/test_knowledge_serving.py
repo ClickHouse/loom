@@ -1,6 +1,7 @@
-"""Knowledge reads under the Postgres authority serve only the chunks their source's head
-serves (`server.knowledge.domain.serving`, `server.knowledge.app.pg_serving`): not an older
-version's still being retired, a deleted document's, nor a write's not committed."""
+"""Knowledge reads under the Postgres authority serve only the chunks and document rows
+their source's head serves (`server.knowledge.domain.serving`,
+`server.knowledge.app.pg_serving`): not an older version's still being retired, a deleted
+document's, nor a write's not committed."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import pytest
 from server.core import pg
 from server.knowledge.app import pg_serving
 from server.knowledge.app.search import ChunkHit
-from server.knowledge.domain.serving import Serving, serves
+from server.knowledge.domain.serving import Serving, serves, serves_document
 from server.knowledge.store import pg_documents
 
 _HEAD = Serving(deleted=False, revision=3, chunks_revision=3, chunks_version=30)
@@ -482,3 +483,19 @@ async def test_the_chunks_synthesize_reads_fail_closed(monkeypatch: pytest.Monke
     monkeypatch.setattr(pg_documents, "serving", down)
     with pytest.raises(pg.PostgresUnavailableError):
         await document_reads.document_chunks("o", "n", "a.md")
+
+
+@pytest.mark.parametrize(
+    ("head", "revision", "served"),
+    [
+        (None, 2, True),  # no head: written before heads, ClickHouse says
+        (Serving(True, 3, None, None), 3, False),  # a deleted head serves no row
+        (_HEAD, 2, False),  # a row of an older revision is behind the head
+        (_HEAD, 3, True),  # the head's own revision
+        (_HEAD, 0, True),  # a row no write numbered
+    ],
+)
+def test_serves_document_follows_the_heads_revision(
+    head: Serving | None, revision: int, served: bool
+) -> None:
+    assert serves_document(head, revision) is served

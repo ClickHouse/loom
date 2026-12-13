@@ -861,7 +861,7 @@ The links are read where the code is:
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.
-- A memory that calls a PR or issue unfinished ("waiting on #4127") is out of date once
+- A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or
   keeps it with `memory.verify`, and so is one that calls work on a branch unfinished once a
   PR from that branch merges. `memory.get` serves each PR, issue and branch the text names
@@ -889,9 +889,11 @@ index is a gauge, and a health warning when it lasts
 
 ### Memories made stale by a PR or issue
 
-A memory that calls a PR or issue unfinished ("waiting on #4127", "blocked by issue 12")
-is out of date once the item merges or closes after the text was written. One that calls
-work on a branch unfinished ("in progress on branch feat/auth-tokens") is out of date once
+A memory that calls a PR or issue unfinished ("until #4127 lands", "PR #4130 is not merged
+yet") is out of date once the item merges or closes after the text was written. The wording
+that counts is "until … lands", "in progress", "draft" and "not merged"; "waiting on",
+"blocked by", "still open" and "TODO" do not count. One that calls work on a branch
+unfinished ("in progress on branch feat/auth-tokens") is out of date once
 a PR from that branch merges after the text was written, and its label reads
 `(out of date: branch feat/auth-tokens merged in PR #4127 2026-12-09)`. Every read
 that serves it labels its line, for example `(out of date: PR #4127 merged 2026-12-09)`,

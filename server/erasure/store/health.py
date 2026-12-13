@@ -60,8 +60,10 @@ async def otel_metrics_unindexed(
 #
 # A namespace whose entity graph outlived everything that could have written
 # it: edges present, no live memory row and no live knowledge chunk (the
-# chunk entity extractor writes edges from documents) — the residue of a saga
-# that failed before `entity_graph.delete`.
+# chunk entity extractor writes edges from documents). Only erasure deletes
+# edges, so this is the residue of a saga that failed before
+# `entity_graph.delete`, and also any namespace whose memories (deleted,
+# cleared or expired) and documents are all gone.
 ORPHAN_GRAPH_NAMESPACES_SQL = (
     """
 SELECT g.org AS org, g.namespace AS namespace, g.edges AS edges

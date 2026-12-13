@@ -95,6 +95,9 @@ async def test_the_postgres_claims_take_the_active_orgs_work(taken: Any) -> None
     assert await _claimed(taken, "knowledge_deliveries") == [ACTIVE]
     rows, parked, _ = await pg_memory.claim_outbox(10, refused=[HELD])
     assert [r["org"] for r in rows] == [ACTIVE] and parked == 0
+    # The org_delete job publishes the outbox of the org it deletes, whatever its state.
+    rows, parked, _ = await pg_memory.claim_outbox(10, refused=[], org=GONE)
+    assert [r["org"] for r in rows] == [GONE] and parked == 0
     # A suspended org's work waits in place: claimed once it is active, never a deleted one's.
     await pg_memory.claim_due(10, refused=[])
     assert await _claimed(taken, "memory_deliveries") == [ACTIVE, HELD]

@@ -243,6 +243,9 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
         "abstain_threshold": round(calibration.abstain_threshold, 4),
         "conflict_threshold": round(calibration.conflict_threshold, 4),
         "duplicate_threshold": round(calibration.duplicate_threshold, 4),
+        "rule_paraphrase_p10": round(calibration.rule_paraphrase_p10, 4),
+        "rule_distractor_p90": round(calibration.rule_distractor_p90, 4),
+        "instruction_close_threshold": round(calibration.instruction_close_threshold, 4),
     }
 
 

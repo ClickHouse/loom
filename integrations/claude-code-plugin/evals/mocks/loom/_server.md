@@ -634,6 +634,10 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 
 ```json
 {
+  "outcome": "published",
+  "revision": 1,
+  "written": true,
+  "conflict": false,
   "doc_id": "5b1f0c9e-7a42-4d7e-9c56-2f8f3a6d1e04",
   "chunks_created": 3,
   "chunks_superseded": 0,
@@ -646,11 +650,13 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 }
 ```
 
-`doc_id` is a new id for each call, also for a `source_uri` an earlier call
-wrote. `chunks_created` is 1 for every 1,000 characters of `content`, rounded
-up. `chunks_superseded` is the `chunks_created` of the last earlier
-`knowledge.upsert` or `knowledge.add` of this `source_uri`, and 0 when there
-is none. `embedding_model` is always `fake`, `embedding_dim` always 8,
+`revision` is one more than the revision of the document an earlier call stored
+at `source_uri`, and 1 when there is none. `outcome` is always `published`,
+`written` always true and `conflict` always false. `doc_id` is a new id for each
+call, also for a `source_uri` an earlier call wrote. `chunks_created` is 1 for
+every 1,000 characters of `content`, rounded up. `chunks_superseded` is the
+`chunks_created` of the last earlier `knowledge.upsert` or `knowledge.add` of
+this `source_uri`, and 0 when there is none. `embedding_model` is always `fake`, `embedding_dim` always 8,
 `duplicate_of_uri` always `""` and `duplicate_chunk_count` always 0.
 `namespace` and `source_uri` are the call's.
 
@@ -661,6 +667,10 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 
 ```json
 {
+  "outcome": "published",
+  "revision": 1,
+  "written": true,
+  "conflict": false,
   "doc_id": "c4a7e2d1-63b8-4f09-b5a2-9e0d7c1f3a68",
   "chunks_created": 3,
   "embedding_model": "fake",

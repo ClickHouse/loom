@@ -605,6 +605,17 @@ async def _alias_tied(
     return tied
 
 
+async def worker_erasure_cutoff(spellings: list[str]) -> tuple[bool, int | None]:
+    """Whether an owner under these spellings is revoked, and the `before` an erasure of
+    its source worker rows runs with: None when a revocation is outright, which ends
+    every row, else the latest cutoff (unix seconds), which ends the rows written
+    before it. An unrevoked owner keeps every row."""
+    cutoffs = list((await revocation.cutoffs(spellings)).values())
+    if not cutoffs:
+        return False, None
+    return True, None if None in cutoffs else max(c for c in cutoffs if c is not None)
+
+
 async def _erase_worker_owners(
     subjects: list[str],
     org: str | None,
@@ -630,11 +641,9 @@ async def _erase_worker_owners(
     for owner_org, owner in sorted(owners):
         if (owner_org, owner) not in spellings:
             spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
-        cutoffs = list((await revocation.cutoffs(spellings[owner_org, owner])).values())
-        if not cutoffs:
+        revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner])
+        if not revoked:
             continue
-        # An outright revocation ends every row; cutoffs end rows written before the latest.
-        before = None if None in cutoffs else max(c for c in cutoffs if c is not None)
         if pg.enabled():
             # The workers delete the owner's tokens first: an unconfirmed one raises, and
             # the retry erases the owner's remaining rows, sources and copies.

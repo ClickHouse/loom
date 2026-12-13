@@ -57,7 +57,7 @@ export LOOM_INSTANCE_LABEL=iso:stale-recall LOOM_BUILD_COMMIT="$(git rev-parse H
 export LOOM_BASE_URL=http://127.0.0.1:7790
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f -v "$LOOM_CH_CONTAINER" >/dev/null' EXIT
 until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
   kill -0 "$server_pid" || exit 1
   sleep 2
@@ -113,7 +113,7 @@ export LOOM_INSTANCE_LABEL=iso:glossary LOOM_BUILD_COMMIT="$(git rev-parse HEAD)
 .venv/bin/python -m server.embedding.local_models fetch bge-small
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f -v "$LOOM_CH_CONTAINER" >/dev/null' EXIT
 until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
   kill -0 "$server_pid" || exit 1
   sleep 2
@@ -1435,7 +1435,7 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
-| `bench/fixtures/capture_precision.json`                                          | 65 cases in 7 classes, 83 sessions, 77 labelled items                           | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
+| `bench/fixtures/capture_precision.json`                                          | 70 cases in 7 classes, 90 sessions, 102 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |

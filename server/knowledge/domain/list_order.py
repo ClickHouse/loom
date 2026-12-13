@@ -8,6 +8,9 @@ the namespace and the address name one row of a list, and a page continues after
 last one it served. The time is the one key an order chooses: when Loom wrote the
 document (`ingested`), or the document's date (`recent`), which is its source's date or
 its write time when it has none.
+
+A folder listing (`delimiter`) orders by `(namespace, source_uri)` alone, in byte order,
+and continues from a `PathBound`.
 """
 
 from __future__ import annotations
@@ -29,6 +32,13 @@ _KEYS: dict[str, tuple[str, str, str]] = {
 # as its `DateTime` column holds it), the namespace and the address it is served at.
 Position = tuple[datetime, str, str]
 
+# Where a path-ordered read continues: (namespace, address, inclusive). `inclusive` is True
+# when the address itself may be read again (a folder listing after a prefix entry).
+PathBound = tuple[str, str, bool]
+
+# The character after '/', so every address under a prefix entry `P…/` sorts below `P…0`.
+_AFTER_SLASH = "0"
+
 
 def keys(order: str) -> tuple[str, str, str]:
     """The three keys a list in `order` sorts by, each descending, and compares as one
@@ -43,4 +53,14 @@ def position(order: str, document: Mapping[str, Any], namespace: str, source_uri
     return (to_naive_utc_second(document[keys(order)[0]]), namespace, source_uri)
 
 
-__all__ = ["Position", "keys", "position"]
+def after_path_entry(namespace: str, entry: str, is_prefix: bool) -> PathBound:
+    """Where a folder listing continues after `entry`: past every address under a prefix
+    entry (its last '/' raised to '0', an address the next page may start at), or past a
+    document's address. No character lies between '/' and '0', so no other address falls
+    between a prefix entry's subtree and that bound."""
+    if is_prefix:
+        return (namespace, entry[:-1] + _AFTER_SLASH, True)
+    return (namespace, entry, False)
+
+
+__all__ = ["PathBound", "Position", "after_path_entry", "keys", "position"]

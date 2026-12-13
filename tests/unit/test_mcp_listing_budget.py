@@ -608,7 +608,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_998
+CODING_CEILING = 9_997
 COMPACT_CEILING = 3_700
 
 
@@ -634,22 +634,21 @@ def test_listing_budget_chars_over_four():
     # `repo_group` on code.search, code.grep and code.symbol, with the code.search
     # sentence that names it (30 tokens).
     # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
-    assert _tok({"tools": _listing("core", True)}) <= 10_203
+    # `loom_search`'s last sentence names knowledge.grep (23 tokens), on every listing
+    # here: no curated listing carries the op an exact string or a regex in documents needs.
+    assert _tok({"tools": _listing("core", True)}) <= 10_191
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_746
-    # The coding listing carries the sentence of `loom_search` that says how to cite a
-    # knowledge hit (19 tokens): its agents get the document's link on the hit's line
-    # and need the rule that goes with it.
+    assert _tok({"tools": _listing("core", False)}) <= 6_733
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it (51 tokens).
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_103
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_099
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

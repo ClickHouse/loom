@@ -16,14 +16,16 @@ export function factScopeOf(row: ScopedRow): FactScope {
 }
 
 /** The badge of a scoped row (`session only`, `branch feat/x only`, `applies to you`), ""
- *  for a row that applies everywhere. A person row's words are the server's label without
- *  its parentheses: only the server can tell whose the row is. */
+ *  for a row that applies everywhere; `session ended` and `branch feat/x merged` for one
+ *  the list says has ended. A person row's words are the server's label without its
+ *  parentheses: only the server can tell whose the row is. */
 export function scopeBadge(row: ScopedRow): string {
   switch (factScopeOf(row)) {
     case "session":
-      return "session only";
+      return row.fact_scope_ended ? "session ended" : "session only";
     case "branch": {
       const branch = row.fact_branch || (row.tags ?? []).find((t) => t.startsWith("branch:"))?.slice(7);
+      if (row.fact_scope_ended) return branch ? `branch ${branch} merged` : "branch merged";
       return branch ? `branch ${branch} only` : "one branch only";
     }
     case "person":
@@ -36,6 +38,6 @@ export function scopeBadge(row: ScopedRow): string {
 /** How an undo's toast names the scope a memory went back to. */
 export function scopeWords(scope: string, row: ScopedRow): string {
   if (scope === "session") return "session only";
-  if (scope === "branch") return scopeBadge({ ...row, fact_scope: "branch" });
+  if (scope === "branch") return scopeBadge({ ...row, fact_scope: "branch", fact_scope_ended: false });
   return "one person";
 }

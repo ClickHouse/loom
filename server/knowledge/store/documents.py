@@ -26,7 +26,7 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import list_order
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
-from server.knowledge.domain.list_order import Position
+from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -770,6 +770,78 @@ class DocumentListRow(TypedDict):
     chunk_count: int
 
 
+# What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
+# The preview is the stored `content_preview`, never a substring of `content`: ClickHouse
+# reads a column to take a substring of it, so one page would read every document's text
+# (12 MB for 37 kB).
+_LIST_COLUMNS = """namespace, source_uri, title, description, tags, ingested_at, dated_at,
+               superseded_at, blob_path, blob_size,
+               toString(blob_content_type) AS blob_content_type,
+               original_filename, content_preview, source_link,
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at"""
+
+
+def list_filters_sql(
+    params: dict[str, Any],
+    *,
+    include_superseded: bool,
+    tag_filter: TagFilter | None,
+    tags_none: Sequence[str],
+    dated: DateRange | None,
+) -> str:
+    """' AND …' terms of a list statement for its deleted documents, tags, left-out tags
+    and date range, their values set in `params`; '' when none applies."""
+    where = ""
+    if not include_superseded:
+        where += " AND superseded_at IS NULL"
+    if tag_filter is not None:
+        where += f" AND {tag_where(tag_filter, params)}"
+    left_out = [t for t in tags_none if t]
+    if left_out:
+        where += " AND NOT hasAny(tags, {tags_none:Array(String)})"
+        params["tags_none"] = left_out
+    if dated is not None and dated.since is not None:
+        where += " AND dated_at >= {dated_since:DateTime}"
+        params["dated_since"] = dated.since
+    if dated is not None and dated.until is not None:
+        where += " AND dated_at <= {dated_until:DateTime}"
+        params["dated_until"] = dated.until
+    return where
+
+
+def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
+    """' AND (startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of
+    the sort key each; '' when none."""
+    live = [p for p in prefixes if p]
+    if not live:
+        return ""
+    clauses = []
+    for i, p in enumerate(live):
+        clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
+        params[f"pfx{i}"] = p
+    return " AND (" + " OR ".join(clauses) + ")"
+
+
+def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
+    """' AND …' keeping the `(namespace, source_uri)` past `after`, as terms on the two
+    key columns the primary key prunes on; '' for None."""
+    if after is None:
+        return ""
+    params["an"], params["au"] = after[0], after[1]
+    op = ">=" if after[2] else ">"
+    return (
+        " AND (namespace > {an:String} OR (namespace = {an:String} AND "
+        f"source_uri {op} {{au:String}}))"
+    )
+
+
+def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str] | None) -> str:
+    """' AND <term>' for the term `exclude` returns over `namespace` and `source_uri`,
+    which sets its values in `params`; '' for no `exclude` or an empty term."""
+    term = exclude(params) if exclude is not None else ""
+    return f" AND {term}" if term else ""
+
+
 async def list_with_chunk_counts(
     org: str,
     namespaces: list[str],
@@ -800,35 +872,19 @@ async def list_with_chunk_counts(
     """
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
-    extra_where = ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespaces,
         "lim": int(limit),
     }
-    if not include_superseded:
-        extra_where += " AND superseded_at IS NULL"
-    if tag_filter is not None:
-        extra_where += f" AND {tag_where(tag_filter, params)}"
-    left_out = [t for t in tags_none if t]
-    if left_out:
-        extra_where += " AND NOT hasAny(tags, {tags_none:Array(String)})"
-        params["tags_none"] = left_out
-    if dated is not None and dated.since is not None:
-        extra_where += " AND dated_at >= {dated_since:DateTime}"
-        params["dated_since"] = dated.since
-    if dated is not None and dated.until is not None:
-        extra_where += " AND dated_at <= {dated_until:DateTime}"
-        params["dated_until"] = dated.until
-    live_prefixes = [p for p in (uri_prefixes or []) if p]
-    if live_prefixes:
-        # Directory scope: OR of startsWith over the (org, namespace,
-        # source_uri) sort key.
-        clauses = []
-        for i, p in enumerate(live_prefixes):
-            clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
-            params[f"pfx{i}"] = p
-        extra_where += " AND (" + " OR ".join(clauses) + ")"
+    extra_where = list_filters_sql(
+        params,
+        include_superseded=include_superseded,
+        tag_filter=tag_filter,
+        tags_none=tags_none,
+        dated=dated,
+    )
+    extra_where += prefixes_sql(params, uri_prefixes or ())
     if cursor is not None:
         cur_ts, cur_ns, cur_uri = cursor
         if cur_ts.tzinfo is not None:
@@ -840,19 +896,10 @@ async def list_with_chunk_counts(
         params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
-    excluded = exclude(params) if exclude is not None else ""
-    if excluded:
-        extra_where += f" AND {excluded}"
-    # The preview is the stored `content_preview`, never a substring of `content`:
-    # ClickHouse reads a column to take a substring of it, so one page would read every
-    # document's text (12 MB for 37 kB).
+    extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
-        SELECT namespace, source_uri, title, description, tags, ingested_at, dated_at,
-               superseded_at, blob_path, blob_size,
-               toString(blob_content_type) AS blob_content_type,
-               original_filename, content_preview, source_link,
-               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at
+        SELECT {_LIST_COLUMNS}
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
               {extra_where}
@@ -861,6 +908,117 @@ async def list_with_chunk_counts(
         """,
         params=params,
     )
+    return await _with_chunk_counts(org, page, ch)
+
+
+class DirectoryEntry(NamedTuple):
+    """One entry of a folder listing."""
+
+    namespace: str
+    # A document's source_uri, or a prefix ending in '/'.
+    entry: str
+    is_prefix: bool
+    # 1 for a document entry; the documents under a prefix entry, at any depth.
+    documents: int
+
+
+async def directory_entries(
+    org: str,
+    namespaces: list[str],
+    *,
+    prefix: str,
+    limit: int,
+    after: PathBound | None = None,
+    include_superseded: bool = False,
+    tag_filter: TagFilter | None = None,
+    tags_none: Sequence[str] = (),
+    dated: DateRange | None = None,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[DirectoryEntry]:
+    """The folder `prefix` of `namespaces` ('' = the top): each entry in path order,
+    at most `limit`, after `after`. A document whose address holds no '/' after `prefix`
+    is a document entry; the others are counted under the prefix entry that ends at their
+    next '/'. Its filter terms are `list_with_chunk_counts`'s, so both keep the same
+    documents. Reads the key columns and the filtered ones, never a document's text or
+    listing columns.
+
+    `substring` and `position` count bytes: `plen` is the prefix's UTF-8 length, and a
+    cut at '/' (ASCII, never inside a multi-byte sequence) is on a character boundary."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespaces,
+        "plen": len(prefix.encode()),
+        "lim": int(limit),
+    }
+    where = prefixes_sql(params, [prefix])
+    where += path_after_sql(params, after)
+    where += list_filters_sql(
+        params,
+        include_superseded=include_superseded,
+        tag_filter=tag_filter,
+        tags_none=tags_none,
+        dated=dated,
+    )
+    where += excluded_sql(params, exclude)
+    # The group key is computed, so every document after `after` is aggregated before
+    # the LIMIT: key columns only, about 90 bytes a document.
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        WITH position(substring(source_uri, {{plen:UInt64}} + 1), '/') AS cut
+        SELECT namespace,
+               if(cut = 0, source_uri, substring(source_uri, 1, {{plen:UInt64}} + cut)) AS entry,
+               cut > 0 AS is_prefix,
+               count() AS documents
+        FROM loom.documents FINAL
+        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}{where}
+        GROUP BY namespace, entry, is_prefix
+        ORDER BY namespace, entry
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+    return [
+        DirectoryEntry(
+            str(r["namespace"]), str(r["entry"]), bool(r["is_prefix"]), int(r["documents"])
+        )
+        for r in rows
+    ]
+
+
+async def list_rows_at(
+    org: str,
+    addresses: Sequence[tuple[str, str]],
+    *,
+    include_superseded: bool = False,
+    ch: _CHClient | None = None,
+) -> list[DocumentListRow]:
+    """The list rows, with chunk counts, of the documents at these `(namespace,
+    source_uri)` addresses in one keyed read; an address with no row (no live row unless
+    `include_superseded`) is absent. No address, no read."""
+    wanted = sorted(set(addresses))
+    if not wanted:
+        return []
+    ch = ch or _default_client()
+    live = "" if include_superseded else " AND superseded_at IS NULL"
+    # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
+    # ClickHouse reads the wide columns in a second pass over the same granules.
+    page = await ch.query_all(
+        f"""
+        SELECT {_LIST_COLUMNS}
+        FROM loom.documents FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}{live}
+        """,
+        params={"org": org, "addresses": wanted},
+    )
+    return await _with_chunk_counts(org, page, ch)
+
+
+async def _with_chunk_counts(
+    org: str, page: list[dict[str, Any]], ch: _CHClient
+) -> list[DocumentListRow]:
+    """`page`'s rows, each with its live chunk count."""
     counts = await _live_chunk_counts(org, [(r["namespace"], r["source_uri"]) for r in page], ch)
     return cast(
         list[DocumentListRow],

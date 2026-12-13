@@ -2372,6 +2372,16 @@ class ErasureSettings(BaseModel):
     # backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads).
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
 
+    # ---- org deletion ----
+    # Days after an org's suspension before org.delete may delete it; `immediate` with a
+    # reason deletes it sooner. 0 = no grace.
+    org_delete_grace_days: Annotated[int, LIVE] = Field(default=30, ge=0)
+    # Seconds between passes of the org_delete job, which erases the rows of orgs being
+    # deleted; at least 600.
+    org_delete_interval_seconds: int = Field(default=3600, ge=600)
+    # Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000.
+    org_delete_batch_rows: Annotated[int, LIVE] = Field(default=10000, ge=100, le=10000)
+
     # ---- external erasure backends ----
     # The database ClickStack's OTel tables (HyperDX's) live in, on the same ClickHouse
     # service: where `otel_exporter = "ch"` writes spans, logs and metrics, and where
@@ -2420,6 +2430,9 @@ class ExtractionSettings(BaseModel):
     # Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a
     # capture makes no model call, so no model extracts a fact from its turns (the lowest cost).
     memory_extract_session_captures: Annotated[bool, LIVE] = True
+    # Whether session captures that declare it (the coding plugins) record user corrections;
+    # false records none anywhere, whatever a namespace's `user_corrections` switch says.
+    memory_user_corrections_enabled: Annotated[bool, LIVE] = True
     # Current messages totalling at most this many characters are
     # extracted with the compact system prompt (every rule, the schema anchors a short
     # statement can match, no structured-answer block); longer ones keep the full
@@ -3216,6 +3229,11 @@ class MemorySettings(BaseModel):
     # Tokens (4 characters each) memory.for_file gives its decision and constraint rows, which
     # print whole outside token_budget; a row past it is left out and named.
     memory_for_file_whole_tokens: Annotated[int, LIVE] = Field(default=1500, ge=50, le=4000)
+
+    # ---- scoped memories ----
+    # Seconds with no run open in a session lineage after which its session-only memories
+    # have ended (labelled, listed by applies="ended", counted weekly); at least an hour.
+    memory_session_scope_idle_seconds: int = Field(default=86400, ge=3600)
 
     # ---- instruction files ----
     # Rows of loom.memory one locate statement of memory.instructions_sync may read; past it
@@ -4413,8 +4431,9 @@ class MemorySearchSettings(BaseModel):
     # A query of at most this many words embeds each all-lowercase word of 4+
     # letters in the identifier spelling the caller's rows in the addressed
     # namespace use most ("datalakecatalog" -> "DataLakeCatalog"; never
-    # "what" -> "What"). A bounded read of each word's rows through two text
-    # indexes, beside the embed, reused for a minute; fail-open. 0 = off.
+    # "what" -> "What"). One read beside the embed, reused for a minute: of the
+    # spelling roll-up by key for a whole-namespace caller, of the caller's own rows
+    # for a narrowed one; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
     # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
     # constraint row keeps its stored excerpt.
@@ -4554,8 +4573,8 @@ class MemorySearchSettings(BaseModel):
 
     # ---- timeouts, budgets and caches ----
     # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
-    # Its reads are bounded in rows and time whatever the namespace's size, and its
-    # identifier read stops at three eighths of this bound.
+    # A whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads
+    # the caller's own rows.
     memory_search_spelling_lookup_timeout_s: Annotated[float, LIVE] = Field(default=0.4, gt=0)
 
 
@@ -7025,6 +7044,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "blacklist.remove": 80,
     "blacklist.sweep": 5000,
     "calibration.get": 60,
+    # The scope's activity read, then 7 to 9 report statements at once on 4 threads each,
+    # cut at what is left of this budget (422 SCOPE_TOO_LARGE); a cache hit is ~ms.
+    "code.agent_use": 3000,
     # Cache hits are ~ms; a synthesis miss pays retrieval + one LLM call.
     "code.ask": 8000,
     # two bounded tracker reads + ≤ 9 ledger reads gathered, then ≤ 8 presence
@@ -7063,7 +7085,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # a miss: the tree read (code_files), then the edge read (code_edges) and the callee
     # path read (code_symbols) together (module), or the callers and callees walks
     # gathered (calls); a hit: all_state, then the process cache, else one keyed
-    # code_commit_cache read
+    # code_commit_cache read. A service diagram's miss: the group's authorization, one
+    # state read of every member (two when the reply is kept), then the provider read and
+    # the consumer read of the contract edges, each two statements side by side, with the
+    # fold of the provider keys between them. 300 uncached calls on a 16-member group at
+    # the reads' row bounds (3,000 routes and 3,000 IDL definitions a member, 5,000
+    # consumer counts a statement) measured p99 1,142 ms, about 600 ms of it the key fold,
+    # and each statement's p99 at most 82 ms, reading at most 96,256 rows.
     "code.diagram": 2500,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
@@ -7204,7 +7232,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # ranges of the stored opinions and the cut texts. Filing adds the namespace's
     # lease, two sequential reads, one insert and the audit row.
     "curator.opinions_request": 1000,
-    # Up to twenty-four reads, and one more for each further slice of a list of ids or
+    # Up to twenty-five reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links
     # and a tag read over the namespace's rows, beside the namespace-wide facts that cite
@@ -7215,7 +7243,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # of the ids are not pinned and the served days of the facts listed for their
     # readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
-    # the revisions and hashed values of the facts the lists show. In every mode, three
+    # the revisions and hashed values of the facts the lists show, beside the newest
+    # correction on each listed report when a reported fact is listed. In every mode, three
     # more: the namespace's last 100 pass rows and its last 100 request rows, which hold
     # the stored opinions, and one count over the namespace's decided drafts; a
     # namespace with stored opinions adds one read of the audit log for each slice of
@@ -7283,7 +7312,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "instance.transfer.delete": 200,
     "instance.bundle.put_part": 2000,
     "instance.bundle.get_part": 2000,
-    "knowledge.add": 50,
+    # The source's claim (three Keeper round trips) and the head read again under it add
+    # about 30 ms, 65 ms at p99, on a single-node ClickHouse
+    # (tests/integration/test_source_claim_cost.py); the same holds for upsert and delete.
+    "knowledge.add": 115,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
@@ -7304,7 +7336,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.dataset_approve": 30000,
     "knowledge.dedup_list": 400,
     "knowledge.dedup_resolve": 400,
-    "knowledge.delete": 100,
+    # + the source's claim, as knowledge.add's.
+    "knowledge.delete": 165,
     # At most 50 documents, four at a time, in server/knowledge/app/move.py: the clock once
     # a call, then per document about 30 statements (the erasure ledger for both namespaces
     # twice, its claim in both namespaces, not waited for, its rows by (org, namespace,
@@ -7388,6 +7421,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.add_draft": 400,
     "knowledge.suites.dismiss_drafts": 400,
     "knowledge.get": 30,
+    # A page: key and text reads of up to 512 MiB, none started after 2 s, and a line scan
+    # of at most 64 MiB of matching text.
+    "knowledge.grep": 3000,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
     "knowledge.ingest_status": 40,
@@ -7467,11 +7503,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.update": 60000,
     # One LLM call per window plus the reduce; bounded by max_windows.
     "knowledge.synthesize": 60000,
-    # A read and an insert; an ingested document's edit also takes the source's claim
-    # (its lease statements, waiting up to 10 s for another write), reads the document
-    # again and its datasets' catalog (FINAL), and inserts their rows at the new version.
+    # A read, the source's claim (its lease statements, waiting up to 10 s for another
+    # write), the document read again under it and an insert; an ingested document's edit
+    # also reads its datasets' catalog (FINAL) and inserts their rows at the new version.
     "knowledge.update_metadata": 400,
-    "knowledge.upsert": 100,
+    # + the source's claim and the head read under it, as knowledge.add's.
+    "knowledge.upsert": 165,
     "learnings.list": 80,
     "learnings.quality": 120,
     "learnings.review": 150,
@@ -7639,6 +7676,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # + the audit-row wait each revision makes.
     "memory.update": 170,
     "memory.update_by_id": 130,
+    "memory.user_corrections.list": 300,
     "memory.verify": 80,
     "memory_schema.approve": 120,
     "memory_schema.list": 120,
@@ -7723,9 +7761,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "ops.projection_failures.list": 300,
     "ops.projection_failures.resolve": 500,
     "ops.projection_failures.retry": 3000,
-    # One router call: a create or an update is one directory transaction under the name
-    # lock, a get or a list one read.
+    # One router call: a create, an update or a delete is one directory transaction under
+    # the name lock, a get or a list one read.
     "org.create": 300,
+    "org.delete": 300,
     "org.get": 100,
     "org.list": 200,
     "org.update": 300,
@@ -7982,6 +8021,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
+    # then up to 500 keyed rows and their chunk counts. Not measured.
+    "knowledge.list": {"directory": 300},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.

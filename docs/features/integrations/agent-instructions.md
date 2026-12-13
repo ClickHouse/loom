@@ -296,8 +296,9 @@ guide](../../guides/agent-integration.md) under the
 block. The skills carry the detail the block leaves out: the receipt fields, documents
 versus memories, the stop rules. The `loom-memory` and `loom-code` skills can be installed
 beside the block for that detail ([skills without the plugin](standalone-skills.md)):
-`loom-memory` covers the write shapes, the receipts and the end-of-task review. They
-have no hooks, so they do not replace the block's two calls.
+`loom-memory` covers the write shapes, the receipts, writing a document over the
+revision read, and the end-of-task review. They have no hooks, so they do not replace the
+block's two calls.
 
 ## Reporting a problem with knowledge that is not yours to change
 

@@ -14,6 +14,8 @@ import {
   bookmarkBranch,
   buildingLine,
   codeArbitration,
+  codeBaseNotice,
+  codeRecordingNotice,
   codeScopeLine,
   headerMay,
   indexStatusBody,
@@ -26,16 +28,19 @@ import {
   renderPrimer,
   repoTagLine,
   runsLimit,
+  scopedEndedAnswered,
+  scopedEndedSince,
   sessionStartOutput,
   staleMirrorLine,
   startPackBody,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { HEADER, tokensOf } from "../lib/attention.mjs";
+import { HEADER, WEEK_MS, compose, endedScopeAttention, tokensOf } from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
+import { IDLE_MS, eventId, tokenId } from "../lib/code-events.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
   dropClaim,
@@ -43,9 +48,9 @@ import {
   headerCarries,
   lookupIndexedRepo,
   noteHeaderScope,
-  readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
 import { askedStatePath, checkoutDir, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
@@ -74,6 +79,59 @@ test("the session-start pack leaves the runs manifest out by default, so the pri
   const off = startPackBody(scope, { session_id: "s1", cwd: "/repo" }, { tokenBudget: 1200, runId: "cc-s1", env: {} });
   assert.equal(off.include_runs, undefined);
   assert.equal(wantsRuns({}), false);
+});
+
+test("the start pack asks for the ended scoped memories since the weekly item last showed", (t) => {
+  const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-since-"));
+  t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
+  const now = Date.UTC(2026, 11, 12, 9, 0);
+  const key = "https://loom.example|o|coding";
+  // Never shown: the last week.
+  assert.equal(scopedEndedSince(key, { now, durable }), now - WEEK_MS);
+  const body = startPackBody(scope, { session_id: "s1" }, { env: {}, endedSince: now - WEEK_MS });
+  assert.equal(body.scoped_ended_since, "2026-12-05T09:00:00.000Z");
+  assert.equal(startPackBody(scope, { session_id: "s1" }, { env: {} }).scoped_ended_since, undefined);
+  // Shown now: not asked again for a week, then since that showing.
+  const items = endedScopeAttention({ scopedEnded: { count: 1 }, since: now - WEEK_MS });
+  compose({ items, scopeKey: key, now, durable, tmp: durable });
+  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
+});
+
+test("an ended count of none is asked again in a week, and a count left in Also waiting at the next start", (t) => {
+  const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-answered-"));
+  t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
+  const now = Date.UTC(2026, 11, 12, 9, 0);
+  const hour = 3600 * 1000;
+  const key = "https://loom.example|o|coding";
+  // An older server, or a count it could not read, answers no field: asked at the next start.
+  scopedEndedAnswered(key, undefined, { now, durable });
+  assert.equal(scopedEndedSince(key, { now: now + hour, durable }), now + hour - WEEK_MS);
+  // None ended: no line, and no ask for a week; then since this answer.
+  scopedEndedAnswered(key, { count: 0, keys: [] }, { now, durable });
+  assert.equal(scopedEndedSince(key, { now: now + hour, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
+  // Two ended behind an operator gap: the gap takes slot 6's line, and the count is
+  // asked again at the next start, since the same time, where its line prints.
+  const later = now + WEEK_MS;
+  const gap = {
+    slot: 6,
+    key: "gap",
+    line: "unavailable: f — c; x",
+    noun: ["operator gap", "operator gaps"],
+    weekly: true,
+  };
+  const items = [gap, ...endedScopeAttention({ scopedEnded: { count: 2 }, since: now })];
+  const startAt = (at) => {
+    const { printed } = compose({ items, scopeKey: key, now: at, durable, tmp: durable });
+    scopedEndedAnswered(key, { count: 2 }, { now: at, durable });
+    return printed;
+  };
+  assert.deepEqual(startAt(later), ["gap"]);
+  assert.equal(scopedEndedSince(key, { now: later + hour, durable }), now);
+  assert.deepEqual(startAt(later + hour), ["scoped-ended"]);
+  assert.equal(scopedEndedSince(key, { now: later + 2 * hour, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: later + hour + WEEK_MS, durable }), later + hour);
 });
 
 test("LOOM_CONTEXT_RUNS=on asks for the runs manifest", () => {
@@ -535,7 +593,7 @@ test("a primer without a repository invents no tag", () => {
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url));
 const claims = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t" })}.sig`;
+const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t", jti: "t1" })}.sig`;
 
 const REPOS = {
   repos: [
@@ -647,6 +705,8 @@ function startSession(
         TMPDIR: home,
         LOOM_BASE_URL: url,
         LOOM_API_KEY: TOKEN,
+        // The code hook's recording notice, once per repository, is the next one shown.
+        ...(shown ? { LOOM_SHUNT_REPORT: "off" } : {}),
         ...env,
       }),
       stdio: ["pipe", "pipe", "ignore"],
@@ -1178,11 +1238,11 @@ test("the primer's pack, as every request of the hook, names the session's repos
     const other = loom.headers["namespace.get"];
     assert.deepEqual([other["x-loom-repo"], other["x-loom-client"]], [XY_REPO, expected], client);
   }
-  // Outside a checkout there is no repository to name, and so no client either.
+  // Outside a checkout there is no repository to name; the client is named still.
   const outside = checkout(t, null);
   await startSession(loom.url, outside.dir, outside.home);
   const pack = loom.headers["context.pack"];
-  assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [undefined, undefined]);
+  assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [undefined, "claude-code"]);
 });
 
 test("in memory mode SessionStart publishes the checkout, and the MCP connection names its repository", async (t) => {
@@ -2166,7 +2226,7 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   assert.equal(same(after), same(primer));
 });
 
-test("native item follows operator gaps; its notice yields to conflicts", async (t) => {
+test("native item waits behind an operator gap; its notice yields to conflicts", async (t) => {
   const loom = await fakeLoom({
     answers: { "conflicts.list": () => ({ total: 2 }), health: () => ({ extraction_queue_enabled: false }) },
   });
@@ -2183,18 +2243,54 @@ test("native item follows operator gaps; its notice yields to conflicts", async 
   const lines = first.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd().split("\n");
   assert.match(lines[0], /^2 memories in code-x conflict;/);
   assert.match(lines[1], /^unavailable: session search over extracted turns/);
-  assert.equal(
-    lines[2],
-    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
-  );
+  // Slot 6 prints one line: the native item, a slot-6 item behind the gap, is counted.
+  assert.equal(lines[2], "Also waiting: 1 Claude Code auto memory note.");
   const second = JSON.parse(await start());
   assert.match(
     second.systemMessage,
     /^Loom: Claude Code auto memory keeps 1 note for this project beside Loom\. To switch it off, set "autoMemoryEnabled": false in /,
   );
-  assert.doesNotMatch(second.hookSpecificOutput?.additionalContext ?? "", /needs attention/, "each line weekly");
+  // The conflicts and gap lines are weekly; the native line was not printed, so it is now.
+  assert.equal(
+    second.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd(),
+    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
+  );
   assert.doesNotMatch(await start(), /auto memory/, "the notice shows once");
   assert.deepEqual(fs.readdirSync(memory), ["build_flags.md"], "the hook writes nothing there");
+});
+
+test("ended notes behind an operator gap are counted, asked again and printed at the next start", async (t) => {
+  const ended = { count: 2, keys: ["deploy_url", "skip_e2e"] };
+  const loom = await fakeLoom({
+    pack: (body) => (body.scoped_ended_since ? { scoped_ended: ended } : {}),
+    answers: { health: () => ({ extraction_queue_enabled: false }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = async () => {
+    const asked = loom.packs.length;
+    const out = await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+    // Plain text without a notice, and the hook's JSON with one.
+    const primer = out.startsWith("{") ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? "") : out;
+    const section = primer.split(`${HEADER}\n`)[1] ?? "";
+    return { lines: section.trimEnd().split("\n"), since: loom.packs.slice(asked).map((p) => p.scoped_ended_since) };
+  };
+  const first = await start();
+  assert.match(first.lines[0], /^unavailable: session search over extracted turns/);
+  assert.equal(first.lines[1], "Also waiting: 2 ended session or branch notes.");
+  assert.equal(first.lines.length, 2);
+  // Not printed, so not marked: the next start asks for the count again.
+  const second = await start();
+  assert.ok(second.since.length > 0 && second.since.every(Boolean), "asked again");
+  assert.equal(second.lines.length, 1);
+  assert.match(
+    second.lines[0],
+    /^2 session or branch notes ended since \d{1,2} [A-Z][a-z]{2} \("deploy_url", "skip_e2e"\); offer to apply one everywhere with loom_op memory\.apply_everywhere\.$/,
+  );
+  // Printed now: not asked for a week.
+  const third = await start();
+  assert.ok(third.since.length > 0 && !third.since.some(Boolean), "not asked within the week");
+  assert.deepEqual(third.lines, [""]);
 });
 
 test("session start passes recordRoot to startSession", async (t) => {
@@ -2266,4 +2362,105 @@ test("session start begins the store-write counts of a new session, a fork its h
     payload: { session_id: "s3", transcript_path: transcript },
   });
   assert.equal(counted("s3"), true);
+});
+
+// ---- the code hook's notices ----
+
+const RECORDING_TEXT =
+  "Loom records this session's code lookups and the paths and line ranges of the local reads and searches " +
+  "its code hook checks, never file contents. The maintainers of x/y can see them. LOOM_SHUNT_REPORT=off " +
+  "stops recording local reads and stops tying the agent's code tool calls to this session; LOOM_CODE_SHUNT=off " +
+  "only stops the hook from answering.";
+
+test("the code hook's recording notice names the repository once per namespace, and not with recording off", () => {
+  const entry = { org: "o", namespace: "code-x", repo: "x/y" };
+  assert.deepEqual(codeRecordingNotice(entry, {}), {
+    priority: 1,
+    key: "code-recording|o/code-x",
+    once: true,
+    version: 1,
+    text: RECORDING_TEXT,
+  });
+  assert.match(codeRecordingNotice({ org: "o", namespace: "code-x" }, {}).text, /maintainers of code-x can/);
+  assert.equal(codeRecordingNotice(entry, { LOOM_SHUNT_REPORT: "off" }), null);
+  assert.equal(codeRecordingNotice({ org: "o" }, {}), null);
+});
+
+test("the plugin's first session in an indexed checkout is told what the code hook records, once", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const env = { ...PLUGIN, LOOM_SHUNT_REPORT: "on" };
+  const first = JSON.parse(await startSession(loom.url, dir, home, { env }));
+  assert.equal(first.systemMessage, RECORDING_TEXT);
+  const second = await startSession(loom.url, dir, home, { env });
+  assert.doesNotMatch(second, /Loom records this session/);
+});
+
+test("the base notice says why the code hook answers nothing in a checkout, and only then", () => {
+  const head = "a".repeat(40);
+  const asOf = "b".repeat(40);
+  const unknown = (cause) => ({ mode: "unknown", cause, base: head, head, asOf });
+  const lead = "The Loom code hook answers nothing in this checkout: ";
+  const notice = codeBaseNotice("/w/x", unknown("base_unknown"));
+  assert.equal(
+    notice.text,
+    `${lead}the server does not hold its base commit aaaaaaa. Push or pull, then the index can answer.`,
+  );
+  assert.match(notice.key, /^code-base-unknown:[0-9a-f]{12}$/);
+  assert.equal(notice.priority, 3);
+  assert.equal(notice.once, undefined, "repeats at most once a day");
+  assert.deepEqual(notice.state, { cause: "base_unknown" });
+  assert.equal(
+    codeBaseNotice("/w/x", unknown("old_server")).text,
+    `${lead}the Loom server is older than this plugin; the code hook starts answering once the server is upgraded.`,
+  );
+  // Each cap is the one that cause hit: git's here, or the 5,000 paths code.changed_paths lists.
+  const capped = { mode: "capped", cause: "local_diff", head, asOf };
+  assert.equal(
+    codeBaseNotice("/w/x", capped).text,
+    `${lead}more than 20,000 files differ between this checkout and the indexed commit bbbbbbb.`,
+  );
+  assert.equal(
+    codeBaseNotice("/w/x", { ...capped, cause: "capped" }).text,
+    `${lead}more than 5,000 files differ between this checkout and the indexed commit bbbbbbb.`,
+  );
+  // A passing failure, or a checkout the index answers for, says nothing.
+  for (const state of [unknown("no_mirror"), unknown("unreachable"), unknown("no_time"), { mode: "local" }]) {
+    assert.equal(codeBaseNotice("/w/x", state), null, JSON.stringify(state));
+  }
+  assert.equal(codeBaseNotice("/w/x", { ...capped, cause: "git_failed" }), null);
+  assert.equal(codeBaseNotice("", unknown("base_unknown")), null);
+  // One key per checkout.
+  assert.notEqual(notice.key, codeBaseNotice("/w/y", unknown("base_unknown")).key);
+});
+
+test("a session start in an indexed checkout computes its local changes ahead of the first judged call, and posts a spool left idle", async (t) => {
+  const { home, dir } = checkout(t);
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c"], {
+    cwd: dir,
+  });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
+  const loom = await fakeLoom({
+    repos: { repos: [{ ...REPOS.repos[0], git_head: head }] },
+    status: { git_head: head },
+  });
+  t.after(loom.close);
+  // Another session's spool, last written before the idle time.
+  const tid = tokenId(TOKEN);
+  const spool = tmpStatePath("code-events", `${loom.url}|${tid}|o/code-x|old`, { ext: ".events.jsonl", tmp: home });
+  const line = { v: 1, srv: loom.url, tid, org: "o", namespace: "code-x", session_id: "old", client: "claude-code" };
+  const ev = { event_id: eventId(), ts_ms: Date.now(), tool: "Read" };
+  fs.writeFileSync(spool, `${JSON.stringify({ ...line, hook_version: "1.0.0", ev })}\n`, { mode: 0o600 });
+  const idle = (Date.now() - IDLE_MS - 60_000) / 1000;
+  fs.utimesSync(spool, idle, idle);
+  await startSession(loom.url, dir, home);
+  const state = readJsonFile(tmpStatePath("code-local", `${dir}|${head}|${head}`, { tmp: home }), null);
+  assert.deepEqual([state?.mode, state?.committed], ["local", []]);
+  for (let i = 0; i < 100 && !loom.ops.includes("code.hook_events"); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(fs.existsSync(spool), false);
+  assert.deepEqual(
+    [loom.bodies["code.hook_events"]?.session_id, loom.bodies["code.hook_events"]?.events.map((e) => e.event_id)],
+    ["old", [ev.event_id]],
+  );
 });

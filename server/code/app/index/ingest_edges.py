@@ -24,7 +24,6 @@ from server.code.app.index.ingest_parse import (
     _statement_records_on,
 )
 from server.code.app.index.ingest_resolve import (
-    _LIVE_PATHS_CACHE,
     _barrel_targets_of,
     _git_blob_paths,
     _git_text,
@@ -358,11 +357,11 @@ async def _angular_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> l
         if cls is None:
             # A template named outside the CLI convention — the component in the same
             # directory whose templateUrl names it
-            live = _LIVE_PATHS_CACHE.get((org, ns))
+            live = await _live_paths(repo, org, ns, pf)
             here = pf.path.rsplit("/", 1)[0] + "/" if "/" in pf.path else ""
             for ts_path in sorted(
                 p
-                for p in (live[1] if live else set())
+                for p in (live or set())
                 if p.startswith(here) and p.endswith(".ts") and "/" not in p[len(here) :]
             ):
                 text = await _package_json_text(repo, org, ns, ts_path)
@@ -718,14 +717,12 @@ async def _reexport_chains(
     outside the TypeScript lane or without the live set."""
     if pf.lang not in TS_LANGS or pf.tree is None:
         return {}
-    live = _LIVE_PATHS_CACHE.get((org, ns))
-    if live is None:
+    present = await _live_paths(repo, org, ns, pf)
+    if present is None:
         return {}
     from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_typescript_imports import import_bindings
     from server.code.domain.extract.ts_reexports import resolve_export, resolve_spec
-
-    present = live[1]
 
     async def _text(path: str) -> str:
         return await _package_json_text(repo, org, ns, path)
@@ -856,8 +853,8 @@ async def _ts_reference_edges(
     # importer, not by its unit — bind through the module
     from server.code.domain.extract.lang_sfc import import_target_edges, import_targets
 
-    live = _LIVE_PATHS_CACHE.get((org, ns))
-    present = live[1] if live is not None else set(pf.includes)
+    live = await _live_paths(repo, org, ns, pf)
+    present = live if live is not None else set(pf.includes)
 
     async def _text(path: str) -> str:
         return await _package_json_text(repo, org, ns, path)

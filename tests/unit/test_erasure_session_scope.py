@@ -16,10 +16,13 @@ import pytest
 from pydantic import ValidationError
 
 from server.cli import hygiene, instance_export
+from server.core.ch import driver_params
 from server.core.errors import BackendUnavailableError
+from server.core.errors import ValidationError as LoomValidationError
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
-from server.erasure.app import ledger_reads, replay, saga
+from server.erasure.app import handlers, ledger_reads, replay, saga
 from server.erasure.app.saga_steps import SESSION_STEPS
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
 from server.erasure.domain.scopes import (
     SESSION_TABLES,
@@ -27,6 +30,7 @@ from server.erasure.domain.scopes import (
     census_scope_type,
     may_cover,
     may_cover_intake,
+    parse_session_scope,
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
@@ -60,6 +64,45 @@ def _request(scope_value: str, **over: Any) -> ErasureRequestInput:
 def test_sentinel_session_id_refused(session_id: str) -> None:
     with pytest.raises(ValidationError, match=NO_SESSION):
         _request(_scope(session_id=session_id))
+
+
+def test_a_session_scope_holding_a_lone_surrogate_is_refused() -> None:
+    """Fails when a scope value UTF-8 cannot encode validates: no ledger row can hold it."""
+    with pytest.raises(ValidationError, match="lone surrogate"):
+        _request('{"namespace": "team", "session_id": "s\ud800"}')
+
+
+@pytest.mark.parametrize(
+    "scope_value",
+    [
+        _scope(session_id="s\ud800"),
+        _scope(session_id="-\ud800"),
+        _scope(namespace=f"{NS}\udfff"),
+    ],
+    ids=["session id", "a dash and a surrogate", "namespace"],
+)
+async def test_a_request_for_a_session_spelling_a_lone_surrogate_is_refused(
+    monkeypatch: pytest.MonkeyPatch, scope_value: str
+) -> None:
+    """Fails when `erasure.request` registers a saga for a session id or namespace that
+    the scope's own JSON spells as an escape and UTF-8 cannot encode: no statement can
+    bind it, so the saga could not finish. The refusal names the field, never the value."""
+    begun: list[Any] = []
+
+    async def _begin(input: Any) -> None:
+        begun.append(input)
+
+    monkeypatch.setattr(handlers, "begin_erasure", _begin)
+    assert scope_value.isascii()
+    with pytest.raises(LoomValidationError) as refused:
+        await handlers.handle_erasure_request(_request(scope_value))
+    detail = refused.value.to_detail()
+    assert detail["code"] == "VALIDATION_FAILED" and detail["field"] == "scope_value"
+    assert "lone surrogate" in detail["message"] and detail["message"].isascii()
+    assert begun == []
+    # The parser reads the scope as written, which a stored row needs.
+    scope = parse_session_scope(scope_value)
+    assert {"namespace": scope.namespace, "session_id": scope.session_id} == json.loads(scope_value)
 
 
 @pytest.mark.parametrize(
@@ -454,6 +497,71 @@ async def test_recovery_resumes_failed_session_saga(monkeypatch: pytest.MonkeyPa
     )
     assert ran == ["raw_evidence.delete"]
     assert result.completed == 1
+
+
+class _BindChecked:
+    """The saga stub's ClickHouse behind the client's parameter check, which every
+    statement passes before it is sent."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        return await self._stub.query_one(sql, driver_params(params), **kw)
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        return await self._stub.query_all(sql, driver_params(params), **kw)
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
+        await self._stub.execute(sql, driver_params(params), **kw)
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value", "unfenced"),
+    [
+        ("session", _scope(session_id="s\ud800"), (NS, {"s2"})),
+        (
+            "namespace_list",
+            json.dumps({"namespaces": [NS, "gone\ud800"], "purge": True, "external": False}),
+            ("other", {"s1"}),
+        ),
+    ],
+    ids=["session", "namespace list"],
+)
+async def test_a_stored_scope_spelling_a_lone_surrogate_ends_abandoned(
+    monkeypatch: pytest.MonkeyPatch,
+    scope_type: str,
+    scope_value: str,
+    unfenced: tuple[str, set[str]],
+) -> None:
+    """A ledger row whose scope spells a lone surrogate inside its JSON stays readable.
+    Fails when its last resume does not count the attempt and write the abandoned row, or
+    when the row holds back intake of another session or namespace."""
+    run = saga_runner(monkeypatch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _BindChecked(run.ch))
+    written: list[Any] = []
+
+    async def _keep(checkpoint: Any) -> None:
+        written.append(checkpoint)
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", _keep)
+    assert scope_value.isascii()  # as ClickHouse stores it: the escape, no surrogate
+    row = _ledger_row(
+        "00000000-0000-0000-0000-000000000002",
+        datetime.now(UTC).replace(tzinfo=None),
+        steps_completed=[],
+    )
+    row.update(scope_type=scope_type, scope_value=scope_value, attempts=4)
+    result = recovery.RecoveryResult()
+    await recovery._resume_one(row=row, cfg=recovery.RecoveryConfig(), result=result)
+    assert result.failed_permanently == 1
+    assert [(c["status"], c["attempts"], c["steps_completed"]) for c in written] == [
+        ("failed", 5, []),
+        ("failed", 5, []),
+    ]
+    assert "VALIDATION_FAILED" in written[0]["failure_reason"]
+    assert written[1]["failure_reason"].startswith(ABANDONED_REASON_PREFIX)
+    assert not may_cover_intake(scope_type, scope_value, *unfenced)
 
 
 def _ledger_row(

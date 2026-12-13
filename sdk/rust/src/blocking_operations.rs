@@ -5150,6 +5150,20 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
         self.call("org.update", &request, options)
     }
+    /// Call `org.delete`.
+    pub fn org_delete(&self, request: crate::OrgDeleteInput) -> Result<crate::Org, crate::Error> {
+        self.org_delete_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.delete` with per-request options and metadata.
+    pub fn org_delete_with_options(
+        &self,
+        request: crate::OrgDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+        self.call("org.delete", &request, options)
+    }
     /// Call `org.set_model_calls`.
     pub fn org_set_model_calls(
         &self,
@@ -7020,6 +7034,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeHookEventsOutput>, crate::CallFailure> {
         self.call("code.hook_events", &request, options)
     }
+    /// Call `code.agent_use`.
+    pub fn code_agent_use(
+        &self,
+        request: crate::CodeAgentUseInput,
+    ) -> Result<crate::CodeAgentUseOutput, crate::Error> {
+        self.code_agent_use_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.agent_use` with per-request options and metadata.
+    pub fn code_agent_use_with_options(
+        &self,
+        request: crate::CodeAgentUseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeAgentUseOutput>, crate::CallFailure> {
+        self.call("code.agent_use", &request, options)
+    }
     /// Call `policy.set`.
     pub fn policy_set(
         &self,
@@ -8279,5 +8310,39 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
         self.call("knowledge.vector_search_set", &request, options)
+    }
+    /// Call `knowledge.grep`.
+    pub fn knowledge_grep(
+        &self,
+        request: crate::KnowledgeGrepInput,
+    ) -> Result<crate::KnowledgeGrepOutput, crate::Error> {
+        self.knowledge_grep_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.grep` with per-request options and metadata.
+    pub fn knowledge_grep_with_options(
+        &self,
+        request: crate::KnowledgeGrepInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeGrepOutput>, crate::CallFailure> {
+        self.call("knowledge.grep", &request, options)
+    }
+    /// Call `memory.user_corrections.list`.
+    pub fn memory_user_corrections_list(
+        &self,
+        request: crate::UserCorrectionsListInput,
+    ) -> Result<crate::UserCorrectionsListOutput, crate::Error> {
+        self.memory_user_corrections_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.user_corrections.list` with per-request options and metadata.
+    pub fn memory_user_corrections_list_with_options(
+        &self,
+        request: crate::UserCorrectionsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::UserCorrectionsListOutput>, crate::CallFailure> {
+        self.call("memory.user_corrections.list", &request, options)
     }
 }

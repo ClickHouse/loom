@@ -49,6 +49,7 @@ narrow to one author.
 | `score_components`                              | The main ranking terms (`explain=true` for more; `foreign=1.0` marks a hit from another namespace).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `namespace`                                     | The source namespace on a cross-namespace search.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `fact_scope`, `fact_branch`, `fact_scope_label` | Where a memory kept for one session, branch or person applies, its branch, and the label a line prints ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent on a row that applies everywhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `fact_scope_ended`                              | A session memory whose session idled, or a branch memory written before its branch merged ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total`,
 `namespaces_searched`, `pending_extraction`, `degraded` and `next`.
@@ -294,6 +295,22 @@ search could not read the writer). An undecided memory's line names both,
 `(undecided, this session only)`. `memory.list` takes `applies` (`session`, `branch` or
 `person`) to list one scope's memories.
 
+A session memory ends once its session lineage has had no run open for
+`LOOM_MEMORY_SESSION_SCOPE_IDLE_SECONDS` (a day by default); a run opened again in the
+lineage reopens it. A branch memory ends when a pull request from its branch merges at or
+after it was written, as the code namespace's pull request history records it; a pull
+request from a fork ends nothing. An ended memory
+keeps its content and history. The automatic surfaces stop serving a branch memory on
+its branch once the branch merged. `memory.search`, `memory.list` and `loom_search`
+with `include_scoped` mark it with `fact_scope_ended`, and a search hit, in `reader_block`
+too, reads `(session ended)` or `(branch feat/x merged)`; another session's memory that
+has not ended reads
+`(applies to: session of 12 Dec, "fix flaky test")`, with the goal of that session's
+newest run when the run is on the record and the caller may read that user's rows.
+`memory.list` takes `applies: "ended"` to list the ended ones, and the coding plugins
+say once a week at session start how many of your session and branch notes ended. A
+branch whose repository you cannot read reads as never merged.
+
 The automatic surfaces (the startup primer and `context.pack`, `memory.for_file`, the
 memory stack, the procedures a pack or the stack matches, and `loom_search`) serve a
 scoped memory only on its line: the session
@@ -415,21 +432,33 @@ sentence-initial capital is not evidence of how the corpus spells a word, so tit
 counts as plain and `what` never becomes `What`. Lexical matching is case-insensitive
 already and is unchanged.
 
+A caller that may read the whole namespace takes the counts from a roll-up of the
+namespace's served rows (`loom.memory_spelling_freq`), refreshed once a minute, in one read
+by key: a new row counts from the next refresh, the counts are within a few percent, and the
+body's filters do not change them. The roll-up holds the rows an unfiltered search reads:
+served statuses only and no `reflection` rows (`episodic` and `profile` rows have no search
+row at all). A search that names `memory_type="reflection"` or widens the statuses
+(`include_proposed`, `include_superseded`, `include_duplicates`) takes the same counts, so a
+spelling only those rows write does not respell its query. A narrowed caller (`own_user`,
+`own_session`, or a token bound below the namespace) counts its own rows instead, so no
+spelling only other users write reaches its query.
+
 The lookup runs beside the embed of the query as typed, and its answer is cached for a
 minute. A rewrite shows in `retrieval_work.query_spellings` (`memory.search_trace`:
 `query_spellings`). The first time, it costs a second embed, of the respelled text; while
-cached, only the respelled text is embedded, and the text as typed only if that embed
-fails. After a timeout the try as typed gets 0.25 s, time for an embedding-cache hit, so a
-hung provider still answers `EMBED_TIMEOUT` within one embed bound plus 0.25 s. A search
-fails only when every embed it tried failed, so a provider that refuses fails it once the
-lookup has answered (at most 0.4 s). The query embeds as typed, with
+cached, only the respelled text is embedded, and the text as typed only if that embed fails.
+After a timeout the try as typed gets 0.25 s, time for an embedding-cache hit, so a hung
+provider still answers `EMBED_TIMEOUT` within one embed bound plus 0.25 s. A search fails
+only when every embed it tried failed, so a provider that refuses fails it once the lookup
+has answered (at most 0.4 s). The query embeds as typed, with
 `retrieval_work.query_spellings_skipped` set (`memory.search_trace`:
-`query_spellings_skipped`), when the lookup fails or runs past 0.4 s, when the namespace
-is backing off after three such failures in a row (a minute, doubling with each further
-failure up to an hour; a success ends the streak), or when the respelled embed fails.
-`retrieval_cost_estimate` is made before the lookup answers, so it counts one embed even
-when a rewrite adds a second. `loom.search_trace_log` keeps the query as typed, so a
-logged query can score differently from a fresh embed of the same text.
+`query_spellings_skipped`), when the lookup fails or runs past 0.4 s, when the namespace is
+backing off after three such failures of narrowed lookups in a row (a minute, doubling with
+each further failure up to an hour; a success ends the streak), or when the respelled embed
+fails. A whole-namespace lookup never backs off. `retrieval_cost_estimate` is made before
+the lookup answers, so it counts one embed even when a rewrite adds a second.
+`loom.search_trace_log` keeps the query as typed, so a logged query can score differently
+from a fresh embed of the same text.
 
 ### Similarity floor and abstain
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -37,6 +38,7 @@ from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass
@@ -218,7 +220,10 @@ UNSANDBOXED_TIER_SKIP = (
 SANDBOX_REQUIRED_SKIP = (
     "LOOM_CODE_SANDBOX_REQUIRED is set and the sandbox cannot run here: no clone, fetch or tier"
 )
-_unsandboxed_logged: set[tuple[str, str, str]] = set()
+# (worker, org, namespace) whose skip was logged.
+_unsandboxed_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
+    math.inf, name="code.unsandboxed_logged", maxsize=10_000
+)
 
 
 def unsandboxed_skip(
@@ -253,7 +258,7 @@ def unsandboxed_skip(
         reason = UNSANDBOXED_TIER_SKIP
     key = (worker, cfg.org, cfg.namespace)
     if key not in _unsandboxed_logged:
-        _unsandboxed_logged.add(key)
+        _unsandboxed_logged.put(key, True)
         logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
     return reason
 

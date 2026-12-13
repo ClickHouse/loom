@@ -68,6 +68,11 @@ Then it writes from each build and reads from the other, and checks:
   knows `cursor`, holds the older of two documents and not the newer from a
   build that knows the field, and is named in `ignored_args` by one that does
   not;
+- a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
+  not live are stored by neither on N, which answers `outcome: conflict` with
+  `current` and the entry `conflict` in `outcomes`; a base build that does not know
+  `expected_revision` names it in `ignored_args` on the upsert and answers neither
+  `outcome` nor `outcomes` (skipped where it answers `outcome` without the guard);
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
@@ -227,7 +232,8 @@ def clickhouse(keep: bool) -> Iterator[int]:
         yield port
     finally:
         if not keep:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            # `-v`: the image declares its data directory as an anonymous volume.
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(
@@ -532,6 +538,7 @@ class Scenario:
         self.live_selection_across()
         self.search_by_date_across()
         self.search_cursor_across()
+        self.guarded_writes_across()
         self.stored_length_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
@@ -1436,6 +1443,58 @@ class Scenario:
             self.check(
                 continued or ignored,
                 f"{label} continues a search after its cursor or names cursor in ignored_args",
+            )
+
+    def guarded_writes_across(self) -> None:
+        """On each build, a `knowledge.upsert` and then a `knowledge.bulk_add` entry with
+        `expected_revision: 5` over a document N wrote at revision 1. A build that knows
+        the field stores neither and answers `conflict`, naming revision 1. One that does
+        not stores both: it names the field in `ignored_args` on the upsert and drops it
+        from the entry silently, so a client tells only by the missing `outcome` and
+        `outcomes`. A base build that answers `outcome` without the guard gives a client
+        no such sign for the entry, and is skipped."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for label in self.builds:
+            uri = f"gate://guarded-{label.lower()}"
+            entry = {"source_uri": uri, "content": f"{label} bulk text", "expected_revision": 5}
+            try:
+                self.call("N", "knowledge.upsert", {**scope, "source_uri": uri, "content": "first"})
+                single = self.call(
+                    label,
+                    "knowledge.upsert",
+                    {
+                        **scope,
+                        "source_uri": uri,
+                        "content": f"{label} text",
+                        "expected_revision": 5,
+                    },
+                )
+                bulk = self.call(label, "knowledge.bulk_add", {**scope, "entries": [entry]})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers a guarded knowledge.upsert and bulk_add")
+                continue
+            guarded = single.get("outcome") == "conflict"
+            if guarded or label == "N":
+                entries = bulk.get("outcomes") or [{}]
+                self.check(
+                    guarded
+                    and (single.get("current") or {}).get("revision") == 1
+                    and entries[0].get("outcome") == "conflict",
+                    f"{label} stores no write that names a revision that is not live",
+                )
+                continue
+            self.check(
+                "expected_revision" in (single.get("ignored_args") or []),
+                "N-1 names expected_revision in ignored_args when it does not apply it",
+            )
+            if "outcome" in single:
+                print("  skip  N-1 answers outcome without applying expected_revision")
+                continue
+            self.check(
+                "outcomes" not in bulk,
+                "N-1 answers a guarded upsert without outcome and a guarded bulk_add without "
+                "outcomes",
             )
 
     def stored_length_across(self) -> None:

@@ -374,8 +374,12 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 
 ## Limits and failure modes
 
-- **Unpriced models.** A model missing from `PRICE_PER_1K_TOKENS` contributes zero
-  to Loom's cost estimate. The provider charge remains unknown to Loom.
+- **Unpriced models.** Pricing checks the exact model ID in `PRICE_PER_1K_TOKENS`,
+  then the part after its last `/`, then that part with every `.` replaced by `-`.
+  Fallback matches require at least one nonzero input or output rate; exact zero-priced
+  entries retain their behavior. Colon suffixes remain unchanged. An ID that does not
+  resolve contributes zero to Loom's cost estimate. Its provider charge remains unknown
+  to Loom.
 - **Telemetry is best-effort.** The ledger emitter is batched and never fails a request; a
   crash can lose the unflushed queue (`LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` bounds the
   window when the events stream is on).

@@ -10,7 +10,9 @@ document's title and text are restored. A person who rewrites a draft leaves one
 in their own text with the draft's citation, and the draft closes as rewritten without
 its text ever being served. A shared fact a person reported, which a shared document
 contradicts, gets one correction plan that awaits review: the pass changes nothing, and
-only a person's accept publishes the plan's text.
+only a person's accept publishes the plan's text. `curator.status` lists the reported
+fact with the newest correction on its report, whoever opened it, in one statement for
+every listed report, and a correction read that fails is said and fails no call.
 
 The tick runs in-process on the store the server under test writes to, as in
 `test_curator_pass`, and asks a scripted model in place of the deployment's, so no test
@@ -24,6 +26,7 @@ import functools
 import json
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -37,8 +40,10 @@ from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.gaps import gap_id, normalize_query
+from server.knowledge.store import corrections as corrections_store
 from server.knowledge.workers import knowledge_gaps
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_curator import CuratorStatusInput
 from server.memory.app import (
     curator_citing,
     curator_corrections,
@@ -55,7 +60,9 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
 from server.memory.workers import curator as worker
+from server.observability import degradations
 from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
 from tests.fixtures import curator_mirrored_cases as mirrored_cases
 from tests.integration import _mirrored_copy
@@ -1433,13 +1440,9 @@ async def test_the_locate_reads_the_documents_the_definitions_name_and_no_other(
                 org.org, team, statuses=SERVED_STATUSES, limit=curator_store.SCAN_CAP + 1
             )
         ch_client.command("SYSTEM FLUSH LOGS query_log")
-        # The migrations ledger read is left out: once a minute the client makes it inside
-        # whichever statement finds its schema guard stale, under that statement's tag
-        # (`ch_schema_guard.pending_tables`).
         read = ch_client.query(
             "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
-            "AND position(log_comment, {tag:String}) > 0 "
-            "AND NOT has(tables, 'loom._migrations')",
+            "AND position(log_comment, {tag:String}) > 0",
             parameters={"tag": tag},
         ).result_rows
         assert len(read) == 1, read
@@ -2316,3 +2319,332 @@ async def test_a_worker_stopped_after_the_open_is_retried_by_a_later_pass(
     assert _state(first) == ("cancelled", "", "interrupted", "")
     assert (second["attempt"], second["plan_state"]) == (2, "awaiting_review")
     assert len(_correction_calls(model)) == 1
+
+
+# ── The flagged row links to the newest correction on its report ───────────────
+
+LIMIT_QUOTE_NOW = "The upload limit is 30 files a request."
+LIMIT_TEXT_NOW = (
+    f"{LIMIT_QUOTE_NOW} The handbook says the upload limit is 30 files, and larger batches "
+    "are split by the client."
+)
+LIMIT_VALUE_NOW = "The upload limit is 30 files a request, and larger batches are split."
+CORRECTION_NOW = json.dumps(
+    {
+        "answer": "revise",
+        "value": LIMIT_VALUE_NOW,
+        "quotes": [{"passage": 1, "text": LIMIT_QUOTE_NOW}],
+    }
+)
+# A correction row as the store holds one that is closed with a plan awaiting review.
+_CORRECTION_ROW = [
+    "org",
+    "namespace",
+    "correction_id",
+    "version",
+    "attempt",
+    "opened_by",
+    "report_ids",
+    "inputs",
+    "limits",
+    "max_idle_s",
+    "state",
+    "result",
+    "plan_state",
+    "opened_at",
+    "updated_at",
+]
+
+
+async def _flagged(o: _Org, namespace: str, limit: int = 20) -> dict[str, Any]:
+    """The `flagged` section as the namespace's administrator reads it."""
+    served = await o.call("curator.status", namespace=namespace, sections=["flagged"], limit=limit)
+    return dict(served["flagged"])
+
+
+async def _accept(o: _Org, namespace: str, correction_id: str) -> None:
+    """A person who administers the namespace accepts the correction's plan by its hash."""
+    plan = await o.call(
+        "knowledge.corrections.get", namespace=namespace, correction_id=correction_id
+    )
+    await _ok(
+        o,
+        _people(o, namespace)["alice"],
+        "knowledge.corrections.apply",
+        namespace=namespace,
+        correction_id=correction_id,
+        approved_sha256=plan["correction"]["plan_sha256"],
+    )
+
+
+async def test_the_flagged_row_links_to_its_prepared_correction(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reported fact's row carries a correction before a pass prepared
+    one, or when after the pass it lacks the plan's id, `plan_state` `awaiting_review`
+    or that the curator opened it."""
+    team, fact, report, _ = await _reported(org, monkeypatch)
+    before = await _flagged(org, team)
+    (row,) = before["items"]
+    assert (row["code"], row["ref"], row["correction"]) == ("problem_reported", report, None)
+    assert before["corrections_unavailable"] is False
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    (made,) = await _corrections(org, team)
+    after = await _flagged(org, team)
+    (row,) = after["items"]
+    assert (row["memory_id"], row["ref"]) == (fact["memory_id"], report)
+    assert row["correction"] == {
+        "correction_id": made["correction_id"],
+        "state": "closed",
+        "result": "awaiting_review",
+        "plan_state": "awaiting_review",
+        "by_curator": True,
+    }
+    assert after["corrections_unavailable"] is False
+    # The link holds an id and codes: no word of the fact, the report or the plan.
+    text = json.dumps(row["correction"])
+    for held in ("upload", "handbook", LIMIT_KEY):
+        assert held not in text, held
+
+
+async def test_a_person_accepts_it_and_the_report_is_resolved(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, after a person accepts the plan the row links to, the fact does not
+    read the document's value, the report is not resolved, or the fact is still
+    flagged."""
+    team, fact, report, _ = await _reported(org, monkeypatch)
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = (await _flagged(org, team))["items"]
+
+    await _accept(org, team, row["correction"]["correction_id"])
+
+    now = await org.call("memory.get", namespace=team, agent="desk", memory_key=LIMIT_KEY)
+    assert (now["value"], now["memory_id"]) == (LIMIT_VALUE, fact["memory_id"])
+    closed = await org.call("knowledge.reports.get", namespace=team, report_id=report)
+    assert closed["report"]["state"] == "resolved"
+    flagged = await _flagged(org, team)
+    assert flagged["items"] == [] and flagged["corrections_unavailable"] is False
+
+
+async def test_a_row_published_by_a_plan_goes_stale_with_its_source_and_a_new_plan_clears_it(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the fact an accepted plan published is not listed `source_changed`
+    once its document holds other text, or when an `outdated` report, a pass and a
+    second accepted plan do not take it off the stale list."""
+    team, fact, _, _ = await _reported(org, monkeypatch)
+    assert (await worker.run_pass())["failed"] == 0
+    (first,) = (await _flagged(org, team))["items"]
+    await _accept(org, team, first["correction"]["correction_id"])
+    assert (await _stale(org, team))["items"] == []
+
+    await _document(org, team, LIMIT_DOC, LIMIT_TEXT_NOW)
+
+    stale = await _stale(org, team)
+    assert _listed(stale) == [(LIMIT_KEY, "source_changed", f"document:{LIMIT_DOC}")], stale
+    assert stale["items"][0]["memory_id"] == fact["memory_id"]
+
+    again = await org.call(
+        "knowledge.reports.submit",
+        namespace=team,
+        agent="desk",
+        kind="outdated",
+        target_kind="memory",
+        target_key=LIMIT_KEY,
+        problem="The handbook now says the upload limit is 30 files a request, not 20.",
+    )
+    _asks(monkeypatch, _Model(CORRECTION_NOW))
+    await _next_pass(org, team)
+    (second,) = (await _flagged(org, team))["items"]
+    assert second["ref"] == again["report_id"]
+    link = second["correction"]
+    assert link["correction_id"] != first["correction"]["correction_id"]
+    assert (link["plan_state"], link["by_curator"]) == ("awaiting_review", True)
+
+    await _accept(org, team, link["correction_id"])
+
+    now = await org.call("memory.get", namespace=team, agent="desk", memory_key=LIMIT_KEY)
+    assert (now["value"], now["memory_id"]) == (LIMIT_VALUE_NOW, fact["memory_id"])
+    assert (await _stale(org, team))["items"] == []
+    assert (await _flagged(org, team))["items"] == []
+
+
+async def test_a_result_with_no_plan_is_served_with_its_result(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reported fact no shared document covers lacks the correction that
+    closed `evidence_unavailable`, or serves a plan state for it."""
+    team, _, report, _ = await _reported(org, monkeypatch, document=False)
+    assert (await worker.run_pass())["failed"] == 0
+
+    (made,) = await _corrections(org, team)
+    (row,) = (await _flagged(org, team))["items"]
+    assert (row["ref"], row["correction"]) == (
+        report,
+        {
+            "correction_id": made["correction_id"],
+            "state": "closed",
+            "result": "evidence_unavailable",
+            "plan_state": "",
+            "by_curator": True,
+        },
+    )
+
+
+async def test_a_hosts_correction_on_the_report_is_linked_and_not_called_the_curators(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row keeps the curator's correction after a service account opened
+    a later one on the same report, or when `by_curator` is true for the correction a
+    service account opened."""
+    team, _, report, _ = await _reported(org, monkeypatch)
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = (await _flagged(org, team))["items"]
+    curators = row["correction"]
+    assert (curators["plan_state"], curators["by_curator"]) == ("awaiting_review", True)
+
+    opened = await _ok(
+        org,
+        _people(org, team)["robot"],
+        "knowledge.corrections.open",
+        namespace=team,
+        inputs=[f"report:{report}"],
+    )
+    hosts = opened["correction"]
+    assert hosts["correction_id"] != curators["correction_id"]
+    assert hosts["opened_by"] != "process:curator"
+
+    # Two corrections name the report: the row shows the one that changed last.
+    (row,) = (await _flagged(org, team))["items"]
+    assert row["correction"] == {
+        "correction_id": hosts["correction_id"],
+        "state": "open",
+        "result": "",
+        "plan_state": "",
+        "by_curator": False,
+    }
+
+
+async def test_a_failed_correction_read_keeps_the_status_and_says_so(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a correction read that raises fails the status, drops the reported
+    fact from the list, leaves `corrections_unavailable` false or is not named in
+    `degraded`."""
+    team, fact, report, _ = await _reported(org, monkeypatch)
+    assert (await worker.run_pass())["failed"] == 0
+    asked = CuratorStatusInput(org=org.org, namespace=team, sections=["flagged"])
+    # Positive control: the handler in-process reads the link the server serves.
+    read = (await curator_status.handle_curator_status(asked)).flagged
+    assert read is not None and read.items[0].correction is not None
+
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("the store did not answer")
+
+    monkeypatch.setattr(corrections_store, "newest_by_reports", failing)
+    degradations.begin()
+    flagged = (await curator_status.handle_curator_status(asked)).flagged
+    assert flagged is not None and flagged.corrections_unavailable is True
+    assert [(i.memory_id, i.ref, i.correction) for i in flagged.items] == [
+        (fact["memory_id"], report, None)
+    ]
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: corrections_unread"
+    ]
+
+
+_REPORTED_FACTS = 2000
+_STATUS_CALLS = 5
+
+
+async def test_status_with_two_thousand_flagged_rows_reads_corrections_once(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Two thousand reported facts, each with a correction on its report. Fails when
+    the status issues more than one statement on loom.corrections, when a listed fact
+    lacks the correction on its own report, or when the median of five calls is over
+    the operation's budget."""
+    team = await org.namespace("off")
+    _plant_facts(ch_client, org, team, _REPORTED_FACTS, prefix="reported")
+    filed = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+    ch_client.insert(
+        "loom.knowledge_reports",
+        [
+            [org.org, team, "writer", "-", "-", f"rep-{n:05d}", 1, "incorrect", "open"]
+            + ["memory", f"reported/{n:05d}", "The number is wrong.", "human:ann", filed]
+            for n in range(_REPORTED_FACTS)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "report_id",
+            "version",
+            "kind",
+            "state",
+            "target_kind",
+            "target_key",
+            "problem",
+            "reporter",
+            "created_at",
+        ],
+    )
+    ch_client.insert(
+        "loom.corrections",
+        [
+            [org.org, team, f"cor-{n:05d}-01", 1, 1, "process:curator", [f"rep-{n:05d}"]]
+            + ["[]", "{}", 900, "closed", "awaiting_review", "awaiting_review", filed, filed]
+            for n in range(_REPORTED_FACTS)
+        ],
+        column_names=_CORRECTION_ROW,
+    )
+
+    limit = 50
+    tag = f"status-corrections-{uuid.uuid4().hex}"
+    asked = CuratorStatusInput(org=org.org, namespace=team, sections=["flagged"], limit=limit)
+    with query_tag(tag):
+        flagged = (await curator_status.handle_curator_status(asked)).flagged
+    assert flagged is not None and (flagged.unavailable, flagged.corrections_unavailable) == (
+        "",
+        False,
+    )
+    assert len(flagged.items) == limit
+    for item in flagged.items:
+        assert item.correction is not None
+        assert item.correction.correction_id == f"cor-{item.ref[4:]}-01", item
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    statements = ch_client.query(
+        "SELECT result_rows FROM system.query_log WHERE type = 'QueryFinish' "
+        "AND position(log_comment, {tag:String}) > 0 "
+        "AND has(tables, 'loom.corrections')",
+        parameters={"tag": tag},
+    ).result_rows
+    # One statement for every listed report, one row a report.
+    assert [int(r[0]) for r in statements] == [limit], statements
+
+    took = []
+    for _ in range(_STATUS_CALLS):
+        started = time.perf_counter()
+        served = await _flagged(org, team, limit)
+        took.append(time.perf_counter() - started)
+        assert len(served["items"]) == limit
+        assert all(i["correction"]["plan_state"] == "awaiting_review" for i in served["items"])
+    median = sorted(took)[len(took) // 2]
+    budget = OP_BUDGETS_P99_MS["curator.status"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\ncurator.status, {_REPORTED_FACTS} reported facts with a correction each,"
+        f" {_STATUS_CALLS} calls: median {median * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
+    )
+    assert median <= budget, f"median {median * 1000:.0f} ms, budget {budget * 1000:.0f} ms"

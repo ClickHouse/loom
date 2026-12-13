@@ -130,6 +130,7 @@ server/core/vectors/index/build.py::_count_build::1                             
 server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
 server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
+server/knowledge/app/bm25.py::postings_namespaces::1                                   full_answer_fallback  # the chunk counts of a namespace's postings; the lexical leg ranks the namespace from its text
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
@@ -142,7 +143,7 @@ server/knowledge/app/gaps.py::_insert::1                                        
 server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
-server/knowledge/app/lexical_leg.py::_count::1                                         telemetry  # the tie-group counter of a ranked lexical page; the page is whole
+server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
 server/knowledge/app/mcp_worker_authorize.py::_drop_row.drop::1                        write  # removing the row of a link nothing activated; a row left is removed by the worker_account_link_sweep pass
 server/knowledge/app/mcp_worker_authorize.py::_revoke_row.revoke::1                    write  # revoking Loom's row in a failed finish's cleanup; the worker is asked either way and the finish's own error answers
 server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers
@@ -402,6 +403,7 @@ server/memory/app/namespace_types.py::get_type_config::1                        
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
 server/memory/app/ops.py::_open_conflict_for_edge::1                                   write
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
+server/memory/app/ops.py::_page_vectors::timeout::1                                    deadline  # the write deadline's handoff: handle_memory_reindex ends its page at the last row decided
 server/memory/app/ops.py::_page_vectors.vectors::1                                     noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
 server/memory/app/ops.py::handle_memory_link::1                                        write
 server/memory/app/ops.py::handle_memory_outcome::1                                     write

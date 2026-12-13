@@ -19,6 +19,7 @@
 "sdk-ts:CursorPage" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:DEFAULT_LOG_LEVEL" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:FetchOptions" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:GENERATED_OP_COUNT" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:JsonSchema" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:LOG_LEVELS" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:LogLevel" = { owner = "platform", reason = "No test uses this export." }

@@ -1,8 +1,6 @@
 {
   "result": {
-    "stages_selected": [
-      "recurrence"
-    ],
+    "stages_selected": ["recurrence"],
     "stages": [
       {
         "stage": "recurrence",

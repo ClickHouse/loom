@@ -94,7 +94,7 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
 /** What the Status select shows. Pinned, Conflicted, Undecided, the two instruction-file
- *  statuses and the three "Applies to" statuses are server filters; Verified reads the
+ *  statuses and the four "Applies to" statuses are server filters; Verified reads the
  *  newest 1,000 and keeps the matching rows.
  *  "Verified by another person" is the search's filter: the list is read as Live, and the
  *  rows shown are a search's hits. */
@@ -110,6 +110,7 @@ type Status =
   | "session_only"
   | "branch_only"
   | "person_only"
+  | "scope_ended"
   | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
@@ -123,6 +124,7 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "session_only", label: "Applies to: session-only" },
   { value: "branch_only", label: "Applies to: branch-only" },
   { value: "person_only", label: "Applies to: one person" },
+  { value: "scope_ended", label: "Applies to: ended" },
   { value: "deleted", label: "Recently deleted" },
 ];
 /** How the note on a list cut short names a status's rows, where its label does not read
@@ -133,6 +135,7 @@ const STATUS_ROWS: Partial<Record<Status, string>> = {
   session_only: "memories kept for one session",
   branch_only: "memories kept for one branch",
   person_only: "memories kept for one person",
+  scope_ended: "memories whose session or branch ended",
 };
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
@@ -524,6 +527,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
     else if (status === "declined_in_review")
       all = all.filter((e) => (e.instruction_refs ?? []).some((ref) => ref.state === "declined"));
+    // Ended rows as the server marked them: every row it lists under the filter, and a
+    // search's rows from outside the page as it judged each; a server a release behind
+    // marks none.
+    else if (status === "scope_ended") all = all.filter((e) => e.fact_scope_ended);
     // By each row's scope, or its tags from a server a release behind, which lists every row.
     else if (APPLIES[status] !== undefined) all = all.filter((e) => factScopeOf(e) === APPLIES[status]);
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
@@ -749,6 +756,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const failed = entries !== null && entries.length === 0 && !!loadError;
   const emptyNamespace =
     entries !== null && entries.length === 0 && !loadError && !listFiltered && !filterPending && !showDeleted;
+  // A server a release behind ignored or refused "Applies to: ended": it cannot tell which
+  // memories ended.
+  const endedUnknown = status === "scope_ended" && filterRead && !filterPending && !statusServed;
   useEffect(() => {
     if (readEmpty && checklist) setChecklistOpenFor(namespaceKey);
   }, [readEmpty, checklist, namespaceKey]);
@@ -867,18 +877,21 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
       ))}
     </Select>
   );
+  // The wrapper takes the display classes: the chip's own `inline-flex` would win over a
+  // `hidden` passed to it, and the phone's toolbar would lose the search's room to it.
   const outOfDateToggle = (className: string) =>
     outOfDate && (
-      <OutOfDateChip
-        view={outOfDate.view}
-        on={outOfDateShown}
-        onToggle={() => {
-          setOutOfDateOn(!outOfDateShown);
-          // The ticked rows leave the screen with the browse.
-          selection.clear();
-        }}
-        className={className}
-      />
+      <span className={className}>
+        <OutOfDateChip
+          view={outOfDate.view}
+          on={outOfDateShown}
+          onToggle={() => {
+            setOutOfDateOn(!outOfDateShown);
+            // The ticked rows leave the screen with the browse.
+            selection.clear();
+          }}
+        />
+      </span>
     );
   const agentSelect = (className: string) =>
     (seenAgents.length > 1 || agentFilter != null) && (
@@ -1023,8 +1036,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             ref={searchInputRef}
             value={query}
             onChange={(value) => setQuery(value)}
-            // A phone's field holds the short form only; the desktop one fits a 1400 px window.
-            placeholder={phone ? "Search, or tag:work" : "Search by keyword, tag:work, agent:name, or a loom: marker"}
+            // A phone's field holds the short form only; the desktop one fits a 1400 px window
+            // beside the filters.
+            placeholder={phone ? "Search, or tag:work" : "Keyword, tag:work, agent:name, or a loom: marker"}
             aria-label="Search memories"
           />
         </ListToolbarSearch>
@@ -1055,7 +1069,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <div className="-mt-1 mb-3 flex flex-col items-start gap-2 sm:hidden">
           <div className="flex w-full items-center gap-2">
             {statusSelect("min-w-0 flex-1")}
-            {outOfDateToggle("shrink-0")}
+            {outOfDateToggle("inline-flex shrink-0")}
             {agentSelect("min-w-0 flex-1")}
             {filtering && (
               <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
@@ -1255,11 +1269,20 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
               description="It may be in another namespace you can read; switch namespace and paste the marker again."
             />
           )}
+          {entries !== null && !failed && !emptyNamespace && endedUnknown && (
+            <ListState
+              kind="empty"
+              icon="search"
+              title="Ended memories need a newer server"
+              description="This server cannot tell which session or branch memories ended. Try again after the upgrade."
+            />
+          )}
           {entries !== null &&
             !failed &&
             !emptyNamespace &&
             !reviewedOnly &&
             !markerMissing &&
+            !endedUnknown &&
             flatList.length === 0 &&
             !searching &&
             !ranking &&

@@ -56,7 +56,11 @@ before ClickHouse applies it; watch `system.mutations`.
   does not take (too long by Loom's own count, or refused by the provider with a 400,
   403, 413 or 422) is left as it was and counted in `left_out`, and the walk goes on past
   it. Any other failure, or a provider that refuses a short probe word too, fails the
-  call: run it again with the same `cursor` once the cause is fixed.
+  call: run it again with the same `cursor` once the cause is fixed. A page that would
+  outlast the call's [write deadline](../architecture/failure-and-recovery.md#the-write-deadline)
+  ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
+  there. One that neither embedded nor left out a memory by then, or that would start with a
+  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails again.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
@@ -69,10 +73,14 @@ before ClickHouse applies it; watch `system.mutations`.
   `knowledge.upsert` from its stored content, so documents pick up the current chunking,
   chunk context and vectors (`--source-uri` for one document). Dry run until `--apply`.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
-  frequencies from live rows. The term-frequency views see only inserts, so supersession,
-  tombstones and bulk deletes leave stale vocabulary behind until this runs
-  (`--no-memory` / `--no-knowledge` / `--no-sessions` skip a side). It writes
-  immediately. `--backfill`, with no org or namespace, fills the session statistics of
+  frequencies, and the spelling counts of memory search's query spelling, from live rows.
+  The views that fold them see only inserts, so supersession, tombstones and bulk deletes
+  leave stale vocabulary behind until this runs (`--no-memory` / `--no-knowledge` /
+  `--no-sessions` skip a side). It writes immediately. The spelling counts are rebuilt under
+  a claim on the namespace that an erasure's rebuild also takes: the command waits up to
+  five minutes for another rebuild of the namespace to finish, then fails with `LeaseBusy`.
+  A run stopped mid-rebuild leaves the claim to expire within three minutes, as its fold
+  may still land. `--backfill`, with no org or namespace, fills the session statistics of
   every namespace after an upgrade the migration refused to fill at boot
   ([upgrades](./upgrades.md#session-searchs-word-indexes-and-statistics)).
 - **`loom reextract --org ORG --namespace SRC --into DST`** replays a namespace's stored
@@ -135,7 +143,9 @@ The writers of `loom.entity_edges` filter lexical junk (pronouns, interjections,
 verbs, contraction fragments, two-character tokens) out of the graph.
 
 A namespace whose graph outlived its memories is listed by
-`loom erasure-re-verify --org ORG --orphan-graph` and purged with `--erase`.
+`loom erasure-re-verify --org ORG --orphan-graph`. Deleted, cleared and expired memories
+keep their edges, so the list can hold namespaces nobody asked to erase; `--erase` purges
+every listed namespace, its restorable memories and graph history included.
 
 ## Erasure
 

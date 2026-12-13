@@ -7,21 +7,24 @@
 // server, or as another principal, keeps its own file.
 //
 // Entry shape: {ts, indexed:false} | {ts, indexed:false, unreadable} |
-// {ts, indexed:false, unresolved:true, by} | {ts, indexed:true, org, namespace,
+// {ts, indexed:false, unresolved:true, by, boundMs} | {ts, indexed:true, org, namespace,
 // repo, branch, defaultBranch, remoteName, prefixes, asOf, fetchedAt,
 // matchedVia, own, keyed, source, stage, searchable, coverage, status}. `unreadable` is the row of an index
 // that holds a candidate and that this caller may not read (`refusedRow`);
 // `own` says the hit is the repository at the checkout's `origin`
 // (`ownRepository`).
 // A definite answer is trusted CACHE_TTL_MS; an unresolved one (the server
-// did not answer) UNRESOLVED_TTL_MS, then the next caller retries.
+// did not answer) UNRESOLVED_TTL_MS, then the next caller retries. Within it,
+// an unresolved entry stands only for a caller whose bound is no longer than
+// the lookup's (`boundMs`, `standsFor`).
+//
+// lib/repo-due.mjs reads the cache, without loading this resolver.
 //
 // One process asks at a time (`lookupIndexedRepo`): a session's first hook
 // and its MCP headers helper start in the same instant with nothing cached,
 // and the second takes the first's answer from the cache.
 import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import {
   askedStatePath,
   checkoutStatePath,
@@ -34,20 +37,16 @@ import {
 } from "./loom-client.mjs";
 import { repoSlug } from "./code-shunt.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
-import { readJsonFile, readPrivateFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
+import { checkoutDir, readCache } from "./repo-due.mjs";
+import { readJsonFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
 
-export const CACHE_TTL_MS = 10 * 60 * 1000;
-/** How long a cache entry that records "the lookup did not answer" is trusted
- *  before the next tool call retries. Seconds, not the ten minutes a definite
- *  answer gets: a lookup that ran out of time must not be cached as "not
- *  indexed" for ten minutes, or every read passes on a false premise. */
-export const UNRESOLVED_TTL_MS = 60 * 1000;
-
-/** Is a cached repository entry still current at `now`? An `unresolved`
- *  entry ages out after `unresolvedTtlMs`; a definite one after `ttlMs`. */
-export function cacheIsFresh(entry, now, ttlMs, unresolvedTtlMs = UNRESOLVED_TTL_MS) {
-  if (!entry || typeof entry.ts !== "number") return false;
-  return now - entry.ts < (entry.unresolved ? unresolvedTtlMs : ttlMs);
+/** Does the fresh `entry` answer a caller whose lookup would wait
+ *  `timeoutMs`? A definite one does. An unresolved one does only when its own
+ *  lookup had as long (`boundMs`): one cut short by a lower bound, the code
+ *  hook's 2 s or the file context's 1 s, leaves a hook that would wait longer
+ *  to ask for itself. */
+export function standsFor(entry, timeoutMs) {
+  return !entry.unresolved || entry.boundMs >= timeoutMs;
 }
 
 /** A repository's name as `code.repos` matches it on the server (`repo_slug`
@@ -274,26 +273,6 @@ export function cachePathFor(root, tmp = os.tmpdir(), asked = {}) {
   return shuntCachePath(root, tmp, asked);
 }
 
-/** The cached entry for `root` when it is still fresh at `now`, else null. */
-export function readCache(root, now = Date.now(), tmp = os.tmpdir(), asked = {}) {
-  try {
-    const c = JSON.parse(readPrivateFile(cachePathFor(root, tmp, asked)));
-    return cacheIsFresh(c, now, CACHE_TTL_MS) ? c : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The nearest directory above `cwd` with a `.git` entry, found without
- *  starting git: the checkout's root for a hook that runs on every shell
- *  command. null outside a checkout. */
-function checkoutDir(cwd) {
-  for (let dir = path.resolve(String(cwd || ".")); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (dir === path.dirname(dir)) return null;
-  }
-}
-
 /** True when the shared cache holds a fresh, definite answer that the
  *  checkout around `cwd` (`checkoutDir`) is not indexed. Where git would name
  *  another root, or nothing has looked the checkout up yet, there is no entry
@@ -302,14 +281,6 @@ export function cachedUnindexed(cwd, { now = Date.now(), tmp = os.tmpdir(), aske
   const dir = checkoutDir(cwd);
   const entry = dir && readCache(dir, now, tmp, asked);
   return Boolean(entry && !entry.indexed && !entry.unresolved);
-}
-
-/** True when the checkout around `cwd` (`checkoutDir`) has no fresh entry in
- *  the shared cache, so its next lookup asks the server. False outside a
- *  checkout, which has nothing to look up. */
-export function lookupDue(cwd, { now = Date.now(), tmp = os.tmpdir() } = {}) {
-  const dir = checkoutDir(cwd);
-  return Boolean(dir) && !readCache(dir, now, tmp);
 }
 
 /** The last lookup's entry for the checkout at `root` (`scopeKey`) at any
@@ -657,13 +628,15 @@ export async function lookupIndexedRepo(root, opts = {}) {
   }
   try {
     const timeoutMs = Math.max(MIN_STATUS_MS, since + budget - Date.now());
-    return await askIndexedRepo(root, remotes, bearer, { ...opts, timeoutMs });
+    return await askIndexedRepo(root, remotes, bearer, { ...opts, timeoutMs, boundMs: budget });
   } finally {
     if (mine) removeFile(claimPath(key, tmp, asked));
   }
 }
 
-/** The lookup's requests, and its cache write. */
+/** The lookup's requests, and its cache write. `timeoutMs` bounds the
+ *  requests; `boundMs`, the whole lookup's bound (unset, the requests'), is
+ *  what an unresolved entry keeps. */
 async function askIndexedRepo(
   root,
   remotes,
@@ -676,6 +649,7 @@ async function askIndexedRepo(
     serverUrl = undefined,
     post = postBounded,
     timeoutMs = undefined,
+    boundMs = undefined,
     cache = true,
   } = {},
 ) {
@@ -708,8 +682,9 @@ async function askIndexedRepo(
     }
     if (match.unresolved) {
       // `by` names the hook whose lookup went unanswered: the prompt hook asks
-      // again after one a session made as it started, and after no other.
-      entry = { ts: now(), indexed: false, unresolved: true, by: consumer };
+      // again after one a session made as it started. `boundMs` is how long
+      // it had: a hook with a longer bound asks again (`standsFor`).
+      entry = { ts: now(), indexed: false, unresolved: true, by: consumer, boundMs: boundMs ?? budget };
     } else if (match.hit) {
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       const status = await post(
@@ -740,7 +715,8 @@ async function askIndexedRepo(
 
 /**
  * Resolve (and cache) the indexed repository for the checkout at `root`:
- * the shared cache, else `lookupIndexedRepo`. Every hook that needs the
+ * the shared cache where its entry stands for this caller's bound
+ * (`standsFor`), else `lookupIndexedRepo`. Every hook that needs the
  * checkout's index (shunt, MCP headers, primer, blast radius, prompt pack,
  * test gate) goes through here, so they agree.
  * `post` and `token` are injectable for tests.
@@ -750,7 +726,7 @@ export async function resolveIndexedRepo(root, opts = {}) {
   if (!key) return { ts: Date.now(), indexed: false };
   const asked = { serverUrl: opts.serverUrl, token: opts.token };
   const cached = readCache(key, (opts.now || Date.now)(), opts.tmp || os.tmpdir(), asked);
-  if (cached) return cached;
+  if (cached && standsFor(cached, opts.timeoutMs ?? resolveTimeoutMs(opts.env || process.env))) return cached;
   return (await lookupIndexedRepo(root, opts)).entry;
 }
 

@@ -40,6 +40,17 @@ export interface CuratorPrimer {
   unavailable?: string;
 }
 
+/** The newest correction that names a reported fact's report: its id and where it stands,
+ *  each code as stored and "" when unset. `by_curator` is whether the curator's pass
+ *  opened it. */
+export interface CuratorCorrectionLink {
+  correction_id: string;
+  state: string;
+  result: string;
+  plan_state: string;
+  by_curator: boolean;
+}
+
 /** One fact a section lists. `title` is the server's words for `code`. */
 export interface CuratorFinding {
   memory_id: string;
@@ -56,6 +67,10 @@ export interface CuratorFinding {
   /** What the finding points at: a stale link's file and definition, the id of a reported
    *  fact's newest open report, or "". */
   ref?: string;
+  /** For a reported fact, the newest correction on the report in `ref`; null when none
+   *  names it or the corrections were not read, and absent from a server one release
+   *  behind. */
+  correction?: CuratorCorrectionLink | null;
 }
 
 export interface CuratorFindings {
@@ -97,6 +112,9 @@ export interface CuratorReports {
  *  a namespace with no open report. */
 export interface CuratorFlagged extends CuratorFindings {
   reports?: CuratorReports | null;
+  /** True when the corrections on the listed reports could not be read: no finding then
+   *  carries one, which is not a fact with no correction. */
+  corrections_unavailable?: boolean;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
@@ -117,6 +135,9 @@ export interface CuratorLastPass {
   /** How many questions the pass gave each code, repeated questions and open
    *  missing-knowledge reports alike; absent from an earlier build. */
   questions?: CuratorQuestionCount[];
+  /** How many reported facts the correction step of the pass ended each way, with the
+   *  server's words for each code; absent from an earlier build. */
+  corrections?: { code: string; title: string; count: number }[];
 }
 
 /** How many of its questions a pass decided one way: the questions people keep asking

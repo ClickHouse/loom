@@ -1505,12 +1505,15 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         reset()
         refuse.update(at=at, count=0)
         (unread,) = _unread_of_calls(1)
+        control = code_coverage._control_cache
         kept = {
             f"ttl{i}:{key}": entry.value
             for i, cache in enumerate(ttl_cache._CACHES)
+            if cache is not control
             for key, entry in cache._items.items()
         }
-        kept |= {f"control:{k}": v[:2] for k, v in code_coverage._control_cache.items()}
+        # the control's third field is its read's start, which differs between calls
+        kept |= {f"control:{k}": e.value[:2] for k, e in control._items.items()}
         if status._cache["value"] is not None:
             kept["status"] = status._cache["value"]
         if ch_schema_guard._schema_guard["at"] is not None:

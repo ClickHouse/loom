@@ -284,7 +284,7 @@ class EventStaleSample(BaseModel):
     state: str  # merged | closed
     state_reason: str = ""  # "not_planned" for an issue closed as not planned
     event_at: datetime  # when the item merged or closed
-    cue: str  # the in-flight wording's class, such as `waiting`
+    cue: str  # the in-flight wording's class, such as `until`
     by: str  # the memory's writer, as its actor names it
     phrase: str  # "PR #4127 merged 2026-12-09"
 
@@ -394,8 +394,8 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the memories it read; omit to
-    # start at the newest memory.
+    # The previous call's next_cursor, to go on below the last memory it embedded or left
+    # out; omit to start at the newest memory.
     cursor: str | None = None
 
 

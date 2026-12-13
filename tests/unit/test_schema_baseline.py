@@ -261,6 +261,10 @@ def test_the_journal_files() -> None:
         "211_scope_ending.sql",
         "212_code_hook_events.sql",
         "213_drop_org_usage.sql",
+        "214_instruction_close_cut.sql",
+        "215_org_deletion.sql",
+        "216_memory_user_corrections.sql",
+        "217_memory_spelling_freq.sql",
     ]
 
 

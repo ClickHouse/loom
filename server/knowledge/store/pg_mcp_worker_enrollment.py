@@ -57,6 +57,10 @@ class AccountState:
     resource_space: str | None
 
 
+class OwnerBound(RuntimeError):
+    """More owners hold a worker row than the registry scan bound reads."""
+
+
 _ACCOUNT_SCOPE = (
     "org = $1 AND namespace = $2 AND subject = $3 AND worker_id = $4 "
     "AND profile_digest = $5 AND connection_id = $6"
@@ -237,9 +241,28 @@ WHERE org = $1 AND namespace = ANY($2::text[])
 ORDER BY connection_id LIMIT $4
 """
 
+# Every account of the org, a page in connection order; the primary key serves it.
+_ACCOUNTS_OF_ORG = """
+SELECT namespace, subject, worker_id, profile_digest, connection_id, generation
+FROM loom.mcp_worker_accounts
+WHERE org = $1 AND ($2::uuid IS NULL OR connection_id > $2)
+ORDER BY connection_id LIMIT $3
+"""
+
 _ACCOUNT_NAMESPACES = """
 SELECT DISTINCT namespace FROM loom.mcp_worker_accounts
 WHERE org = $1 AND connection_id = ANY($2::uuid[]) ORDER BY namespace
+"""
+
+# The connections of the list that name no row in the org, each as `uuid::text`, its one
+# canonical text. An account's row, active or revoked, answers as held, and so does the
+# row of a link in flight. The primary key serves each probe.
+_ABSENT_ACCOUNTS = """
+SELECT c::text AS connection_id FROM unnest($2::uuid[]) AS c
+WHERE NOT EXISTS (
+    SELECT FROM loom.mcp_worker_accounts WHERE org = $1 AND connection_id = c
+)
+ORDER BY c
 """
 
 _DELETE_ACCOUNTS = """
@@ -482,6 +505,16 @@ async def accounts_in(
     return _erasable(org, await pg.fetch(_ACCOUNTS_IN, org, names, after, limit))
 
 
+async def accounts_of_org(
+    org: str, *, after: UUID | None, limit: int = ACCOUNT_PAGE
+) -> list[tuple[AccountKey, int]]:
+    """A page of every account of the org, each with its generation, past the connection
+    `after`: an org's deletion."""
+    if pg.unstorable(org):
+        return []
+    return _erasable(org, await pg.fetch(_ACCOUNTS_OF_ORG, org, after, limit))
+
+
 async def delete_accounts(
     org: str, connection_ids: Sequence[UUID], *, before: int | None = None
 ) -> int:
@@ -497,6 +530,19 @@ async def delete_accounts(
                 f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, row["namespace"]
             )
         return int(await conn.fetchval(_DELETE_ACCOUNTS, org, connections, before))
+
+
+async def absent_accounts(org: str, connection_ids: Sequence[UUID]) -> list[str]:
+    """The connections among `connection_ids` for which the org holds no account row,
+    active or revoked, each as its canonical text. An account row stays until an erasure
+    deletes it, so an absent one ended its registrations for good. The row of a link in
+    flight answers as held; the undo of a link that did not complete removes one too,
+    and no registration names a row that was never active. An org Postgres cannot store
+    answers none: nothing of it reads as absent."""
+    if pg.unstorable(org) or not connection_ids:
+        return []
+    rows = await pg.fetch(_ABSENT_ACCOUNTS, org, list(connection_ids))
+    return [str(row["connection_id"]) for row in rows]
 
 
 async def owners(subjects: list[str], *, org: str | None = None) -> list[tuple[str, str]]:
@@ -518,7 +564,7 @@ async def owner_identities(*, org: str | None = None) -> list[tuple[str, str]]:
     maximum = settings.knowledge_connected_registry_scan_limit
     rows = await pg.fetch(_IDENTITIES + " ORDER BY org, subject LIMIT $2", org, maximum + 1)
     if len(rows) > maximum:
-        raise RuntimeError("source_worker_owner_bound")
+        raise OwnerBound("source_worker_owner_bound")
     return [(row["org"], row["subject"]) for row in rows]
 
 

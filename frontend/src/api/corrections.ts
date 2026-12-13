@@ -148,6 +148,9 @@ export interface CorrectionReportLine {
 export interface CorrectionDetail extends CorrectionRow {
   /** Who cancelled it, or accepted or rejected its plan; "" while nobody has. */
   decided_by?: string;
+  /** Why the plan was rejected, in the rejecter's words; "" unless the plan is rejected,
+   *  and once a redaction or the rejecter's erasure removed it. */
+  decision_reason?: string;
   /** The change plan, one entry per change; empty with no plan. */
   plan?: CorrectionPlanItem[];
   /** The hash of the stored plan: what an accept approves. */

@@ -1676,7 +1676,12 @@ takes the version its writer read (`over`, 0 for none):
    commit (`HeadMoved`, 409 `PRECONDITION_FAILED`): the writer retires its own chunk
    version and the caller starts over from a fresh read. Two writes of one source
    therefore never both publish, and each revision number is taken once; a bulk add
-   that names a source twice is refused (422) before anything is written.
+   that names a source twice is refused (422) before anything is written. Every writer
+   holds the source's claim from its read of the head to its commit
+   ([living documents](living-documents.md#concurrent-writes)), so a head moves under a
+   commit only when a writer that takes no claim, one of a build a release behind
+   during a rolling upgrade, wrote the source. A write with `expected_revision` answers
+   that refusal as `outcome: conflict`, naming the head it reads again, instead of 409.
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone, and under the ClickHouse authority an add and a bulk add without

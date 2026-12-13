@@ -209,15 +209,15 @@ conversation hit.`), then the sections with hits, then a clause for anything wit
 A knowledge hit's line names its document, so an answer can cite it:
 
 ```text
+Knowledge hits: cite a hit by its link when it has one, else by its [source_uri].
   - [<source_uri>] <title> (<source_link>, <date>) <passage>
 ```
 
 `<title>` is the document's title, `<source_link>` its https link at its source and `<date>` the UTC day that source
 last changed; each part is left out when the document has none, and the structured hit carries the three fields whole
-(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The tool's description tells
-the agent to cite the link when a hit has one and its `source_uri` otherwise, on every toolset that lists the tool; the
-compact shapes (`schema_profile=compact` or `plugin`) keep a description's first paragraph, which leaves that sentence
-out, and their hit lines are the same.
+(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The section's header tells
+the agent to cite the link when a hit has one and its `source_uri` otherwise, and it is part of the answer, so it
+reaches every toolset and schema profile.
 
 Past-session turns print under the header `context.pack` uses, which says the turns are quotes, not current facts, and
 names the `conversation.get` call that reads around one. Each turn is one line, and the section ends with the
@@ -312,19 +312,21 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 ## `loom_search` or `memory.search`
 
-| You need                                      | Call                                                                          |
-| --------------------------------------------- | ----------------------------------------------------------------------------- |
-| An agent answering a user's question          | `loom_search`                                                                 |
-| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, … |
-| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                 |
-| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                |
-| An answer written from memory, with citations | `memory.ask`                                                                  |
-| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)            |
-| The all-plane search from HTTP or an SDK      | `search.query`                                                                |
+| You need                                      | Call                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------- |
+| An agent answering a user's question          | `loom_search`                                                                    |
+| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, …    |
+| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                    |
+| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                   |
+| An answer written from memory, with citations | `memory.ask`                                                                     |
+| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)               |
+| An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
+| The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
 `memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
 over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
-calls it through `loom_op` to search past sessions by words, phrase or time window.
+calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
+documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 
 ## `context.pack`
 

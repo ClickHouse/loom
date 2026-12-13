@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 233 tables + 6 views + 24 materialized views.
+-- Counts: 236 tables + 6 views + 25 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (233)
+-- Tables (236)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3352,8 +3352,6 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
-    `content_excerpt_cased` String MATERIALIZED arrayStringConcat(arrayDistinct(arrayMap(w -> lower(w), arrayFilter(w -> (substring(w, 2) != lower(substring(w, 2))), extractAll(content_excerpt, '\\b[A-Za-z]{4,}\\b')))), ' ') CODEC(ZSTD(3)),
-    `content_excerpt_plain` String MATERIALIZED arrayStringConcat(arrayDistinct(arrayMap(w -> lower(w), arrayFilter(w -> (substring(w, 2) = lower(substring(w, 2))), extractAll(content_excerpt, '\\b[A-Za-z]{4,}\\b')))), ' ') CODEC(ZSTD(3)),
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX conflict_checked_at_skip conflict_checked_at TYPE minmax GRANULARITY 4,
     INDEX tags_skip tags TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3365,9 +3363,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     INDEX idx_valid_to_minmax valid_to TYPE minmax GRANULARITY 8,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
     INDEX version_minmax version TYPE minmax GRANULARITY 1,
-    INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1,
-    INDEX content_excerpt_cased_text content_excerpt_cased TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
-    INDEX content_excerpt_plain_text content_excerpt_plain TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
+    INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -3747,6 +3743,25 @@ PARTITION BY toYYYYMM(day)
 ORDER BY (org, namespace, memory_id, agent, day)
 SETTINGS allow_dimensions_outside_sorting_key = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.memory_spelling_freq
+CREATE TABLE IF NOT EXISTS loom.memory_spelling_freq
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `word` String,
+    `spelling` String,
+    `rows_state` AggregateFunction(uniqCombined(14), Tuple(
+        String,
+        String,
+        String,
+        String,
+        String)),
+    `ts_hwm` SimpleAggregateFunction(max, UInt64) DEFAULT 0
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (org, namespace, word, spelling)
+SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 32, non_replicated_deduplication_window = 1000;
+
 -- loom.memory_term_freq
 CREATE TABLE IF NOT EXISTS loom.memory_term_freq
 (
@@ -3816,6 +3831,44 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
 ENGINE = SummingMergeTree
 ORDER BY (org, namespace, memory_id)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
+
+-- loom.memory_user_corrections
+CREATE TABLE IF NOT EXISTS loom.memory_user_corrections
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `run_id` String DEFAULT '',
+    `kind` Enum8('turn' = 1, 'correction' = 2, 'decline' = 3, 'accept' = 4),
+    `author` String,
+    `group_key` String DEFAULT '',
+    `event_id` String,
+    `observed_at` DateTime64(3),
+    `subject` String DEFAULT '',
+    `claim` String DEFAULT '',
+    `instruction` String DEFAULT '',
+    `excerpt` String DEFAULT '',
+    `msg_id` String DEFAULT '',
+    `evidence_id` String DEFAULT '',
+    `memory_key` String DEFAULT '',
+    `memory_sha256` String DEFAULT '',
+    `served` UInt8 DEFAULT 0,
+    `stated_key` String DEFAULT '',
+    `repo_tag` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT 'derived',
+    `dismissed` UInt8 DEFAULT 0,
+    `dismissed_by` String DEFAULT '',
+    `version` UInt64,
+    INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX user_id_bloom_idx user_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(observed_at)
+ORDER BY (org, namespace, kind, author, event_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.memory_vector_state
 CREATE TABLE IF NOT EXISTS loom.memory_vector_state
@@ -4035,7 +4088,10 @@ CREATE TABLE IF NOT EXISTS loom.namespace_calibration_result
     `similar_pairs_n` UInt32,
     `distractor_pairs_n` UInt32,
     `calibrated_at` DateTime DEFAULT now(),
-    `version` UInt64
+    `version` UInt64,
+    `rule_paraphrase_p10` Float32 DEFAULT 0,
+    `rule_distractor_p90` Float32 DEFAULT 0,
+    `instruction_close_threshold` Float32 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -4284,7 +4340,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
     `captured_conflict_confidence` Float64 DEFAULT 0.98,
     `review_policy` LowCardinality(String) DEFAULT '',
-    `conversation_logging_set_at` UInt64 DEFAULT 0
+    `conversation_logging_set_at` UInt64 DEFAULT 0,
+    `user_corrections` Nullable(Bool) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -4367,6 +4424,24 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, subject)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.org_deletions
+CREATE TABLE IF NOT EXISTS loom.org_deletions
+(
+    `org` String,
+    `stop_from` DateTime64(3),
+    `d_s` Float64,
+    `step` LowCardinality(String),
+    `cursor` String,
+    `quiet_at` Nullable(DateTime64(3)),
+    `rounds` UInt8,
+    `final_sums` String,
+    `completed_at` Nullable(DateTime64(3)),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.org_directory
 CREATE TABLE IF NOT EXISTS loom.org_directory
 (
@@ -4382,7 +4457,9 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `updated_at` DateTime64(3),
     `version` UInt64,
     `state` LowCardinality(String) DEFAULT 'active',
-    `suspended_at` Nullable(DateTime64(3))
+    `suspended_at` Nullable(DateTime64(3)),
+    `deleting_at` Nullable(DateTime64(3)),
+    `deleted_at` Nullable(DateTime64(3))
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
@@ -6404,7 +6481,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (24)
+-- Materialized views (25)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -7306,6 +7383,58 @@ AS SELECT
     updated_at,
     tombstoned_at
 FROM loom.memory_records;
+
+-- loom.memory_spelling_freq_refresh
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_spelling_freq_refresh
+REFRESH EVERY 1 MINUTE APPEND TO loom.memory_spelling_freq
+(
+    `org` String,
+    `namespace` String,
+    `word` String,
+    `spelling` String,
+    `rows_state` AggregateFunction(uniqCombined(14), Tuple(
+        String,
+        String,
+        String,
+        String,
+        String)),
+    `ts_hwm` UInt64
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS SELECT
+    org,
+    namespace,
+    lower(spelling) AS word,
+    spelling,
+    uniqCombinedState(14)((toString(agent), user_id, session_id, toString(scope), memory_key)) AS rows_state,
+    max(version) AS ts_hwm
+FROM loom.memory_embeddings
+ARRAY JOIN arrayDistinct(extractAll(content_excerpt, '\\b[A-Za-z]{4,}\\b')) AS spelling
+WHERE (embedding_dim > 0) AND (tombstoned_at IS NULL) AND (status IN ('active', 'conflicted')) AND (memory_type NOT IN ('episodic', 'profile', 'reflection')) AND (version > (
+    SELECT max(ts_hwm)
+    FROM loom.memory_spelling_freq
+    WHERE (org = '') AND (namespace = '') AND (word = '') AND (spelling = '')
+)) AND (version <= toUInt64(toUnixTimestamp64Nano(now64(9) - toIntervalSecond(10))))
+GROUP BY
+    org,
+    namespace,
+    word,
+    spelling
+UNION ALL
+SELECT
+    '' AS org,
+    '' AS namespace,
+    '' AS word,
+    '' AS spelling,
+    uniqCombinedStateIf(14)((toString(agent), user_id, session_id, toString(scope), memory_key), 0) AS rows_state,
+    max(version) AS ts_hwm
+FROM loom.memory_embeddings
+WHERE (version > (
+    SELECT max(ts_hwm)
+    FROM loom.memory_spelling_freq
+    WHERE (org = '') AND (namespace = '') AND (word = '') AND (spelling = '')
+)) AND (version <= toUInt64(toUnixTimestamp64Nano(now64(9) - toIntervalSecond(10))))
+HAVING max(version) > 0;
 
 -- loom.memory_term_freq_refresh
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_term_freq_refresh

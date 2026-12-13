@@ -331,6 +331,8 @@ def create_app(config: Config) -> Starlette:
                 "contract_version": CONTRACT_VERSION,
                 "extractor": {"name": NAME, "version": VERSION},
                 "max_bytes": config.max_bytes,
+                # every DOCX, HTML and PDF artifact says whether it checked for hidden text
+                "hidden_text": True,
                 "formats": [
                     {"format": fmt, "options": opts} for fmt, opts in _FORMAT_OPTIONS.items()
                 ],

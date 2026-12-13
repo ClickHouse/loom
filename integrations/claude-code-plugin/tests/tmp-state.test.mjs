@@ -85,18 +85,26 @@ test("touchPrivateFile moves a state file's mtime to now, on every OS", () => {
   assert.equal(touchPrivateFile(f), false);
 });
 
-test("no sweep of other state, an older plugin's included, takes an offhold file", () => {
+test("no sweep of other state, an older plugin's included, takes an offhold file or a code event file", () => {
   // The stale-state sweep's pattern for every other kind of state: older plugins
   // remove what it takes after a day, whatever the file holds.
   const others = [
+    /^loom-(?!mcp-project-|code-events)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/,
     /^loom-(?!shunt-log-|mcp-project-)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/,
     /^loom-(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/,
   ];
   const hold = path.basename(offholdPath("s1", { tmp: os.tmpdir() }));
   assert.match(hold, /^loom-offhold-[0-9a-f]{12}\.hold\.json$/);
+  // lib/code-events.mjs's spool, claim and retry files: their lines wait for a server that may answer 404 for days.
+  const events = [
+    "loom-code-events-0123456789ab.events.jsonl",
+    "loom-code-events-claim-0123456789ab.events.jsonl",
+    "loom-code-events-retry-0123456789abcdef.jsonl",
+  ];
   for (const re of others) {
     assert.doesNotMatch(hold, re);
     assert.doesNotMatch(`${hold}.4242.a1b2c3.tmp`, re);
+    for (const name of events) assert.doesNotMatch(name, re);
   }
 });
 

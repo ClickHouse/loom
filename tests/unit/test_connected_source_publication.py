@@ -27,6 +27,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, home, mirror_uri
 from server.knowledge.store import blobs, chunks, documents
 from server.memory.domain.provenance import pipeline_actor
 from tests.unit.principals import acting_as
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 
 _ORIGINAL = b"the original connected document"
@@ -44,6 +45,7 @@ class _World(_AuthorityWorld):
     def __init__(self, monkeypatch: pytest.MonkeyPatch, http: httpx.AsyncClient) -> None:
         self.events: list[str] = []
         self.held: dict[asyncio.Task[Any], list[str]] = {}
+        FakeLeases.install(monkeypatch)  # source claims in memory, for every world built on it
         super().__init__(monkeypatch, http)
         assert self.source is not None
         self.source = replace(self.source, mirror=_MIRROR)
