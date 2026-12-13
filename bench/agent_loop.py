@@ -130,6 +130,10 @@ class ToolOutcome:
     # What the dispatcher saw that the text does not carry: an error's status and excerpt,
     # the ingest load when the call was sent. Copied to ToolCall.trace for the row.
     trace: dict[str, Any] = field(default_factory=dict)
+    # Tool search only: the tool definitions the call loaded, offered from the next
+    # request on, and a text the client adds after that turn's tool results.
+    loads: list[dict[str, Any]] = field(default_factory=list)
+    note: str = ""
 
 
 @dataclass
@@ -172,18 +176,22 @@ async def run_loop(
     *,
     model: str,
     system: str,
-    tools: Sequence[dict[str, Any]],  # built once per arm; never changed here
+    tools: Sequence[dict[str, Any]],  # built once per arm; grows only by tool search loads
     first_user: list[dict[str, Any]],  # content blocks of the first user turn
     dispatcher: Dispatcher,
     limits: LoopLimits,
     model_sem: asyncio.Semaphore,  # bounds the model requests in flight across loops
+    after_first: Sequence[dict[str, Any]] = (),  # messages sent after the first user turn
 ) -> LoopResult:
     """Ask, run the tools the model calls, and ask again until it answers in text.
+
+    A tool search result's loaded definitions join the offered tools from the next
+    request on, and its note follows that turn's tool results, as Claude Code sends them.
 
     A model request that still fails after its retries (429, 5xx, a transport error)
     ends the loop with `error` set and every request paid so far; any other HTTP error
     (a request the API refuses, a bad key) raises, since every loop would fail alike."""
-    messages: list[dict[str, Any]] = [{"role": "user", "content": first_user}]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": first_user}, *after_first]
     requests: list[RequestUsage] = []
     calls: list[ToolCall] = []
     calls_left, searches_left = limits.tool_calls, limits.tool_search_calls
@@ -222,7 +230,15 @@ async def run_loop(
                 if ok:
                     calls_left -= 1
             granted.append(ok)
-        tool_results = await _run_calls(dispatcher, uses, granted, limits.result_chars, calls)
+        tool_results, outcomes = await _run_calls(
+            dispatcher, uses, granted, limits.result_chars, calls
+        )
+        offered = {t["name"] for t in tools}
+        loaded = [t for o in outcomes for t in o.loads if t["name"] not in offered]
+        if loaded:  # a new list: the unchanged one is reused as is on every request
+            tools = [*tools, *{t["name"]: t for t in loaded}.values()]
+        notes = dict.fromkeys(o.note for o in outcomes if o.note)
+        tool_results += [{"type": "text", "text": note} for note in notes]
         messages.append({"role": "user", "content": tool_results})
     return LoopResult(
         answer=answer,
@@ -242,11 +258,13 @@ async def _run_calls(
     granted: list[bool],
     result_chars: int,
     calls: list[ToolCall],
-) -> list[dict[str, Any]]:
-    """One tool_result per tool_use, in block order: the granted calls run together and
-    are appended to `calls`; a call past its budget gets BUDGET_MESSAGE as an error."""
+) -> tuple[list[dict[str, Any]], list[ToolOutcome]]:
+    """One tool_result per tool_use, in block order, and the outcomes of the granted
+    calls: those run together and are appended to `calls`; a call past its budget gets
+    BUDGET_MESSAGE as an error."""
     ran = [use for use, ok in zip(uses, granted, strict=True) if ok]
-    outcomes = iter(await asyncio.gather(*(_timed(dispatcher, use) for use in ran)))
+    timed = await asyncio.gather(*(_timed(dispatcher, use) for use in ran))
+    outcomes = iter(timed)
     results = []
     for use, ok in zip(uses, granted, strict=True):
         if not ok:
@@ -270,7 +288,7 @@ async def _run_calls(
             )
         )
         results.append(_tool_result(use["id"], content, is_error=outcome.is_error))
-    return results
+    return results, [outcome for outcome, _ in timed]
 
 
 async def _timed(dispatcher: Dispatcher, use: dict[str, Any]) -> tuple[ToolOutcome, int]:

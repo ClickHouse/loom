@@ -92,7 +92,7 @@ def test_revise_writes_the_row_it_read(
 ) -> None:
     """Fails when a revision of a procedure stored under another agent and session is
     written under the request's own tuple, where no row holds the hash it was read at:
-    the write is refused on every attempt and the op ends in an internal error."""
+    the write is refused on every attempt and the op answers 503 `ADMISSION_CONTENDED`."""
     landed = _stored_under(monkeypatch, at)
     out = asyncio.run(
         handle_procedure_revise(ProcedureReviseInput(**_ASKED, graph=_graph("a", "b", "verify")))
@@ -110,7 +110,7 @@ def test_evolve_writes_the_row_it_read(
 ) -> None:
     """Fails when the evolved graph of a procedure stored under another agent and session
     is written under the request's own tuple, where no row holds the hash it was read
-    at: the write is refused on every attempt and the op ends in an internal error."""
+    at: the write is refused on every attempt and the op answers 503 `ADMISSION_CONTENDED`."""
     landed = _stored_under(monkeypatch, at)
     out = asyncio.run(handle_procedure_evolve(ProcedureEvolveInput(**_ASKED)))
     (write,) = landed
@@ -136,7 +136,7 @@ def test_a_write_refused_at_the_stored_row_is_read_again(monkeypatch: pytest.Mon
 def test_a_plan_item_revises_the_procedure_stored_under_an_empty_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the accept of a correction plan ends in an internal error on a
+    """Fails when the accept of a correction plan ends in a 503 `ADMISSION_CONTENDED` on a
     `procedure` item whose stored target holds an empty session: the item's revision
     reads the row under that session and writes it there, and the item is `applied`."""
     at = ("cli", "-", "")

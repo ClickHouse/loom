@@ -23,16 +23,22 @@ checkouts to `repo_dir_mode`, not here.
 from __future__ import annotations
 
 import logging
+import math
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.ttl_cache import TtlCache
+
 logger = logging.getLogger("loom.code_index.registry")
 
-_DONE: set[tuple[str, str]] = set()
+# The branches this process registered, or found registered.
+_DONE: TtlCache[tuple[str, str], bool] = TtlCache(math.inf, name="code.registered", maxsize=50_000)
 # The branches whose maintainer sync ran in this process after the self-service
 # registry was read: before that read the sync does nothing, so it runs again.
-_SYNCED: set[tuple[str, str]] = set()
+_SYNCED: TtlCache[tuple[str, str], bool] = TtlCache(
+    math.inf, name="code.maintainers_synced", maxsize=50_000
+)
 
 
 def describe(repo: str, branch: str) -> str:
@@ -51,7 +57,7 @@ async def sync_maintainers(cfg: Any, client: Any) -> None:
     read = registry_read()  # before the sync: a read landing during it is not this sync's
     await maintainers.sync_quietly(cfg.org, cfg.namespace, ch=client)
     if read:
-        _SYNCED.add((cfg.org, cfg.namespace))
+        _SYNCED.put((cfg.org, cfg.namespace), True)
 
 
 async def ensure_registered(
@@ -77,7 +83,7 @@ async def ensure_registered(
         account = nullcontext() if account_held else account_change(cfg.org, cfg.namespace)
         async with account, admins_change(cfg.org, cfg.namespace):
             inserted = await _write_row(cfg, client)
-        _DONE.add(key)
+        _DONE.put(key, True)
         if sync:
             await sync_maintainers(cfg, client)
         return inserted

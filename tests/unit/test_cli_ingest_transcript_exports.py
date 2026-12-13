@@ -16,58 +16,7 @@ import pytest
 
 from server.cli import shell
 from server.cli._transcript_exports import read_export_zip, redact_head, redact_secrets
-
-
-class _Resp:
-    def __init__(self, body: dict[str, Any]) -> None:
-        self._raw = json.dumps(body).encode("utf-8")
-
-    def __enter__(self) -> _Resp:
-        return self
-
-    def __exit__(self, *a: Any) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self._raw
-
-
-class _Server:
-    """Fake conversation.import endpoint with idempotency, capability, and recording switch."""
-
-    def __init__(
-        self,
-        *,
-        logging_on: bool = True,
-        advertise_import_op: bool = True,
-        has_import_op: bool = True,
-    ) -> None:
-        self.logging_on = logging_on
-        self.advertise_import_op = advertise_import_op
-        self.has_import_op = has_import_op
-        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
-        self.calls: list[dict[str, Any]] = []
-
-    def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
-        url = getattr(req, "full_url", "")
-        if url.endswith("/v1/ops.capabilities"):
-            ops = [{"name": "conversation.append", "request_fields": ["org", "namespace", "agent"]}]
-            if self.advertise_import_op:
-                ops.append(
-                    {"name": "conversation.import", "request_fields": ["ts", "source_class"]}
-                )
-            return _Resp({"ops": ops})
-        if url.endswith("/v1/conversation.import") and not self.has_import_op:
-            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
-        body = json.loads(req.data)
-        self.calls.append(body)
-        if not self.logging_on:
-            return _Resp({"msg_id": body["msg_id"], "stored": False, "reason": "logging_disabled"})
-        key = (body["thread_id"], body["msg_id"])
-        if key in self.rows:
-            return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": "duplicate"})
-        self.rows[key] = body
-        return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": ""})
+from tests.unit.transcript_fakes import Server as _Server
 
 
 def _args(src: Path, **kw: Any) -> argparse.Namespace:
@@ -291,7 +240,9 @@ def test_recording_disabled_stops_without_storing(
     monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert len(server.rows) == 0
-    assert "recording is disabled" in capsys.readouterr().out
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Record conversations is off for n, so nothing is stored.")
+    assert out[1:] == ["stopped after 0 turn(s)"]
 
 
 @pytest.mark.asyncio
@@ -1334,7 +1285,7 @@ def test_normalize_turn_timestamps_floors_at_1900_and_zip_bounds(
         msg_id="m1",
         ts=datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC),
     )
-    norm = _exports._normalize_turn_timestamps([t0, t1], conv_ts=None)
+    norm = _exports.normalize_turn_timestamps([t0, t1], conv_ts=None)
     assert norm[0].ts == datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC)
     assert norm[1].ts == datetime(1900, 1, 1, 0, 0, 0, 1000, tzinfo=UTC)
 

@@ -427,9 +427,13 @@ async def render_all(cases: Sequence[Case] | None = None) -> tuple[list[CaseRun]
     # for the render too: a `.env` that turns it off would otherwise move
     # every vector-ranked shape (142 of them) between the CLI and CI. A case
     # that enumerates the flag as an axis still renders both forms.
+    # `auth_required` is pinned off, the value of the CI step that checks
+    # `shapes.txt`: handlers read it at call time and send other statements
+    # with sign-in on, so the file would otherwise depend on the environment.
     set_quantized_codes_supported(True)
     patch_parts.reset()
-    with _flushers_held(), _settings_applied({"vector_search_quantized_codes": True}):
+    pinned = {"vector_search_quantized_codes": True, "auth_required": False}
+    with _flushers_held(), _settings_applied(pinned):
         try:
             runs = [await run_case(c) for c in (cases or all_cases())]
         finally:

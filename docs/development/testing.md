@@ -161,7 +161,11 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
   after a change to one of those statements, run `make write-shapes` against a server
   from the changed tree under the ClickHouse storage authority, and commit the rewritten
-  files with the change.
+  files with the change. Against a server that lists no code repository (`code.repos`),
+  each case and `make write-shapes` fail with one message and write no file:
+  `memory.search` reads a hit's code links only where a repository is configured. CI's
+  servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and `LOOM_CODE_REPO`
+  (`.github/workflows/ci.yml`); start the server with the same three.
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
@@ -206,8 +210,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   (`test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile`
   and the test of the reads beside it) are in `tests/integration/test_restore_reconcile.py`,
   because they run `loom reconcile`, which acts on the whole deployment: CI runs that
-  file alone, in file order (`pytest -p no:randomly`), as the last step of each storage
-  part, over that part's database.
+  file and `tests/integration/test_worker_restore_reconcile.py` (the drills over worker
+  sources) apart from the rest, in file order (`pytest -p no:randomly`), as the last
+  step of each storage part, over that part's database.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:
@@ -294,8 +299,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   table with an `org` column and the residue is counted; residue fails the run.
   `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
   registry row for a source worker names its org to the `worker_source_org` fixture, which
-  deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
-  one, and the restore drills run before the purge. A connected source row a test writes
+  deletes those rows when the test ends: after a ClickHouse restore `loom reconcile`
+  removes a registration whose account Postgres does not hold and refuses a worker row no
+  account can vouch for, and the restore drills run before the purge. A connected source
+  row a test writes
   by hand carries a connection id of its own, minted as an account's is
   (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
   on any other.
@@ -531,6 +538,7 @@ repository access (`permissions: contents: read`).
 | `integration-oldest`   | a ClickHouse of the oldest release Loom runs on, migrated from empty, a booted server in the posture of a numbered `integration` part, and `pytest tests/integration -m oldest_clickhouse`: the cases whose behaviour depends on the ClickHouse release                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `shard-weights`        | after the `unit`, `integration` and `integration-postgres` jobs, also when one failed, and not in a cancelled run: merges the unit and integration parts' JUnit reports into `tests/shard_weights.json` and the Postgres 18 storage parts' into `tests/shard_weights_postgres.json`, and uploads both as the `shard-weights` artifact, the seconds per test file, to commit when the parts drift apart                                                                                                                                                                                                                                                                                                                                                                               |
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability in four parts (`LOOM_TEST_SHARD`, dealt by `tests/shard_weights_postgres.json`), each followed by the whole-database restore drills over its own database; the first part also runs the durability drills on private physical standbys. Isolation covers the auth-on gates. Every integration test that needs a Postgres runs in one of the job's pytest steps, and `tests/unit/test_storage_profile_census.py` fails when one is left out. Each job uses its own stores and keeps the 90-minute job limit ([Postgres](../operations/postgres.md)) |
+| `tenant-isolation`     | `tests/integration/test_cross_principal_leakage.py` and `test_read_scope_isolation.py`, whole, against a server that requires auth, one check per mode: `tenant isolation (clickhouse)`, `(postgres-16)` and `(postgres-18)`, with integration-postgres's standby and pool caps, and `tenant isolation (chdb)` on Loom Lite (`tests/integration/_lite_server.py --auth`), which runs nothing until the chdb-core release Lite pins is on PyPI and the pull request that turns it on removes the `CHDB_CHECK` switch. No other job runs the two files, and `tests/unit/test_isolation_gate_census.py` fails when one does, when a check narrows them or runs with auth off, or when either file writes a store with its own SQL or inserts a memory row itself                        |
 | `mixed-version`        | `scripts/gates/mixed_version.py`, twice: builds N-1 and N side by side on one ClickHouse. First N-1 is `HEAD~1` (on a pull request the first parent of its merge commit, the branch it targets as the merge was made; on a push the previous commit) and boots first. Then N-1 is a published release that starts on the schema N created (`--schema-from-head`): it serves beside N; creating its own schema, and N migrating it, are not checked                                                                                                                                                                                                                                                                                                                                   |
 | `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist` and the Anthropic 1.11 band on Node 22.13.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `sdk-rust`             | dependency resolution with Rust-version fallback, `cargo fmt --check`, `cargo test --locked` (response, HTTP contract and documentation tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo doc --locked --no-deps` with warnings refused, `cargo package --locked` and packaged license verification; Rust 1.85.1 and stable                                                                                                                                                                                                                                                                                                                                                                                                                                       |

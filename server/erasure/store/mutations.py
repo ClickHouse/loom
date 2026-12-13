@@ -20,6 +20,7 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -52,6 +53,11 @@ _MUTATION_POLL_SLOW_AFTER_S = 30.0
 # arbiter, as it is for every other step.
 _MUTATION_FIRST_SEEN_GRACE_S = 15.0
 _MUTATION_FAIL_POLLS = 3
+# Polls that report any failure this long in a row fail the step, under the 60 s floor of
+# a worker's pass deadline, so `erasure_recovery` counts the attempt and resumes the next
+# saga in the same pass.
+# not a setting: past the recovery pass deadline, one such mutation stalls every resume
+_MUTATION_FAIL_WAIT_S = 45.0
 
 
 class MutationFailed(RuntimeError):
@@ -301,14 +307,20 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.code_answers",
         "loom.entity_vectors",
         "loom.chunks",
+        "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.session_summaries",
         "loom.memory_evidence",
+        # A session saga's turns: one session's rows sit in a few parts of a wide table.
+        "loom.conversations",
         "loom.conversation_embeddings",
         "loom.embedding_cache",
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
+        # A code hook's events: one user's rows sit in every monthly part, and the
+        # table has no projection.
+        "loom.code_hook_events",
     }
 )
 
@@ -363,7 +375,11 @@ async def wait_for_mutation(
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
     seen = False
+    # The polls in a row that report a failure: when the first came, and how many of them
+    # named a reason other than running out of memory.
+    failing_since: float | None = None
     failing = 0
+    last_reason = ""
     while True:
         rows = await ch.query_all(
             _mutation_sql(pending_only=False), params=_mutation_params(table, tag)
@@ -386,15 +402,39 @@ async def wait_for_mutation(
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))
             reason = str(row.get("latest_fail_reason") or "")
-            failing = failing + 1 if reason else 0
-            if failing >= _MUTATION_FAIL_POLLS:
-                raise MutationFailed(
-                    f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
-                )
+            if not reason:
+                failing_since = None
+                failing = 0
+            else:
+                last_reason = reason
+                if failing_since is None:
+                    failing_since = elapsed
+                    # Logged when the polls begin to report a failure, not at every poll.
+                    log.warning(
+                        "erasure: mutation %s on %s failed on a part; the step waits "
+                        "while ClickHouse retries it: %s",
+                        row.get("mutation_id"),
+                        table,
+                        reason,
+                    )
+                # A part that ran out of memory is one ClickHouse retries once the server
+                # has room, so its poll does not count toward `_MUTATION_FAIL_POLLS`.
+                if error_code(reason) != MEMORY_LIMIT_EXCEEDED_CODE:
+                    failing += 1
+                if failing >= _MUTATION_FAIL_POLLS:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
+                    )
+                if elapsed - failing_since >= _MUTATION_FAIL_WAIT_S:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} has failed for "
+                        f"{elapsed - failing_since:.0f}s: {reason}"
+                    )
         if elapsed >= budget:
+            last_failure = f"; last failure: {last_reason}" if last_reason else ""
             raise MutationStillRunning(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
-                f"(parts_to_do={row.get('parts_to_do') if row else '?'})"
+                f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
         await asyncio.sleep(
             _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S

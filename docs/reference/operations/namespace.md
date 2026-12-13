@@ -732,7 +732,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |
 | `findings` | `list[_NamespaceValidateFinding]` | One entry per check that ran, including checks whose count is 0. |
-| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), as "name: reason". |
+| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark), as "name: reason". |
 | `keys_scoped` | `int` | How many keys the report was scoped to (0 = whole namespace), so a caller can tell a per-task report from a full one. |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |

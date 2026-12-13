@@ -128,7 +128,8 @@ def decide_links(
 ) -> list[UpdateLink]:
     """Pure half: which peers form a value-update pair with the new row, and
     which side is older. `peers` rows carry memory_id, memory_key, value,
-    valid_at, cos; the side with the later valid_at is the newer one."""
+    valid_at, cos and undecided; the side with the later valid_at is the newer one.
+    An undecided peer is never the newer side: no row retires behind an idea."""
     out: list[UpdateLink] = []
     n_at = _as_dt(new_at)
     for p in peers:
@@ -146,6 +147,8 @@ def decide_links(
         if n_at is None or p_at is None or n_at.date() == p_at.date():
             continue
         new_is_newer = n_at > p_at
+        if not new_is_newer and p.get("undecided"):
+            continue
         pid = str(p.get("memory_id") or "")
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
@@ -180,11 +183,13 @@ async def _peers_codes_first(
     min_cosine: float,
     user_id: str = "",
 ) -> list[dict[str, Any]]:
-    """The row's nearest live peers of its type at cosine `min_cosine` or more, inside
-    the write's scope, nearest first, by the conflict check's two-stage read
+    """The row's nearest live everywhere peers of its type at cosine `min_cosine` or
+    more, inside the write's scope, nearest first, by the conflict check's two-stage read
     (`conflicts.nearest_peer_rows`): codes-first, falling back to the full-width join
-    only past `_PEER_MAX_K` candidates."""
+    only past `_PEER_MAX_K` candidates. A scoped row neither retires nor is retired
+    behind ("use port 8081 for now" never supersedes "dev server uses port 8080")."""
     from server.memory.app.conflicts import nearest_peer_rows
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
     params: dict[str, Any] = {
         "org": org,
@@ -198,13 +203,15 @@ async def _peers_codes_first(
     scope = _writer_scope(user_id)
     if scope is None:
         return []
-    rows = await nearest_peer_rows(ch, params, scope, limit=8)  # as the join's LIMIT 8
+    # 8: as the join's LIMIT 8.
+    rows = await nearest_peer_rows(ch, params, scope, write_scope=EVERYWHERE_KEY, limit=8)
     return [
         {
             "memory_id": str(r["memory_id"]),
             "memory_key": r["memory_key"],
             "value": r["value"],
             "valid_at": r["valid_at"],
+            "undecided": bool(r.get("undecided")),
             "cos": 1.0 - float(r["dist"]),
         }
         for r in rows

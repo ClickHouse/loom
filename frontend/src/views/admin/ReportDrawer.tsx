@@ -178,13 +178,27 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
   );
 }
 
-/** The revision a report was filed about. A memory's is its row's write time, read from the
- *  decimal text so no digit is rounded; a document's is its number. */
-function reportedRevision(kind: string | undefined, text: string): ReactNode {
-  if (kind === "document") return text ? `Revision ${text}` : null;
+/** A reported revision in words, the same on every surface of the Reports tab. A memory's
+ *  is the time its row was written (`time`, ISO), read from the decimal text so no digit
+ *  is rounded, and the text itself where it is no write time; a document's is its number.
+ *  Null where there is none to show. */
+export function revisionWords(
+  kind: string | undefined,
+  text: string,
+): { time: string } | { words: string; mono: boolean } | null {
+  if (kind === "document") return text ? { words: `Revision ${text}`, mono: false } : null;
   const written = versionTime(text);
-  if (written) return <ListTime time={written} />;
-  return text && text !== "0" ? <span className="font-mono">{text}</span> : null;
+  if (written) return { time: written };
+  return text && text !== "0" ? { words: text, mono: true } : null;
+}
+
+/** The revision a report was filed about, drawn from `revisionWords`; `quiet` as
+ *  `ListTime` takes it, for a table row. */
+export function reportedRevision(kind: string | undefined, text: string, quiet?: boolean): ReactNode {
+  const revision = revisionWords(kind, text);
+  if (revision === null) return null;
+  if ("time" in revision) return <ListTime time={revision.time} quiet={quiet} />;
+  return revision.mono ? <span className="font-mono">{revision.words}</span> : revision.words;
 }
 
 /** What a report was resolved with: the revision that corrected the item, drawn as the

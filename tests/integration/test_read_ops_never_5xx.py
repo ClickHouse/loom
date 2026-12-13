@@ -36,6 +36,7 @@ _ROLE10_WRITERS = {
     "memory.cross_promote",
     "conflicts.propose_revision",
     "code.outcome",
+    "code.hook_events",
     "memory.demonstrate",
     "namespace.validate",
     "knowledge.synthesize",

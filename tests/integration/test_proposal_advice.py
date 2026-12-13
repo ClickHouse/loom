@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 _TEXTS = {
@@ -29,8 +30,10 @@ _TEXTS = {
 class _Trial:
     """One fresh org and namespace with an admin token, and the calls a trial is made of."""
 
-    def __init__(self, http: httpx.AsyncClient, mint: Callable[..., str]) -> None:
+    def __init__(self, http: httpx.AsyncClient, mint: Callable[..., str], authority: str) -> None:
         self.http = http
+        # The storage authority of the server under test.
+        self.postgres = authority == "postgres"
         self.org = unique_org("advice")
         self.namespace = f"advice-{uuid.uuid4().hex[:6]}"
         self.scope = {"org": self.org, "namespace": self.namespace}
@@ -49,6 +52,20 @@ class _Trial:
             "memory.set", {"agent": "w", "memory_key": key, "value": _TEXTS[key], "proposed": True}
         )
         assert wrote["status"] == "proposed", wrote
+
+    async def published(self, n: int) -> None:
+        """The `n` proposals a case wrote are in ClickHouse, which the listing and a run's
+        close read. Under the Postgres authority a write of a new key answers at its
+        commit and is published afterwards, so this waits until the namespace counts
+        them. Under the ClickHouse authority the write stored the row: nothing waits,
+        and a row that lands late fails the case."""
+        if not self.postgres:
+            return
+
+        async def counted() -> bool:
+            return (await self.call("memory.proposals", {"count_only": True}))["total"] == n
+
+        await eventually(counted, description=f"{n} pending proposals counted")
 
     async def pass_twice(self, key: str) -> None:
         """Two graded runs that relied on `key`: the default policy's pass threshold."""
@@ -88,7 +105,8 @@ async def trial(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> AsyncIterator[_Trial]:
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as http:
-        yield _Trial(http, mint_test_token)
+        authority = str((await http.get("/v1/health")).json()["storage_authority"])
+        yield _Trial(http, mint_test_token, authority)
 
 
 def _codes(proposal: dict[str, Any]) -> list[str]:
@@ -103,6 +121,7 @@ async def test_a_ready_proposal_is_advised_accept_until_a_conflict_is_recorded(
         "memory.set", {"agent": "w", "memory_key": "fact_parts", "value": "Patch parts are final"}
     )
     await trial.propose("lesson_parts")
+    await trial.published(1)
     untested = (await trial.listed())["lesson_parts"]
     assert (untested["ready"], untested["advice"], _codes(untested)) == ("", "", ["untested"])
 
@@ -128,6 +147,7 @@ async def test_only_ready_filters_on_ready(trial: _Trial, ch_client: Any) -> Non
     """Fails when a blocked row leaves the `only="ready"` listing."""
     for key in ("lesson_parts", "lesson_merges", "lesson_mutations"):
         await trial.propose(key)
+    await trial.published(3)
     for key in ("lesson_parts", "lesson_merges"):
         await trial.pass_twice(key)
     every = await trial.listed()
@@ -153,6 +173,7 @@ async def test_count_only_and_a_cut_page_compute_no_advice(
 
     for key in _TEXTS:
         await trial.propose(key)
+    await trial.published(len(_TEXTS))
     advise = proposal_advice.advise
     advised: list[str] = []
 

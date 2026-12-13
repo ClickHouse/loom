@@ -83,9 +83,7 @@ async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -
         return [subject]
     if _GENERATION.get(org, 0) != generation:
         return out  # the directory changed while this read ran
-    left = settings.grant_cache_ttl_seconds - (time.monotonic() - started)
-    if left > 0:
-        _CACHE.put(key, tuple(out), ttl_s=left)
+    _CACHE.put(key, tuple(out), started=started)
     return out
 
 

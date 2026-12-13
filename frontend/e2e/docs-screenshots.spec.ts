@@ -1313,6 +1313,8 @@ test.describe("docs screenshots", () => {
     await page.getByRole("button", { name: "New token" }).click();
     await expect(page.getByRole("radio", { name: "Everything you belong to" })).toBeChecked();
     await capture(page, "dashboard-new-token");
+    // A signed-in person picks the credential type before Create token is enabled.
+    await page.getByRole("radio", { name: "Standard token" }).click();
     await page.getByRole("button", { name: "Create token" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Token created")).toBeVisible();

@@ -11,6 +11,7 @@ from typing import ClassVar
 from urllib.parse import urlsplit, urlunsplit
 
 from server.clients._http import get_model_client
+from server.core import request_work
 from server.embedding._cache import cached_embed
 from server.embedding._provider import MalformedEmbedding, retrying, vector
 from server.llm import customer, gateway
@@ -83,13 +84,14 @@ class CompatibleEmbedder:
         key = self._key or (await gateway.bearer("", self._endpoint) if gateway.keyless() else "")
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         headers |= customer.headers(who)
-        async for attempt in retrying():
-            with attempt:
-                response = await get_model_client().post(
-                    self._endpoint, json=payload, headers=headers, follow_redirects=False
-                )
-                response.raise_for_status()
-                data = response.json()
+        with request_work.provider_wait():
+            async for attempt in retrying():
+                with attempt:
+                    response = await get_model_client().post(
+                        self._endpoint, json=payload, headers=headers, follow_redirects=False
+                    )
+                    response.raise_for_status()
+                    data = response.json()
         entries = data.get("data") if isinstance(data, dict) else None
         if not isinstance(entries, list) or len(entries) != len(texts):
             raise MalformedEmbedding("embedding response count does not match input count")

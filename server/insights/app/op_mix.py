@@ -79,6 +79,8 @@ _READ = {
     # The facts on trial and their graded counts
     "memory.proposals",
     "memory.copy_rule.list",
+    # A proposed edit to a repository's instruction file; it writes nothing
+    "memory.instructions_plan",
 }
 _UPDATE = {
     "memory.update",
@@ -92,6 +94,8 @@ _UPDATE = {
     "memory.move",
     # Accepting or rejecting a proposal revises its lifecycle
     "memory.proposal_decide",
+    # A new version without the scope tags, or with them back
+    "memory.apply_everywhere",
 }
 _ANNOTATE = {
     "memory.link",
@@ -106,6 +110,8 @@ _ANNOTATE = {
     "memory.outcome_run",
     "memory.lock",
     "memory.unlock",
+    # Records which memories a repository's instruction files carry; writes no memory row
+    "memory.instructions_sync",
 }
 _DELETE = {
     "memory.delete",

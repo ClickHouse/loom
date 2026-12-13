@@ -576,13 +576,20 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
         from server.memory.api.models_search import MemorySearchInput
         from server.memory.app.search import handle_memory_search
         from server.memory.app.search.scoring import one_per_key, per_key_fetch
+        from server.memory.domain.request_repo import without_request_repo
 
         # The scan takes the asking org's slot, not the bound org's: other orgs' asks must
         # not fill the bound org's share. The slot is held for the whole search, its model
         # calls included, as the search's own scans of the bound org run uncounted.
         # The bound namespace only, whatever the deployment's default scope: an excerpt
         # of the caller's other namespaces would reach every reader of the code cache.
-        with tenant_slots.vector_scan(asking_org), tenant_slots.uncounted():
+        # Nothing an instruction file carries is left out: Loom's model reads these
+        # excerpts, and the cached answer serves requests from any repository.
+        with (
+            tenant_slots.vector_scan(asking_org),
+            tenant_slots.uncounted(),
+            without_request_repo(),
+        ):
             out = await handle_memory_search(
                 MemorySearchInput(
                     org=mem_org,

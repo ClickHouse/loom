@@ -47,6 +47,7 @@ from server.memory.domain.corpus_synthesis import ground_citations
 from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
@@ -312,8 +313,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         }
 
     async def _delete(inp: Any) -> Any:
-        gone = w.docs.pop(inp.source_uri, None)
-        return writes.KnowledgeDeleteOutput(deleted=gone is not None, chunks_tombstoned=1)
+        deleted = w.docs.pop(inp.source_uri, None) is not None
+        return writes.KnowledgeDeleteOutput(
+            deleted=deleted,
+            chunks_tombstoned=1,
+            outcome="deleted" if deleted else "unchanged",
+            revision=0,
+            written=deleted,
+        )
 
     monkeypatch.setattr(writes, "handle_knowledge_upsert", _upsert)
     monkeypatch.setattr(writes, "handle_knowledge_delete", _delete)

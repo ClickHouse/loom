@@ -120,19 +120,20 @@ KINDS: tuple[Kind, ...] = (
         kind="proposal",
         reason=(
             "The row was written as a proposal and waits for a person to accept or reject "
-            "it. Its served count holds the reads of every live copy of its key; 0 means "
-            "no read returned the key, and a read returns a proposal only when it asks for "
-            "proposals."
+            "it. An admin of the namespace decides it; in a namespace that is its writer's "
+            "own, the writer keeps or drops a session memory it wrote. Its served count "
+            "holds the reads of every live copy of its key; 0 means no read returned the "
+            "key, and a read returns a proposal only when it asks for proposals."
         ),
         settle_op="memory.proposal_decide",
-        settle_role="admin",
+        settle_role="writer",
     ),
     Kind(
         kind=CURATOR_DRAFT_KIND,
         reason=(
-            "The curator drafted an answer to a repeated question from a shared document. "
-            "It is a candidate, not a fact, and no reader is served it until an admin "
-            "accepts or rejects it."
+            "The curator drafted an answer to a repeated question or to a missing-knowledge "
+            "report from a shared document. It is a candidate, not a fact, and no reader "
+            "is served it until an admin accepts or rejects it."
         ),
         settle_op="learnings.review",
         settle_role="admin",

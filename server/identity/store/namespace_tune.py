@@ -417,7 +417,7 @@ async def relation_profiles(
               AND (subject IN {{ents:Array(String)}} OR object IN {{ents:Array(String)}})
               AND match(relation, {{pattern:String}})
               AND {_held_value(_STATING, GRAPH_HOLDER_SQL, scope_and(scope, params))})
-        WHERE entity IN {{ents:Array(String)}}
+        WHERE side.1 IN {{ents:Array(String)}}
         GROUP BY entity, relation, role
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
         """,

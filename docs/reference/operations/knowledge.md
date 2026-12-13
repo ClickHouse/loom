@@ -35,6 +35,10 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
+| `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
+| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write). |
 | `chunks_created` | `int` | How many chunks the content was split into and embedded. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
@@ -63,6 +67,7 @@ Batched ingestion: many documents in one CH round-trip.
 | `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
+| `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -336,8 +341,12 @@ Soft-delete a document by source_uri: writes its tombstone.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
+| `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
+| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
-| `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was restored or written again before the delete took its claim. |
+| `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
 
 ## `knowledge.formats`
 
@@ -790,12 +799,15 @@ The namespace's report queue, newest change first: every report for an admin, th
 | `reporter` | `str` | `''` |  |
 | `assigned_to_me` | `bool` | `False` | Only reports whose assignee is the person behind your token; not accepted beside `assignee`. |
 | `filed_by_me` | `bool` | `False` | Only reports the person behind your token filed; not accepted beside `reporter`. |
+| `target_version` | `int \| str \| None` | `None` | Only reports about this version or revision of `target_key`, which it is sent with; a decimal string keeps a memory version exact in JavaScript. |
+| `group_by` | `list[Literal['target']]` | *(computed)* | ["target"] answers `targets`, one row for each reported revision with its counts, in place of `reports`. |
 | `limit` | `int` | `50` |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reports` | `list[KnowledgeReport]` |  |
-| `truncated` | `bool` | True when more reports match than `limit`; narrow the filters to see the rest. |
+| `targets` | `list[KnowledgeReportTarget]` | With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. |
+| `truncated` | `bool` | True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. |
 
 ## `knowledge.reports.submit`
 
@@ -1529,6 +1541,39 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
 
+## `knowledge.source.worker_assign_preview`
+
+Preview an assignment of a document source to a worker subject and write nothing.
+
+`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. |
+| `name` | `str` | required | The source name, unique in the namespace. |
+| `worker_subject` | `str` | required | The subject whose token syncs the source: an agent's (sa:<trust>:<agent>), or a service account's that is no agent's. |
+| `reader` | `str` | required | The reader the worker runs: a lower-case letter, then letters, digits or _. |
+| `ref` | `str` | required | The host's id of the connection: lower-case letters, digits and -. |
+| `generation` | `int` | required | The connection's generation at the host, from 1. |
+| `profile_digest` | `str` | required | The approved reader profile's SHA-256, 64 hex digits. |
+| `selection` | `str` | required | `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. |
+| `changed_since` | `bool` | `False` | Ask the container only for what changed since the last pass. |
+| `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
+| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. |
+| `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source's name as the assignment would store it. |
+| `source_id` | `str` | The stored source's id when the assignment would change it or leave it as it is; '' when it would make the source, whose id the assignment makes. |
+| `created` | `bool` | Whether the assignment would make the source. |
+| `changed` | `bool` | Whether the assignment would write a row; false when the stored assignment is already as sent. |
+| `access_rule` | `KnowledgeSourceAccessRule` | Who will read the copies, as knowledge.source.list and knowledge.source.inspect then answer it for the source. |
+| `stores_copy` | `bool` | Whether a copy of each document is stored; true for an assigned source. |
+| `includes_later_matches` | `bool` | Whether documents the items do not name now are included later: true for `listed`, whose container the worker lists on each pass; false for `selected`. |
+| `item_count` | `int` | How many items the assignment names. |
+
 ## `knowledge.source.worker_capabilities`
 
 Read what the server behind the caller's own worker account supports; nothing is stored.
@@ -1951,6 +1996,10 @@ Edit doc-level metadata (title, description, tags).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
+| `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
+| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
 | `updated` | `bool` | True when the title, description or tags changed; a reindex's rewrite shows in chunks_reindexed. |
 | `title` | `str` | Echo the post-update state so the client doesn't need to refetch. |
 | `description` | `str` | The document's description after the call. |
@@ -1984,6 +2033,10 @@ Same fields as knowledge.add.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
+| `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
+| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |

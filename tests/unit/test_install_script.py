@@ -1425,6 +1425,7 @@ def test_a_disabled_clickhouse_loom_is_told_to_enable(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
     assert result.returncode == 0, result.stderr
     assert "claude plugin enable clickhouse-loom@loom" in result.stdout
+    assert "unless your organization's policy blocks it" in result.stdout
     assert (
         'claude plugin install clickhouse-loom@loom --config "server_url='
         'http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"` points it here'

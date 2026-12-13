@@ -203,7 +203,7 @@ async def test_a_high_row_re_set_with_fewer_entities_ends_the_dropped_ones(ch, o
     else:
         new = value if how == "same value" else value + "."
         await _high_set(org, "s1", "contact", new, **narrowed)
-    assert await _open_edge_pairs(ch, org) == {("alice smith", "bob jone")}
+    assert await _open_edge_pairs(ch, org) == {("alice smith", "bob jones")}
 
 
 async def test_a_relabel_to_high_closes_mined_facts_and_keeps_declared_edges(ch, org) -> None:

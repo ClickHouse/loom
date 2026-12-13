@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from fastapi import HTTPException
 
@@ -17,6 +18,7 @@ from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where, session_where, user_where
 from server.memory.api.models_bulk import MemoryBulkGetInput, MemoryBulkGetOutput
@@ -32,18 +34,22 @@ from server.memory.api.models_crud import (
     MemoryStatusesOutput,
     _MemoryListEntry,
 )
+from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_search import (
     MemoryAggregateInput,
     MemoryAggregateOutput,
     _AggregateRow,
 )
+from server.memory.app import scope_ended, serve_line
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
+from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
+from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -192,7 +198,12 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
         log.warning("exposure-ledger schedule failed (non-fatal): %s", e)
 
 
-_list_counts_cache: dict[tuple[Any, ...], tuple[int, int]] = {}
+# A listing's (total, today) counts, keyed by its filters and the namespace version they
+# were read at: a write moves the version, so an entry is never stale and only the bound
+# drops it.
+_list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
+    math.inf, name="memory.list_counts", maxsize=2048
+)
 
 
 def reset_list_counts_cache() -> None:
@@ -210,12 +221,78 @@ _STATUS_FLAGS: tuple[
 )
 
 
+class MemoryIdFilter(TypedDict):
+    """The id filters of a list, as the store's list and count reads take them: the ref
+    states an `instruction_state` matches (None = no such filter), the id prefix a
+    `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
+    `applies="ended"`, the session lineages that ended and the merged branches as (repo
+    tag, branch tag, merged at)."""
+
+    ref_states: list[str] | None
+    id_prefix: str
+    applies: str
+    ended_lineages: list[str]
+    merged: list[tuple[str, str, datetime]]
+
+
+# The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
+_INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
+    "present": ("present", "kept"),
+    "declined": ("declined",),
+}
+
+
+async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
+    """The id filters `instruction_state`, `marker` and `applies` ask for, or None when no
+    memory is in the asked state, so the list reads nothing in loom.memory. The state is
+    gated by the per-replica cache the entries' refs read behind, so the two agree, and an
+    org that never synced pays no refs read. The marker and a scope need no read: a marker
+    in an open rules PR has no ref yet, so the list matches it against loom.memory itself.
+    `applies="ended"` reads which sessions and branches of the namespace ended first."""
+    from server.memory.app import instruction_hide
+    from server.memory.store import instructions as refs_store
+
+    ref_states = None
+    if input.instruction_state:
+        ref_states = list(_INSTRUCTION_STATES[input.instruction_state])
+        if not (
+            await instruction_hide.org_has_refs_cached(input.org)
+            and await refs_store.any_memory_in_state(input.org, input.namespace, ref_states)
+        ):
+            return None
+    id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
+    ended_lineages: list[str] = []
+    merged: list[tuple[str, str, datetime]] = []
+    if input.applies == "ended":
+        ended_lineages, merged = await scope_ended.ended_filter(input.org, input.namespace)
+        if not (ended_lineages or merged):
+            return None
+    return {
+        "ref_states": ref_states,
+        "id_prefix": id_prefix,
+        "applies": input.applies,
+        "ended_lineages": ended_lineages,
+        "merged": merged,
+    }
+
+
+async def _instruction_refs(
+    input: MemoryListInput, sha256_by_id: dict[str, str]
+) -> dict[str, list[InstructionRef]]:
+    """The listed memories' instruction-file refs, keyed by memory id: one read per page,
+    and none in an org that never synced an instruction file."""
+    from server.memory.app.instructions import instruction_refs_by_id
+
+    return await instruction_refs_by_id(input.org, input.namespace, sha256_by_id, op="memory.list")
+
+
 async def _hidden_under_prefix(
     input: MemoryListInput,
     identity: Any,
     tag_filter: TagFilter | None,
     served: ServedFlags,
     total: int,
+    ids: MemoryIdFilter,
 ) -> dict[str, Any]:
     """How many rows under the asked prefix the status filter hid, when the answer is otherwise
     empty — a prefix listing is a lookup by name, and "0 keys" while the keys exist misleads a
@@ -242,6 +319,7 @@ async def _hidden_under_prefix(
         include_superseded=True,
         include_proposed=True,
         scope=request_scope(),
+        **ids,
     )
     if every <= total:
         return {}
@@ -287,7 +365,10 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     _served = served_flags(input)  # duplicates and superseded rows
 
     if input.sort_by == "score":
-        return _project_entries(await _list_by_score(input, tag_filter, _served), keep)
+        ids = await _memory_id_filter(input)
+        if ids is None:
+            return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
+        return _project_entries(await _list_by_score(input, tag_filter, _served, ids), keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
@@ -296,12 +377,25 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     nsv = await memory_repo.namespace_version(input.org, input.namespace)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
-    if known is not None and namespace_version and str(known) == namespace_version:
+    # Not under `applies="ended"`: what has ended moves with time, not with the version.
+    if (
+        known is not None
+        and input.applies != "ended"
+        and namespace_version
+        and str(known) == namespace_version
+    ):
         return MemoryListOutput(
             entries=[],
             truncated=False,
             namespace_version=namespace_version,
             unchanged=True,
+        )
+    # After the watermark, so a poll that learns "nothing moved" reads no ref.
+    ids = await _memory_id_filter(input)
+    if ids is None:
+        return _project_entries(
+            MemoryListOutput(entries=[], truncated=False, namespace_version=namespace_version),
+            keep,
         )
 
     # A caller that wants the number and not the page gets the two counts and no rows (asking
@@ -326,6 +420,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             include_tombstoned=input.include_tombstoned,
             preview=True,  # The stored 2 KB preview, not the value
             **_served,
+            **ids,
             scope=scope,
         )
     # Sampled before the rows so a poller never misses a write, and again after: a write in
@@ -337,11 +432,17 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
     rows_read = len(rows)
+    # A row whose located version was gone before its preview was read is left out, after
+    # the page's own figures are taken: the next read lists it at its head.
+    rows = [r for r in rows if not r.value_unread]
     rows = await _served_by_authority(input, rows, _served)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
+    refs = await _instruction_refs(
+        input, {str(r.memory_id): _trust.row_content_sha256(r) for r in rows}
+    )
     total, today = await _list_counts(
-        input, identity, tag_filter, _served, scope, namespace_version
+        input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
     return _project_entries(
@@ -349,7 +450,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             total=total,
             today=today,
             namespace_version=namespace_version,
-            **await _hidden_under_prefix(input, identity, tag_filter, _served, total),
+            **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
             entries=[
                 _MemoryListEntry(
                     memory_key=r.memory_key,
@@ -386,6 +487,8 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     # A short secret's hash can be guessed; a high row's comes with the value.
                     content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
                     char_limit=r.char_limit,
+                    instruction_refs=refs.get(str(r.memory_id), []),
+                    fact_scope_label=person_label(input.org, r.tags, r.actor),
                 )
                 for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
             ],
@@ -396,6 +499,22 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     )
 
 
+async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
+    """The memory.list op: `handle_memory_list`, with today's session and branch entries
+    off the request's line marked as ended when they are (`scope_ended.mark_ended`). Under
+    `applies="ended"` every entry is: the filter listed only those. Only the op marks
+    them: procedure.list lists through `handle_memory_list` and serves no such mark. An
+    entry of a list at another time keeps the state it had then."""
+    out = await handle_memory_list(input)
+    today = [e for e in out.entries if e.verdict is None]
+    if input.applies == "ended":
+        for e in today:
+            e.fact_scope_ended = True
+    else:
+        await serve_line.mark_ended(input.org, input.namespace, today, op="memory.list")
+    return out
+
+
 async def _list_counts(
     input: MemoryListInput,
     identity: Any,
@@ -403,8 +522,11 @@ async def _list_counts(
     _served: ServedFlags,
     scope: Any,
     namespace_version: str,
+    ids: MemoryIdFilter,
 ) -> tuple[int, int]:
-    """The total and today counts, remembered per (scope, namespace version, UTC day)."""
+    """The total and today counts, remembered per (scope, namespace version, UTC day). Not
+    remembered under an `instruction_state` filter: a sync changes the ids it matches and
+    leaves the namespace version as it was."""
     # The two counts under FINAL are remembered per (scope, namespace version, UTC day) — a
     # changed page recomputes them once, not on every poll that saw a change.
     from datetime import UTC, datetime
@@ -429,10 +551,15 @@ async def _list_counts(
         bool(input.undecided_only),
         bool(input.include_tombstoned),
         tuple(sorted(_served.items())),
+        ids["id_prefix"],
+        ids["applies"],
         namespace_version,
         _today_start.date().isoformat(),
     )
-    cached = _list_counts_cache.get(count_key)
+    # Not under `applies="ended"` either: what has ended moves with time, not with the
+    # namespace version.
+    remembered = bool(namespace_version) and ids["ref_states"] is None and ids["applies"] != "ended"
+    cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached
     else:
@@ -448,6 +575,7 @@ async def _list_counts(
             undecided_only=input.undecided_only,
             include_tombstoned=input.include_tombstoned,
             **_served,
+            **ids,
             scope=scope,
         )
         # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
@@ -465,12 +593,11 @@ async def _list_counts(
             include_tombstoned=input.include_tombstoned,
             created_since=_today_start,
             **_served,
+            **ids,
             scope=scope,
         )
-        if namespace_version:
-            if len(_list_counts_cache) > 2048:
-                _list_counts_cache.clear()
-            _list_counts_cache[count_key] = (total, today)
+        if remembered:
+            _list_counts_cache.put(count_key, (total, today))
     return total, today
 
 
@@ -492,7 +619,10 @@ async def _served_by_authority(
 
 
 async def _list_by_score(
-    input: MemoryListInput, tag_filter: TagFilter | None, served: ServedFlags
+    input: MemoryListInput,
+    tag_filter: TagFilter | None,
+    served: ServedFlags,
+    ids: MemoryIdFilter,
 ) -> MemoryListOutput:
     """sort_by="score": `evidence_count + recall_count*0.5` DESC with the optional
     per-memory_type `quotas` cap; tags match in any case."""
@@ -553,6 +683,7 @@ async def _list_by_score(
     if input.undecided_only:
         # Unaliased: the usage fold's join adds only `usage_*` columns.
         where.append(memory_stage.UNDECIDED_SQL)
+    memory_repo.memory_id_where(where, params, **ids)
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1
@@ -568,7 +699,7 @@ async def _list_by_score(
             evidence_count, recall_count, last_recalled_at,
             tags, entities, source_trace, sensitivity,
             verified_by, verified_sha256, content_sha256,
-            agent, user_id, session_id, redacted_at,
+            agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
@@ -603,9 +734,12 @@ async def _list_by_score(
         params=params,
     )
     score_total = int(_total_row["n"]) if _total_row else 0
+    refs = await _instruction_refs(
+        input, {str(r["memory_id"]): _trust.selected_row_sha256(r) for r in rows_dict}
+    )
     return MemoryListOutput(
         total=score_total,
-        entries=[_score_entry(r) for r in rows_dict],
+        entries=[_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows_dict],
         truncated=truncated,
         rows_read=rows_read,
     )
@@ -631,9 +765,9 @@ def _within_quotas(
     return kept
 
 
-def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
-    """One score-ordered list row. A 'high' row's value, hash and entities are readable by
-    key only, through an audited read."""
+def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEntry:
+    """One score-ordered list row and its instruction-file refs. A 'high' row's value, hash
+    and entities are readable by key only, through an audited read."""
     high = r.get("sensitivity") == "high"
     return _MemoryListEntry(
         memory_key=r["memory_key"],
@@ -660,6 +794,8 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
         verified_by=r.get("verified_by") or "",
         verification=_trust.row_verification(r),
         sensitivity=r.get("sensitivity") or "",
+        instruction_refs=refs,
+        fact_scope_label=person_label(r["org"], r.get("tags") or [], r.get("actor") or ""),
     )
 
 

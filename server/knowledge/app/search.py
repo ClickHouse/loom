@@ -276,7 +276,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         WHERE {" AND ".join(where)}
         ORDER BY distance ASC
         LIMIT {{top_k:UInt32}}
-        {vector_search_settings(table="loom.chunks")}
+        {vector_search_settings(limit=q.top_k, table="loom.chunks")}
     """
     rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
     return [vector_hit(r, float(r["distance"])) for r in rows]

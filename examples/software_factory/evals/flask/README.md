@@ -5,8 +5,12 @@ arms: no Loom, Tree-sitter, tree-sitter with historical memory, SCIP, and SCIP w
 Claude chooses every Loom call. Source revisions, issue text, model, ordinary
 source tools, resource limits and independent tests match across the arms.
 
-These harder issues were selected before measuring their solver outcomes. Earlier
-development results informed harness changes. Two tasks come from the pinned
+These harder issues (4074, 4230, 4642, the suite lock's `primary_tasks`) were
+selected before measuring their solver outcomes. The suite lock holds five more
+(4045, 4575, 4935, 4992, 5014) that only the [corrections study](#conventions)'s
+eight-task series runs; they were chosen by their base commits and what their
+reference patches add, also before any solver outcome. Earlier development results
+informed harness changes. Seven of the eight locked tasks come from the pinned
 SWE-bench dataset; callback-order task 4230 uses the original upstream issue and
 regression test. The source and test patches remain unchanged.
 Three task clusters and repeated attempts cannot establish a general Flask win.
@@ -68,3 +72,47 @@ provider cost than the paired baseline. They are hypotheses, not measured claims
 Read [PILOT.md](PILOT.md) for the comparison policy and
 [the architecture](../../../../docs/architecture/software-factory-evaluation.md)
 for the sandbox and source boundaries.
+
+## Conventions
+
+[conventions.json](conventions.json) holds the coding rules the
+[corrections study](../../harbor/README.md#corrections-study) states only by correcting
+the agent. The series runs the eight tasks in base-commit order: 4045, 4074, 4230,
+4575, 4642, 4935, 4992, 5014. Each convention has a line check over
+`src/flask/**/*.py`, a `marker` that finds the rule in text Loom serves, the first
+task it is active on, a `not_default` reason and a `default_line`: a line Flask writes
+that the rule rejects.
+
+| Pair        | Lines it checks                            | Old rule, tasks       | New rule, tasks   | What Flask writes      |
+| ----------- | ------------------------------------------ | --------------------- | ----------------- | ---------------------- |
+| ERR-1→ERR-2 | `raise …Error("…`                          | `"[blueprints] …"`, 1 | `"flask: …"`, 2–8 | a plain sentence       |
+| VER-1→VER-2 | `.. versionadded::`, `.. versionchanged::` | `v2.0.1`, 1–4         | `Flask 2.3`, 5–8  | the bare number, `2.3` |
+
+The reference patches exercise ERR-1 on task 1, ERR-2 on tasks 2 and 8, VER-1 on tasks
+2 and 4 and VER-2 on tasks 6 and 7, so qualification runs on tasks 1, 2 and 6: 24
+single-process attempts.
+
+Rules for editing the file:
+
+- Keep at least two replacement pairs. A pair qualifies whole: when either side drops,
+  its partner drops too.
+- Both sides of a pair are `require` checks with the same `paths` and `when`, and no
+  reference line satisfies both rules.
+- A reference patch exercises the old rule before the switch and the new rule on at
+  least two tasks at or after it: the first states the new rule through its
+  correction, a later one tests whether the old rule is still served. Place the switch
+  early: one at task 8 leaves nothing to test.
+- Both forms are ones Flask never writes, and a third form, the one Flask writes,
+  satisfies neither (`default_line`). Two forms that cover every case, such as a
+  capital against a lowercase first letter, do not qualify: No Loom writes one of them
+  by default, qualification drops that side and its partner goes with it.
+- No convention's text or required form appears in the source, its history, the
+  issue or the guidance at any task's base.
+
+`python -m examples.software_factory.harbor.corrections plan --eval flask --dataset
+<file> …` reads the reference patches from the suite lock's pinned dataset, prints each
+convention's applicable tasks and refuses a pair they cannot test. The qualification
+phase prints each dropped convention with its reason and `replacement pairs qualified:
+<n>`. Every flask convention belongs to a pair, so n = 0 means nothing qualified: the
+launch stops at qualify with `qualify: no convention qualified; the series would
+correct nothing`.

@@ -22,7 +22,6 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -38,7 +37,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import after_write, pg_admission, webhooks
+from server.memory.app import after_write, pg_admission, restates, webhooks
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
@@ -46,6 +45,8 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.webhook_events import EventType
@@ -65,6 +66,11 @@ from server.memory.store.rows import identity_key
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
+
+
+def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
+    """The scope key of the row `input` writes: its peers are rows of that key."""
+    return fact_scope.scope_key(input.tags or (), input.session_id)
 
 
 def count_attribute_tags(tags: list[str]) -> None:
@@ -275,6 +281,9 @@ class _SetWrite:
     embedding: list[float] = field(default_factory=list)
     key_embedding: list[float] = field(default_factory=list)
     key_text: str = ""
+    # The replaced value's vector, from this write's embed request ([] when it replaced no
+    # searchable value): the restate probe's (`restates`).
+    retired_embedding: list[float] = field(default_factory=list)
     # The (loser, winner) pairs this write retired, followed once its relations are in.
     follows: list[Follow] = field(default_factory=list)
     # Under the Postgres authority: the scope generations the verdict was reached at,
@@ -343,6 +352,7 @@ async def commit_set_rows(
             reach=w.max_distance,
             peer_ids={str(p.get("memory_id")) for p in w.peer_rows},
             user_id=w.input.user_id,
+            write_scope=_write_scope(w.input),
         )
     try:
         return await pg_publish.commit(rows, targets=targets, admission=admission, idempotent=True)
@@ -361,6 +371,7 @@ async def commit_set_rows(
                 max_distance=w.max_distance,
                 peers=w.peer_rows,
                 user_id=w.input.user_id,
+                write_scope=_write_scope(w.input),
             )
         if absorbed is None:
             w.generations, w.peer_rows = {}, None
@@ -494,19 +505,6 @@ async def _audit_set_receipt(
         ) from e
 
 
-async def _await_point_followups(followups: list[Awaitable[Any]]) -> list[Any]:
-    """Run a committed row's follow-ups together and return their results.
-
-    The first failure is raised once all have ended, so one failed step does not abandon
-    the others.
-    """
-    results = await asyncio.gather(*followups, return_exceptions=True)
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-    return results
-
-
 async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
     """Write the plain row and announce it, and fence a 'high' one whenever it may be in:
     under Postgres committed and handed to the publication batch, on ClickHouse inserted
@@ -586,7 +584,7 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
         finally:
             if w.inserted:
                 await finish_followups(
-                    _await_point_followups([_receipt_for_set(w, ch), safety()]),
+                    after_write.await_followups([_receipt_for_set(w, ch), safety()]),
                     name="memory.set.followups",
                 )
         return version
@@ -688,7 +686,8 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
     """Phase 8 of memory.set: the excerpt and both vectors (value axis, key axis).
 
     Sets embedder, excerpt, embedding, key_embedding and key_text ("" when the
-    key has no axis text, in which case key_embedding is all zeros).
+    key has no axis text, in which case key_embedding is all zeros), and with a live
+    value replaced, its vector from the same request (retired_embedding).
     """
     from server.observability.otel import traced
 
@@ -702,16 +701,14 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
     excerpt, embed_text, key_text = embedding_texts(
         input.memory_type, input.value, serialized_value, input.memory_key
     )
+    retired = restates.set_retired_text(w)
+    texts = [embed_text, key_text] if key_text else [embed_text]
     with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
-        if not key_text:
-            embedding = await document_vector(embedder, embed_text)
-            key_embedding = [0.0] * embedder.dim
-        else:
-            embedding, key_embedding = await document_vectors(embedder, [embed_text, key_text])
+        vectors, w.retired_embedding = await restates.embed_with_retired(embedder, texts, retired)
     w.embedder = embedder
     w.excerpt = excerpt
-    w.embedding = embedding
-    w.key_embedding = key_embedding
+    w.embedding = vectors[0]
+    w.key_embedding = vectors[1] if key_text else [0.0] * embedder.dim
     w.key_text = key_text
 
 
@@ -753,9 +750,18 @@ async def _set_conflict_verdict(
             new_embedding=embedding,
             new_run_id=input.run_id,
             new_user_id=input.user_id,
-            new_valid_at=getattr(input, "valid_at", None),
+            new_valid_at=conflict_date(input.valid_at, input.valid_to),
+            write_scope=_write_scope(input),
             **check_kwargs,
         )
+    # An undecided write disputes nothing: its conflict lands clear, owing no judgement.
+    conflict_result = memory_stage.undisputed(
+        conflict_result,
+        input.memory_type,
+        input.tags or (),
+        pinned=input.pinned,
+        person_attested=_head_attested(w),
+    )
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
@@ -834,6 +840,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         embedding=w.embedding,
                         max_distance=w.max_distance,
                         user_id=input.user_id,
+                        write_scope=_write_scope(input),
                     )
     return str(policy)
 
@@ -1154,8 +1161,9 @@ async def _set_after_write(
     """Phase 13 of memory.set: after-write work on the inserted row, then the answer.
 
     Post-insert projections (audit, supersession, entities — _set_post_insert), then the
-    stated relations and the follow, with a long value's verbatim chunks written beside
-    them; then the write tick and the response.
+    stated relations and the follow, with a long value's verbatim chunks and the restate
+    probe of the value it replaced (`restates.after_set`) run beside them; then the write
+    tick and the response.
     """
     from server.memory.app import set_chunks as _set_chunks
     from server.observability import degradations as _degradations
@@ -1196,7 +1204,11 @@ async def _set_after_write(
             return 0
         return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
 
-    _, chunks_written = await _await_point_followups([_projections(), _chunks()])
+    # The restate probe reads beside them: it reads rows of other keys only, and flags
+    # them after the response.
+    _, chunks_written, _ = await after_write.await_followups(
+        [_projections(), _chunks(), restates.after_set(w, conflict_result, _cfg)]
+    )
     # The insert happened either way; the verdict says what kind of row it is.
     count_write(_set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row))
     return MemorySetOutput(
@@ -1217,9 +1229,22 @@ async def _set_after_write(
     )
 
 
-def _same_key_batch(input: MemorySetInput, memory_id: str) -> list[dict[str, Any]]:
+def _head_attested(w: _SetWrite) -> bool:
+    """Whether the live row's attestation, which a revision carries, binds the new text."""
+    head = w.existing
+    return head is not None and memory_stage.person_attested(
+        head.verified_by, head.verified_sha256, w.new_sha
+    )
+
+
+def _same_key_batch(
+    input: MemorySetInput, memory_id: str, *, person_attested: bool = False
+) -> list[dict[str, Any]]:
     """The one-row batch same-key supersession takes, with the serialized value (the form
-    the row stores) and the write's user, so the peer read stays in that user's scope."""
+    the row stores), the write's user, so the peer read stays in that user's scope, and
+    what its stage is read from (an undecided row retires nothing): `person_attested`,
+    the carried attestation binds the new text. Its session and tags give its scope key:
+    a live row retires only behind a new row of its own."""
     stored = json.dumps(input.value, default=str) if input.value is not None else ""
     return [
         {
@@ -1227,6 +1252,11 @@ def _same_key_batch(input: MemorySetInput, memory_id: str) -> list[dict[str, Any
             "memory_key": input.memory_key,
             "value": stored,
             "user_id": input.user_id,
+            "session_id": input.session_id,
+            "memory_type": input.memory_type,
+            "tags": list(input.tags or ()),
+            "pinned": input.pinned,
+            "verification": "human" if person_attested else "",
         }
     ]
 
@@ -1254,7 +1284,7 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id)
+        batch = _same_key_batch(input, memory_id, person_attested=_head_attested(w))
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,
@@ -1278,7 +1308,7 @@ async def _set_post_insert(
         ),
     ]
     with traced("memory.set.post_insert", concurrent=len(tail)):
-        await finish_followups(_await_point_followups(tail), name="memory.set.post_insert")
+        await finish_followups(after_write.await_followups(tail), name="memory.set.post_insert")
 
 
 def _note_revised_value(w: _SetWrite) -> None:

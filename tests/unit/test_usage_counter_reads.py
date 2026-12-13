@@ -117,8 +117,9 @@ async def _same_rows(_org: str, rows: list[dict[str, Any]]) -> tuple[list[dict[s
     return rows, 0
 
 
-async def _no_guidance(_org: str, rows: list[dict[str, Any]]) -> list[None]:
-    return [None] * len(rows)
+async def _no_guidance(_org: str, rows: list[dict[str, Any]]) -> tuple[list[None], list[None]]:
+    """`recall_guidance_with_events` with no guidance and no event read."""
+    return [None] * len(rows), [None] * len(rows)
 
 
 async def test_the_counters_are_the_row_raised_to_its_own_usage_totals(kept: KeptCH) -> None:
@@ -194,6 +195,7 @@ async def test_the_score_list_orders_and_serves_the_raised_counters(
         MemoryListInput(org=ORG, namespace=NS, agent="x", sort_by="score"),
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": ""},
     )
     assert [e.memory_key for e in out.entries] == ["seeded", "used", "unused"]
     assert {
@@ -210,7 +212,7 @@ async def test_the_stacks_recent_recall_finds_rows_by_their_raised_counters(
     from server.memory.app import stack
 
     monkeypatch.setattr(stack, "current_file_rows", _same_rows)
-    monkeypatch.setattr(stack, "recall_guidance_for_rows", _no_guidance)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", _no_guidance)
     fill = stack._StackFill(budget=4000)
     await stack._stack_recent(kept, MemoryStackInput(org=ORG, namespace=NS, agent="x"), fill)
     assert [(e.memory_key, e.recall_count, e.last_recalled_at) for e in fill.entries] == [
@@ -277,7 +279,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
         ],
     )
     monkeypatch.setattr(stack, "current_file_rows", _same_rows)
-    monkeypatch.setattr(stack, "recall_guidance_for_rows", _no_guidance)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", _no_guidance)
     recent: dict[str, list[tuple[str, int]]] = {}
     for sid in ("s1", "s2"):
         fill = stack._StackFill(budget=4000)
@@ -292,6 +294,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
         MemoryListInput(org=ORG, namespace=NS, agent="z", session_id="s1", sort_by="score"),
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": ""},
     )
     # Served at its totals, ranked at its write's counts.
     assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]
@@ -308,7 +311,7 @@ async def test_the_stacks_pinned_rows_serve_their_raised_counters(
         "ALTER TABLE loom.memory UPDATE pinned = 1 WHERE 1 SETTINGS mutations_sync = 2"
     )
     monkeypatch.setattr(stack, "current_file_rows", _same_rows)
-    monkeypatch.setattr(stack, "recall_guidance_for_rows", _no_guidance)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", _no_guidance)
     fill = stack._StackFill(budget=4000)
     await stack._stack_pinned(kept, MemoryStackInput(org=ORG, namespace=NS, agent="x"), fill)
     assert {e.memory_key: (e.recall_count, e.last_recalled_at) for e in fill.entries} == {

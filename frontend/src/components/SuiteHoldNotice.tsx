@@ -115,8 +115,8 @@ export function SuiteHoldNotice({
             // A div: Click UI draws the external link's icon as one.
             <div>
               {/* Results for a document are recorded with its address in place of a key. */}
-              Record passing results for this hash{" "}
-              {sourceUri ? "with knowledge.suites.submit_results (source_uri)" : "from a runner"}, then {retry} again.{" "}
+              Record passing results for this hash from a runner{sourceUri ? ", under the document's address" : ""},
+              then {retry} again.{" "}
               <Link
                 href={navigationHref("admin:suites", { suite })}
                 size="sm"

@@ -3,18 +3,18 @@
     {
       "frontmatter": {
         "name": "loom-memory",
-        "description": "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact to keep, and at the end of a substantial task."
+        "description": "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact, and when a task ends."
       },
       "files": [
         {
           "path": "SKILL.md",
-          "digest": "sha256:7b0f2d3a3b493775ed41dc16f50419096a4160778954f36fef9d17cffa8519e1",
-          "size": 4864
+          "digest": "sha256:1aeed23a7bddc730abd5e412f23237e907a826228b7e9d1340d067b491abf6c9",
+          "size": 4840
         },
         {
           "path": "reference.md",
-          "digest": "sha256:f017fa47ebb59d1bb4e5836878c05b692b117fc317b52d779680b65afa106588",
-          "size": 10575
+          "digest": "sha256:ea46e86ff2696e7fa94b0457699a6ccda0125731669d299b29f1ed63e96c252d",
+          "size": 12512
         }
       ]
     },
@@ -31,8 +31,8 @@
         },
         {
           "path": "reference.md",
-          "digest": "sha256:8b8e6f79534edb21f45d3012094da2e661eb1c9fd114564562bbb08f0f1a9084",
-          "size": 7594
+          "digest": "sha256:14128f265b2e5f30d53dd609a564523cc7f50caf67f1fe2bbd7a23b9e4358e3f",
+          "size": 7628
         }
       ]
     }

@@ -324,9 +324,9 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
 
 
 def _register_process_gauges(meter: Any) -> None:
-    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age and,
-    under the Postgres authority, the Postgres connections of this process; no store is
-    touched."""
+    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age, the
+    event loop's lag and, under the Postgres authority, the Postgres connections of this
+    process; no store is touched."""
 
     # Process descriptors: fd exhaustion otherwise first shows as every
     # embedding pass failing. Each process
@@ -462,21 +462,20 @@ def _register_process_gauges(meter: Any) -> None:
         unit="{second}",
     )
 
-    def _org_usage_age_cb(_options: Any) -> Any:
+    def _loop_lag_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        from server.core import org_quota
+        from server.observability import loop_lag
 
-        return [Observation(round(org_quota.measure_age_s(), 1))]
+        worst = loop_lag.take_worst_ms()
+        return [] if worst is None else [Observation(round(worst, 1))]
 
     meter.create_observable_gauge(
-        name="loom.org_usage.measure_age_s",
-        callbacks=[_org_usage_age_cb],
-        description="Age, seconds, of the last count of every org's live memories and "
-        "sources this process read; 0 where no org limit is counted",
-        # an annotation unit: an OTLP-to-Prometheus export names it
-        # loom_org_usage_measure_age_s
-        unit="{second}",
+        name="loom.event_loop.lag_ms",
+        callbacks=[_loop_lag_cb],
+        description="The longest a timer on this server process's event loop ran late "
+        "since the last export: the wait a request sees before its time starts",
+        unit="ms",
     )
     # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
     if _settings.pg_dsn:

@@ -59,7 +59,7 @@ import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
-import { KINDS, kindLabel } from "./SuiteCase";
+import { KINDS, kindLabel } from "../../lib/suiteCaseWords";
 import { SuiteCaseForm } from "./SuiteCaseForm";
 import { SuiteDrafts } from "./SuiteDrafts";
 import { SELECTION, SelectionField } from "./SuiteSelection";

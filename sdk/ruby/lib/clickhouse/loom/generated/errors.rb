@@ -765,7 +765,7 @@ module ClickHouse
       CODE = "ORG_SIGNUP_NEEDS_QUOTA"
     end
 
-    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
+    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry, or with no router in the deployment's own org directory: suspended, or in a state this build does not know…
     class OrgSuspended < Error
       CODE = "ORG_SUSPENDED"
     end
@@ -860,7 +860,7 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
-    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds: `unit` (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the count taken at `measured_at` (UTC; null…
+    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's `usage` as counted at `measured_at`…
     class QuotaExceeded < Error
       CODE = "QUOTA_EXCEEDED"
     end
@@ -903,6 +903,11 @@ module ClickHouse
     # `REPO_QUOTA`: HTTP 409. 409 — the org holds as many repository indexes as its limit (`limit`): an org's own limit set through `/v1/admin/tenant_quota.set`, else `code_self_service_max_repos`.
     class RepoQuota < Error
       CODE = "REPO_QUOTA"
+    end
+
+    # `REQUEST_DEADLINE`: HTTP 504. 504 — a write the request was about to start was refused: the request ran past its write deadline, 600 s after the check that admitted it.
+    class RequestDeadline < Error
+      CODE = "REQUEST_DEADLINE"
     end
 
     # `REQUEST_INTERRUPTED`: Server code
@@ -1387,6 +1392,7 @@ module ClickHouse
       "REPO_FROM_CONFIG" => RepoFromConfig,
       "REPO_NOT_INDEXED" => RepoNotIndexed,
       "REPO_QUOTA" => RepoQuota,
+      "REQUEST_DEADLINE" => RequestDeadline,
       "REQUEST_INTERRUPTED" => RequestInterrupted,
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,

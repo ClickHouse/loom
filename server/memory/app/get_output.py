@@ -11,8 +11,9 @@ from server.core.hashing import served_content_sha256
 from server.core.past_time import Coverage
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.app.serve_line import person_label
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
-from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.store.rows import MemoryRow
@@ -66,6 +67,7 @@ def row_output(
     undecided_by_tags = (
         memory_stage.stage_of(row.memory_type, tags, person_attested=attested) == "undecided"
     )
+    scope, branch = fact_scope.wire_of(tags)
     return MemoryGetOutput(
         found=True,
         canonical_key=canonical_key,
@@ -110,6 +112,9 @@ def row_output(
             row.memory_type, tags, person_attested=attested, pinned=row.pinned
         ),
         kept_tags=memory_stage.adopted_tags(tags, ("user",)) if undecided_by_tags else [],
+        fact_scope=scope,
+        fact_branch=branch,
+        fact_scope_label=person_label(row.org, tags, row.actor),
         **extra,
     )
 

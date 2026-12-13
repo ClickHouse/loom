@@ -69,8 +69,9 @@ switches an install back to the bundled container.
   `docker compose --project-directory ~/.loom run --rm loom loom …`, not by pointing a
   checkout's `LOOM_ENV_FILE` at it, which reads the escapes differently.
 - **Setup.** With a server of your own the installer runs `loom ch-setup` before it
-  starts Loom. It creates the `loom` database and the read-only `loom_reader` user
-  (below), and checks the version and the grants. Run it again at any time with
+  starts Loom. By default it creates the `loom` database and the read-only `loom_reader`
+  user (below), and checks the version and the grants. For [replicated MergeTree
+  tables](#replicated-mergetree-tables), create both databases first. Run setup again with
   `docker compose --project-directory ~/.loom run --rm loom loom ch-setup`; what is
   already in place is left alone. A `loom_reader` whose profile or grants differ from what
   `ch-setup` gives it is rebuilt to exactly that (SELECT on `loom.*` only, the current
@@ -390,9 +391,8 @@ out of `.env`.
 
 ## ClickHouse requirements
 
-Loom needs no server config of its own: the table settings it relies on are set on its
-tables (`032_table_settings.sql`), and `loom ch-setup` makes the database and the reader
-user with SQL.
+Loom sets the table settings it relies on in `032_table_settings.sql`. By default,
+`loom ch-setup` creates the database and the reader user with SQL.
 
 | Requirement               | Why                                                                                                                                                                                                                                                                        | ClickHouse Cloud                                                                            | Self-managed                                                                                                                                                                                            |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -402,6 +402,12 @@ user with SQL.
 | `Quantized` codec (26.8+) | codes-first vector search: a fresh install creates its vector columns coded when `LOOM_EMBEDDING_DIM` is a multiple of 8                                                                                                                                                   | with `enable_quantized_codec` on ([recommended settings](#recommended-clickhouse-settings)) | nothing to configure; an older server gets plain vectors and full-precision scans                                                                                                                       |
 | `aiEmbed` (26.7+)         | only `loom reembed --in-database`                                                                                                                                                                                                                                          | where the service version has it                                                            | needs a named collection (`named_collections.xml.template`)                                                                                                                                             |
 
+- **Memory.** ClickHouse needs at least 4 GiB of memory, with or without the Postgres
+  authority. A smaller server runs fewer merge threads (2 at 2 GiB, 3 at 3 GiB, 16 from
+  4 GiB), and an erasure's mutations rewrite every part of each ClickHouse table they
+  change through them, so below 4 GiB an erasure takes several times as long.
+  [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's merge
+  pool to a server's 16 and needs a machine with 4 GiB as well.
 - **Newer servers.** Features past the floor are probed where they are used: the
   `Quantized` codec, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation where
   it is off). Before 26.8 a vector read can leave wrong entries in the query condition
@@ -428,10 +434,49 @@ user with SQL.
   experimental NLP flag is read-only there; the runner drops it, and `stem()` runs
   without it.
 - **Self-managed.** A single node is durable only to its own disk and has no
-  point-in-time recovery; high availability is a Keeper ensemble and
-  `ReplicatedMergeTree`, an operator project.
+  point-in-time recovery. For high availability, configure a Keeper ensemble and
+  [replicated MergeTree tables](#replicated-mergetree-tables).
 
 How Loom uses ClickHouse is in [ClickHouse](../architecture/clickhouse.md).
+
+### Replicated MergeTree tables
+
+On a fresh self-managed installation, set `LOOM_CH_REPLICATED_MERGETREE=true` to
+create MergeTree-family tables with replicated engines.
+
+1. Configure ClickHouse so it can create `ReplicatedMergeTree` tables without explicit
+   Keeper paths or replica names. The default settings use the `shard` and `replica`
+   macros. Replicas of the same shard share a shard name and have distinct replica names.
+2. Before `loom ch-setup` or the first migration, create the database named by
+   `LOOM_CH_DATABASE` (default `loom`) with `ENGINE = Replicated` on every replica.
+   Some refreshable materialized views replace the entire contents of a table. The database
+   coordinates each refresh so only one replica runs it.
+3. Before setup, also create the database named by
+   `LOOM_CH_TELEMETRY_DATABASE` (default `loom_telemetry`) with `ENGINE = Replicated`
+   on every replica. The telemetry table `sli_minute` uses the same replication settings.
+4. Configure remote authentication for the cluster ClickHouse creates automatically
+   with the name of `LOOM_CH_DATABASE`. During a [view cutover](../development/migrations.md#runner-directives),
+   Loom uses this cluster to check for running refreshes on every replica, even when
+   `LOOM_CH_CLUSTER` names a different cluster. The user on each remote replica needs
+   `SELECT` on `system.view_refreshes` and permission to see the views in the Loom
+   database, such as `SHOW TABLES` on `loom.*`.
+
+Once the refreshable views exist, run this query as the migration user. Replace both
+occurrences of `loom` with your `LOOM_CH_DATABASE` value. Expect a row for each view
+on every replica. Missing permissions can hide rows without a query error.
+
+```sql
+SELECT hostName() AS host, view, status
+FROM clusterAllReplicas('loom', system.view_refreshes)
+WHERE database = 'loom'
+ORDER BY view, host;
+```
+
+In replicated mode, Loom refuses to apply migrations if either database is missing
+or uses another engine.
+Later migrations follow the engine of `_migrations` even if you omit the setting.
+Loom rejects an explicit value that conflicts with that engine. Changing the setting
+does not convert existing tables.
 
 ### Recommended ClickHouse settings
 
@@ -626,12 +671,14 @@ Start Loom again after cleanup; each process reads the codec settings when it st
 ### Measure codes-first recall
 
 `scripts/ops/vector_codes_recall.py` reads each codes-first read twice on the cell's largest
-namespaces, exact and codes-first, with the model, width, tables and fetch multipliers the
-cell serves. A read passes when each of at least 20 probes keeps at least 0.95 of the exact
-top hits and their mean is at least 0.99; a namespace under 25,000 rows does not count. Like
-the rebuild tool, it runs from a clone at the deployed version with the deployment's
-`LOOM_*` environment, and it sends only reads. Name the query cache's label of the served
-embedder; without `--cache-model` the tool lists the labels:
+namespaces, exact and codes-first, with the model, width, tables and shortlists the cell
+serves: each read's `LIMIT` × its fetch multiplier, at least
+`LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` rows. A read passes when each of at least 20
+probes keeps at least 0.95 of the exact top hits and their mean is at least 0.99; a
+namespace under 25,000 rows does not count. Like the rebuild tool, it runs from a clone at
+the deployed version with the deployment's `LOOM_*` environment, and it sends only reads.
+Name the query cache's label of the served embedder; without `--cache-model` the tool lists
+the labels:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
@@ -1507,8 +1554,10 @@ of a stop. `LOOM_PUBLIC_HEALTH_URL`, when set, is probed last.
 Rollback needs no schema step because every migration is additive
 ([upgrades](./upgrades.md#rollback)). The stopped colour is the rollback: never run
 `docker container prune` on the host
-([backup and recovery](./backup-and-recovery.md#the-rollback-colour)). The new colour's
-workers take the supervisor lease within seconds of the old one stopping.
+([backup and recovery](./backup-and-recovery.md#the-rollback-colour)). Across
+[the full stop from 1.4](./upgrades.md#the-full-stop-from-14) the pair does not swap, and
+the stopped 1.4 colour starts again only on the restored backup the stop took. The new
+colour's workers take the supervisor lease within seconds of the old one stopping.
 
 To adopt the pair from a single container: `redeploy.sh` refuses to start while
 `loom-server` holds `:7777`. Bring up `loom-blue`, stop `loom-server`, then start the

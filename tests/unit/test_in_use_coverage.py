@@ -32,12 +32,14 @@ EXEMPT: dict[str, str] = {
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
-        "the method, reset requests and build state of the name's document vector index; "
-        "no content, and an index is built only from the name's own chunks"
+        "the method, reset requests and build state of the name's document vector index, "
+        "and the state of its postings; no content, and both are built only from the "
+        "name's own chunks"
     ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
+    "loom.session_term_freq": _DERIVED,
     "loom.entity_canonical_map": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
     "loom.namespace_finding_counts": _DERIVED,
@@ -106,8 +108,9 @@ EXEMPT: dict[str, str] = {
         f"loom.{t}": _CODE
         for t in (
             "code_call_sites_unresolved code_caller_guards code_chunks_prefix "
-            "code_context_packs code_coverage_files code_coverage_watches code_doc_stats "
-            "code_edges code_files code_gh_items code_index_state code_pr_history "
+            "code_commit_cache code_context_packs code_contract_facets code_coverage_files "
+            "code_coverage_watches code_doc_stats code_edges code_files code_gh_items "
+            "code_index_state code_pr_history "
             "code_pr_reviews code_review_briefs code_scip_batches code_scip_parts "
             "code_search_memo code_symbol_ids code_symbol_names code_symbol_stats "
             "code_symbols code_term_df code_term_freq code_test_facets code_test_map "

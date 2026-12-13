@@ -11,16 +11,30 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from server.auth import authz
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.fanout import namespaces_to_search
+from server.core import ch_params
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
-from server.identity.app.conversation_logging import set_conversation_logging
+from server.erasure.app import handlers as erasure_handlers
+from server.erasure.app import ledger_reads
+from server.erasure.app.saga_steps import SESSION_STEPS
+from server.identity.app.conversation_logging import (
+    check_may_set_logging,
+    set_conversation_logging,
+)
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.api.models_conversations import (
@@ -59,35 +73,42 @@ from server.knowledge.api.models_conversations import (
     _ConversationEntry,
     _ConversationHit,
     _SavedMessageHit,
+    _SessionTurn,
 )
-from server.knowledge.app.conversation_search import (
-    ConversationHit,
-    ConversationVectorQuery,
-    vector_search,
-)
-from server.knowledge.app.session_reach import session_reach
+from server.knowledge.app import session_search
+from server.knowledge.app.session_reach import my_writer_list, session_reach, token_creators
+from server.knowledge.app.session_search import SessionQuery
 from server.knowledge.domain.conversations import (
     EMBEDDED_EXCERPT_CHARS,
     LISTED_MARGIN_CHARS,
     THREAD_EXCERPT_CHARS,
     metadata_object,
 )
+from server.knowledge.domain.session_reach import delete_verdict
+from server.knowledge.domain.session_refs import (
+    SessionRef,
+    by_label,
+    first_holder,
+    format_ref,
+    parse_ref,
+)
+from server.knowledge.store import session_lexical
 from server.memory.app.provenance import session_owner
 from server.memory.domain.sensitivity import (
-    HELD_MARGIN,
     listed_text,
     reads_high,
     without_high,
 )
-from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import staged
 from server.observability.otel import traced
+from server.operations.base import Role
 from server.operations.read_projection import project_rows
 from server.settings.budgets import llm_max_tokens
 
 if TYPE_CHECKING:
     from server.knowledge.domain.session_reach import Reach
+    from server.knowledge.domain.session_refs import SessionHit
     from server.knowledge.store.conversations import (
         ConversationEmbeddingRow,
         MessageInsert,
@@ -630,8 +651,7 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
         "thread_id": msg.thread_id,
         "msg_id": msg.msg_id,
         "role": msg.role,
-        # The text the vector was built from, which a re-embed starts from again;
-        # search hits show its first conversation_search_excerpt_chars characters.
+        # The text the vector was built from, which a re-embed starts from again.
         "content_excerpt": embedded.excerpt,
         "embedding_model": embedded.model,
         "embedding_dim": embedded.dim,
@@ -951,7 +971,9 @@ async def handle_conversation_set_logging(
 ) -> ConversationSetLoggingOutput:
     """Set the namespace's `conversation_logging_enabled`, which the Record conversations
     switch on the dashboard's Conversations page shows; conversation.append enforces it
-    (no-op when off). It lives on the namespace directory row."""
+    (no-op when off). It lives on the namespace directory row. An admin of the namespace
+    sets it, and so does a writer in their own namespace (`check_may_set_logging`)."""
+    await check_may_set_logging(input.org, input.namespace)
     set_at = await set_conversation_logging(input.org, input.namespace, input.enabled)
     return ConversationSetLoggingOutput(
         namespace=input.namespace, enabled=input.enabled, set_at=set_at
@@ -1028,57 +1050,130 @@ async def handle_conversation_update(
     )
 
 
+# Not a setting: one person's unfinished session deletes; the intake fence reads 100 open
+# sagas a page (`refusals.py`), so a person cannot fill it.
+SESSION_SAGAS_PER_REQUESTER = 3
+
+# The steps that delete a session's rows; the saga's census step deletes nothing.
+_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
+
+
 async def handle_conversation_delete(
     input: ConversationDeleteInput,
 ) -> ConversationDeleteOutput:
-    """Soft-delete one thread (messages, thread row, and embeddings no other agent holds).
+    """Delete one session for good through a session erasure saga (`erase_session`): its
+    recorded turns, thread row and embeddings and the turns kept for extraction, every
+    agent's. An admin of the namespace may delete any session; anyone else only one every
+    row of which they wrote (`delete_verdict`). A caller who wrote none of it is answered as
+    for a missing session, never with a 403 that would confirm it exists.
 
-    Tombstone, not hard-delete: rows disappear from reader queries
-    immediately because the read paths filter `tombstoned_at IS NULL`; the
-    retention TTL on `loom.conversations`, when set, hard-deletes the messages.
-    For user/namespace-wide erasure use `erasure.request` with `scope_type`
-    `user_id` or `namespace`.
-    """
+    Under the session's cluster lease, a saga of the session still running is answered as it
+    stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
+    refused with a retryable 503 until one ends. Until every replica knows the session scope,
+    `erase_session` answers a retryable 503 (rolling upgrades)."""
     from fastapi import HTTPException
 
     from server.knowledge.store import conversations as conversation_repo
 
-    if input.confirm_thread_id != input.thread_id:
+    org, namespace, session_id = input.org, input.namespace, input.session_id
+    if input.confirm_thread_id != session_id:
         raise HTTPException(
             status_code=400,
             detail={
                 "code": "CONFIRM_THREAD_ID_MISMATCH",
                 "message": (
-                    "`confirm_thread_id` must equal `thread_id`. "
-                    "Mid-weight defense against destructive UI-dropdown "
+                    "`confirm_thread_id` must equal the session id (`thread_id`, or the id "
+                    "inside `ref`). Mid-weight defense against destructive UI-dropdown "
                     "accidents."
                 ),
             },
         )
+    me = session_owner()
+    await _authorize_session_delete(org, namespace, session_id, me)
 
-    now = naive_utc_now()
-    async with conversation_repo.saved_message_write_lock(
-        input.org, input.namespace, input.thread_id
-    ):
-        counts = await conversation_repo.tombstone_thread(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            when=now,
+    requester = me or "conversation.delete"
+    async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
+        # One read inside the lease, so two deletes of a session on two replicas open one saga.
+        open_sagas = await ledger_reads.open_session_sagas(
+            org, namespace, session_id, requester=requester
         )
+        for saga in open_sagas:
+            if (saga["namespace"], saga["session_id"]) == (namespace, session_id):
+                return ConversationDeleteOutput(
+                    thread_id=session_id,
+                    erasure_id=str(saga["erasure_id"]),
+                    status="failed" if saga["state"] == "failed" else "in_progress",
+                )
+        held = sum(saga["requester"] == requester for saga in open_sagas)
+        if held >= SESSION_SAGAS_PER_REQUESTER:
+            raise OverloadedError(
+                "your earlier session deletes have not finished; retry in a minute",
+                retry_after_s=60,
+            )
+        out = await erasure_handlers.erase_session(org, namespace, session_id, requester=requester)
+    rows = {step.step: step.rows_affected for step in out.steps if step.step in _SESSION_STEPS}
     return ConversationDeleteOutput(
-        tombstoned_at=now,
-        thread_id=input.thread_id,
-        rows_affected=counts,
-        total=sum(counts.values()),
+        thread_id=session_id,
+        erasure_id=out.erasure_id,
+        status=out.status,
+        # A failed saga carries a completed_at too: it ended, but deleted nothing for good.
+        deleted_at=out.completed_at if out.status == "completed" else None,
+        rows_affected=rows,
+        total=sum(rows.values()),
     )
+
+
+async def _authorize_session_delete(org: str, namespace: str, session_id: str, me: str) -> None:
+    """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
+    none of the session (or a session with no rows), a 403 that names no other writer for
+    one who wrote part of it, which they already read."""
+    writers, admin = await asyncio.gather(
+        session_lexical.session_writers(org, [(namespace, session_id)]),
+        authz.row_reach(org, namespace, Role.ADMIN),
+    )
+    mine = () if admin else await my_writer_list(org, me)
+    verdict = delete_verdict(writers.get((namespace, session_id), set()), mine, admin=bool(admin))
+    if verdict == "allowed":
+        return
+    if admin is None:  # the admin check could not be read: the refusal is the server's
+        note_answered_unverified()
+    if verdict == "part":
+        raise await authz.scope_refusal(
+            f"part of session {session_id} was written by another writer or before Loom "
+            f"recorded writers; an admin of {namespace} can delete it",
+            Role.ADMIN,
+            org,
+            namespace,
+        )
+    raise NotFoundError(f"no session {session_id} of yours in {namespace}")
+
+
+async def deletable_sessions(
+    org: str, sessions: set[tuple[str, str]], mine: tuple[str, ...]
+) -> set[tuple[str, str]]:
+    """Those of `sessions` (namespace, session id) the caller may delete, by the rule
+    `conversation.delete` applies (`delete_verdict`), with `mine` the caller's writer list:
+    one statement for the writers of all of them and one admin check per namespace."""
+    if not sessions:
+        return set()
+    namespaces = sorted({namespace for namespace, _ in sessions})
+    writers, admin_flags = await asyncio.gather(
+        session_lexical.session_writers(org, sorted(sessions)),
+        asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
+    )
+    admin_of = {ns for ns, admin in zip(namespaces, admin_flags, strict=True) if admin}
+    return {
+        session
+        for session in sessions
+        if delete_verdict(writers.get(session, set()), mine, admin=session[0] in admin_of)
+        == "allowed"
+    }
 
 
 async def handle_conversation_get(
     input: ConversationGetInput,
 ) -> ConversationGetOutput:
-    """Fetch one thread's metadata + optional message slice.
+    """Fetch one thread's metadata + optional message slice, or the turns around a ref.
 
     The `msg_count` read is unconditional (cheap) so callers can decide
     whether to flip `include_messages` based on size.
@@ -1091,8 +1186,103 @@ async def handle_conversation_get(
     """
     from server.core.ch import sequential_reads
 
+    if input.ref is not None:
+        # The model checked the ref, so it parses.
+        return await _read_around_ref(input, parse_ref(input.ref))
+    if input.thread_id is None:  # the model refuses a call with neither
+        raise ValidationError("pass ref or thread_id")
     with sequential_reads():
-        return await _conversation_get_reads(input)
+        return await _conversation_get_reads(input, input.thread_id)
+
+
+async def _read_around_ref(input: ConversationGetInput, ref: SessionRef) -> ConversationGetOutput:
+    """The live turns `input.window` either side of the ref's turn, numbered as search
+    numbers them. The session is read in the first namespace that holds it, the addressed
+    one and then the caller's others in fan-out order (where a search hit can come from),
+    under the caller's reach in that namespace. A missing session, a turn outside the
+    reach and a held-back turn answer alike, so a turn the caller may not read looks
+    missing."""
+    from server.core.ch import sequential_reads
+    from server.knowledge.store import conversations as conversation_repo
+
+    org, sid = input.org, ref.session_id
+    missing = ConversationGetOutput(found=False, thread_id=sid)
+    namespaces = (await namespaces_to_search(org, input.namespace, "all_mine")).read
+    first, last = max(1, ref.turn - input.window), ref.turn + input.window
+    # As on a thread read: a read right after the caller's own append sees the turn.
+    with sequential_reads():
+        held = first_holder(await session_lexical.session_source(org, namespaces, sid), namespaces)
+        if held is None:
+            return missing
+        namespace, source = held
+        reach = await session_reach(org, [namespace])
+        readable = reach.by_ns[namespace]
+        writers = None if readable.everyone else reach.mine
+        thread: Mapping[str, Any] | None = None
+        if source == "conversation":
+            rows, thread = await asyncio.gather(
+                session_lexical.conversation_window(
+                    org, namespace, sid, first, last, writers=writers
+                ),
+                conversation_repo.fetch_thread(org, namespace, None, sid),
+            )
+        else:
+            rows = await session_lexical.evidence_window(
+                org, namespace, sid, first, last, writers=writers
+            )
+    # Turns can be long: the sensitivity check runs off the event loop.
+    rows = await asyncio.to_thread(without_high, rows, lambda r: str(r["turn_text"]))
+    if not any(int(r["n"]) == ref.turn for r in rows):
+        return missing
+    turns, may_delete = await asyncio.gather(
+        _session_turns(org, sid, rows, reach.mine, own=readable.own, cut=input.max_chars),
+        deletable_sessions(org, {(namespace, sid)}, reach.mine),
+    )
+    thread = thread or {}
+    return ConversationGetOutput(
+        found=True,
+        thread_id=sid,
+        namespace=namespace,
+        source=source,
+        title=thread.get("title", "") or "",
+        created_at=thread.get("created_at"),
+        updated_at=thread.get("updated_at"),
+        msg_count=int(rows[0]["total"]),
+        turns=turns,
+        deletable=bool(may_delete),
+    )
+
+
+async def _session_turns(
+    org: str,
+    session_id: str,
+    rows: list[dict[str, Any]],
+    mine: tuple[str, ...],
+    *,
+    own: bool,
+    cut: int,
+) -> list[_SessionTurn]:
+    """The window rows as the answer lists them: each with its ref, who wrote it as a
+    search hit labels it, and its text cut to `cut` characters."""
+    writers = [_turn_writer(r["writers"], mine) for r in rows]
+    creators = await token_creators(org, {w for w in writers if w not in mine})
+    return [
+        _SessionTurn(
+            ref=format_ref(session_id, int(r["n"])),
+            said=r["said"],
+            ts=r["ts"],
+            by=by_label(writer, mine, own=own, creators=creators),
+            content=str(r["turn_text"])[:cut],
+            truncated=len(str(r["turn_text"])) > cut,
+        )
+        for r, writer in zip(rows, writers, strict=True)
+    ]
+
+
+def _turn_writer(writers: list[str], mine: tuple[str, ...]) -> str:
+    """The writer a turn is labelled with when several logged it: the caller when they are
+    one of them, else the first by name."""
+    return next((w for w in writers if w in mine), min(writers, default=""))
 
 
 def _thread_reader(agent: str) -> str | None:
@@ -1102,7 +1292,9 @@ def _thread_reader(agent: str) -> str | None:
     return None if agent in ("*", SENTINEL) else agent
 
 
-async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGetOutput:
+async def _conversation_get_reads(
+    input: ConversationGetInput, thread_id: str
+) -> ConversationGetOutput:
     from server.knowledge.store import conversations as conversation_repo
 
     agent = _thread_reader(input.agent)
@@ -1111,14 +1303,14 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
         input.org,
         input.namespace,
         agent,
-        input.thread_id,
+        thread_id,
     )
 
     msg_count = await conversation_repo.count_thread_msgs(
         input.org,
         input.namespace,
         agent,
-        input.thread_id,
+        thread_id,
         reach=reach,
     )
 
@@ -1131,7 +1323,7 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
     # turns, so where the caller reads only their own sessions a thread with
     # none of their turns is missing: its title may summarise another member's.
     if msg_count == 0 and (thread is None or not reach.by_ns[input.namespace].everyone):
-        return ConversationGetOutput(found=False, thread_id=input.thread_id)
+        return ConversationGetOutput(found=False, thread_id=thread_id)
     thread_row: Mapping[str, Any] = thread if thread is not None else {}
 
     messages: list[_ConversationEntry] = []
@@ -1147,7 +1339,7 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
             input.org,
             input.namespace,
             agent,
-            input.thread_id,
+            thread_id,
             limit=input.offset + input.limit + peek,
             order=input.order,
             reach=reach,
@@ -1175,7 +1367,7 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
 
     return ConversationGetOutput(
         found=True,
-        thread_id=input.thread_id,
+        thread_id=thread_id,
         title=thread_row.get("title", "") or "",
         metadata=metadata_object(thread_row.get("metadata")),
         run_id=thread_row.get("run_id", "-") or "-",
@@ -1187,6 +1379,9 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
         msg_count=msg_count,
         messages=messages,
         next_cursor=next_cursor,
+        deletable=bool(
+            await deletable_sessions(input.org, {(input.namespace, thread_id)}, reach.mine)
+        ),
     )
 
 
@@ -1244,288 +1439,160 @@ def _conversation_read_scope() -> ReadFilters:
 async def readable_threads(
     org: str, namespace: str, thread_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """Those of `thread_ids` whose conversation a caller of `scope` can read in the
-    namespace: a thread with a live message. None under a scope bounded below the
-    namespace, which `conversation.get` refuses. It answers a reader outside the
-    conversation ops that names threads, and refuses nothing: a thread it leaves out
-    reads as one that does not exist."""
+    """Those of `thread_ids` whose conversation a caller of `scope` can open in the
+    namespace: a thread with a live message in the caller's session reach, as
+    `conversation.get` opens one. None under a scope bounded below the namespace. It
+    answers a reader outside the conversation ops that names threads: a thread it leaves
+    out reads as one that does not exist. A namespace directory that cannot be read raises
+    `BackendUnavailableError`, as every reach read does."""
     from server.knowledge.store import conversations as conversation_repo
 
     if scope.narrowed:
         return set()
-    return await conversation_repo.live_threads(org, namespace, thread_ids)
+    reach = await session_reach(org, [namespace])
+    found: set[str] = set()
+    for part in ch_params.chunks(thread_ids):
+        found |= await conversation_repo.live_threads(org, namespace, part, reach=reach)
+    return found
+
+
+async def readable_turns(
+    org: str, namespace: str, turns: dict[str, set[str]], scope: ReadFilters, reach: Reach
+) -> dict[str, set[str]]:
+    """Of `turns` ({thread_id: msg_ids}), each thread a caller of `scope` can open in the
+    namespace, as `conversation.get` opens one: a thread with a live message in the
+    caller's session `reach` (`session_reach`, which the caller reads beside its own
+    reads). Each maps to those of its msg_ids that are live and in reach. {} under a scope
+    bounded below the namespace, and for no turns."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    if scope.narrowed or not turns:
+        return {}
+    # Cut by (thread, turn), "" for a thread asked with no turn: one thread can carry
+    # every turn, so a cut by thread alone may not fit.
+    pairs = [(t, m) for t, ids in turns.items() for m in ids or ("",)]
+    live: dict[str, set[str]] = {}
+    for part in ch_params.chunks_multi(
+        pairs, widths=lambda pair: [ch_params.rendered_width(v) for v in pair]
+    ):
+        found = await conversation_repo.live_turns(
+            org,
+            namespace,
+            list(dict.fromkeys(t for t, _ in part)),
+            list(dict.fromkeys(m for _, m in part if m)),
+            reach=reach,
+        )
+        for thread, msgs in found.items():
+            live.setdefault(thread, set()).update(msgs & turns[thread])
+    return live
 
 
 async def handle_conversation_search(
-    input: ConversationSearchInput,
+    input: ConversationSearchInput, *, deletable: bool = True
 ) -> ConversationSearchOutput:
-    # The identity sentinel "-" the SDKs stamp filters nothing here. The saved-message
-    # search shares `_search_conversations` and keeps its user_id exact: it is the owner.
-    input = input.model_copy(
-        update={"run_id": named(input.run_id), "user_id": named(input.user_id)}
-    )
-    return await _search_conversations(input, saved_only=False)
-
-
-async def _search_conversations(
-    input: ConversationSearchInput,
-    *,
-    saved_only: bool,
-) -> ConversationSearchOutput:
-    """Hybrid semantic + filter search.
-
-    Embed the query, rank `loom.conversation_embeddings` by cosine
-    distance with recency tiebreak. Falls back to substring search when
-    the embedder is unavailable so the endpoint never 5xx's, and names it in
-    `degraded`.
-    """
-    import asyncio
-
-    from server.settings import settings
-
-    embedder = get_embedder()
-    max_distance = 1.0 - settings.conversation_search_min_similarity
-    query_vec: list[float] | None
-    try:
-        query_vec = await embedder.embed(input.query[:EMBEDDED_EXCERPT_CHARS])
-    except Exception as e:  # noqa: BLE001 — embed failure falls back to substring search
-        log.warning("conversation embed query failed; falling back to substring: %s", e)
-        degradations.partial("embedder", "conversation_substring_fallback", e)
-        query_vec = None
-
+    """Past-session turns by words, phrase or meaning (`session_search`). The identity
+    sentinel "-" the SDKs stamp on run_id and user_id filters nothing here. Each hit says
+    whether the caller may delete its session (`deletable_sessions`), unless a caller that
+    never shows it passes `deletable=False` and saves the reads."""
     scope = _conversation_read_scope()
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
     )
-    reach = await session_reach(input.org, namespaces)
-    if query_vec is None:
-        return await _search_substring_fallback(
-            input, namespaces, skipped, scope=scope, saved_only=saved_only, reach=reach
+    has_query = bool(input.query.strip())
+    page = await session_search.search(
+        SessionQuery(
+            org=input.org,
+            namespace=input.namespace,
+            agent=input.agent,
+            namespaces=namespaces,
+            query=input.query,
+            phrase=input.phrase,
+            mode=input.search_mode,
+            order=input.order or ("relevance" if has_query else "recent"),
+            since=input.since,
+            until=input.until,
+            mine=input.mine,
+            thread_id=input.thread_id or None,
+            role=input.role or None,
+            run_id=named(input.run_id),
+            user_id=named(input.user_id),
+            top_k=input.top_k,
+            lexical_weight=input.lexical_weight,
+            scope=scope,
+            repo=input.repo,
         )
-
-    async def _search_one(ns: str) -> tuple[str, list[ConversationHit]]:
-        return ns, await vector_search(
-            ConversationVectorQuery(
-                org=input.org,
-                namespace=ns,
-                agent=input.agent,
-                embedding_model=embedder.model_name,
-                query_vec=query_vec,
-                top_k=input.top_k,
-                scope=scope,
-                thread_id=input.thread_id or None,
-                role=input.role or None,
-                run_id=input.run_id,
-                user_id=input.user_id,
-                saved_only=saved_only,
-                max_distance=max_distance,
-                reach=reach,
-            )
-        )
-
-    results_per_ns = await asyncio.gather(*[_search_one(ns) for ns in namespaces])
-    # Carry similarity so the cross-namespace merge ranks by cosine, not
-    # insertion order.
-    scored: list[tuple[float, _ConversationHit]] = []
-    for ns, results in results_per_ns:
-        for r in results:
-            similarity = 1.0 - r.distance
-            scored.append(
-                (
-                    similarity,
-                    _ConversationHit(
-                        thread_id=r.thread_id,
-                        msg_id=r.msg_id,
-                        role=r.role,
-                        content_excerpt=r.content_excerpt,
-                        ts=r.ts,
-                        namespace=ns,
-                    ),
-                )
-            )
-    scored.sort(key=lambda pair: pair[0], reverse=True)
+    )
+    sessions = {(h.namespace, h.session_id) for h in page.hits}
+    may_delete = await deletable_sessions(input.org, sessions, page.mine) if deletable else set()
     return ConversationSearchOutput(
-        hits=[h for _, h in scored[: input.top_k]], namespaces_skipped=skipped
+        hits=[
+            _wire_hit(h, home=input.namespace, deletable=(h.namespace, h.session_id) in may_delete)
+            for h in page.hits
+        ],
+        namespaces_skipped=skipped,
+        lexical_truncated=page.lexical_truncated,
+        empty_note=page.empty_note,
     )
 
 
-async def _search_substring_fallback(
-    input: ConversationSearchInput,
-    namespaces: list[str],
-    skipped: list[str],
-    *,
-    scope: ReadFilters,
-    saved_only: bool,
-    reach: Reach,
-) -> ConversationSearchOutput:
-    """Lexical fallback used when the embedder is unavailable: the same
-    namespaces and reach, newest match first."""
-    from server.knowledge.store import conversations as conversation_repo
-    from server.settings import settings
-
-    rows = await conversation_repo.search_substring(
-        input.org,
-        namespaces,
-        input.agent,
-        input.query,
-        scope=scope,
-        thread_id=input.thread_id or None,
-        role=input.role or None,
-        run_id=input.run_id,
-        user_id=input.user_id,
-        saved_only=saved_only,
-        # Spare rows, so the turns held back below do not leave the page short.
-        limit=input.top_k + HELD_MARGIN,
-        reach=reach,
+def _wire_hit(hit: SessionHit, *, home: str, deletable: bool) -> _ConversationHit:
+    return _ConversationHit(
+        ref=hit.ref,
+        thread_id=hit.session_id,
+        msg_id=hit.msg_id,
+        said=hit.said,
+        ts=hit.ts,
+        title=hit.title,
+        by=hit.by,
+        content_excerpt=hit.excerpt,
+        namespace="" if hit.namespace == home else hit.namespace,
+        source=hit.source,
+        match=hit.match,
+        deletable=deletable,
     )
-    # The fallback checks each matched turn's whole text and drops one that reads as
-    # high. A matched turn can be megabytes long, so the check runs off the event loop.
-    rows = await asyncio.to_thread(without_high, rows, lambda r: r.content, input.top_k)
-    hits = [
-        _ConversationHit(
-            thread_id=r.thread_id,
-            msg_id=r.msg_id,
-            role=r.role,
-            content_excerpt=r.content[: settings.conversation_search_excerpt_chars],
-            ts=r.ts,
-            namespace=r.namespace,
-        )
-        for r in rows
-    ]
-    return ConversationSearchOutput(hits=hits, namespaces_skipped=skipped)
 
 
 async def handle_conversation_search_saved_messages(
     input: ConversationSearchSavedMessagesInput,
 ) -> ConversationSearchSavedMessagesOutput:
-    """Search only messages this user explicitly saved through save_message.
-
-    The vector leg embeds each message's opening characters; the BM25 leg reads
-    its whole text, so an exact term (an id, a table name) or a phrase deep in a
-    long saved answer still ranks. `hybrid` fuses the two by reciprocal rank."""
-    from server.knowledge.app import bm25 as knowledge_bm25
-    from server.knowledge.store import conversations as conversation_repo
-
-    scope = _conversation_read_scope()
-    # The internal fusion pool may exceed the 200-hit wire limit.
-    candidate_limit = max(input.top_k * 3, 20) if input.search_mode == "hybrid" else input.top_k
-    semantic: list[_SavedMessageHit] = []
-    lexical: list[_SavedMessageHit] = []
-    if input.search_mode != "lexical":
-        result = await _search_conversations(
-            ConversationSearchInput(
-                org=input.org,
-                namespace=input.namespace,
-                agent=input.agent,
-                query=input.query,
-                thread_id=input.conversation_id,
-                role=input.role,
-                user_id=input.user_id,
-                top_k=input.top_k,
-                namespace_scope="this",
-            ).model_copy(update={"top_k": candidate_limit}),
+    """Search only the messages this user saved through save_message, in one namespace:
+    session search over the saved turns, its `user_id` kept exact (it is the owner)."""
+    page = await session_search.search(
+        SessionQuery(
+            org=input.org,
+            namespace=input.namespace,
+            agent=input.agent,
+            namespaces=[input.namespace],
+            query=input.query,
+            phrase=None,
+            mode=input.search_mode,
+            order="relevance",
+            since=None,
+            until=None,
+            mine=False,
+            thread_id=input.conversation_id,
+            role=input.role,
+            run_id=None,
+            user_id=input.user_id,
+            top_k=input.top_k,
+            lexical_weight=input.lexical_weight,
+            scope=_conversation_read_scope(),
+            sources=("conversation",),
             saved_only=True,
         )
-        semantic = [
-            _SavedMessageHit(
-                conversation_id=hit.thread_id,
-                message_id=hit.msg_id,
-                role=hit.role,
-                content_excerpt=hit.content_excerpt,
-                ts=hit.ts,
-            )
-            for hit in result.hits
-            if hit.role in ("user", "assistant")
-        ]
-    if input.search_mode != "semantic":
-        tokens = knowledge_bm25.tokenize(input.query)
-        # The vector leg's reach, so every mode reads the same messages.
-        reach = await session_reach(input.org, [input.namespace])
-        with traced("ch.query.conversation_saved_lexical", tokens=len(tokens)):
-            rows = await conversation_repo.lexical_saved_messages(
-                input.org,
-                input.namespace,
-                input.agent,
-                tokens,
-                scope=scope,
-                user_id=input.user_id,
-                conversation_id=input.conversation_id,
-                role=input.role,
-                # Spare rows, for the messages held back below.
-                limit=candidate_limit + HELD_MARGIN,
-                reach=reach,
-            )
-        # A message that reads as high is never a keyword hit either: one saved
-        # by an earlier build is held back here, as the vector leg holds it back.
-        # The check reads each message whole, so it runs in a thread, off the event loop.
-        plain = await asyncio.to_thread(
-            without_high,
-            [r for r in rows if r["role"] in ("user", "assistant")],
-            lambda r: str(r["content"]),
-            candidate_limit,
-        )
-        lexical = [
-            _SavedMessageHit(
-                conversation_id=r["thread_id"],
-                message_id=r["msg_id"],
-                role=r["role"],
-                content_excerpt=_snippet(r["content"], tokens),
-                ts=r["saved_at"],
-            )
-            for r in plain
-        ]
-    if input.search_mode == "semantic":
-        return ConversationSearchSavedMessagesOutput(hits=semantic)
-    if input.search_mode == "lexical":
-        return ConversationSearchSavedMessagesOutput(hits=lexical)
-    return ConversationSearchSavedMessagesOutput(
-        hits=_fuse_saved(semantic, lexical, top_k=input.top_k, w_lex=input.lexical_weight)
     )
-
-
-# Reciprocal-rank constant, as knowledge.search fuses its legs.
-_RRF_K = 60.0
-
-
-def _fuse_saved(
-    semantic: list[_SavedMessageHit],
-    lexical: list[_SavedMessageHit],
-    *,
-    top_k: int,
-    w_lex: float,
-) -> list[_SavedMessageHit]:
-    """score = 1/(k + rank_sem) + w_lex/(k + rank_lex) over the union, keyed by
-    (conversation, message). A lexical hit's excerpt is kept: it is centred on
-    the matched terms. Ties keep the semantic leg's order."""
-
-    def key(h: _SavedMessageHit) -> tuple[str, str]:
-        return (h.conversation_id, h.message_id)
-
-    hits: dict[tuple[str, str], _SavedMessageHit] = {key(h): h for h in semantic}
-    hits.update({key(h): h for h in lexical})
-    score: dict[tuple[str, str], float] = dict.fromkeys(hits, 0.0)
-    for rank, h in enumerate(semantic, start=1):
-        score[key(h)] += 1.0 / (_RRF_K + rank)
-    for rank, h in enumerate(lexical, start=1):
-        score[key(h)] += w_lex / (_RRF_K + rank)
-    order = {k: i for i, k in enumerate(hits)}
-    ranked = sorted(hits, key=lambda k: (-score[k], order[k]))
-    return [hits[k] for k in ranked[:top_k]]
-
-
-def _snippet(content: str, tokens: list[str]) -> str:
-    """An excerpt around the first query term the content contains, so a match
-    deep in a long message shows the matching words; the opening otherwise."""
-    from server.settings import settings
-
-    size = settings.conversation_search_excerpt_chars
-    lowered = content.lower()
-    hits = [p for p in (lowered.find(t) for t in tokens) if p >= 0]
-    if not hits or min(hits) < size // 2:
-        return _excerpt(content, size)
-    start = max(min(hits) - size // 3, 0)
-    window = content[start : start + size]
-    return "…" + window + ("…" if start + size < len(content) else "")
+    return ConversationSearchSavedMessagesOutput(
+        hits=[
+            _SavedMessageHit(
+                conversation_id=h.session_id,
+                message_id=h.msg_id,
+                role=h.said,
+                content_excerpt=h.excerpt,
+                ts=h.ts,
+            )
+            for h in page.hits
+        ]
+    )
 
 
 async def handle_conversation_list_saved_messages(

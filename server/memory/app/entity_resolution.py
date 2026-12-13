@@ -20,10 +20,12 @@ from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX
 from server.memory.domain.graph_quality import (
     canonical_entity_text,
+    entity_spellings,
     identifier_key,
     identifier_kind,
     identifier_mismatch,
 )
+from server.memory.store.entities import held_entity_spellings
 from server.observability import degradations
 
 _MIN_FUZZY_SCORE = 0.95
@@ -626,7 +628,8 @@ async def lookup_canonical_entities(
     namespaces: list[str],
     entity_texts: list[str],
 ) -> list[str]:
-    """Return raw canonical texts plus namespace-local resolved aliases."""
+    """Return raw canonical texts plus namespace-local resolved aliases, and the other
+    spellings of those texts that the namespace holds."""
 
     if len(entity_texts) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
@@ -634,14 +637,22 @@ async def lookup_canonical_entities(
     # one, and the bodies="unit" budget reads the list in order); resolved aliases
     # that were not mentioned follow, sorted.
     ordered: list[str] = []
+    others: list[str] = []
     for e in entity_texts:
-        c = canonical_entity_text(e)
-        if c and c not in ordered:
-            ordered.append(c)
-    mentions = sorted(ordered)
-    if not mentions:
+        spellings = entity_spellings(e)
+        if spellings and spellings[0] not in ordered:
+            ordered.append(spellings[0])
+        others += spellings[1:]
+    if not ordered:
         return []
-    out = set(mentions)
+    # The other spellings a stored node can have for a name (`entity_spellings`: "repo"
+    # for "repos", a stored "toma" for "Tomas") are looked up as mentions in the same
+    # read: a write that resolves its entities maps each one, so a spelling the namespace
+    # holds comes back as its own canonical text (or its alias) and joins the filter
+    # right after the given names. One that no row holds stays out, so it does not
+    # dilute the entity boost.
+    mentions = sorted({*ordered, *others})
+    out = set(ordered)
     try:
         rows = await ch.query_all(
             """
@@ -671,9 +682,21 @@ async def lookup_canonical_entities(
         canon = canonical_entity_text(str(row.get("canonical_text") or ""))
         if canon:
             out.add(canon)
+    # The extraction worker sets a row's entities without mapping them, so a spelling
+    # that is no canonical text of the map is looked for on the searchable rows: one
+    # more read, skipped when the map alone already exceeds the bound.
+    unmapped = [s for s in dict.fromkeys(others) if s not in out]
+    if unmapped and len(out) <= _MAX_EFFECTIVE_ENTITY_FILTER:
+        try:
+            out |= await held_entity_spellings(
+                ch, org=org, namespaces=namespaces, spellings=unmapped
+            )
+        except Exception as err:  # noqa: BLE001 — a failed spelling read keeps the mapped entities
+            degradations.partial("memory.search", "entity_spellings_dropped", err)
     if len(out) > _MAX_EFFECTIVE_ENTITY_FILTER:
         raise VectorInputTooLargeError("entity alias expansion exceeds 256 names")
-    return ordered + sorted(out - set(ordered))
+    held = [s for s in dict.fromkeys(others) if s in out and s not in ordered]
+    return ordered + held + sorted(out - set(ordered) - set(held))
 
 
 def apply_entity_resolution(raw: str, resolved: dict[str, str] | None) -> str:

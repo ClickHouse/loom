@@ -89,6 +89,19 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             '(the primer\'s "Team file rules" line)',
             "(`primary_namespace` on `code.repos`)",
         ),
+        # Without the plugin no capture runs: a user's answer in a session decides nothing.
+        Edit(
+            "The user decides it\n  by saying so, which the session's capture adopts, or by"
+            " pinning it.",
+            "The user decides it\n  by pinning it.",
+        ),
+        # The `loom:` switches are read by the plugin's prompt hook.
+        Edit(
+            "If the user asks you not to remember something or not to use memory, give\n",
+            until="says so.\n\n",
+        ),
+        # Capture review holds what the plugin's session capture writes.
+        Edit('- Memories waiting for review (capture review): "Review" in reference.md.\n'),
     ),
     "loom-memory/reference.md": (
         Edit(
@@ -100,6 +113,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             until="both point at `/loom-optimize`.",
         ),
         Edit(" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this."),
+        # Capture review and its script are the plugin's.
+        Edit(
+            "## Review: memories waiting for review\n",
+            until="Relay what they print. Let a Loom line the user ignores pass.\n\n",
+        ),
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",
             "Nothing runs that call for you here. Fix the key a finding names (same key,\n"
@@ -153,8 +171,9 @@ EDITS: dict[str, tuple[Edit, ...]] = {
     "loom-code/reference.md": (
         Edit(
             "\n\n\n> When this plugin is installed,",
-            until="`LOOM_CODE_SHUNT=off` disables it.",
+            until="`git config loom.codeShunt off` turns it off.",
         ),
+        Edit(" The code hook answers\n  only for files unchanged since `as_of`.", ""),
     ),
     "loom-status/SKILL.md": (
         Edit(
@@ -172,6 +191,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "and one next action from\n[reference.md](reference.md).",
             "and one next action, from the\nstep that failed.",
+        ),
+        Edit(
+            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            " pinning it.",
+            "The user decides it by pinning it.",
         ),
     ),
 }

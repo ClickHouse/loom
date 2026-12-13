@@ -1016,7 +1016,9 @@ async def replay_row(row: dict[str, Any]) -> int:
         # Read before the handler runs: a close that lands while it runs has revised
         # the rows written before it, and a read after it would revise them again.
         retain = await run_ledger.closed_retain(*run)
-        out = await handle_memory_set_from_messages(request, rule_agent=queued_rule_agent(row))
+        out = await handle_memory_set_from_messages(
+            request, rule_agent=queued_rule_agent(row), replayed=True
+        )
         if retain:
             # A result with no id inserted no row: it restates one stored before this
             # replay ran, which an earlier attempt of the same request may have written.

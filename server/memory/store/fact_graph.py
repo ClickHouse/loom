@@ -4,7 +4,15 @@ check."""
 
 from __future__ import annotations
 
-from server.memory.store.graph_support import followed_sql, kept_sql, support_sql, window_sql
+from server.memory.store.graph_support import (
+    PAIRS,
+    WALKED_RELATIONS,
+    Fact,
+    followed_sql,
+    kept_sql,
+    support_sql,
+    window_sql,
+)
 
 # The strongest provenance tier among the rows behind one aggregated edge:
 # extracted, then inferred (including an unset tier), then facet.
@@ -42,10 +50,11 @@ def _traverse_hop_sql(
     half is a primary-key range on (org, namespace, entity_a); the reverse
     half scans the namespace's edges once.
 
-    `supported`, for a walk over co-occurrence pairs: a pair is kept only while a row
-    stands behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`),
-    tested on the pairs the hop reached and before the top-K, so a parent whose
-    strongest pairs lost their rows still yields its weaker supported ones.
+    `supported`: a pair, or with `typed` a relation, is kept only while a row stands
+    behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`), tested on
+    the facts the hop reached and before the top-K, so a parent whose strongest facts
+    lost their rows still yields its weaker supported ones. A relation stored only as
+    facet edges has no row and is kept (`graph_support.RELATIONS`).
 
     `windowed`, with `supported`: the hop tests each parent's first candidates in rank
     order only and says in `short` when that may not be the answer above
@@ -61,10 +70,14 @@ def _traverse_hop_sql(
     not know ranks as fully specific (degree taken as the pair itself)."""
     counts = _INTERVAL_COUNTS if supported and past else ""
     open_ended = _OPEN_ENDED if counts else ""
+    fact = WALKED_RELATIONS if typed else PAIRS
+    stated = _STATED if supported and typed else ""
+    if stated:
+        counts = _FACET_ONLY + counts
     if typed:
         edge_union = f"""
                 SELECT subject AS src, object AS dst, co_occur,
-                       relation, 'out' AS direction, provenance
+                       relation, 'out' AS direction, provenance{stated}{open_ended}
                 FROM loom.entity_triples
                 WHERE org = {{org:String}}
                   AND namespace = {{ns:String}}
@@ -73,7 +86,7 @@ def _traverse_hop_sql(
                   {validity_predicate}
                 UNION ALL
                 SELECT object AS src, subject AS dst, co_occur,
-                       relation, 'in' AS direction, provenance
+                       relation, 'in' AS direction, provenance{stated}{open_ended}
                 FROM loom.entity_triples
                 WHERE org = {{org:String}}
                   AND namespace = {{ns:String}}
@@ -115,11 +128,16 @@ def _traverse_hop_sql(
         GROUP BY src, dst, relation, direction
         HAVING pair_co_occur >= {{min_co:UInt32}}
     """
+    tested = [
+        *_HOP_COLUMNS,
+        *(("facet_only",) if stated else ()),
+        *(_COUNT_COLUMNS if supported and past else ()),
+    ]
     if supported and windowed:
-        return _windowed_hop_sql(pairs, rank_by=rank_by, past=past)
+        return _windowed_hop_sql(pairs, tested, rank_by=rank_by, past=past, fact=fact)
     reached = ""
     if supported:
-        # The pairs the hop reached and may still visit: the support test keys the links
+        # The facts the hop reached and may still visit: the support test keys the links
         # by them.
         reached = support_sql(
             f"""
@@ -127,12 +145,14 @@ def _traverse_hop_sql(
 {pairs}
         )
         WHERE NOT has({{visited:Array(String)}}, dst)""",
-            [*_HOP_COLUMNS, *(_COUNT_COLUMNS if counts else ())],
+            tested,
+            fact=fact,
+            past=past,
         )
         pairs = f"""
         SELECT {", ".join(_HOP_COLUMNS)}
         FROM reached
-        WHERE {followed_sql(past=past)}
+        WHERE {followed_sql(past=past, fact=fact)}
     """
     if rank_by == "co_occur":
         return f"""{reached}
@@ -179,13 +199,16 @@ _DEGREE_AND_SCORE = {
 }
 
 
-def _windowed_hop_sql(pairs: str, *, rank_by: str, past: bool) -> str:
-    """A hop under the support test that tests only the pairs a parent can keep: of the
-    aggregated `pairs` minus `visited`, each parent's first candidates in the hop's rank
-    order (`graph_support.window_sql`), of which it keeps the first `top_k_per_hop` a
-    row stands behind (`kept_sql`). The rows are those of the hop that tests every pair
-    before the top-K unless one has `short` set: the walk then reads that hop."""
-    columns = [*_HOP_COLUMNS, *(_COUNT_COLUMNS if past else ())]
+def _windowed_hop_sql(
+    pairs: str, tested: list[str], *, rank_by: str, past: bool, fact: Fact
+) -> str:
+    """A hop under the support test that tests only the facts a parent can keep: of the
+    aggregated `pairs` (their columns are `tested`) minus `visited`, each parent's first
+    candidates in the hop's rank order (`graph_support.window_sql`), of which it keeps
+    the first `top_k_per_hop` a row stands behind (`kept_sql`). The rows are those of
+    the hop that tests every fact before the top-K unless one has `short` set: the walk
+    then reads that hop."""
+    columns = list(tested)
     returned = list(_HOP_COLUMNS)
     candidates = f"""
                 SELECT * FROM (
@@ -203,7 +226,9 @@ def _windowed_hop_sql(pairs: str, *, rank_by: str, past: bool) -> str:
         rank = f"rank_score DESC, {rank}"
         columns.append("degree")
         returned.append("degree")
-    return window_sql(candidates, columns, rank=rank) + kept_sql(returned, past=past)
+    return window_sql(candidates, columns, rank=rank, fact=fact, past=past) + kept_sql(
+        returned, past=past, fact=fact
+    )
 
 
 def _edge_set_sql(
@@ -270,6 +295,12 @@ _OPEN_ENDED = """,
 _INTERVAL_COUNTS = """,
                countIf(open_ended) AS open_rows,
                countIf(NOT open_ended) AS ended_rows"""
+# Whether an observation of a relation is a row's statement and no facet edge, read
+# beside the columns of an edge, and whether a relation is stored only as facet edges.
+_STATED = """,
+                       provenance != 'facet' AS stated"""
+_FACET_ONLY = """,
+               countIf(stated) = 0 AS facet_only"""
 
 
 def _path_frontier_sql(

@@ -480,9 +480,7 @@ async def _creator_account(org: str, creator: str) -> _Account:
     account = _account_from_row(row or {})
     if unreadable():  # read with only some of the creator's spellings: not kept
         return account
-    left = settings.jwt_revocation_cache_ttl_seconds - (time.monotonic() - started)
-    if left > 0:
-        _account_active.put(key, account, ttl_s=left)
+    _account_active.put(key, account, started=started)
     return account
 
 

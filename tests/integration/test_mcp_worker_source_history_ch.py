@@ -267,7 +267,6 @@ async def test_worker_history_is_found_by_owner_in_any_namespace(registry: Regis
     await registry.seed("ownerless", worker=True, owner="")
     await registry.seed("native", worker=False, owner="native-owner")
     org = registry.org
-    assert await sources.worker_history_exists(ch=registry.ch)
     assert await sources.worker_history_owners(org=org, ch=registry.ch) == [(org, OWNER)]
 
 

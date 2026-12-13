@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ttl_cache
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
 from server.insights.app import mentor_rules
@@ -659,39 +660,36 @@ def test_profile_is_cached_per_agent_and_a_failure_is_remembered_briefly(
 ) -> None:
     ch = _wire(monkeypatch, _store(_usage(memory__set=5), 1))
     clock = [1000.0]
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: clock[0]))
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    asyncio.run(m.mentor_profile("o", "ns", "a"))
     n = len(ch.sqls)
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: clock[0]))
+    asyncio.run(m.mentor_profile("o", "ns", "a"))
     assert len(ch.sqls) == n  # cache hit
-    asyncio.run(m.mentor_profile("o", "ns", "b", clock=lambda: clock[0]))
+    asyncio.run(m.mentor_profile("o", "ns", "b"))
     assert len(ch.sqls) > n  # another agent is another profile
     clock[0] += 3601
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: clock[0]))
+    asyncio.run(m.mentor_profile("o", "ns", "a"))
     assert len(ch.sqls) > 2 * n - 1  # expired → re-read
 
     # A total failure: None, remembered for FAILURE_TTL_SECONDS, no re-read inside it.
     m.reset_cache()
-    ch2 = _wire(monkeypatch, {M_USAGE: RuntimeError("down")})
+    _wire(monkeypatch, {M_USAGE: RuntimeError("down")})
+    calls: list[int] = []
 
     async def _boom(*a: Any, **k: Any) -> Any:
+        calls.append(1)
         raise RuntimeError("down")
 
     monkeypatch.setattr(m, "_compute", _boom)
-    assert asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: 5.0)) is None
-    before = len(ch2.sqls)
-    assert asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: 6.0)) is None
-    assert len(ch2.sqls) == before
-    assert (
-        asyncio.run(
-            m.mentor_profile(
-                "o",
-                "ns",
-                "a",
-                clock=lambda: 5.0 + m.FAILURE_TTL_SECONDS + 1,
-            )
-        )
-        is None
-    )
+    clock[0] = 5.0
+    assert asyncio.run(m.mentor_profile("o", "ns", "a")) is None
+    clock[0] = 6.0
+    assert asyncio.run(m.mentor_profile("o", "ns", "a")) is None
+    assert len(calls) == 1  # the failure is remembered
+    clock[0] = 5.0 + m.FAILURE_TTL_SECONDS + 1
+    assert asyncio.run(m.mentor_profile("o", "ns", "a")) is None
+    assert len(calls) == 2  # and read again once it lapsed
 
 
 def test_ttl_zero_turns_the_mentor_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -830,8 +828,8 @@ def test_a_warm_up_that_was_not_started_caches_nothing(monkeypatch: pytest.Monke
         await asyncio.gather(*started.values())
 
     asyncio.run(_scenario())
-    assert len(started) == 8
-    assert set(m._cache) == {(*identity, m.WINDOW_SECONDS_DEFAULT) for identity in started}
+    assert len(started) == 8 and len(m._cache) == 8
+    assert all((*identity, m.WINDOW_SECONDS_DEFAULT) in m._cache for identity in started)
 
 
 @pytest.mark.parametrize(("pool", "limit"), [(64, 8), (8, 1), (4, 1), (0, 8)])
@@ -2368,16 +2366,42 @@ def test_records_hint_states_the_prefix_share_and_skips_aggregate_when_used(
     assert hint is not None and "memory.aggregate counts them" in hint.text
 
 
-def test_the_shown_codes_leave_with_the_profile_the_cache_evicts(monkeypatch) -> None:
-    """Evicting an agent's default-window profile also drops its shown codes."""
-    monkeypatch.setattr(m, "CACHE_MAX_ENTRIES", 2)
+def test_an_expired_profile_starts_its_warm_up_again(monkeypatch) -> None:
+    """An expired profile is not cached: the agent's next call starts its read."""
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    read: list[str] = []
+
+    async def profile(org: str, namespace: str, agent: str, **_: Any) -> None:
+        read.append(agent)
+
+    monkeypatch.setattr(m, "mentor_profile", profile)
+    m._cache_put(("o", "ns", "a"), 3600, _fake_profile())
+
+    async def call() -> None:
+        _call("memory.get", {"memory_key": "k"}, {"found": False})
+        await asyncio.gather(*m._inflight.values())
+
+    asyncio.run(call())
+    assert read == []
+    clock[0] += 3601
+    asyncio.run(call())
+    assert read == ["a"]
+
+
+def test_the_least_recently_read_profile_leaves_with_its_shown_codes(monkeypatch) -> None:
+    """Past the cap the least recently read profile is dropped, and its shown codes go
+    with it: the agent's next profile starts a fresh set."""
+    monkeypatch.setattr(m._cache, "_maxsize", 2)
     shown = {"shown_codes": ["x"]}
-    m._cache_put(("o", "ns", "a1"), 100.0, _fake_profile(agent="a1", facts=shown))
-    m._cache_put(("o", "ns", "a2"), 200.0, _fake_profile(agent="a2", facts=shown))
-    assert set(m._profile_shown) == {("o", "ns", "a1"), ("o", "ns", "a2")}
-    m._cache_put(("o", "ns", "a3"), 300.0, _fake_profile(agent="a3", facts=shown))
-    assert m.cached_profile("o", "ns", "a1", clock=lambda: 0.0) is None
-    assert set(m._profile_shown) == {("o", "ns", "a2"), ("o", "ns", "a3")}
+    m._cache_put(("o", "ns", "a1"), 3600, _fake_profile(agent="a1", facts=shown))
+    m._cache_put(("o", "ns", "a2"), 3600, _fake_profile(agent="a2", facts=shown))
+    assert m.cached_profile("o", "ns", "a1") is not None  # a2 is now the least recent
+    m._cache_put(("o", "ns", "a3"), 3600, _fake_profile(agent="a3", facts=shown))
+    assert m.cached_profile("o", "ns", "a2") is None
+    assert [m._kept("o", "ns", a).shown for a in ("a1", "a3")] == [{"x"}, {"x"}]  # type: ignore[union-attr]
+    m._cache_put(("o", "ns", "a2"), 3600, _fake_profile(agent="a2"))
+    assert m._kept("o", "ns", "a2").shown == set()  # type: ignore[union-attr]
 
 
 def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
@@ -2438,15 +2462,23 @@ def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(
         return profile
 
     monkeypatch.setattr(m, "_compute", _compute)
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: 5.0))
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: 5.0 + m.FAILURE_TTL_SECONDS + 1))
+    clock = [5.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def read_at(t: float) -> None:
+        clock[0] = t
+        asyncio.run(m.mentor_profile("o", "ns", "a"))
+
+    read_at(5.0)
+    read_at(5.0 + m.FAILURE_TTL_SECONDS + 1)
     assert len(computed) == 1  # a whole profile is kept for the full TTL
     m.reset_cache()
     profile = dataclasses.replace(profile, skipped=("repos: RegistryUnread",))
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: 5.0))
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: 6.0))
+    read_at(5.0)
+    read_at(6.0)
     assert len(computed) == 2  # still cached inside the short TTL
-    asyncio.run(m.mentor_profile("o", "ns", "a", clock=lambda: 5.0 + m.FAILURE_TTL_SECONDS + 1))
+    read_at(5.0 + m.FAILURE_TTL_SECONDS + 1)
     assert len(computed) == 3
     m.reset_cache()
 

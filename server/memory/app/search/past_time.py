@@ -249,7 +249,7 @@ async def _legs(
         if vector is None:
             return []
         sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
-        codes_clause = await store.codes_settings()
+        codes_clause = await store.codes_settings(limit)
         with tenant_slots.vector_scan(input.org):
             return await store.candidates(sql + codes_clause, params, "value_distance")
 
@@ -439,7 +439,7 @@ async def _shared_legs(
         if vector is None:
             return []
         sql, params = store.shared_vector_leg(org, namespace, model, vector, limit, *types)
-        sql += await store.codes_settings()
+        sql += await store.codes_settings(limit)
         # The scan of the shared vectors runs on the request's slot, as the private one.
         with tenant_slots.vector_scan(org):
             return await store.shared_candidates(sql, params, pairs, "value_distance")

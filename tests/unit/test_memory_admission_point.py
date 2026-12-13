@@ -56,6 +56,164 @@ def test_both_commit_functions_call_admit() -> None:
     assert calls(checked_write, "admit")[0].lineno < marks[0].lineno
 
 
+def _raises_of(node: ast.AST, name: str) -> list[ast.Raise]:
+    """Every `raise <name>` under `node`, in source order."""
+    found = [
+        n
+        for n in ast.walk(node)
+        if isinstance(n, ast.Raise) and isinstance(n.exc, ast.Name) and n.exc.id == name
+    ]
+    return sorted(found, key=lambda n: n.lineno)
+
+
+def test_both_commit_functions_admit_before_they_tell_a_refused_value() -> None:
+    """Fails when a commit function tells what the refused-value check answers before
+    its admission, so a writer the review rule turns away learns what the namespace
+    refuses; or when the Postgres one makes the check's reads after it took its
+    namespaces' generations, which every commit to them queues on, takes them for a
+    commit that holds a refusal, or records refusals before it raised that answer."""
+    checked_write = function(WRITE_FENCE, "checked_write")
+    (told,) = calls(checked_write, "check_clickhouse")
+    assert calls(checked_write, "admit")[0].lineno < told.lineno
+
+    commit_versions = function(PG_MEMORY, "commit_versions")
+    assert not calls(commit_versions, "check_postgres"), "the answer is raised where it is read"
+    assert len(calls(function(PG_MEMORY, "_held_refusal"), "check_postgres")) == 1
+    (stale,) = calls(commit_versions, "_refuse_stale_rows")
+    (read,) = calls(commit_versions, "_held_refusal")
+    (advance,) = calls(commit_versions, "_advance")
+    taker = function(PG_MEMORY, "_advance")
+    module = ast.parse(PG_MEMORY.read_text())
+    bumps = [c.lineno for c in calls(module, "fetch") if ast.unparse(c.args[0]) == "_BUMP"]
+    assert len(bumps) == 1 and taker.lineno < bumps[0] <= (taker.end_lineno or 0), (
+        "a generation is taken outside _advance"
+    )
+    (taken,) = [
+        n
+        for n in ast.walk(commit_versions)
+        if isinstance(n, ast.IfExp) and isinstance(n.body, ast.Await) and n.body.value is advance
+    ]
+    assert ast.unparse(taken.test) == "refused is None"
+    (admission,) = calls(commit_versions, "admit")
+    (raised,) = _raises_of(commit_versions, "refused")
+    (recorded,) = calls(commit_versions, "record_postgres")
+    order = [stale, read, advance, admission, raised, recorded]
+    assert [n.lineno for n in order] == sorted(n.lineno for n in order)
+    held = next(
+        n
+        for n in ast.walk(commit_versions)
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Await) and n.value.value is read
+    )
+    assert [ast.unparse(t) for t in held.targets] == ["refused"]
+
+
+class _Conn:
+    """A Postgres connection that answers a commit's statements and keeps the order they
+    were sent in. `refused`: the refused-value read finds the row's value; `erasure`:
+    it lists an unfinished erasure of the row's namespace."""
+
+    def __init__(self, head: dict[str, Any], *, refused: bool, erasure: bool) -> None:
+        self.head, self.refused, self.erasure = head, refused, erasure
+        self.sent: list[str] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append(sql)
+        if "loom.memory_refusals" in sql:
+            unfinished = {"units": -1, "erasure_type": "namespace", "erasure_value": "ns"}
+            return [unfinished] if self.erasure else []
+        if "loom.memory_current c" in sql:
+            return [{**self.head, "row": self.head}]
+        return [{"org": "o", "scope": "ns", "generation": 5}]
+
+    async def fetchval(self, sql: str, *args: Any) -> bool:
+        self.sent.append(sql)
+        return "pg_try_advisory" in sql or (self.refused and "loom.memory_refusals r" in sql)
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        self.sent.append(sql)
+
+
+async def _commit(
+    monkeypatch: pytest.MonkeyPatch, writer: str, *, refused: bool = False, erasure: bool = False
+) -> tuple[list[str], BaseException | None]:
+    """Commit new served content over a served head of the shared scope, in a namespace
+    whose review rule is on: the statements sent, and what the commit raised."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.core.errors import LoomServerError
+    from server.memory.domain import review_policy
+    from server.memory.store import pg_memory
+
+    head = _row()
+    conn = _Conn(
+        pg_memory.encode_row(store.build_memory_version_row(head)), refused=refused, erasure=erasure
+    )
+
+    @asynccontextmanager
+    async def transaction() -> Any:
+        yield conn
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    new = store.build_memory_version_row(head, value="new content", version=head.version + 1)
+    try:
+        await pg_memory.commit_versions(
+            [new], [{}], writer=writer, rules={("o", "ns"): review_policy.INDEPENDENT}
+        )
+    except LoomServerError as e:
+        return conn.sent, e
+    return conn.sent, None
+
+
+def _wrote(sent: list[str]) -> list[str]:
+    """The statements of `sent` that write: a row, or a generation's advance."""
+    return [sql for sql in sent if sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE"))]
+
+
+@pytest.mark.parametrize("answer", ["refused", "erasure"])
+async def test_a_postgres_commit_tells_the_review_rule_before_a_refused_value(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A write that earns the review rule's refusal and the refused-value check's (a
+    value a deletion refused, 422; an unfinished erasure of the namespace, 503). Fails
+    when the writer who is not a person is told the check's answer, when a person is
+    not, when the check is skipped, when its reads come after the generation is taken,
+    or when either refused commit takes a generation or stores a row."""
+    from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+    from server.memory.store import pg_memory
+
+    def _first(sent: list[str], part: str) -> int:
+        return next(i for i, sql in enumerate(sent) if part in sql)
+
+    # A person's commit the check passes stores its rows through the same statements,
+    # the check's reads before the generation and the heads after it.
+    sent, raised = await _commit(monkeypatch, "human:alice")
+    assert raised is None
+    assert (
+        _first(sent, "loom.memory_refusals")
+        < sent.index(pg_memory._BUMP)
+        < sent.index(pg_memory._LOCK_HEADS)
+        < sent.index(pg_memory._UPSERT_HEADS)
+        < sent.index(pg_memory._INSERT_REVISIONS)
+    )
+
+    found = {answer: True}
+    sent, raised = await _commit(monkeypatch, "process:bot", **found)
+    assert isinstance(raised, AuthInsufficientError), raised
+    assert raised.extra == {"reason": "review_required"}
+    assert _wrote(sent) == []
+    assert _first(sent, "loom.memory_refusals") < sent.index(pg_memory._LOCK_HEADS)
+
+    sent, raised = await _commit(monkeypatch, "human:alice", **found)
+    if answer == "refused":
+        assert isinstance(raised, ValidationError), raised
+        assert raised.extra == {"reason": "forgotten"}
+    else:
+        assert isinstance(raised, BackendUnavailableError), raised
+    assert _wrote(sent) == []
+    assert pg_memory._LOCK_HEADS in sent, "the answer was told before the heads were judged"
+
+
 def test_nothing_but_admit_calls_enforce_review() -> None:
     """Fails when a module calls or imports the permit check beside the admission: a
     second caller is a second order of the checks."""

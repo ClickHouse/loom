@@ -18,15 +18,18 @@ plugin's own launcher, the Node each client's hooks get.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
+import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +135,92 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
     return (name, PASS, f"{base_url} (from {source}) — build {build}, status {health}"), body
 
 
+def session_gap_checks(health: dict[str, Any]) -> list[Check]:
+    """The gaps in past-session search the server's `/v1/health` body shows, one WARN line
+    each, the fix the operator's: the extraction worker off (`extraction_queue_enabled`
+    false; a server that does not answer the field shows none) and no embedder
+    (`fake_embedding`)."""
+    # Read when the doctor runs: the module is heavier than the rest of this one needs.
+    from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
+
+    gaps = []
+    if health.get("extraction_queue_enabled") is False:
+        gaps.append(GAP_EXTRACTION_OFF)
+    if health.get("fake_embedding") is True:
+        gaps.append(GAP_NO_EMBEDDER)
+    return [("client:session_search", WARN, gap) for gap in gaps]
+
+
+_ON_WORDS = frozenset({"on", "true", "1", "yes"})
+_OFF_WORDS = frozenset({"off", "false", "0", "no"})
+
+
+def capture_review_switch(home: Path, env: Mapping[str, str]) -> bool | None:
+    """Capture review's switch as the plugin's hooks read it, None when nothing sets it:
+    LOOM_CAPTURE_REVIEW, then `capture_review` in ~/.loom/config.json. The plugin option
+    reaches the plugin's hooks alone."""
+    word = env.get("LOOM_CAPTURE_REVIEW", "").strip().lower()
+    if word in _ON_WORDS:
+        return True
+    if word in _OFF_WORDS:
+        return False
+    value = loom_config(home, dict(env)).get("capture_review")
+    return value if isinstance(value, bool) else None
+
+
+def capture_review_checks(
+    switch: bool | None,
+    own: bool | None,
+    counts: dict[str, Any] | None,
+    namespace: str,
+    *,
+    shaped: bool = False,
+) -> list[Check]:
+    """The capture review gap a client with the switch on meets, one WARN line, else none:
+    the namespace is not the token's own (`own` false from `namespace.get`; `shaped`, its
+    `own_with_personal_token`, names the token as the cause), or the server's count lacks
+    `expiring_3d`, so the server does not serve capture review yet."""
+    name = "client:capture_review"
+    gap = "unavailable: capture review — "
+    if not switch:
+        return []
+    if own is False and shaped:
+        cause = f'this token does not act as {namespace}\'s owner; use a "My coding agent" token'
+        return [(name, WARN, gap + cause)]
+    if own is False:
+        used = "memories from your sessions there are saved and used as before"
+        return [(name, WARN, f"{gap}{namespace} is shared; {used}")]
+    if counts is not None and "expiring_3d" not in counts:
+        return [(name, WARN, gap + "the server does not support it yet; upgrade the server")]
+    return []
+
+
+def capture_review_probe(
+    base_url: str,
+    token: str,
+    org: str,
+    namespace: str,
+    post_json: PostJson,
+    switch: bool | None,
+) -> list[Check]:
+    """Ask the server what `capture_review_checks` needs, only with the switch on: one
+    `namespace.get` and, unless that answer says the namespace is not own, one
+    `memory.proposals` count of the caller's waiting memories."""
+    if not switch:
+        return []
+    where = {"org": org, "namespace": namespace}
+    status, ns = post_json(base_url, "namespace.get", where, token, 10.0)
+    found = status == 200 and isinstance(ns, dict) and ns.get("found") is True
+    own = ns.get("own") if found and isinstance(ns.get("own"), bool) else None
+    shaped = found and ns.get("own_with_personal_token") is True
+    if own is False:
+        return capture_review_checks(switch, own, None, namespace, shaped=shaped)
+    count_body = {**where, "count_only": True, "mine": True}
+    status, counts = post_json(base_url, "memory.proposals", count_body, token, 10.0)
+    answered = counts if status == 200 and isinstance(counts, dict) else None
+    return capture_review_checks(switch, own, answered, namespace, shaped=shaped)
+
+
 def _agent_token_fix(base_url: str) -> str:
     # An agent's token came from --token or LOOM_API_KEY, and `loom init` refuses in agent mode.
     return (
@@ -197,7 +286,7 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     """A second token that differs from the one the doctor
     resolved. `LOOM_API_KEY` in the environment wins over `~/.loom/config.json`
     for the hooks and for the plugin's MCP headers helper alike, so a stale
-    export (a shell profile, or `env` in ~/.claude/settings.json, which Claude
+    export (a shell profile, or `env` in Claude Code's settings.json, which Claude
     Code applies to its hooks and MCP servers) keeps a dead token in play
     after the config file was refreshed — and the doctor, run from a shell
     without that export, would report the fresh one and pass."""
@@ -210,13 +299,10 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     env_tok = env.get("LOOM_API_KEY", "").strip()
     if env_tok and source != "LOOM_API_KEY":
         others.append(("LOOM_API_KEY", env_tok))
-    try:
-        settings_env = json.loads(_read(home / ".claude" / "settings.json") or "{}").get("env")
-        claude_tok = str((settings_env or {}).get("LOOM_API_KEY") or "").strip()
-    except (ValueError, AttributeError):
-        claude_tok = ""
+    settings, settings_label = _claude_config_file(home, env, "settings.json")
+    claude_tok = str(_settings_object(settings, "env").get("LOOM_API_KEY") or "").strip()
     if claude_tok:
-        others.append(("~/.claude/settings.json env.LOOM_API_KEY", claude_tok))
+        others.append((f"{settings_label} env.LOOM_API_KEY", claude_tok))
     differing = [where for where, t in others if t != token]
     if not differing:
         return []
@@ -229,7 +315,8 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
             "MCP headers, and Claude Code applies settings.json `env` to both — so a "
             "process started with the stale one is rejected while this run passes. Fix: "
             "remove the stale copy (`grep -l LOOM_API_KEY ~/.zshenv ~/.zshrc ~/.bashrc "
-            "~/.claude/settings.json`), or paste the current token there too.",
+            f"{shlex.quote(settings_label) if env.get('CLAUDE_CONFIG_DIR') else settings_label}`), "
+            "or paste the current token there too.",
         )
     ]
 
@@ -393,8 +480,9 @@ def recording_check(
             name,
             WARN,
             f"conversation recording is off for {namespace!r} (the owner's Record conversations "
-            "switch on the dashboard's Conversations page): the hooks stop sending turns and none "
-            "are kept. Turn it on there if you want transcripts.",
+            "switch on the dashboard's Conversations page): the hooks send no full transcripts; "
+            "turns kept for memories are still searched. Turn it on there if you want full "
+            "transcripts.",
         )
     return (name, PASS, f"conversation recording is on for {namespace!r}")
 
@@ -406,13 +494,15 @@ def claude_code_checks(
     post_json: PostJson | None = None,
     now: float | None = None,
     project: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> list[Check]:
-    if not (home / ".claude").is_dir():
+    if not claude_dir(home, env).is_dir():
         return []
     out: list[Check] = []
     servers: dict[str, Any] = {}
+    claude_json, claude_json_label = _claude_config_file(home, env, ".claude.json")
     try:
-        servers = json.loads((home / ".claude.json").read_text()).get("mcpServers") or {}
+        servers = json.loads(claude_json.read_text()).get("mcpServers") or {}
     except (OSError, ValueError, AttributeError):
         servers = {}
     hit = [
@@ -420,8 +510,8 @@ def claude_code_checks(
         for n, s in servers.items()
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
-    plugin = claude_plugin_installed(home, project)
-    recorded = _claude_plugin_ids(home)
+    plugin = claude_plugin_installed(home, project, env)
+    recorded = _claude_plugin_ids(home, env)
     if hit:
         out.append(
             (
@@ -438,7 +528,7 @@ def claude_code_checks(
             registration_token_check(
                 "client:claude-code:mcp-token",
                 _bearer_from_headers(entry.get("headers")),
-                f"~/.claude.json mcpServers.{hit[0]}",
+                f"{claude_json_label} mcpServers.{hit[0]}",
                 base_url,
                 post_json,
                 now,
@@ -464,7 +554,7 @@ def claude_code_checks(
                 "client:claude-code:mcp",
                 PASS,
                 "mounted by the loom plugin (its .mcp.json; the token is the one "
-                "`client:token` resolved). No user-scope entry in ~/.claude.json — "
+                f"`client:token` resolved). No user-scope entry in {claude_json_label} — "
                 "do not add one with `loom install --client claude-code`, it would "
                 "register the server twice.",
             )
@@ -475,7 +565,7 @@ def claude_code_checks(
             (
                 "client:claude-code:mcp",
                 WARN,
-                f"no user-scope MCP server in ~/.claude.json points at {base_url} "
+                f"no user-scope MCP server in {claude_json_label} points at {base_url} "
                 "and the loom plugin, which would mount it, is disabled "
                 "(see `client:claude-code:plugin`).",
             )
@@ -485,35 +575,54 @@ def claude_code_checks(
             (
                 "client:claude-code:mcp",
                 WARN,
-                f"no user-scope MCP server in ~/.claude.json points at {base_url} "
+                f"no user-scope MCP server in {claude_json_label} points at {base_url} "
                 "and the plugin is not installed. Fix: "
                 f"{_claude_install(plugin_endpoint(base_url))},"
                 " or `loom install --client claude-code`.",
             )
         )
     name = "client:claude-code:plugin"
-    enabled = _claude_enabled(home, project)
+    enabled = _claude_enabled(home, project, env)
+    blocked = (
+        _claude_managed_setter(home, project, env, "clickhouse-loom@loom")
+        if enabled.get("clickhouse-loom@loom") is False
+        else None
+    )
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
+        # Moving to an id the managed settings keep off would leave no plugin.
+        fix = (
+            f"The managed settings in {blocked} turn clickhouse-loom@loom off, which "
+            f"override every other settings file. Fix: ask whoever sets them to turn it "
+            f"on, then {reinstall}."
+            if blocked
+            else f"Fix: {reinstall}."
+        )
         out.append(
             (
                 name,
                 WARN,
                 "`loom@loom` is installed: the marketplace lists the plugin as "
                 "clickhouse-loom, so this install gets no updates and fails to load "
-                f"once the marketplace is refreshed. Fix: {reinstall}.",
+                f"once the marketplace is refreshed. {fix}",
             )
         )
     elif not plugin and "clickhouse-loom@loom" in recorded:
         # Recorded, and every enabledPlugins entry for it is false.
+        fix = (
+            f"It is turned off in the managed settings in {blocked}, which override every "
+            "other settings file. Fix: ask whoever sets them to turn it on."
+            if blocked
+            else "Fix: `claude plugin enable clickhouse-loom@loom`; "
+            "`claude plugin install clickhouse-loom@loom --config "
+            f'"server_url={plugin_endpoint(base_url)}"` points it here.'
+        )
         out.append(
             (
                 name,
                 WARN,
                 "the loom plugin is installed but disabled: no hooks, no primer, no "
-                "capture. Fix: `claude plugin enable clickhouse-loom@loom`; "
-                "`claude plugin install clickhouse-loom@loom --config "
-                f'"server_url={plugin_endpoint(base_url)}"` points it here.',
+                f"capture. {fix}",
             )
         )
     elif plugin:
@@ -536,26 +645,26 @@ def claude_code_checks(
 _CLAUDE_PLUGIN_IDS = ("clickhouse-loom@loom", "loom@loom")
 
 
-def claude_plugin_installed(home: Path, project: Path | None = None) -> bool:
+def claude_plugin_installed(
+    home: Path, project: Path | None = None, env: Mapping[str, str] | None = None
+) -> bool:
     """Whether Claude Code has the loom plugin loaded (hooks, skills and its
     own MCP mount from `.mcp.json`). An id whose `enabledPlugins` value is
     false does not load, so that record is not this signal."""
-    enabled = _claude_enabled(home, project)
-    recorded = _claude_plugin_ids(home)
+    enabled = _claude_enabled(home, project, env)
+    recorded = _claude_plugin_ids(home, env)
     if any(enabled.get(plugin_id) is not False for plugin_id in recorded):
         return True
     # Every recorded id is disabled. The marketplace entry and the
     # "loom@loom" text of that setting do not mean the plugin loads.
     if recorded:
         return False
-    data = home / ".claude" / "plugins" / "data"
+    claude = claude_dir(home, env)
     return (
-        (data / "loom").is_dir()
-        or _mentions(
-            home / ".claude" / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom"
-        )
+        (claude / "plugins" / "data" / "loom").is_dir()
+        or _mentions(claude / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom")
         # A substring match: "loom@loom" is also in "clickhouse-loom@loom".
-        or _mentions(home / ".claude" / "settings.json", "loom@loom")
+        or _mentions(claude / "settings.json", "loom@loom")
     )
 
 
@@ -835,10 +944,13 @@ def registration_token_check(
     return (name, PASS, f"the bearer in {source} is accepted ({claims.get('sub', '?')})")
 
 
-def _user_scope_bearers(home: Path, base_url: str) -> list[tuple[str, str]]:
+def _user_scope_bearers(
+    home: Path, base_url: str, env: Mapping[str, str] | None = None
+) -> list[tuple[str, str]]:
     """The static bearers of ~/.claude.json entries pointing at this server."""
     try:
-        servers = json.loads((home / ".claude.json").read_text()).get("mcpServers") or {}
+        claude_json, _ = _claude_config_file(home, env, ".claude.json")
+        servers = json.loads(claude_json.read_text()).get("mcpServers") or {}
     except (OSError, ValueError, AttributeError):
         return []
     return [
@@ -873,9 +985,11 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     """One WARN per hook override found in the environment or in a settings
     file's `env` (which Claude Code applies to its hooks), saying what each
     one does."""
-    sources: list[tuple[dict[str, Any], str]] = [(env, "the environment")]
-    for path, label in _claude_settings_files(home, project):
-        sources.append((_settings_object(path, "env"), f"{label} env"))
+    sources: list[tuple[Mapping[str, Any], str]] = [(env, "the environment")]
+    docs = _claude_settings_docs(home, project, env)
+    for label, doc, _ in docs:
+        sources.append((_object(doc, "env"), f"{label} env"))
+    managed = {f"{label} env" for label, _, is_managed in docs if is_managed}
     found: list[tuple[str, str, str]] = []
     for name in _HOOK_OVERRIDES:
         for where, source in sources:
@@ -910,52 +1024,233 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
                 f"{name}={raw} in {source} is below the built-in floor; captures over a slow link "
                 "will be dropped — remove it and let the measured round trip set the bound."
             )
+        if source in managed:
+            why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))
     return out
+
+
+def _settings_document(path: Path) -> dict[str, Any]:
+    """A Claude Code settings file, JSON or an MDM plist; {} when it is missing
+    or not an object."""
+    try:
+        if path.suffix == ".plist":
+            doc = plistlib.loads(path.read_bytes())
+        else:
+            doc = json.loads(_read(path) or "{}")
+    except Exception:  # noqa: BLE001 — a malformed managed profile must not stop the doctor
+        return {}
+    return doc if isinstance(doc, dict) else {}
 
 
 def _settings_object(path: Path, key: str) -> dict[str, Any]:
     """One object of a Claude Code settings file; {} when the file or the key
     is missing or not an object."""
-    try:
-        value = json.loads(_read(path) or "{}").get(key)
-    except (ValueError, AttributeError):
-        return {}
+    return _object(_settings_document(path), key)
+
+
+def _object(doc: Mapping[str, Any], key: str) -> dict[str, Any]:
+    value = doc.get(key)
     return value if isinstance(value, dict) else {}
 
 
-def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path, str]]:
-    """The settings files Claude Code applies in `project`, each with its label,
-    a later file winning for a key: the user's, then the project's
-    `.claude/settings.json`, then its `.claude/settings.local.json`. The project
-    is the directory Claude Code starts in, not its git root."""
-    user = home / ".claude" / "settings.json"
-    files = [(user, "~/.claude/settings.json")]
+# Where Claude Code reads the managed settings files.
+_CLAUDE_MANAGED_DIRS = {
+    "darwin": Path("/Library/Application Support/ClaudeCode"),
+    "linux": Path("/etc/claude-code"),
+    "win32": Path("C:/Program Files/ClaudeCode"),
+}
+# Where macOS keeps configuration profiles: the machine's, and one per user.
+_CLAUDE_MDM_DIRS = {"darwin": Path("/Library/Managed Preferences")}
+_CLAUDE_MDM_PROFILE = "com.anthropic.claudecode.plist"
+_CLAUDE_CONTROL_KEYS = {"managedSourcesBehavior", "wslInheritsWindowsSettings"}
+
+AdminSource = list[tuple[str, dict[str, Any]]]
+
+
+def claude_dir(home: Path, env: Mapping[str, str] | None = None) -> Path:
+    """Claude Code's config directory: CLAUDE_CONFIG_DIR, else ~/.claude."""
+    configured = (env or {}).get("CLAUDE_CONFIG_DIR")
+    return Path(configured) if configured else home / ".claude"
+
+
+def _claude_config_file(home: Path, env: Mapping[str, str] | None, name: str) -> tuple[Path, str]:
+    """A file of Claude Code's config directory, or `.claude.json`, which sits
+    beside ~/.claude and inside CLAUDE_CONFIG_DIR; with its label."""
+    configured = (env or {}).get("CLAUDE_CONFIG_DIR")
+    if configured:
+        path = Path(configured) / name
+        return path, str(path)
+    if name == ".claude.json":
+        return home / name, "~/.claude.json"
+    return home / ".claude" / name, f"~/.claude/{name}"
+
+
+def _claude_project_folder(path: Path) -> str:
+    """The folder Claude Code keeps a session's transcript in for `path`. Its
+    JavaScript reads the path as UTF-8 with one U+FFFD per stray byte or
+    cut-off sequence, as `decode("utf-8", "replace")` does, then writes `-` for
+    each UTF-16 unit other than a letter or digit."""
+    name = os.fsencode(path).decode("utf-8", "replace")
+    return re.sub(r"[^A-Za-z0-9]", lambda m: "--" if ord(m[0]) > 0xFFFF else "-", name)
+
+
+def _claude_start_dir(home: Path, env: Mapping[str, str]) -> Path:
+    """The directory Claude Code started in, whose project settings it applies:
+    the one this session's transcript folder (CLAUDE_CODE_SESSION_ID) is named
+    for by `_claude_project_folder`. Its Bash tool keeps a `cd` between calls,
+    so that is PWD or one above it, or else a working directory the transcript
+    records. Otherwise PWD."""
+    here = Path(env.get("PWD") or os.getcwd()).resolve()
+    session = env.get("CLAUDE_CODE_SESSION_ID", "")
+    if re.fullmatch(r"[\w-]+", session):
+        transcript = next((claude_dir(home, env) / "projects").glob(f"*/{session}.jsonl"), None)
+        if transcript is not None:
+            candidates = itertools.chain((here, *here.parents), _transcript_cwds(transcript))
+            folder = transcript.parent.name
+            return next((d for d in candidates if _claude_project_folder(d) == folder), here)
+    return here
+
+
+def _transcript_cwds(transcript: Path) -> Iterator[Path]:
+    """The working directories a transcript's first megabyte records."""
+    try:
+        with transcript.open("rb") as f:
+            head = f.read(1 << 20)
+    except OSError:
+        return
+    for line in head.splitlines():
+        try:
+            cwd = json.loads(line).get("cwd")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(cwd, str) and cwd:
+            yield Path(cwd)
+
+
+def _claude_settings_docs(
+    home: Path, project: Path | None, env: Mapping[str, str] | None = None
+) -> list[tuple[str, dict[str, Any], bool]]:
+    """The settings Claude Code applies in `project`, each with its label and
+    whether it is managed, a later one winning for a key: the user's
+    settings.json, then the project's `.claude/settings.json` and
+    `.claude/settings.local.json`, then the managed settings
+    (`_claude_managed_docs`). The project is the directory Claude Code starts
+    in, not its git root."""
+    user, user_label = _claude_config_file(home, env, "settings.json")
+    docs = [(user_label, _settings_document(user), False)]
     if project is not None:
         for name in ("settings.json", "settings.local.json"):
             path = project / ".claude" / name
             # Run from the home directory, the project's settings.json is the
             # user's own; its settings.local.json still applies.
             if path.resolve() != user.resolve():
-                files.append((path, str(path)))
-    return files
+                docs.append((str(path), _settings_document(path), False))
+    managed = _claude_managed_docs(claude_dir(home, env))
+    return docs + [(label, doc, True) for label, doc in managed]
 
 
-def _claude_merged(home: Path, project: Path | None, key: str) -> dict[str, Any]:
+def _claude_admin_sources(claude: Path) -> list[AdminSource]:
+    """Claude Code's admin sources, highest first, each its documents in the
+    order they apply: the server-managed settings it caches in
+    remote-settings.json; the machine's then the user's configuration profile
+    (macOS), or the HKLM policy (Windows); then managed-settings.json and the
+    managed-settings.d/*.json after it, hidden files skipped. The order of the
+    two profiles is not documented; the user's wins here, as in macOS
+    managed preferences."""
+    remote = claude / "remote-settings.json"
+    profiles: list[Path] = []
+    mdm = _CLAUDE_MDM_DIRS.get(sys.platform)
+    if mdm is not None:
+        import pwd  # only where configuration profiles exist: macOS
+
+        user = pwd.getpwuid(os.getuid()).pw_name
+        profiles = [mdm / _CLAUDE_MDM_PROFILE, mdm / user / _CLAUDE_MDM_PROFILE]
+    hklm = _windows_policy("HKLM")
+    files: list[Path] = []
+    managed = _CLAUDE_MANAGED_DIRS.get(sys.platform)
+    if managed is not None:
+        found = (managed / "managed-settings.d").glob("*.json")
+        drop_ins = sorted(p for p in found if not p.name.startswith("."))
+        files = [managed / "managed-settings.json", *drop_ins]
+    return [
+        [(str(remote), _settings_document(remote))],
+        [(str(p), _settings_document(p)) for p in profiles] + ([hklm] if hklm else []),
+        [(str(p), _settings_document(p)) for p in files],
+    ]
+
+
+def _claude_managed_docs(claude: Path) -> AdminSource:
+    """The managed settings Claude Code applies, lowest first, which override
+    every other file and only an administrator can change. The
+    highest admin source that sets any key decides how they combine: by
+    default only the highest one that sets a policy key applies; with
+    `managedSourcesBehavior: "merge"` every admin source does, a higher one
+    winning per key. The HKCU policy applies only when no admin source sets
+    a policy key."""
+    sources = [docs for docs in _claude_admin_sources(claude) if any(d for _, d in docs)]
+    with_policy = [docs for docs in sources if any(set(d) - _CLAUDE_CONTROL_KEYS for _, d in docs)]
+    if not with_policy:
+        hkcu = _windows_policy("HKCU")
+        return [hkcu] if hkcu else []
+    behavior = [b for _, d in sources[0] if (b := d.get("managedSourcesBehavior")) is not None]
+    if behavior and behavior[-1] == "merge":
+        return [doc for docs in reversed(with_policy) for doc in docs]
+    return with_policy[0]
+
+
+def _windows_policy(hive: str) -> tuple[str, dict[str, Any]] | None:
+    """The `Settings` JSON of Claude Code's policy key in `hive` (HKLM or
+    HKCU) on Windows; None elsewhere or when it is missing or not an object."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
+    try:
+        with winreg.OpenKey(root, r"SOFTWARE\Policies\ClaudeCode") as key:
+            value, _ = winreg.QueryValueEx(key, "Settings")
+        doc = json.loads(value)
+    except (OSError, ValueError, TypeError):
+        return None
+    return (rf"{hive}\SOFTWARE\Policies\ClaudeCode", doc) if isinstance(doc, dict) else None
+
+
+def _claude_merged(
+    home: Path, project: Path | None, key: str, env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     merged: dict[str, Any] = {}
-    for path, _ in _claude_settings_files(home, project):
-        merged.update(_settings_object(path, key))
+    for _, doc, _ in _claude_settings_docs(home, project, env):
+        merged.update(_object(doc, key))
     return merged
 
 
-def _claude_enabled(home: Path, project: Path | None) -> dict[str, Any]:
+def _claude_enabled(
+    home: Path, project: Path | None, env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """`enabledPlugins` as Claude Code applies it in `project`."""
-    return _claude_merged(home, project, "enabledPlugins")
+    return _claude_merged(home, project, "enabledPlugins", env)
 
 
-def _claude_settings_env(home: Path, project: Path | None) -> dict[str, str]:
+def _claude_managed_setter(
+    home: Path, project: Path | None, env: Mapping[str, str] | None, plugin_id: str
+) -> str | None:
+    """The managed settings source whose `enabledPlugins` decides `plugin_id`,
+    or None when a user or project file decides it. `claude plugin enable`
+    writes only those files, and refuses an id the managed settings turn off."""
+    setter = None
+    for label, doc, managed in _claude_settings_docs(home, project, env):
+        if plugin_id in _object(doc, "enabledPlugins"):
+            setter = label if managed else None
+    return setter
+
+
+def _claude_settings_env(
+    home: Path, project: Path | None, env: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """The settings `env` Claude Code applies to its hooks in `project`."""
-    return {k: v for k, v in _claude_merged(home, project, "env").items() if isinstance(v, str)}
+    merged = _claude_merged(home, project, "env", env)
+    return {k: v for k, v in merged.items() if isinstance(v, str)}
 
 
 # The PATH an app started from the Dock or a desktop launcher gets: no shell
@@ -975,28 +1270,31 @@ def _plugin_version(name: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", name))
 
 
-def _claude_installs(home: Path) -> dict[str, Any]:
+def _claude_installs(home: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """installed_plugins.json's `plugins` map; empty when it is unreadable."""
     try:
-        installed = json.loads(_read(home / ".claude" / "plugins" / "installed_plugins.json"))
+        record = claude_dir(home, env) / "plugins" / "installed_plugins.json"
+        installed = json.loads(_read(record))
         plugins = installed["plugins"]
     except (ValueError, KeyError, TypeError, AttributeError):
         return {}
     return plugins if isinstance(plugins, dict) else {}
 
 
-def _claude_plugin_ids(home: Path) -> set[str]:
+def _claude_plugin_ids(home: Path, env: Mapping[str, str] | None = None) -> set[str]:
     """The loom plugin ids Claude Code records, in any scope."""
-    return set(_CLAUDE_PLUGIN_IDS) & set(_claude_installs(home))
+    return set(_CLAUDE_PLUGIN_IDS) & set(_claude_installs(home, env))
 
 
-def _claude_plugin_record(home: Path, project: Path | None = None) -> tuple[str, Path] | None:
+def _claude_plugin_record(
+    home: Path, project: Path | None = None, env: Mapping[str, str] | None = None
+) -> tuple[str, Path] | None:
     """The enabled user-scope install and its id (`clickhouse-loom@loom` or
     `loom@loom`). None when it is not installed there or the settings that
     apply in `project` disable it. A project-scope install is not checked.
     `clickhouse-loom@loom` wins when both names are installed."""
-    enabled = _claude_enabled(home, project)
-    plugins = _claude_installs(home)
+    enabled = _claude_enabled(home, project, env)
+    plugins = _claude_installs(home, env)
     for plugin_id in _CLAUDE_PLUGIN_IDS:
         if enabled.get(plugin_id) is False:
             continue
@@ -1060,7 +1358,7 @@ def node_checks(home: Path, env: dict[str, str], project: Path | None = None) ->
     under in that client's environment: for Claude Code the `node` on its
     PATH, for Codex what the plugin's own launcher finds."""
     out: list[Check] = []
-    found = _claude_plugin_record(home, project)
+    found = _claude_plugin_record(home, project, env)
     if found is not None:
         out.append(_claude_node_check(home, env, found[1], found[0], project))
     # Like the header helper, take the newest copy with a launcher; with none,
@@ -1140,7 +1438,7 @@ def _claude_node_check(
             f"the installed plugin at {install} starts its hooks through an older wiring "
             f"this check does not judge. Fix: {fix}.",
         )
-    settings = _claude_settings_env(home, project)
+    settings = _claude_settings_env(home, project, env)
     code, line = _path_node({**env, **settings})
     if code == 2:
         return (name, WARN, line)
@@ -1150,6 +1448,8 @@ def _claude_node_check(
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:
         return (name, PASS, line)
+    # A PATH in the settings reaches both runs, so this branch nearly always
+    # means none set it: the user's settings.json is the place.
     gui_code, _ = _path_node({"HOME": str(home), "PATH": GUI_PATH, **settings})
     if gui_code != 0:
         return (
@@ -1157,8 +1457,9 @@ def _claude_node_check(
             WARN,
             f"{line}, but only with this shell's environment: Claude Code started from "
             "the Dock or a desktop launcher finds no Node.js 18+ as `node`. Fix: set PATH "
-            "in the `env` block of ~/.claude/settings.json to the whole search path with "
-            'that directory first, such as "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".',
+            f"in the `env` block of {_claude_config_file(home, env, 'settings.json')[1]} to "
+            "the whole search path with that directory first, such as "
+            '"/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".',
         )
     return (name, PASS, line)
 
@@ -1244,7 +1545,8 @@ def client_checks(
     now: float | None = None,
 ) -> list[Check]:
     """Every client-side line, in reading order: server, token, auth,
-    namespace, the two clients' wiring, the hooks' Node, stranded captures."""
+    namespace, the two clients' wiring, the hooks' Node, stranded captures,
+    the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
@@ -1254,13 +1556,13 @@ def client_checks(
     claims = jwt_claims(token) if token else {}
 
     checks: list[Check] = []
-    server, _ = server_check(base_url, url_src, get_json)
+    server, health = server_check(base_url, url_src, get_json)
     checks.append(server)
+    checks.extend(session_gap_checks(health))
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
     checks.extend(token_shadow_check(token, tok_src, home, env))
-    # Claude Code applies the settings of the directory the doctor runs in.
-    project = Path(env.get("PWD") or os.getcwd())
+    project = _claude_start_dir(home, env)
     checks.extend(hook_override_check(home, env, project))
     auth, rows = (
         auth_check(base_url, token, claims, post_json, agent=agent)
@@ -1288,20 +1590,30 @@ def client_checks(
         checks.append(namespace_check(target, rows, token, auth[1] == PASS))
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
         checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
+        if auth[1] == PASS:
+            org = str(claims.get("org") or "dev")
+            switch = capture_review_switch(home, env)
+            checks.extend(capture_review_probe(base_url, token, org, target, post_json, switch))
     probe = post_json if server[1] != FAIL else None
-    checks.extend(claude_code_checks(home, base_url, post_json=probe, now=now, project=project))
-    if (home / ".claude").is_dir():  # A Claude Code machine
+    checks.extend(
+        claude_code_checks(home, base_url, post_json=probe, now=now, project=project, env=env)
+    )
+    if claude_dir(home, env).is_dir():  # A Claude Code machine
         checks.extend(
             code_access_check(
-                _checkout_slug(project),
+                # The code shunt resolves the checkout from each tool call's cwd.
+                _checkout_slug(Path(env.get("PWD") or os.getcwd())),
                 base_url,
-                [("plugin/hooks", token), *_user_scope_bearers(home, base_url)],
+                [("plugin/hooks", token), *_user_scope_bearers(home, base_url, env)],
                 probe,
             )
         )
     checks.extend(codex_checks(home, base_url, env=env, post_json=probe, now=now))
     checks.extend(node_checks(home, env, project))
     checks.append(flush_check(tmp, now))
+    from server.cli.native_memory import native_memory_checks  # it imports this module
+
+    checks.extend(native_memory_checks(home, env, project))
     return checks
 
 
