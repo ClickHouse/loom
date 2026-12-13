@@ -25,7 +25,7 @@ from server.knowledge.domain.session_refs import (
     reach_note,
     turn_line_from_wire,
 )
-from server.knowledge.domain.synced_from import document_part, imported_line
+from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
@@ -186,8 +186,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "**One call per question.** If the answer is in the response, "
                 "use it; if it is empty, say Loom had nothing and answer from "
                 "this conversation. Re-call on a NEW question, "
-                "never on the same question in the same turn. Cite a knowledge "
-                "hit by its link when it has one, else by its `source_uri`.\n\n"
+                "never on the same question in the same turn.\n\n"
                 "**Paging.** When `memory.next_page` is set AND the answer is "
                 "not in hand (a list, a count), call again with "
                 "`page` = `memory.next_page`; stop when it is empty or the "
@@ -1223,7 +1222,7 @@ def search_answer(
             )
         )
     if know_hits:
-        lines.append("\nKnowledge hits:")
+        lines.append("\n" + HITS_HEADER)
         # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
