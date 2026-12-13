@@ -960,6 +960,22 @@ async def test_last_write_sets_write_now_only_for_its_three_cases(both: _Stores)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("window_s", "sequential"), [(0.0, False), (20.0, True)])
+async def test_a_write_now_walk_reads_sequentially_only_inside_the_window_and_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, server: _Server, window_s: float, sequential: bool
+) -> None:
+    # Fails when a write that counts at the walk makes it sequential with the window
+    # turned off (0), or when such a walk is remembered.
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", window_s)
+    monkeypatch.setattr(settings, "ch_read_your_writes", True)
+    state = _walk_counter(monkeypatch, server)
+    server.fail_writes = 1000  # the write stays this process's own, unrecorded
+    gwm.note_write("o", "n")
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["sequential"] == [sequential] and _kept() is None
+
+
+@pytest.mark.asyncio
 async def test_settling_reads_each_stores_write_against_its_own_clock(
     monkeypatch: pytest.MonkeyPatch, both: _Stores
 ) -> None:

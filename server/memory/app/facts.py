@@ -391,15 +391,12 @@ async def _supported_rows(
 
 
 def _settling(marks: LastWrite) -> bool:
-    """Whether a graph read reads with sequential consistency: a graph write counts at it
-    now, or either store's last write is inside the replication window of that store's
-    own clock."""
+    """Whether a graph read reads with sequential consistency: either store's last graph
+    write is inside the replication window of that store's own clock. A write that
+    counts at the read (`write_now`) is a write at its start."""
     window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-    return (
-        marks.write_now
-        or _within(marks.keeper_written, marks.started, window)
-        or _within(marks.pg_written, marks.pg_now, window)
-    )
+    keeper = marks.started if marks.write_now else marks.keeper_written
+    return _within(keeper, marks.started, window) or _within(marks.pg_written, marks.pg_now, window)
 
 
 def _within(written: datetime | None, now: datetime | None, window: timedelta) -> bool:
@@ -469,7 +466,7 @@ async def _remembered_walk(input: FactsTraverseInput) -> FactsTraverseOutput:
         else:
             out = await _handle_facts_traverse_uncached(input)
         whole = degradations.keepable()  # a walk a read left smaller is not kept
-    if settling or not whole:
+    if settling or marks.write_now or not whole:
         return out
     expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
     _walks.put(key, _Walked(expires, started, marks.generation, out.model_copy(deep=True)))
