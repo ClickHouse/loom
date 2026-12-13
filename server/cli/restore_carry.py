@@ -35,7 +35,13 @@ from typing import Any, TextIO
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, reads, run_connected, writes
-from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc, to_naive_utc_second
+from server.core.datetimes import (
+    UNIX_EPOCH,
+    as_aware_utc,
+    naive_utc_now,
+    to_naive_utc,
+    to_naive_utc_second,
+)
 from server.memory.domain.provenance import cli_actor
 
 FORMAT = "loom-restore-carry"
@@ -259,19 +265,18 @@ _SESSION_ERASURES = (
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
     "GROUP BY id, org, scope_value ORDER BY completed_at"
 )
-# The session erasures an `erasure.started` row names that no `erasure.completed` row of
-# the session follows: a saga that never completed, or a receipt that was lost. A session
-# is its parsed namespace and id, however its scope was spelled; one with no completion
-# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since` on: the
-# audit log's TTL drops a part at a time, so a receipt past it can go before its start,
-# and a start between `since` and the TTL's bound may be named after its receipt left.
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # The orgs of the deployment's own directory that are not active (no router).
 _ORG_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
 _SESSION_OF = (
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'namespace') AS ns, "
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'session_id') AS sid"
 )
+# The session erasures an `erasure.started` row names that no `erasure.completed` row of
+# the session follows: a saga that never completed, or a receipt that was lost. A session
+# is its parsed namespace and id, however its scope was spelled; one with no completion
+# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since` on: expired
+# rows go at each part's own TTL merge, so a receipt past the bound can leave before its
+# start, and a start between `since` and the bound may be named after its receipt left.
 _SESSIONS_OPEN = (
     "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
@@ -711,7 +716,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         audited = await _audit_days(ch)  # 0 keeps the audit log for good
         # A session saga may run until the ledger's TTL drops its rows, 7 days after its
         # request: a start that much before the audit log's bound may have deleted since.
-        since = now - timedelta(days=audited + SESSION_ROW_DAYS + 1) if audited else _EPOCH
+        since = now - timedelta(days=audited + SESSION_ROW_DAYS + 1) if audited else UNIX_EPOCH
         if open_ := await _open_sessions(ch, erasures, kept, since):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
@@ -719,8 +724,9 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
                 f"audit row, and the ledger no longer holds them: {listed}. One older than "
                 "the audit log's retention may have completed, its row since dropped. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
-                "each session again until it completes (one completed already erases "
-                "nothing more), then stop the deployment and export again",
+                "each session again until it completes (for one that completed, it also "
+                "removes the turns written to the session since), then stop the deployment "
+                "and export again",
                 file=sys.stderr,
             )
             return 2
