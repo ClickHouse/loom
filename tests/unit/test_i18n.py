@@ -29,10 +29,11 @@ def test_page_requests_reconstruct_the_anchored_source(source: str) -> None:
     assert "\n".join(t.english_requests(text)) == t.anchor_headings(text, Counter())
 
 
-def _code(span: str) -> str:
-    # Whitespace collapsed, as the translation check compares code. Markdown drops the quote
-    # markers of a span's later lines and unescapes \| in a table cell.
-    span = re.sub(r"\n[ \t]*(?:>[ \t]*)+", "\n", span)
+def _code(span: str, quotes: int = 0) -> str:
+    # Whitespace collapsed, as the translation check compares code. markdown-it drops up to
+    # `quotes` block-quote markers, at any indent, from a span's later lines, and unescapes \|
+    # in a table cell.
+    span = re.sub(rf"\n(?:[ \t]*>[ \t]?){{0,{quotes}}}", "\n", span)
     return " ".join(span.replace("\\|", "|").split())
 
 
@@ -44,36 +45,44 @@ def _first_mispaired_line(text: str) -> int | None:
     Backticks Markdown reads as no span outside code and HTML (escaped, or in a link
     destination or title, an autolink or a link reference definition) count as a difference."""
     _, tokens = chunks._github_parse(text)
-    blocks = list(text)
+    without_code_blocks = list(text)
     for a, b in chunks._code_blocks(text):
-        blocks[a:b] = ["\n" if c == "\n" else " " for c in text[a:b]]
-    fences = "\n".join(" " * len(s) if fenced else s for s, fenced in chunks.outside_fences(text))
+        without_code_blocks[a:b] = ["\n" if c == "\n" else " " for c in text[a:b]]
+    without_fences = "\n".join(
+        " " * len(s) if fenced else s for s, fenced in chunks.outside_fences(text)
+    )
     # Both maskings keep every newline in place, so one table gives a line for either.
     newlines = [m.start() for m in re.finditer("\n", text)]
     first = []
-    for masked in ("".join(blocks), fences):
-        lines, markdown = masked.split("\n"), []
+    for masked in ("".join(without_code_blocks), without_fences):
+        lines, markdown, quotes = masked.split("\n"), [], 0
         for token in tokens:
+            quotes += {"blockquote_open": 1, "blockquote_close": -1}.get(token.type, 0)
             # Markdown pairs nothing in a code or HTML block; the pipeline pairs what is unmasked.
             if token.type in {"fence", "code_block", "html_block"}:
                 block = "\n".join(lines[slice(*token.map)])
                 for m in chunks.CODE_SPAN.finditer(block):
                     line = token.map[0] + 1 + block.count("\n", 0, m.start())
-                    markdown.append((line, line, m[2]))
+                    markdown.append((line, line, 0, m[2]))
             children = list(token.children or [])
             while children:
                 child = children.pop(0)
                 children[:0] = child.children or []  # an image's alt text holds its own spans
                 if child.type == "code_inline":
-                    markdown.append((token.map[0] + 1, token.map[1], child.content))
+                    markdown.append((token.map[0] + 1, token.map[1], quotes, child.content))
                 elif child.type == "html_inline":
                     markdown += [
-                        (token.map[0] + 1, token.map[1], m[2])
+                        (token.map[0] + 1, token.map[1], quotes, m[2])
                         for m in chunks.CODE_SPAN.finditer(child.content)
                     ]
         for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), markdown):
             at = bisect.bisect_left(newlines, got.start()) + 1 if got else None
-            if want and at and want[0] <= at <= want[1] and _code(got[2]) == _code(want[2]):
+            if (
+                want
+                and at
+                and want[0] <= at <= want[1]
+                and _code(got[2], want[2]) == _code(want[3])
+            ):
                 continue
             first.append(min(n for n in (at, want[0] if want else None) if n))
             break
@@ -94,7 +103,10 @@ def _first_mispaired_line(text: str) -> int | None:
         ("!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n", None),
         ("![The `x` panel](a.png) and <!-- `y` --> then `z`.\n", None),
         ("Use `` `a` `` and `b\n  c` here.\n", None),
-        ("> Use `a\n> b` here.\n", None),
+        ("> Use `a\n> b` here.\n\n> > `c\n> > d` and `e\n>     >= f`\n", None),
+        ("Use `x\n    >= y` here.\n", None),
+        ("    x = `\n\nStray ` here.\n\nThen `b`.\n", 1),
+        ("[`x`]: /url\n\nSee [`x`].\n", 1),
         ("<div>\n~~~\n</div>\n\nStray ` here.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n", 5),
         ("<div>\n~~~\n</div>\n\nUse `x`.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n", 5),
         ("Type \\`x\\` to quote.\n", 1),
@@ -109,10 +121,10 @@ def test_backticks_pair_as_markdown_reads_them(source: str) -> None:
     line = _first_mispaired_line((ROOT / source).read_text())
     assert line is None, (
         f"{source}:{line}: backticks pair from here unlike Markdown. Balance or remove a stray "
-        "one; write a literal one as a code span, not escaped; keep them out of link targets "
-        "and titles; fence an indented code block that holds one; rewrap a line Markdown reads "
-        "as HTML, or one at or above this line that starts with ``` or ~~~ but opens no fence. "
-        "In a generated reference, fix the source."
+        "one; write a literal one as a code span, not escaped; keep them out of link targets, "
+        "titles and reference definitions; fence an indented code block that holds one; rewrap "
+        "a line Markdown reads as HTML, or one at or above this line that starts with ``` or ~~~ "
+        "but opens no fence. In a generated reference, fix the source."
     )
 
 
