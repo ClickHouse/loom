@@ -572,7 +572,7 @@ test("a primer without a repository invents no tag", () => {
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url));
 const claims = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t" })}.sig`;
+const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t", jti: "t1" })}.sig`;
 
 const REPOS = {
   repos: [
