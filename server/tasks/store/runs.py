@@ -293,6 +293,14 @@ NOT_A_CURATOR_ROW = "NOT match(run_id, '^curq?-[0-9]{10}$')"
 # Leaves out the row of a request for the curator's opinions (`is_request_run_id`),
 # which no listing serves: `curator.status` reports the request.
 NOT_A_REQUEST = "NOT match(run_id, '^curq-[0-9]{10}$')"
+# A run a coding plugin marked off the record (`metadata.off_record`): its session kept
+# everything else out of Loom, so the run relies on and writes nothing, and the memory
+# fold below never hides it.
+OFF_RECORD = "JSONExtractBool(metadata, 'off_record')"
+# run.list's memory-activity fold: the runs that relied on or wrote a memory or went off
+# the record (`with`), and the rest (`without`).
+MEMORY_ACTIVE = f"(notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
+HOLLOW = f"(empty(memories_used) AND empty(memories_written) AND NOT {OFF_RECORD})"
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
@@ -935,9 +943,12 @@ async def live_memories_by_key(
 
 __all__ = [
     "DERIVED_LIMIT",
+    "HOLLOW",
     "LIST_ORDERS",
+    "MEMORY_ACTIVE",
     "NOT_A_CURATOR_ROW",
     "NOT_A_REQUEST",
+    "OFF_RECORD",
     "DOCUMENT_PASSAGES",
     "RECEIPT_PAIRS",
     "SERVED_RUNS",

@@ -250,6 +250,45 @@ about one that has not run since its neighbours did. The tool hold runs only bef
 Loom tool call, so a PostToolUse hook that sees one marks it, and `loom-status` warns when
 the hold has not run since.
 
+The agent hears it too: the prompt hook answers every `off-record`, `on-record` and
+`no-recall` switch that reaches the agent with text starting `Loom:` or `Loom could not`
+in its context (under Codex after the lead that asks the agent to relay it), and the
+server's MCP primer on a plugin's memory connection (`server/transport/mcp_primer.py`)
+tells the agent that a switch with no such answer did not take effect, so it says so and
+names the likely causes: hooks the host has not trusted (`/hooks`) or a plugin older than
+the switches. An unanswered `off-record` may still turn the session off at the capture, as
+above; told that it did not apply, the person types it again once the hook is trusted.
+
+### The ledger mark
+
+The run of a session that ever went off carries `metadata.off_record: true` and
+`off_record_spans` (its span count) on every `run.begin` the plugin sends and on its
+`run.complete` (`markedBegin` and `completeBody` in `lib/run-hook.mjs`); while the session
+is off, the begin's goal is `(off the record)`. The plugin never re-sends a begin to an
+open run to add the mark, because a begin on an existing run replaces its metadata; a run
+the server closes on idle after its session went off carries no mark.
+
+The server keeps the mark:
+
+- When run metadata passes its 8,000-character limit and is replaced by a marker,
+  `_kept_when_cut` (`server/tasks/app/run.py`) keeps `off_record` when it is `true` and
+  `off_record_spans` when it is an integer from 0 to 1,000.
+- `run.list`'s memory-activity fold (`MEMORY_ACTIVE` and `HOLLOW` in
+  `server/tasks/store/runs.py`) counts the mark as activity, so the Runs page's default
+  list keeps an off-the-record run, which relied on and wrote nothing. The fold reads
+  `metadata` for every run of the namespace under `FINAL`, after the `(org, namespace)`
+  key prefix.
+- The Runs page shows an **Off the record** badge on such a run, in the list and the
+  replay, and reads the withheld goal as "Goal withheld: off the record".
+
+The answers and notices the switches print start with the prefixes in
+`server/memory/domain/loom_output.py`, so a transcript chunk or search hit that quotes
+one back is never served as evidence. That includes the agent's reply to a switch typed
+with a prompt after it that leaves the session on the record (`no-recall`, `on-record`, a
+refused switch), always under Codex and in the skill form under Claude Code: the reply
+starts with the switch's answer, the plugin sends it as written, and search drops it, the
+answer to the prompt included.
+
 ## Restatements of a replaced value
 
 A fact is often stated twice under different keys: `staging_deploy_day` says deploys run
