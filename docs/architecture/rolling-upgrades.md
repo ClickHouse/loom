@@ -4819,8 +4819,8 @@ full stop covers it.
      `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
      one Postgres; the mixed-version gate does not check this rule.
 247. **Document writes record their sections and anchors** (`loom.document_parses` and
-     `loom.document_anchors`, migrations `218_document_parses.sql` and
-     `219_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
+     `loom.document_anchors`, migrations `219_document_parses.sql` and
+     `220_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
      rows for each document it publishes or deletes, under the source's claim; N-1 writes
      neither and reads neither. A document N-1 wrote last keeps the record of its last
      N write, or none: its outline answers `anchors_current: false` (or no anchors) until
