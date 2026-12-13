@@ -18,5 +18,6 @@ paths:
 - A field description is what a model reads when it calls the tool: one sentence on what the value does, its unit and its default.
 - The default MCP `tools/list` has a token ceiling (`test_mcp_listing_budget.py`); a new tool joins the default listing only when an agent needs it without asking.
 - Auth fails closed and runs first: a revocation list not yet loaded, a missing grant or an unverifiable token refuses; an admin gate reads the effective auth mode, not a default; the idempotency replay is scoped to the caller and checked after auth.
+- A file that sends session content to the server, or builds the body that does, is pinned by digest in `tests/unit/session_content_senders.json` (`reviewed_source_sha256`). An edit to one fails `tests/unit/test_session_content_senders.py` until the same PR renews its digest, after checking that the edit sends nothing new; a new kind of content gets a classified op or a reviewed exception instead.
 - A removed field is served and named in `ignored_args`; the PR body's changelog entry names it.
 - Guide: [adding-an-operation](../../docs/development/adding-an-operation.md).
