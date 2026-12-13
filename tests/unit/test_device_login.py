@@ -30,6 +30,7 @@ from server.auth import (
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
 from server.identity.app import password_link
+from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 from tests.unit.security_headers import assert_security_headers
@@ -282,7 +283,7 @@ def test_signing_in_shows_a_confirm_page_that_cannot_be_framed() -> None:
     c = _client()
     grant = _start(c)
     page = _sign_in(c, grant["user_code"].lower().replace("-", " "))
-    assert page.status_code == 200
+    assert page.status_code == 200, page.body.decode()
     assert "alice@example.com" in page.text and grant["user_code"] in page.text
     assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
     assert page.headers["x-frame-options"] == "DENY"
@@ -296,7 +297,7 @@ def test_the_server_headers_leave_the_sign_in_page_its_own_policies() -> None:
     app = oauth_app()
     attach_browser_middleware(app)
     page = TestClient(app, base_url="http://localhost").get("/oauth/device")
-    assert page.status_code == 200
+    assert page.status_code == 200, page.body.decode()
     # CSP is the only page header whose value differs from the middleware default.
     csp = oauth._PAGE_HEADERS["Content-Security-Policy"]
     assert page.headers.get_list("Content-Security-Policy") == [csp]
@@ -321,6 +322,38 @@ def test_a_ticket_approves_once(_world) -> None:
     page = _sign_in(c, grant["user_code"]).text
     assert _approve(c, grant["user_code"], page).status_code == 200
     assert _approve(c, grant["user_code"], page).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("now", "approved"),
+    [
+        ({}, True),
+        (None, False),  # disabled or deleted since the sign-in
+        ({"issuer": "https://other.example"}, False),
+        ({"connection_id": "7d1d0a51-0000-4000-8000-000000000002"}, False),
+    ],
+)
+def test_a_device_signed_in_through_a_connection_is_approved_only_while_it_serves(
+    _world, monkeypatch, now: dict[str, str] | None, approved: bool
+) -> None:
+    from server.auth import org_connections
+
+    acme = org_connection_fake.connection("acme")
+    c = _client()
+    grant = _start(c)
+    org_connection_fake.serve(monkeypatch, acme)
+    user_code = device.normalize_user_code(grant["user_code"])
+    page = asyncio.run(device.signed_in(user_code, _USER, "", via=org_connections.Via.of(acme)))
+    assert page.status_code == 200
+    changed = () if now is None else (org_connection_fake.connection("acme", **now),)
+    org_connection_fake.serve(monkeypatch, *changed)
+    r = _approve(c, grant["user_code"], page.body.decode())
+    assert r.status_code == 200 and ("<h2>Denied</h2>" in r.text) != approved
+    polled = _poll(c, grant["device_code"])
+    if approved:
+        assert polled.status_code == 200, polled.text
+    else:
+        assert _error(polled) == "access_denied"
 
 
 def test_approved_grant_issues_a_session_and_is_audited(_world) -> None:

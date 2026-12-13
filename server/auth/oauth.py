@@ -520,12 +520,12 @@ async def _redirect_with_code(
     state: str,
     since: int,
     verified_email: str = "",
-    connection: tuple[str, str] = ("", ""),
+    via: org_connections.Via = org_connections.DEPLOYMENT_IDP,
 ) -> RedirectResponse:
     """Mint the MCP client's single-use code for a signed-in user and send the
     browser back to the client with it. `since` is when the identity was
-    resolved: a subject revoked after it gets no tokens for the code. `connection`: the
-    org connection's id and issuer the sign-in came through."""
+    resolved: a subject revoked after it gets no tokens for the code. `via`: the IdP the
+    sign-in came through."""
     subject, org, namespaces, roles = identity
     if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
@@ -545,8 +545,8 @@ async def _redirect_with_code(
             "family": new_jti(),
             "upstream_refresh": upstream_refresh,
             "verified_email": scim.normalized(verified_email),
-            "connection_id": connection[0],
-            "connection_issuer": connection[1],
+            "connection_id": via.connection_id,
+            "connection_issuer": via.issuer,
         },
     )
     return _back_to_client(client["redirect_uri"], {"code": code}, state)
@@ -621,17 +621,10 @@ async def start_oidc_login(
     oidc_state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
-    via: dict[str, Any] = {}
-    if connection is not None:
-        via = {
-            "connection_org": connection.org,
-            "connection_id": connection.connection_id,
-            "connection_version": connection.version,
-            "connection_issuer": connection.issuer,
-        }
+    via = org_connections.Via.of(connection) if connection else org_connections.DEPLOYMENT_IDP
     record = {
         **data,
-        **via,
+        **via.pending_fields(),
         "kind": kind,
         "nonce": nonce,
         "code_verifier": verifier,
@@ -830,7 +823,7 @@ async def _exchange_at_idp(
             raise OAuthError("invalid_issuer")
         tokens = await oidc.exchange_code(
             code=code,
-            redirect_uri=_oidc_callback_url(pending.get("connection_org", "")),
+            redirect_uri=_oidc_callback_url(org_connections.Via.from_pending(pending).org),
             code_verifier=pending["code_verifier"],
             provider=provider,
         )
@@ -902,7 +895,7 @@ async def _finish_oidc_login(request: Request) -> Response:
     if state in _exchanging:  # the same callback twice at once: an IdP code is spent once
         return _expired_sign_in()
     connection = None
-    if pending.get("connection_id"):
+    if org_connections.Via.from_pending(pending).connection_id:
         # Changed, disabled or gone since the start: its code is exchanged nowhere.
         connection = await _pending_connection(pending)
         if connection is None:
@@ -993,56 +986,51 @@ async def _no_account(
 async def _pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
     """The org connection a sign-in in flight started at, while it serves at the version
     it had then; None once it changed, was disabled or is gone."""
-    connection = await org_connections.serving(pending["connection_org"])
-    if (
-        connection is None
-        or connection.connection_id != pending["connection_id"]
-        or connection.version != pending["connection_version"]
+    via = org_connections.Via.from_pending(pending)
+    connection = await org_connections.serving(via.org)
+    if connection is None or (connection.connection_id, connection.version) != (
+        via.connection_id,
+        via.version,
     ):
         return None
     return connection
 
 
-async def _connection_idp(org: str, connection_id: str, issuer: str) -> oidc.Provider | None:
-    """The IdP of `org`'s connection `connection_id` while it serves at `issuer`; None once
-    it no longer does, or when it cannot be read (Loom then calls no IdP)."""
+async def connection_serves(via: org_connections.Via) -> bool:
+    """Whether the connection a code or grant came through still serves at its issuer;
+    true for the deployment's own IdP. A read that fails raises: nothing is minted."""
+    return not via.connection_id or via.names(await org_connections.serving(via.org))
+
+
+async def _connection_idp(via: org_connections.Via) -> oidc.Provider | None:
+    """The IdP of the connection `via` names while it serves at its issuer; None once it
+    no longer does, or when it cannot be read (Loom then calls no IdP)."""
     try:
-        connection = await org_connections.serving(org)
+        connection = await org_connections.serving(via.org)
     except Exception as e:  # noqa: BLE001 — a best-effort revocation must not fail its caller
         log.warning("oauth: the org's sign-in connection could not be read: %s", e)
         return None
-    if connection is None or (connection.connection_id, connection.issuer) != (
-        connection_id,
-        issuer,
-    ):
-        return None
-    return connection.provider()
+    return connection.provider() if connection and via.names(connection) else None
 
 
-def _connection_of(pending: dict[str, Any]) -> tuple[str, str]:
-    """The org connection id and issuer a sign-in in flight came through, ("", "") for the
-    deployment's own IdP: what its session keeps, to refresh at the same IdP."""
-    return pending.get("connection_id", ""), pending.get("connection_issuer", "")
-
-
-async def revoke_at_idp(token: str, org: str, connection: tuple[str, str]) -> None:
-    """Revoke an IdP refresh token at the IdP it came from (best effort): `org`'s
-    connection (id, issuer) while it still serves, or the deployment's IdP for ("", "")."""
+async def revoke_at_idp(token: str, via: org_connections.Via) -> None:
+    """Revoke an IdP refresh token at the IdP it came from (best effort): the connection
+    `via` names while it still serves, or the deployment's IdP."""
     from server.auth import oidc
 
     if not token:
         return
-    if not connection[0]:
+    if not via.connection_id:
         await oidc.revoke(token, provider=oidc.env())
         return
-    provider = await _connection_idp(org, *connection)
+    provider = await _connection_idp(via)
     if provider is not None:
         await oidc.revoke(token, provider=provider)
 
 
 async def _revoke_at(pending: dict[str, Any], token: str) -> None:
     """Revoke a sign-in's IdP refresh token at the IdP it came from (best effort)."""
-    await revoke_at_idp(token, pending.get("connection_org", ""), _connection_of(pending))
+    await revoke_at_idp(token, org_connections.Via.from_pending(pending))
 
 
 async def _account_for(
@@ -1104,7 +1092,8 @@ async def _signed_in_as(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
         return refused
-    if pending.get("connection_id"):
+    via = org_connections.Via.from_pending(pending)
+    if via.connection_id:
         # The roles the org's own IdP vouched for at the callback; never a platform role.
         identity = (identity[0], identity[1], identity[2], list(pending["connection_roles"]))
     else:
@@ -1126,7 +1115,7 @@ async def _signed_in_as(
             identity,
             upstream,
             verified_email=email,
-            connection=_connection_of(pending),
+            via=via,
         )
     if pending["kind"] == "dashboard":
         return await _dashboard_signed_in(
@@ -1296,18 +1285,21 @@ async def _link_proven(
     from server.core.ch import own_write_reads
 
     subject, org, namespaces, _ = proven
-    connection_org = sign_in.get("connection_org", "")
+    via = org_connections.Via.from_pending(sign_in)
+    if via.connection_id and await _pending_connection(sign_in) is None:
+        # Changed since the callback: nothing is linked through it.
+        await _revoke_at(sign_in, upstream)
+        return _expired_sign_in()
     # The password proves the accounts behind its own hash, not every one the
     # identity reaches (a restricted namespace granted to it) or names the email.
     accounts = [
         (a["org"], a["namespace"])
-        for a in await sso_links.unlinked_accounts(email, org=connection_org)
+        for a in await sso_links.unlinked_accounts(email, org=via.org)
         if a["org"] == org
         and a["namespace"] in namespaces
         and await verify_password_off_loop(a["password_hash"], password)
     ]
-    issuer = sign_in.get("connection_issuer", "")
-    accounts = await sso_links.link_live(email, accounts, "self", issuer=issuer)
+    accounts = await sso_links.link_live(email, accounts, "self", issuer=via.issuer)
     await audit.emit(
         "auth.sso_linked",
         org=org,
@@ -1316,7 +1308,7 @@ async def _link_proven(
         subject={"email": email, "by": "self", "namespaces": [ns for _, ns in accounts]},
     )
     with own_write_reads():
-        resolved = await resolve_identity_for_email(email, org=connection_org)
+        resolved = await resolve_identity_for_email(email, org=via.org)
     if resolved is None:  # its accounts disagree (orgs, owners): the guard holds
         await _signin_denied(email, "linked account does not resolve")
         await _revoke_at(sign_in, upstream)
@@ -1339,9 +1331,10 @@ async def _declined_password_account(
     from server.auth.login import SignInUnavailable
 
     connection = None
-    if sign_in.get("connection_id"):
+    if org_connections.Via.from_pending(sign_in).connection_id:
         connection = await _pending_connection(sign_in)
         if connection is None:  # changed since the callback: nothing is made through it
+            await _revoke_at(sign_in, upstream)
             return _expired_sign_in()
     connection_org = connection.org if connection is not None else ""
     declined = await sso_links.unlinked_accounts(email, org=connection_org)
@@ -1402,7 +1395,7 @@ async def _connect_consent(
                 "verified_email": scim.normalized(verified_email),
                 "since": int(time.time()),  # the identity was resolved now
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream_refresh),
-                "sign_in": {k: v for k, v in pending.items() if k.startswith("connection_")},
+                "sign_in": org_connections.Via.from_pending(pending).pending_fields(),
             },
         )
     except claims.Busy:
@@ -1454,6 +1447,13 @@ async def _decide_connect(f: dict[str, str]) -> Response:
         return expired
     subject, org, namespaces, roles = pending["identity"]
     approved = f.get("decision") == "approve"
+    sign_in = pending.get("sign_in", {})
+    via = org_connections.Via.from_pending(sign_in)
+    if approved and via.connection_id and await _pending_connection(sign_in) is None:
+        # Changed since the callback: nothing is minted through it.
+        if await store.take_pending(ticket) is not None:
+            await _revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+        return expired
     client = {
         "client_id": pending["client_id"],
         "redirect_uri": pending["redirect_uri"],
@@ -1470,7 +1470,7 @@ async def _decide_connect(f: dict[str, str]) -> Response:
             state=pending["mcp_state"],
             since=pending["since"],
             verified_email=pending.get("verified_email", ""),
-            connection=_connection_of(pending.get("sign_in", {})),
+            via=via,
         )
     if await store.take_pending(ticket) is None:
         return expired  # the other submit answered
@@ -1487,9 +1487,7 @@ async def _decide_connect(f: dict[str, str]) -> Response:
     )
     if answer is not None:
         return answer
-    await _revoke_at(
-        pending.get("sign_in", {}), unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"])
-    )
+    await _revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
     return _back_to_client(client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"])
 
 
@@ -1508,9 +1506,8 @@ async def _dashboard_signed_in(
     # The identity was resolved before any issue time: its org_admin is read again after
     # one, as the revocations are, so a removal either read misses postdates the token.
     # An org connection's roles come from its IdP's groups at the callback instead.
-    roles, issued_at = await roles_at_issue(
-        subject, org, roles, from_connection=bool(pending.get("connection_id"))
-    )
+    from_connection = bool(org_connections.Via.from_pending(pending).connection_id)
+    roles, issued_at = await roles_at_issue(subject, org, roles, from_connection=from_connection)
     try:
         revoked = await subjects_revoked([subject], issued_at=issued_at)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
@@ -1769,11 +1766,11 @@ async def _write_session_revocation(
 
 async def _revoke_current_upstream(end: FamilyEnd | None) -> None:
     """Revoke the IdP token of the refresh token the key named when this call
-    ended it. Without the deployment's IdP, only the Postgres authority has org
-    connections whose sessions hold one."""
+    ended it. Without the deployment's IdP, only a session of an org connection holds
+    one, and only where connections serve."""
     if end is None or end.current_token_id is None:
         return
-    if settings.oauth_login_provider != "oidc" and not pg.enabled():
+    if settings.oauth_login_provider != "oidc" and org_connections.serve_refusal():
         return
     try:
         current = await store.refresh_grant(end.current_token_id)
@@ -1972,10 +1969,9 @@ async def _revoke_upstream(grant: Grant | Device) -> None:
         return
     from server.auth import oidc
 
-    if grant.get("connection_id"):
-        provider = await _connection_idp(
-            grant["org"], grant["connection_id"], grant.get("connection_issuer", "")
-        )
+    via = org_connections.Via.of_session(grant)
+    if via.connection_id:
+        provider = await _connection_idp(via)
         if provider is None:
             return
     elif settings.oauth_login_provider == "oidc":
@@ -2118,10 +2114,7 @@ async def _session_connection(grant: Grant) -> org_connections.Connection:
     disabled, another issuer, or connections no longer serve) the session ends with no IdP
     call."""
     connection = await org_connections.serving(grant["org"])
-    if connection is None or (connection.connection_id, connection.issuer) != (
-        grant["connection_id"],
-        grant.get("connection_issuer", ""),
-    ):
+    if connection is None or not org_connections.Via.of_session(grant).names(connection):
         await end_session(grant, "the org's sign-in connection changed")
         raise _invalid_grant("this org's sign-in changed; sign in again")
     return connection

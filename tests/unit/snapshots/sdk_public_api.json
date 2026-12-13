@@ -1985,6 +1985,18 @@
               "body",
               "options"
             ],
+            "sso_delete": [
+              "body",
+              "options"
+            ],
+            "sso_get": [
+              "body",
+              "options"
+            ],
+            "sso_set": [
+              "body",
+              "options"
+            ],
             "update": [
               "body",
               "options"

@@ -4,7 +4,9 @@ OIDC identity provider (`server.auth.org_connections`).
 The set refuses (409) where no connection could serve: a ClickHouse-only deployment, one
 without org hosts, and a cell that requires SCIM provisioning for every person. It refuses
 the deployment's own issuer, so a link the deployment's IdP made is never taken for one a
-connection made, and an issuer that is not https at a public host. The client secret is
+connection made, and an issuer that is not https at a public host. A change keeps every
+field it leaves out. An enabled connection needs an admin group: it closes the org's other
+ways in, so without one nobody could sign in able to change it. The client secret is
 sealed at rest and never answered or logged.
 """
 
@@ -58,13 +60,13 @@ async def _output(org: str) -> OrgSsoOutput:
 
 
 async def _refuse_issuer(issuer: str) -> None:
-    if issuer.rstrip("/") == settings.oidc_issuer.rstrip("/"):
+    if issuer == settings.oidc_issuer.rstrip("/"):
         raise PreconditionFailedError(
             "the issuer is the deployment's own sign-in; an org connects another identity provider"
         )
     from server.core import webhooks
 
-    url = f"{issuer.rstrip('/')}/.well-known/openid-configuration"
+    url = f"{issuer}/.well-known/openid-configuration"
     refusal, *_ = await webhooks.pinned_target(url, schemes=("https",))
     if refusal:
         raise PreconditionFailedError(f"the issuer is refused: {refusal}")
@@ -76,27 +78,43 @@ async def handle_set(input: OrgSsoSetInput) -> OrgSsoOutput:
     _require_postgres()
     if refusal := org_connections.serve_refusal():
         raise PreconditionFailedError(refusal)
-    await _refuse_issuer(input.issuer)
-    if not input.connection_id and not input.client_secret:
-        raise ValidationError("client_secret is required to create a connection")
-    domains = sorted({d.strip().lower().lstrip("@") for d in input.email_domains if d.strip()})
+    issuer = None if input.issuer is None else input.issuer.rstrip("/")
+    if issuer is not None:
+        await _refuse_issuer(issuer)
+    domains = None
+    if input.email_domains is not None:
+        domains = sorted({d.strip().lower().lstrip("@") for d in input.email_domains if d.strip()})
+    jit_role, admin_group, enabled = input.jit_role, input.admin_group, input.enabled
+    if not input.connection_id:  # a new connection: what is left out takes its default
+        if not (issuer and input.client_id and input.client_secret):
+            raise ValidationError(
+                "issuer, client_id and client_secret are required to create a connection"
+            )
+        domains = domains if domains is not None else []
+        jit_role, admin_group = jit_role or "writer", admin_group or ""
+        enabled = True if enabled is None else enabled
     try:
         written = await org_connections.write(
             org,
             input.connection_id,
-            issuer=input.issuer.rstrip("/"),
+            issuer=issuer,
             client_id=input.client_id,
             client_secret=input.client_secret,
             email_domains=domains,
-            jit_role=input.jit_role,
-            admin_group=input.admin_group,
-            enabled=input.enabled,
+            jit_role=jit_role,
+            admin_group=admin_group,
+            enabled=enabled,
         )
     except org_connections.Taken as e:
         raise PreconditionFailedError(
             "the org has a connection for this issuer; change that one"
             if e.issuer
             else "another connection of the org is enabled; disable it first"
+        ) from None
+    except org_connections.NoAdminGroup:
+        raise ValidationError(
+            "an enabled connection needs admin_group: the org's admins sign in through it, "
+            "and without that group nobody could sign in able to change it"
         ) from None
     if written is None:
         raise NotFoundError(f"the org has no connection {input.connection_id!r}")
@@ -119,7 +137,8 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
 
 
 def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
-    """What org.sso.set's audit row records: the connection, never its secret."""
+    """What org.sso.set's audit row records: what it set, never the secret; a field left out
+    (None) was kept."""
     return {
         "connection_id": input.connection_id,
         "issuer": input.issuer,

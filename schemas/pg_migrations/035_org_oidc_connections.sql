@@ -23,7 +23,10 @@ CREATE TABLE IF NOT EXISTS loom.org_oidc_connections (
     -- version know it changed.
     version bigint NOT NULL DEFAULT 1,
     PRIMARY KEY (org, connection_id),
-    UNIQUE (org, issuer)
+    UNIQUE (org, issuer),
+    -- An enabled connection closes the org's other ways in, so its admins sign in through
+    -- it: without an admin group nobody could sign in able to change it.
+    CONSTRAINT org_oidc_connections_admin_group CHECK (admin_group <> '' OR NOT enabled)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS org_oidc_connections_one_enabled

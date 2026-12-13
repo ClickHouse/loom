@@ -13997,20 +13997,20 @@ export interface OrgSsoSetInput {
   org: string;
   /** The connection to change; empty creates one. */
   connection_id?: string;
-  /** The identity provider's issuer URL (https, at a public host); its /.well-known/openid-configuration must name the same issuer. */
-  issuer: string;
-  /** The client id registered at the provider. */
-  client_id: string;
+  /** The identity provider's issuer URL (https, at a public host), whose /.well-known/openid-configuration must name the same issuer; required to create. */
+  issuer?: string | null;
+  /** The client id registered at the provider; required to create. */
+  client_id?: string | null;
   /** The client's secret; required to create, empty keeps the stored one. */
   client_secret?: string;
-  /** Domains a first sign-in's verified email must be at to get an account; empty admits every domain. */
-  email_domains?: string[];
+  /** Domains a first sign-in's verified email must be at to get an account; empty admits every domain, the default. */
+  email_domains?: string[] | null;
   /** The role a sign-in through the connection carries; default writer. */
-  jit_role?: "viewer" | "writer";
-  /** The provider group (an exact `groups` entry) whose members sign in as the org's admin; empty names none. */
-  admin_group?: string;
-  /** Whether the connection signs the org's people in; at most one is enabled. */
-  enabled?: boolean;
+  jit_role?: "viewer" | "writer" | null;
+  /** The provider group (an exact `groups` entry) whose members sign in as the org's admin; an enabled connection needs one. */
+  admin_group?: string | null;
+  /** Whether the connection signs the org's people in; default true, at most one is enabled. */
+  enabled?: boolean | null;
 }
 
 export interface OrgUpdateInput {

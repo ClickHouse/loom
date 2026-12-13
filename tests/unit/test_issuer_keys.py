@@ -295,7 +295,7 @@ def test_an_org_connections_keys_are_fetched_from_the_vetted_address(
     assert seen[0].headers["host"] == "idp.example"
     assert seen[0].extensions["sni_hostname"] == "idp.example"
     verdict[0] = "the host resolves to a private address"
-    with pytest.raises(ValueError, match="private address"):
+    with pytest.raises(issuer_keys.RefusedAddress, match="private address"):
         asyncio.run(issuer_keys._read(URL, True, {}))
     assert len(seen) == 1  # a refused address is never called
 

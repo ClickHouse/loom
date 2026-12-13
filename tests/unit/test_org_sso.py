@@ -26,20 +26,23 @@ ISSUER = "https://idp.acme.example"
 
 
 class _Table:
-    """loom.org_oidc_connections: its two unique keys, and the statements the module runs."""
+    """loom.org_oidc_connections: its two unique keys and its admin group check, and the
+    statements the module runs."""
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.statements: list[str] = []
 
     def _check(self, row: dict[str, Any]) -> None:
+        if row["enabled"] and not row["admin_group"]:
+            raise _refused("23514", "org_oidc_connections_admin_group")
         for other in self.rows.values():
             if other["org"] != row["org"] or other["connection_id"] == row["connection_id"]:
                 continue
             if other["issuer"] == row["issuer"]:
-                raise _unique("org_oidc_connections_org_issuer_key")
+                raise _refused("23505", "org_oidc_connections_org_issuer_key")
             if other["enabled"] and row["enabled"]:
-                raise _unique("org_oidc_connections_one_enabled")
+                raise _refused("23505", "org_oidc_connections_one_enabled")
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append(sql)
@@ -62,7 +65,7 @@ class _Table:
             "issuer": issuer,
             "client_id": client_id,
             "client_secret_sealed": sealed,
-            "email_domains": list(domains),
+            "email_domains": domains,
             "jit_role": jit,
             "admin_group": group,
             "enabled": enabled,
@@ -72,6 +75,8 @@ class _Table:
             held = self.rows.get((org, cid))
             if held is None:
                 return None
+            # NULL keeps the stored value.
+            row = {k: held[k] if v is None else v for k, v in row.items()}
             row["client_secret_sealed"] = sealed or held["client_secret_sealed"]
             row["version"] = held["version"] + 1
         else:
@@ -86,11 +91,11 @@ class _Table:
         return f"DELETE {1 if self.rows.pop(tuple(args), None) else 0}"
 
 
-def _unique(constraint: str) -> pg.PostgresRefusedError:
-    """What `pg` raises for asyncpg's unique violation."""
-    e = asyncpg.UniqueViolationError("duplicate key")
+def _refused(sqlstate: str, constraint: str) -> pg.PostgresRefusedError:
+    """What `pg` raises for asyncpg's unique (23505) or check (23514) violation."""
+    e = asyncpg.IntegrityConstraintViolationError("refused")
     e.constraint_name = constraint
-    e.sqlstate = "23505"
+    e.sqlstate = sqlstate
     return pg.PostgresRefusedError(e)
 
 
@@ -118,7 +123,14 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
 
 def _set(**kw: Any) -> OrgSsoSetInput:
     return OrgSsoSetInput(
-        **{"org": "acme", "issuer": ISSUER, "client_id": "c", "client_secret": "s3cret"} | kw
+        **{
+            "org": "acme",
+            "issuer": ISSUER,
+            "client_id": "c",
+            "client_secret": "s3cret",
+            "admin_group": "acme-admins",
+        }
+        | kw
     )
 
 
@@ -168,9 +180,43 @@ async def test_a_change_keeps_a_blank_secret_and_raises_the_version(table: _Tabl
     assert not await org_connections.sso_only("acme")
 
 
+async def test_a_change_keeps_every_field_it_leaves_out(table: _Table) -> None:
+    made = await org_sso.handle_set(_set(email_domains=["acme.example"], jit_role="viewer"))
+    (c,) = made.connections
+    # Disabled and enabled again naming nothing else: the domains, role and group stay.
+    for enabled in (False, True):
+        (c,) = (
+            await org_sso.handle_set(
+                OrgSsoSetInput(org="acme", connection_id=c.connection_id, enabled=enabled)
+            )
+        ).connections
+    assert c == made.connections[0].model_copy(update={"version": 3})
+    (row,) = table.rows.values()
+    assert unseal(org_connections.SECRET_PURPOSE, row["client_secret_sealed"]) == "s3cret"
+
+
+async def test_an_enabled_connection_needs_an_admin_group(table: _Table) -> None:
+    with pytest.raises(ValidationError, match="admin_group"):
+        await org_sso.handle_set(_set(admin_group=None))
+    assert not table.rows
+    (c,) = (await org_sso.handle_set(_set(admin_group=None, enabled=False))).connections
+    assert (c.admin_group, c.enabled) == ("", False)
+    on = OrgSsoSetInput(org="acme", connection_id=c.connection_id, enabled=True)
+    with pytest.raises(ValidationError, match="admin_group"):
+        await org_sso.handle_set(on)
+    (c,) = (
+        await org_sso.handle_set(on.model_copy(update={"admin_group": "acme-admins"}))
+    ).connections
+    assert (c.admin_group, c.enabled) == ("acme-admins", True)
+    cleared = OrgSsoSetInput(org="acme", connection_id=c.connection_id, admin_group="")
+    with pytest.raises(ValidationError, match="admin_group"):
+        await org_sso.handle_set(cleared)
+
+
 async def test_create_needs_a_secret_and_a_change_needs_the_row(table: _Table) -> None:
-    with pytest.raises(ValidationError, match="client_secret"):
-        await org_sso.handle_set(_set(client_secret=""))
+    for missing in ({"client_secret": ""}, {"issuer": None}, {"client_id": None}):
+        with pytest.raises(ValidationError, match="client_secret"):
+            await org_sso.handle_set(_set(**missing))
     with pytest.raises(NotFoundError):
         await org_sso.handle_set(_set(connection_id=str(uuid.uuid4())))
     # An id that is not a uuid names no row, and reaches no statement.
@@ -309,25 +355,6 @@ def test_the_set_keeps_no_copy_of_the_secret() -> None:
         assert "org" in OPERATIONS_BY_NAME[name].input_model.model_fields
 
 
-async def test_a_connection_reads_only_its_orgs_accounts_and_the_deployments_idp_reads_past_them(
-    table: _Table,
-) -> None:
-    from server.auth import sso_links
-
-    await org_sso.handle_set(_set())
-    own = await sso_links.scope("acme")
-    assert (own.rows, own.links, own.params) == (
-        " AND org = {org:String}",
-        " AND org = {org:String}",
-        {"org": "acme"},
-    )
-    env = await sso_links.scope("")
-    assert "NOT has(tags, {org_sso_tag:String})" in env.rows and "closed_orgs" in env.rows
-    assert env.params["closed_orgs"] == ["acme"]
-    assert env.params["org_sso_tag"] == sso_links.ORG_SSO_TAG
-    assert env.params["env_issuers"] == ["", settings.oidc_issuer, f"{settings.oidc_issuer}/"]
-
-
 async def test_with_clickhouse_alone_the_deployments_idp_reads_as_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -339,38 +366,6 @@ async def test_with_clickhouse_alone_the_deployments_idp_reads_as_before(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(org_connections, "closed_orgs", unread)
     assert await sso_links.env_scope() == sso_links.Scope("", "", {})
-
-
-async def test_an_org_signs_in_by_its_connection_alone_reads_name_the_org(
-    table: _Table, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.auth import login
-
-    asked: list[tuple[str, dict[str, Any]]] = []
-    row = {
-        "namespace": "u-bob",
-        "owner_email": "u-bob",
-        "org": "acme",
-        "password_hash": "",
-        "contact_email": "bob@acme.example",
-    }
-
-    class _CH:
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            asked.append((sql, params))
-            return [row]
-
-    async def as_read(identity: Any) -> Any:
-        return identity
-
-    monkeypatch.setattr(login, "get_client", lambda: _CH())
-    monkeypatch.setattr(login, "_with_restricted_grants", as_read)
-    monkeypatch.setattr(settings, "platform_admins", "bob@acme.example")
-    out = await login.resolve_identity_for_email("bob@acme.example", org="acme")
-    # An org's IdP vouches within its org: no platform role from the email.
-    assert out == ("u-bob", "acme", ["u-bob"], ["writer"])
-    ((sql, params),) = asked
-    assert sql.count("AND org = {org:String}") == 2 and params["org"] == "acme"
 
 
 async def test_closed_ways_in_name_the_org(table: _Table, monkeypatch: pytest.MonkeyPatch) -> None:

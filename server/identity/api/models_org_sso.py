@@ -15,22 +15,28 @@ _ORG = "The org whose connections these are: the caller's own."
 
 
 class OrgSsoSetInput(BaseModel):
+    """A field left out keeps its stored value on a change, or takes its default on a create."""
+
     org: str = Field(description=_ORG)
     connection_id: str = Field(
         default="",
         max_length=64,
         description="The connection to change; empty creates one.",
     )
-    issuer: str = Field(
+    issuer: str | None = Field(
+        default=None,
         min_length=1,
         max_length=2048,
         description=(
-            "The identity provider's issuer URL (https, at a public host); its "
-            "/.well-known/openid-configuration must name the same issuer."
+            "The identity provider's issuer URL (https, at a public host), whose "
+            "/.well-known/openid-configuration must name the same issuer; required to create."
         ),
     )
-    client_id: str = Field(
-        min_length=1, max_length=512, description="The client id registered at the provider."
+    client_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=512,
+        description="The client id registered at the provider; required to create.",
     )
     client_secret: str = Field(
         default="",
@@ -38,29 +44,32 @@ class OrgSsoSetInput(BaseModel):
         repr=False,
         description="The client's secret; required to create, empty keeps the stored one.",
     )
-    email_domains: list[str] = Field(
-        default_factory=list,
+    email_domains: list[str] | None = Field(
+        default=None,
         max_length=100,
         description=(
             "Domains a first sign-in's verified email must be at to get an account; empty "
-            "admits every domain."
+            "admits every domain, the default."
         ),
     )
-    jit_role: Literal["viewer", "writer"] = Field(
-        default="writer",
+    jit_role: Literal["viewer", "writer"] | None = Field(
+        default=None,
         description="The role a sign-in through the connection carries; default writer.",
     )
-    admin_group: str = Field(
-        default="",
+    admin_group: str | None = Field(
+        default=None,
         max_length=256,
         description=(
             "The provider group (an exact `groups` entry) whose members sign in as the "
-            "org's admin; empty names none."
+            "org's admin; an enabled connection needs one."
         ),
     )
-    enabled: bool = Field(
-        default=True,
-        description="Whether the connection signs the org's people in; at most one is enabled.",
+    enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the connection signs the org's people in; default true, at most one "
+            "is enabled."
+        ),
     )
 
 

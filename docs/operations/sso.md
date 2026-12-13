@@ -1103,11 +1103,13 @@ org's own OIDC provider, apart from the deployment's:
 
 1. At the provider, register a web application whose redirect URI is
    `https://<org>.<LOOM_ORG_HOST_SUFFIX>/oauth/callback`, with the `openid`, `email` and
-   `profile` scopes (and `groups` to name an admin group).
-2. Call `org.sso.set` with the org, the provider's issuer URL, the client id and secret,
-   and optionally the email domains a first sign-in must be at, the role a sign-in carries
-   (`writer` by default, or `viewer`) and the group whose members sign in as the org's
-   admin. `org.sso.get` shows whether it serves, and why not.
+   `profile` scopes, and the `groups` claim, which carries the admin group.
+2. Call `org.sso.set` with the org, the provider's issuer URL, the client id and secret, and
+   the group whose members sign in as the org's admin, which an enabled connection needs:
+   the org's other ways in close, so its admins sign in through it. Optionally name the
+   email domains a first sign-in must be at and the role a sign-in carries (`writer` by
+   default, or `viewer`). A later `org.sso.set` with the connection's id changes only the
+   fields it names. `org.sso.get` shows whether it serves, and why not.
 
 From then on the org host offers only that provider, and the org's passwords,
 self-signup, set-password links, agent claims and password invites are refused. A

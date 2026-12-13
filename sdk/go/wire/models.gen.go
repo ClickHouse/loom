@@ -14285,15 +14285,15 @@ type OrgSsoOutput struct {
 
 // OrgSsoSetInput is the request to org.sso.set.
 type OrgSsoSetInput struct {
-	Org          string    `json:"org"`
-	ConnectionID *string   `json:"connection_id,omitempty"`
-	Issuer       string    `json:"issuer"`
-	ClientID     string    `json:"client_id"`
-	ClientSecret *string   `json:"client_secret,omitempty"`
-	EmailDomains *[]string `json:"email_domains,omitempty"`
-	JitRole      *string   `json:"jit_role,omitempty"`
-	AdminGroup   *string   `json:"admin_group,omitempty"`
-	Enabled      *bool     `json:"enabled,omitempty"`
+	Org          string             `json:"org"`
+	ConnectionID *string            `json:"connection_id,omitempty"`
+	Issuer       Optional[string]   `json:"issuer,omitempty"`
+	ClientID     Optional[string]   `json:"client_id,omitempty"`
+	ClientSecret *string            `json:"client_secret,omitempty"`
+	EmailDomains Optional[[]string] `json:"email_domains,omitempty"`
+	JitRole      Optional[string]   `json:"jit_role,omitempty"`
+	AdminGroup   Optional[string]   `json:"admin_group,omitempty"`
+	Enabled      Optional[bool]     `json:"enabled,omitempty"`
 }
 
 // OrgSsoSetOutput is the response from org.sso.set.

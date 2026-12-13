@@ -144,7 +144,7 @@ async def _page(request: Request) -> Response:
     """index.html with the boot snippet."""
     from starlette.responses import HTMLResponse, PlainTextResponse
 
-    from server.auth import oauth
+    from server.auth import oauth, org_connections
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
     from server.auth.public_url import is_loopback_host
@@ -178,9 +178,14 @@ async def _page(request: Request) -> Response:
     # instance, then a 409 on every later load). The server already knows the answer.
     # With SSO on (the deployment's, or on an org host the org's own connection), the
     # sign-in screen is one button to the identity provider: password sign-in and
-    # self-signup are both refused server-side.
+    # self-signup are both refused server-side. Self-signup lands in self_signup_org, so it
+    # is refused too where that org signs in through its own connection.
     sso = await oauth.sso_offered()
-    signup_open = settings.self_signup_served() and not sso
+    signup_open = (
+        settings.self_signup_served()
+        and not sso
+        and not await org_connections.sso_only(settings.self_signup_org)
+    )
     # Whether the assistant panel's chat is set up; its starters read Loom either way.
     assistant_on = bool(settings.assistant_enabled)
     # Whether this page's user makes the single user's decisions (`server.auth.single_user`):

@@ -15,20 +15,21 @@ again at the next use under the same rules, and the last keys keep serving until
 tokens answer 503 (`KeysUnavailable`).
 
 A process holds at most `org_identity_cache_orgs` sets, the least recently used dropped
-first, and none past `identity_provider_keys_stale_s` after it was last stored. A reply is
-read up to `MAX_BYTES` and its first `MAX_KEYS` keys, and no redirect is followed. A key
-with no `kid`, one for another use than signing, a symmetric key and an RSA key under 2048
-bits are dropped. A key that is also a federated key (`jwt_public_keys_json`) is marked, and
-an end-user token never verifies with it. A URL an org admin set (`tenant`) is fetched only
-over https from a public address, vetted at each fetch and connected to as vetted
-(`webhooks.pinned_target`).
+first, and none past `identity_provider_keys_stale_s` after it was last stored. A reply's
+first `MAX_KEYS` keys are read. A key with no `kid`, one for another use than signing, a
+symmetric key and an RSA key under 2048 bits are dropped. A key that is also a federated
+key (`jwt_public_keys_json`) is marked, and an end-user token never verifies with it.
+
+Every call Loom makes to an identity provider, these fetches and `server.auth.oidc`'s,
+goes through `request`: its reply is read up to `MAX_BYTES`, and no redirect is followed.
+A URL an org admin set (`tenant`) is called only over https at a public address, vetted at
+each call and connected to as vetted (`webhooks.pinned_target`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
-import json
 import logging
 import time
 from collections.abc import Mapping
@@ -38,6 +39,7 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from server.core.capped_body import read_capped
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -54,6 +56,11 @@ _MIN_RSA_BITS = 2048
 
 class KeysUnavailable(Exception):
     """The issuer's keys could not be fetched, and none fresh enough are held."""
+
+
+class RefusedAddress(httpx.ConnectError):
+    """A tenant's URL that is not https, or whose host resolves to an address that is not
+    public: Loom does not call it."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -98,8 +105,8 @@ async def key_for(
     if held is None or held.fetched_at is None:
         # No set yet: wait for one, joining a fetch under way. After a failed fetch a bearer
         # token starts another at most once per UNKNOWN_KID_S.
-        late = held is not None and _now() - held.tried_at < UNKNOWN_KID_S
-        if held is None or sign_in or _running(slot) or not late:
+        tried_recently = held is not None and _now() - held.tried_at < UNKNOWN_KID_S
+        if sign_in or _running(slot) or not tried_recently:
             await _fetch(slot, headers)
     elif _now() - held.fetched_at > settings.identity_provider_keys_stale_s:
         await _fetch(slot, headers)  # too old to serve: this use waits for the fetch
@@ -168,29 +175,48 @@ async def _load(slot: tuple[str, bool], headers: dict[str, str]) -> None:
 
 
 async def _read(url: str, tenant: bool, headers: dict[str, str]) -> dict[str, Key]:
+    response = await request("GET", url, tenant=tenant, headers=headers)
+    if response.status_code != 200:
+        raise ValueError(f"HTTP {response.status_code}")
+    return keys_of(response.json())
+
+
+async def request(
+    method: str,
+    url: str,
+    *,
+    tenant: bool,
+    headers: Mapping[str, str] | None = None,
+    data: Mapping[str, str] | None = None,
+) -> httpx.Response:
+    """One call to an identity provider, as the module docstring says. Raises
+    RefusedAddress for a tenant's URL that is refused, and ValueError for a reply past
+    `MAX_BYTES`."""
     from server.core import webhooks
 
-    target, extensions = url, {}
+    target, sent, extensions = url, dict(headers or {}), {}
     if tenant:
         refusal, target, host, server_name = await webhooks.pinned_target(url, schemes=("https",))
         if refusal:
-            raise ValueError(refusal)
-        headers = {**headers, "Host": host} if host else headers
-        extensions = {"sni_hostname": server_name} if server_name else {}
-    body = bytearray()
+            raise RefusedAddress(f"the identity provider's URL is refused: {refusal}")
+        if host:
+            sent["Host"] = host
+        if server_name:
+            extensions["sni_hostname"] = server_name
     async with (
         httpx.AsyncClient(
             timeout=settings.identity_provider_timeout_s, follow_redirects=False
         ) as client,
-        client.stream("GET", target, headers=headers, extensions=extensions) as response,
+        client.stream(method, target, headers=sent, data=data, extensions=extensions) as response,
     ):
-        if response.status_code != 200:
-            raise ValueError(f"HTTP {response.status_code}")
-        async for chunk in response.aiter_bytes():
-            body += chunk
-            if len(body) > MAX_BYTES:
-                raise ValueError(f"the key set is larger than {MAX_BYTES} bytes")
-    return keys_of(json.loads(bytes(body)))
+        body = await read_capped(response, MAX_BYTES)
+    if body is None:
+        raise ValueError(f"the identity provider's reply is larger than {MAX_BYTES} bytes")
+    # The body is decoded already: only its type goes with it.
+    kept = {"content-type": response.headers.get("content-type", "")}
+    return httpx.Response(
+        response.status_code, headers=kept, content=body, request=response.request
+    )
 
 
 def keys_of(document: object) -> dict[str, Key]:

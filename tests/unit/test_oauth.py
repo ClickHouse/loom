@@ -706,6 +706,35 @@ def test_a_session_from_before_the_orgs_connection_signs_in_again(
     assert r.status_code == 400 and "sign in again" in r.json()["error_description"]
 
 
+@pytest.mark.parametrize(
+    ("provider", "postgres", "suffix", "reads"),
+    [
+        ("password", False, "orgs.example.test", False),  # ClickHouse alone
+        ("password", True, "", False),  # Postgres, org hosts off: no connection serves
+        ("password", True, "orgs.example.test", True),
+        ("oidc", False, "", True),
+    ],
+)
+async def test_an_ended_session_reads_its_idp_token_only_where_one_can_hold_it(
+    monkeypatch: pytest.MonkeyPatch, provider: str, postgres: bool, suffix: str, reads: bool
+) -> None:
+    from server.auth.oauth_store import FamilyEnd
+    from server.core import pg
+    from server.settings import settings
+
+    read: list[str] = []
+
+    async def refresh_grant(token_id: str) -> None:
+        read.append(token_id)
+
+    monkeypatch.setattr(settings, "oauth_login_provider", provider)
+    monkeypatch.setattr(settings, "org_host_suffix", suffix)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(oauth.store, "refresh_grant", refresh_grant)
+    await oauth._revoke_current_upstream(FamilyEnd(1, True, "rt-1"))
+    assert read == (["rt-1"] if reads else [])
+
+
 def test_with_clickhouse_alone_a_refresh_reads_no_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1,8 +1,9 @@
 """An org's own sign-in connections against a real Postgres (server/auth/org_connections.py,
 the org_oidc_connections migration), on a database of the test's own (LOOM_PG_DSN): a row
-written and read back field by field, a change that keeps a blank secret, the two unique
-keys told apart by their constraint names, the serving index, the delete, and
-`loom secrets reseal` of the sealed secret."""
+written and read back field by field, a change that keeps a blank secret and every field it
+leaves out, the two unique keys told apart by their constraint names, an enabled connection
+with no admin group refused, the serving index, the delete, and `loom secrets reseal` of
+the sealed secret."""
 
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ from tests.integration._pg_database import own_database
 pytestmark = pytest.mark.asyncio
 
 ISSUER = "https://idp.acme.example"
+# A change that names none of these keeps each.
+_KEPT = dict.fromkeys(("issuer", "client_id", "email_domains", "jit_role", "admin_group"))
 
 
 @pytest.fixture
@@ -82,6 +85,11 @@ async def test_a_connection_is_written_read_back_and_changed(dsn: str) -> None:
     assert changed.client_secret_sealed == read.client_secret_sealed  # a blank one kept it
     assert await org_connections.serving("acme") is None
     assert not await org_connections.sso_only("acme")
+    # Enabled again naming nothing else: every other field is as it was.
+    again = await _write(connection_id=read.connection_id, client_secret="", enabled=True, **_KEPT)
+    assert again == org_connections.Connection(
+        **{**vars(changed), "enabled": True, "version": 3}  # type: ignore[arg-type]
+    )
     assert await _write(connection_id="7d1d0a51-0000-4000-8000-000000000000") is None
     assert await _write(connection_id="not-a-uuid") is None
 
@@ -99,6 +107,27 @@ async def test_the_unique_keys_are_told_apart(dsn: str) -> None:
     assert await _write(org="beta") is not None
     assert len(await org_connections.rows("acme")) == 2
     assert await org_connections.closed_orgs() == {"acme", "beta"}
+
+
+async def test_an_enabled_connection_needs_an_admin_group(dsn: str) -> None:
+    with pytest.raises(org_connections.NoAdminGroup):
+        await _write(admin_group="")
+    off = await _write(admin_group="", enabled=False)
+    assert isinstance(off, org_connections.Connection)
+    with pytest.raises(org_connections.NoAdminGroup):  # enabled later, still with none
+        await _write(connection_id=off.connection_id, client_secret="", enabled=True, **_KEPT)
+    on = await _write(org="beta")
+    assert isinstance(on, org_connections.Connection)
+    with pytest.raises(org_connections.NoAdminGroup):  # its group cleared while enabled
+        await _write(
+            "beta",
+            on.connection_id,
+            client_secret="",
+            enabled=None,
+            **(_KEPT | {"admin_group": ""}),
+        )
+    assert await org_connections.rows("acme") == (off,)
+    assert await org_connections.rows("beta") == (on,)
 
 
 async def test_delete_removes_the_row(dsn: str) -> None:

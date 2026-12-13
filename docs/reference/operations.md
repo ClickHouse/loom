@@ -759,7 +759,7 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | no | yes |
 | [`org.sso.delete`](operations/org.md#orgssodelete) |  | org_admin | idempotent | no | yes |
 | [`org.sso.get`](operations/org.md#orgssoget) |  | org_admin | idempotent | no |  |
-| [`org.sso.set`](operations/org.md#orgssoset) |  | org_admin | idempotent | no | yes |
+| [`org.sso.set`](operations/org.md#orgssoset) | A field left out keeps its stored value on a change, or takes its default on a create. | org_admin | idempotent | no | yes |
 | [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, revoke an org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate the org. | platform_admin | idempotent | hidden | yes |
 
 ### policy

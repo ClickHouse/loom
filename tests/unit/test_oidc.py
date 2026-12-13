@@ -1041,6 +1041,73 @@ async def test_a_connection_changed_since_the_start_exchanges_no_code(
     assert resp.status_code == 400 and b"expired" in resp.body
 
 
+@pytest.mark.parametrize("now", [None, 4, 3])  # disabled or gone; changed; as it was
+async def test_a_link_or_a_consent_finishes_only_at_the_connection_its_sign_in_started_at(
+    monkeypatch, now: int | None
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import Response
+
+    from server.auth import org_connections
+    from server.auth.oauth_store import UPSTREAM_PURPOSE, token_id
+    from server.core.secrets_at_rest import seal
+
+    reached: list[str] = []
+
+    async def serving(org: str) -> Any:
+        return None if now is None else _acme_connection(version=now)
+
+    async def unlinked(email: str, *, org: str = "") -> list[dict[str, Any]]:
+        reached.append(f"link in {org}")
+        return []
+
+    async def code(*_a: Any, via: Any, **_k: Any) -> Any:
+        reached.append(f"code through {via.connection_id}")
+        return Response(status_code=302)
+
+    revoked: list[str] = []
+
+    async def revoke(token: str, via: Any) -> None:
+        revoked.append(token)
+
+    monkeypatch.setattr(org_connections, "serving", serving)
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(sso_links, "unlinked_accounts", unlinked)
+    monkeypatch.setattr(sso_links, "link_live", AsyncMock(return_value=[]))
+    monkeypatch.setattr(login, "resolve_identity_for_email", AsyncMock(return_value=None))
+    monkeypatch.setattr(oauth, "_redirect_with_code", code)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    monkeypatch.setattr(oauth, "revoke_at_idp", revoke)
+    sign_in = _connection_pending()
+    bob = ("bob", "acme", ["bob"], ["writer"])
+    linked = await oauth._link_proven("bob@acme.example", bob, "pw", sign_in, "link-idp-token")
+    ticket = "t" * 43
+    await oauth.store.save_pending(
+        token_id(ticket),
+        {
+            "kind": "connect",
+            "client_id": "c",
+            "redirect_uri": "http://127.0.0.1:9/cb",
+            "code_challenge": "x" * 43,
+            "mcp_state": "s",
+            "identity": list(bob),
+            "verified_email": "bob@acme.example",
+            "since": 0,
+            "upstream_refresh": seal(UPSTREAM_PURPOSE, "consent-idp-token"),
+            "sign_in": org_connections.Via.from_pending(sign_in).pending_fields(),
+        },
+    )
+    approved = await oauth._decide_connect({"ticket": ticket, "decision": "approve"})
+    if now == 3:
+        assert reached == ["link in acme", "code through c-1"] and approved.status_code == 302
+        assert revoked == ["link-idp-token"]  # the link resolved no account
+    else:
+        assert reached == [] and b"expired" in linked.body and b"expired" in approved.body
+        assert revoked == ["link-idp-token", "consent-idp-token"]  # each IdP token goes
+        assert await oauth.store.pending(token_id(ticket)) is None
+
+
 def test_no_group_is_the_platform_admin_group_when_none_is_set(monkeypatch) -> None:
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
     assert not oidc.in_platform_admin_group({"groups": [""]})

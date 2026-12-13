@@ -10507,7 +10507,9 @@ func (s OrgService) SsoGet(ctx context.Context, opts ...Option[OrgSsoGetInput]) 
 }
 
 // SsoSet calls org.sso.set.
-func (s OrgService) SsoSet(ctx context.Context, in OrgSsoSetInput) (*OrgSsoSetOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s OrgService) SsoSet(ctx context.Context, opts ...Option[OrgSsoSetInput]) (*OrgSsoSetOutput, error) {
+	in := applyOptions(opts)
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
 	}

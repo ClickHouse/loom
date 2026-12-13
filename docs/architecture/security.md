@@ -1465,11 +1465,13 @@ Under the Postgres memory authority an org's admin connects the org's own OIDC i
 provider with `org.sso.set` (rows of `loom.org_oidc_connections`,
 `server/auth/org_connections.py`); `org.sso.get` lists them and `org.sso.delete` removes
 one. The client secret is sealed at rest, resealed by `loom secrets reseal`, and never
-answered, logged, replayed or written to the audit row. At most one connection of an org
-is enabled. The issuer must be https at a public address, and is not the deployment's
-own; each later call to its discovery, keys, token or UserInfo endpoints is vetted the
-same way (`webhooks.pinned_target`). With ClickHouse alone there is no table, `org.sso.*`
-answers 409, and sign-in is the deployment's as before.
+answered, logged, replayed or written to the audit row. At most one connection of an org is
+enabled, and an enabled one names an admin group: it closes the org's other ways in, so
+without one nobody could sign in able to change it. A change keeps every field it leaves
+out. The issuer must be https at a public address, and is not the deployment's own; each
+later call to its discovery, keys, token or UserInfo endpoints is vetted the same way
+(`webhooks.pinned_target`), and its reply is read up to 1 MiB. With ClickHouse alone there
+is no table, `org.sso.*` answers 409, and sign-in is the deployment's as before.
 
 A connection serves only with org hosts on (`LOOM_ORG_HOST_SUFFIX`), since its provider
 calls back on `https://<org>.<suffix>/oauth/callback`, and not on a cell that requires
@@ -1490,12 +1492,13 @@ people. While one serves:
 
 A session started through a connection keeps its id and issuer and refreshes at that
 provider. Its role at a refresh is the lower of the role it held and the connection's role
-now, and the admin role lasts only while the refreshed ID token still lists the group, so
-a refresh never raises a role. Once the connection is disabled, deleted, or points at
-another issuer, or connections stop serving, its sessions end at their next refresh with
-no call to any provider. A session the org's people started another way before the
-connection served is refused at its next refresh with "sign in again". A sign-in in
-flight finishes only at the connection version it started at.
+now, and the admin role lasts only while the refreshed ID token still lists the group, so a
+refresh never raises a role. Once the connection is disabled, deleted, or points at another
+issuer, or connections stop serving, its sessions end at their next refresh with no call to
+any provider. A session the org's people started another way before the connection served is
+refused at its next refresh with "sign in again". A sign-in in flight finishes, at its
+callback and at a link, consent or device approval page after it, only at the connection
+version it started at.
 
 Each process keeps an org's rows and the set of orgs with an enabled connection for at
 most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every process within it. A set

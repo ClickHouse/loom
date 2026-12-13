@@ -17,7 +17,8 @@ the IdP it calls as a `Provider`: the deployment's (`env`, from the oidc_* setti
 org connection's, built from its row, and no setting is read for a connection.
 
 Loom's own calls to the IdP (discovery, token, revocation, UserInfo, its
-signing keys) follow no redirect. For the deployment's IdP, with
+signing keys) go through `issuer_keys.request`, which follows no redirect and reads a reply
+up to `issuer_keys.MAX_BYTES`. For the deployment's IdP, with
 `LOOM_OIDC_BACKCHANNEL_BASE_URL` those to the issuer's host go to that base instead, the
 issuer's host in `Host` and its scheme and host as `X-Forwarded-Proto` and
 `X-Forwarded-Host`, which an IdP behind a TLS-terminating proxy builds its issuer and
@@ -45,7 +46,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# (issuer, a connection's) -> (expiry_epoch, openid-configuration document)
 # (issuer, tenant) -> its discovery document. An org connection's issuer is its admin's
 # choice, so the documents are bounded.
 _discovery_cache: TtlCache[tuple[str, bool], dict[str, Any]] = TtlCache(
@@ -78,11 +78,6 @@ def env() -> Provider:
         settings.oidc_client_secret,
         settings.oidc_platform_admin_group,
     )
-
-
-class RefusedAddress(httpx.ConnectError):
-    """A connection's URL that is not https, or whose host resolves to an address that is
-    not public: Loom does not call it."""
 
 
 # What an id_token may be signed with, whichever the IdP lists: asymmetric
@@ -120,42 +115,16 @@ def _route(url: str) -> tuple[str, dict[str, str]]:
     return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), headers
 
 
-def _client() -> httpx.AsyncClient:
-    # A redirect is never followed: a reply naming another place is the IdP's error.
-    return httpx.AsyncClient(timeout=settings.identity_provider_timeout_s, follow_redirects=False)
-
-
-async def _target(p: Provider, url: str) -> tuple[str, dict[str, str], dict[str, Any]]:
-    """Where a call to `url` of `p` goes: (URL, headers, transport extensions)."""
-    if not p.tenant:
-        routed, headers = _route(url)
-        return routed, headers, {}
-    from server.core import webhooks
-
-    refusal, pinned, host, server_name = await webhooks.pinned_target(url, schemes=("https",))
-    if refusal:
-        raise RefusedAddress(f"the identity provider's URL is refused: {refusal}")
-    return (
-        pinned,
-        {"Host": host} if host else {},
-        {"sni_hostname": server_name} if server_name else {},
+async def _get(p: Provider, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
+    routed, sent = (url, {}) if p.tenant else _route(url)
+    return await issuer_keys.request(
+        "GET", routed, tenant=p.tenant, headers={**sent, **(headers or {})}
     )
 
 
-async def _get(p: Provider, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
-    target, routed, extensions = await _target(p, url)
-    async with _client() as c:
-        if extensions:
-            return await c.get(target, headers={**routed, **(headers or {})}, extensions=extensions)
-        return await c.get(target, headers={**routed, **(headers or {})})
-
-
 async def _post(p: Provider, url: str, data: dict[str, str]) -> httpx.Response:
-    target, routed, extensions = await _target(p, url)
-    async with _client() as c:
-        if extensions:
-            return await c.post(target, headers=routed, data=data, extensions=extensions)
-        return await c.post(target, headers=routed, data=data)
+    routed, sent = (url, {}) if p.tenant else _route(url)
+    return await issuer_keys.request("POST", routed, tenant=p.tenant, headers=sent, data=data)
 
 
 async def _discover(p: Provider | None = None) -> dict[str, Any]:

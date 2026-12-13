@@ -70515,8 +70515,18 @@ pub struct OrgSsoSetInput {
         deserialize_with = "present_value"
     )]
     pub connection_id: Option<String>,
-    pub issuer: String,
-    pub client_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub issuer: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub client_id: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -70526,27 +70536,27 @@ pub struct OrgSsoSetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub email_domains: Option<Vec<String>>,
+    pub email_domains: Option<Option<Vec<String>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub jit_role: Option<OrgSsoSetInputJitRole>,
+    pub jit_role: Option<Option<OrgSsoSetInputJitRole>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub admin_group: Option<String>,
+    pub admin_group: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub enabled: Option<bool>,
+    pub enabled: Option<Option<bool>>,
 }
 impl std::fmt::Debug for OrgSsoSetInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70562,13 +70572,18 @@ impl std::fmt::Debug for OrgSsoSetInput {
             .finish_non_exhaustive()
     }
 }
+impl Default for OrgSsoSetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl OrgSsoSetInput {
-    pub fn new(issuer: impl Into<String>, client_id: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             connection_id: None,
-            issuer: issuer.into(),
-            client_id: client_id.into(),
+            issuer: None,
+            client_id: None,
             client_secret: None,
             email_domains: None,
             jit_role: None,
@@ -70584,6 +70599,22 @@ impl OrgSsoSetInput {
         self.connection_id = Some(connection_id.into());
         self
     }
+    pub fn issuer(mut self, issuer: impl Into<String>) -> Self {
+        self.issuer = Some(Some(issuer.into()));
+        self
+    }
+    pub fn issuer_null(mut self) -> Self {
+        self.issuer = Some(None);
+        self
+    }
+    pub fn client_id(mut self, client_id: impl Into<String>) -> Self {
+        self.client_id = Some(Some(client_id.into()));
+        self
+    }
+    pub fn client_id_null(mut self) -> Self {
+        self.client_id = Some(None);
+        self
+    }
     pub fn client_secret(mut self, client_secret: impl Into<String>) -> Self {
         self.client_secret = Some(client_secret.into());
         self
@@ -70592,19 +70623,35 @@ impl OrgSsoSetInput {
         mut self,
         email_domains: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
-        self.email_domains = Some(email_domains.into_iter().map(Into::into).collect());
+        self.email_domains = Some(Some(email_domains.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn email_domains_null(mut self) -> Self {
+        self.email_domains = Some(None);
         self
     }
     pub fn jit_role(mut self, jit_role: OrgSsoSetInputJitRole) -> Self {
-        self.jit_role = Some(jit_role);
+        self.jit_role = Some(Some(jit_role));
+        self
+    }
+    pub fn jit_role_null(mut self) -> Self {
+        self.jit_role = Some(None);
         self
     }
     pub fn admin_group(mut self, admin_group: impl Into<String>) -> Self {
-        self.admin_group = Some(admin_group.into());
+        self.admin_group = Some(Some(admin_group.into()));
+        self
+    }
+    pub fn admin_group_null(mut self) -> Self {
+        self.admin_group = Some(None);
         self
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = Some(enabled);
+        self.enabled = Some(Some(enabled));
+        self
+    }
+    pub fn enabled_null(mut self) -> Self {
+        self.enabled = Some(None);
         self
     }
     pub async fn send(

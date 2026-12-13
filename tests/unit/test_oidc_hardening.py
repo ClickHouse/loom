@@ -83,6 +83,50 @@ async def test_discovery_tolerates_a_trailing_slash(monkeypatch: pytest.MonkeyPa
     assert (await oidc._discover())["jwks_uri"] == _ISS + "/k"
 
 
+@pytest.mark.parametrize("tenant", [True, False])
+async def test_every_reply_of_an_identity_provider_is_read_up_to_the_bound(
+    monkeypatch: pytest.MonkeyPatch, tenant: bool
+) -> None:
+    """Discovery, the token endpoint and UserInfo: an org admin's IdP can make the shared
+    server read no more of a reply than its key set's bound."""
+    from server.core import webhooks
+
+    huge = b" " * (issuer_keys.MAX_BYTES + 1)
+    issuer = "https://idp.acme.example" if tenant else _ISS
+    doc = {
+        "issuer": issuer,
+        "token_endpoint": f"{issuer}/token",
+        "userinfo_endpoint": f"{issuer}/userinfo",
+        "jwks_uri": f"{issuer}/keys",
+    }
+    oversized = {"/.well-known/openid-configuration"}
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.url.path in oversized:
+            return httpx.Response(200, content=huge)
+        return httpx.Response(200, json=doc)
+
+    async def public(url: str, **_: Any) -> tuple[str, str, str, str]:
+        return "", url, "", ""
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        oidc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(reply), **kw)
+    )
+    monkeypatch.setattr(webhooks, "pinned_target", public)
+    p = oidc.Provider(issuer, "client", "secret", group="admins", tenant=tenant)
+    with pytest.raises(ValueError, match="larger than"):
+        await oidc._discover(p)
+    oversized.clear()
+    await oidc._discover(p)  # cached from here
+    oversized.update({"/token", "/userinfo"})
+    with pytest.raises(ValueError, match="larger than"):
+        await oidc.exchange_code(code="c", redirect_uri="r", code_verifier="v", provider=p)
+    claims = {"sub": "s", "email": "a@x.io", "email_verified": True}
+    with pytest.raises(ValueError, match="larger than"):
+        await oidc.with_userinfo(claims, "access", provider=p)
+
+
 async def test_one_fetch_per_jwks_uri(monkeypatch: pytest.MonkeyPatch) -> None:
     fetched: list[tuple[str, dict[str, str]]] = []
     key = ec.generate_private_key(ec.SECP256R1())

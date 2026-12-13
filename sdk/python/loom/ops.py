@@ -26620,27 +26620,31 @@ class OrgSsoConnection(TypedDict, total=False):
 
 
 class OrgSsoSetInput(TypedDict, total=False):
+    "A field left out keeps its stored value on a change, or takes its default on a create."
+
     org: Required[str]
     connection_id: NotRequired[str]
-    issuer: Required[str]
-    client_id: Required[str]
+    issuer: NotRequired[Optional[str]]
+    client_id: NotRequired[Optional[str]]
     client_secret: NotRequired[str]
-    email_domains: NotRequired[list[str]]
-    jit_role: NotRequired[Literal["viewer", "writer"]]
-    admin_group: NotRequired[str]
-    enabled: NotRequired[bool]
+    email_domains: NotRequired[Optional[list[str]]]
+    jit_role: NotRequired[Optional[Literal["viewer", "writer"]]]
+    admin_group: NotRequired[Optional[str]]
+    enabled: NotRequired[Optional[bool]]
 
 
 class OrgSsoSetBody(TypedDict, total=False):
+    "A field left out keeps its stored value on a change, or takes its default on a create."
+
     org: NotRequired[str]
     connection_id: NotRequired[str]
-    issuer: Required[str]
-    client_id: Required[str]
+    issuer: NotRequired[Optional[str]]
+    client_id: NotRequired[Optional[str]]
     client_secret: NotRequired[str]
-    email_domains: NotRequired[list[str]]
-    jit_role: NotRequired[Literal["viewer", "writer"]]
-    admin_group: NotRequired[str]
-    enabled: NotRequired[bool]
+    email_domains: NotRequired[Optional[list[str]]]
+    jit_role: NotRequired[Optional[Literal["viewer", "writer"]]]
+    admin_group: NotRequired[Optional[str]]
+    enabled: NotRequired[Optional[bool]]
 
 
 class OrgUpdateInput(TypedDict, total=False):

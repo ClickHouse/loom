@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import html
 import re
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from server.core import org_registry, pg
 from server.main import attach_browser_middleware
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit import org_connection_fake
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -692,31 +694,17 @@ def test_under_env_oidc_the_mcp_challenge_names_the_org_host_metadata() -> None:
 
 @pytest.fixture
 def acme_connection(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """acme serves its own sign-in connection; beta has none."""
-    from server.auth import org_connections
+    """acme serves its own sign-in connection, whose IdP's authorize page is
+    `<issuer>/authorize`; beta has none."""
+    from server.auth import oidc
 
-    connection = org_connections.Connection(
-        org="acme",
-        connection_id="c-1",
-        issuer="https://idp.acme.example",
-        client_id="acme-client",
-        client_secret_sealed="",
-        email_domains=(),
-        jit_role="writer",
-        admin_group="",
-        enabled=True,
-        version=1,
-    )
+    async def authorize_url(*, state: str, provider: oidc.Provider, **_: Any) -> str:
+        return f"{provider.issuer}/authorize?state={state}"
 
-    async def serving(org: str) -> Any:
-        return connection if org == "acme" else None
-
-    async def sso_only(org: str) -> bool:
-        return settings.oauth_login_provider == "oidc" or org == "acme"
-
-    monkeypatch.setattr(org_connections, "serving", serving)
-    monkeypatch.setattr(org_connections, "sso_only", sso_only)
-    return connection
+    monkeypatch.setattr(oidc, "build_authorize_url", authorize_url)
+    acme = org_connection_fake.connection("acme")
+    org_connection_fake.serve(monkeypatch, acme)
+    return acme
 
 
 @pytest.mark.usefixtures("env_oidc", "acme_connection")
@@ -742,6 +730,107 @@ def test_a_password_sign_in_is_refused_in_an_org_with_its_own_connection(
     assert beta.status_code == 200 and beta.json()["org"] == "beta"
     named = _client(OWN).post("/v1/auth/login", json=body | {"org": "acme"})
     assert named.status_code == 404
+
+
+def _client_registered(c: TestClient) -> dict[str, str]:
+    """The parameters of an authorize request of a client registered at `c`."""
+    from tests.unit.test_oauth import _challenge
+
+    redirect = "http://127.0.0.1:9999/cb"
+    reg = c.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "t"})
+    return {
+        "client_id": reg.json()["client_id"],
+        "redirect_uri": redirect,
+        "response_type": "code",
+        "code_challenge": _challenge("verifier-" + "x" * 40),
+        "code_challenge_method": "S256",
+        "state": "st",
+    }
+
+
+@pytest.mark.usefixtures("acme_connection")
+def test_on_a_password_deployment_an_org_host_offers_its_orgs_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    acme, beta = _client(), _client(f"https://beta.{SUFFIX}")
+    idp = "https://idp.acme.example/authorize?"
+    # The dashboard's SSO button, the MCP connect page and the device page all start at it.
+    assert acme.get("/oauth/sso").headers["location"].startswith(idp)
+    assert (
+        acme.get("/oauth/authorize", params=_client_registered(acme))
+        .headers["location"]
+        .startswith(idp)
+    )
+    page = acme.get("/oauth/device").text
+    assert "Continue with single sign-on" in page and 'name="password"' not in page
+    # beta has none: the password forms as before, and no SSO button.
+    assert beta.get("/oauth/sso").status_code == 404
+    assert 'name="password"' in beta.get("/oauth/authorize", params=_client_registered(beta)).text
+    assert 'name="password"' in beta.get("/oauth/device").text
+    # Disabled, acme's host offers the password form again.
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("acme", enabled=False))
+    assert acme.get("/oauth/sso").status_code == 404
+    page = acme.get("/oauth/device").text
+    assert 'name="password"' in page and "single sign-on" not in page
+
+
+@pytest.mark.usefixtures("acme_connection")
+def test_a_password_posted_for_an_org_with_its_own_connection_is_refused(
+    namespaces: _Namespaces,
+) -> None:
+    own = _client(OWN)
+    form = {"identifier": "alice@example.com", "password": "same"}
+    for c, named in ((own, {"org": "acme"}), (_client(), {})):
+        params = _client_registered(c)
+        r = c.post("/oauth/authorize", data=params | form | named)
+        assert r.status_code == 404 and "password_sign_in_disabled" in r.text
+        user_code = c.post("/oauth/device_authorization", data={"client_id": "loom-cli"}).json()[
+            "user_code"
+        ]
+        r = c.post("/oauth/device", data=form | named | {"user_code": user_code})
+        if named:  # the own host's password form, naming acme
+            assert r.status_code == 404 and login.ORG_SSO_ONLY in html.unescape(r.text)
+        else:  # acme's host starts acme's own sign-in instead
+            assert r.headers["location"].startswith("https://idp.acme.example/authorize?")
+    assert namespaces.reads == []  # refused before any account is read
+    # beta's password still signs in on the own host.
+    r = own.post("/oauth/authorize", data=_client_registered(own) | form | {"org": "beta"})
+    assert r.status_code == 302 and "code=" in r.headers["location"]
+
+
+def _boot_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, org: str) -> dict[str, str]:
+    """The dashboard boot snippet's sign-in flags on `org`'s host ('' : the own host)."""
+    from starlette.requests import Request as StarletteRequest
+
+    from server.identity.app import dashboard_routes
+
+    (tmp_path / "index.html").write_text("<html><head></head><body></body></html>")
+    monkeypatch.setattr(dashboard_routes, "_FRONTEND_DIST", tmp_path)
+    request = StarletteRequest({"type": "http", "method": "GET", "path": "/", "headers": []})
+    bound = org_host.bind(org)
+    try:
+        page = asyncio.run(dashboard_routes.dashboard_page(request))
+    finally:
+        org_host.unbind(bound)
+    flags = dict(re.findall(r"window\.__LOOM_([A-Z_]+) = (.+?);", page.body.decode()))
+    return {"sso": flags["SSO"], "self_signup": flags["SELF_SIGNUP"]}
+
+
+@pytest.mark.usefixtures("acme_connection")
+def test_the_dashboard_offers_an_orgs_connection_and_no_sign_up_it_would_refuse(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(settings, "self_signup", "open")
+    monkeypatch.setattr(settings, "self_signup_org", "dev")
+    on, off = {"sso": "true", "self_signup": "false"}, {"sso": "false", "self_signup": "true"}
+    assert _boot_flags(monkeypatch, tmp_path, "acme") == on
+    assert _boot_flags(monkeypatch, tmp_path, "beta") == off
+    assert _boot_flags(monkeypatch, tmp_path, "") == off
+    # Sign-up lands in the self-signup org: where that org signs in through its own
+    # connection, no host offers it.
+    monkeypatch.setattr(settings, "self_signup_org", "acme")
+    for org in ("beta", ""):
+        assert _boot_flags(monkeypatch, tmp_path, org) == {"sso": "false", "self_signup": "false"}
 
 
 # ── flows that finish on the own host ─────────────────────────────────────

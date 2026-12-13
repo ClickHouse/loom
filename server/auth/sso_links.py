@@ -108,17 +108,21 @@ async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]
 
 
 async def reached_by_sso(emails: list[str]) -> set[str]:
-    """Which of `emails` an SSO sign-in already reaches: an SSO account, or a link."""
+    """Which of `emails` a sign-in through the deployment's own IdP already reaches: an
+    SSO account, or a link, in its view (`env_scope`)."""
     if not emails:
         return set()
+    seen = await env_scope()
     rows = await get_client().query_all(
         f"""
         SELECT contact_email AS email FROM loom.namespaces FINAL
         WHERE active = 1 AND password_hash = '' AND contact_email IN {{emails:Array(String)}}
+              {seen.rows}
         UNION DISTINCT
-        SELECT email FROM {TABLE} FINAL WHERE linked = 1 AND email IN {{emails:Array(String)}}
+        SELECT email FROM {TABLE} FINAL
+        WHERE linked = 1 AND email IN {{emails:Array(String)}}{seen.links}
         """,
-        params={"emails": emails},
+        params={"emails": emails, **seen.params},
     )
     return {r["email"] for r in rows}
 

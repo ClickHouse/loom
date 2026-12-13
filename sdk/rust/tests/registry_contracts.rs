@@ -9793,8 +9793,7 @@ fn org_retention() {
 #[test]
 fn org_sso_set() {
     let value: clickhouse_loom::OrgSsoSetInput =
-        serde_json::from_str("{\"org\":\"sample\",\"issuer\":\"sample\",\"client_id\":\"sample\"}")
-            .unwrap();
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::OrgSsoOutput = serde_json::from_str(

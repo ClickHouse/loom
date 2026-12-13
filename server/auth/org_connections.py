@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from server.auth import oidc, org_host, scim_people
@@ -85,6 +86,59 @@ class Connection:
         """What a sign-in with verified `claims` carries: the org's admin when they list
         the admin group, else the connection's role. Never platform_admin."""
         return ["org_admin"] if oidc.in_group(claims, self.admin_group) else [self.jit_role]
+
+
+@dataclasses.dataclass(frozen=True)
+class Via:
+    """The identity provider a sign-in, code or session came through: `org`'s connection
+    `connection_id` at `issuer`, or the deployment's own (`Via()`). `version` is the
+    connection's at a sign-in's start; only a sign-in in flight keeps it."""
+
+    org: str = ""
+    connection_id: str = ""
+    issuer: str = ""
+    version: int = 0
+
+    @classmethod
+    def of(cls, c: Connection) -> Via:
+        return cls(c.org, c.connection_id, c.issuer, c.version)
+
+    @classmethod
+    def from_pending(cls, pending: Mapping[str, Any]) -> Via:
+        """What `pending_fields` wrote into a sign-in in flight."""
+        return cls(
+            pending.get("connection_org", ""),
+            pending.get("connection_id", ""),
+            pending.get("connection_issuer", ""),
+            int(pending.get("connection_version", 0)),
+        )
+
+    def pending_fields(self) -> dict[str, Any]:
+        """This, as a sign-in in flight carries it; nothing for the deployment's IdP."""
+        if not self.connection_id:
+            return {}
+        return {
+            "connection_org": self.org,
+            "connection_id": self.connection_id,
+            "connection_issuer": self.issuer,
+            "connection_version": self.version,
+        }
+
+    @classmethod
+    def of_session(cls, record: Mapping[str, Any]) -> Via:
+        """The IdP of a code, device grant or refresh grant (`oauth_store`), which keeps the
+        connection's id and issuer beside its own org."""
+        if not record.get("connection_id"):
+            return cls()
+        return cls(record["org"], record["connection_id"], record.get("connection_issuer", ""))
+
+    def names(self, c: Connection | None) -> bool:
+        """Whether `c` is the connection this names, at the same issuer."""
+        return c is not None and (c.connection_id, c.issuer) == (self.connection_id, self.issuer)
+
+
+# A sign-in or session of the deployment's own IdP.
+DEPLOYMENT_IDP = Via()
 
 
 def _connection(row: Any) -> Connection:
@@ -200,12 +254,14 @@ _INSERT = (
     "client_secret_sealed, email_domains, jit_role, admin_group, enabled) "
     f"VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9) RETURNING {_COLUMNS}"
 )
-# A blank secret keeps the stored one.
+# A field sent as NULL keeps the stored value, and a blank secret the stored secret.
 _UPDATE = (
-    "UPDATE loom.org_oidc_connections SET issuer = $3, client_id = $4, "
+    "UPDATE loom.org_oidc_connections SET issuer = coalesce($3, issuer), "
+    "client_id = coalesce($4, client_id), "
     "client_secret_sealed = coalesce(nullif($5, ''), client_secret_sealed), "
-    "email_domains = $6, jit_role = $7, admin_group = $8, enabled = $9, version = version + 1 "
-    f"WHERE org = $1 AND connection_id = $2::uuid RETURNING {_COLUMNS}"
+    "email_domains = coalesce($6, email_domains), jit_role = coalesce($7, jit_role), "
+    "admin_group = coalesce($8, admin_group), enabled = coalesce($9, enabled), "
+    f"version = version + 1 WHERE org = $1 AND connection_id = $2::uuid RETURNING {_COLUMNS}"
 )
 _DELETE = "DELETE FROM loom.org_oidc_connections WHERE org = $1 AND connection_id = $2::uuid"
 
@@ -228,20 +284,25 @@ class Taken(Exception):
         self.issuer = issuer
 
 
+class NoAdminGroup(Exception):
+    """The write would leave a connection enabled with no admin group."""
+
+
 async def write(
     org: str,
     connection_id: str,
     *,
-    issuer: str,
-    client_id: str,
+    issuer: str | None,
+    client_id: str | None,
     client_secret: str,
-    email_domains: list[str],
-    jit_role: str,
-    admin_group: str,
-    enabled: bool,
+    email_domains: list[str] | None,
+    jit_role: str | None,
+    admin_group: str | None,
+    enabled: bool | None,
 ) -> Connection | None:
-    """Create `org`'s connection (`connection_id` '') or change one; None when the one
-    named is gone. A blank `client_secret` keeps the stored one. Raises Taken."""
+    """Create `org`'s connection (`connection_id` '', every field given) or change one;
+    None when the one named is gone. A change keeps each field given as None, and the
+    stored secret for a blank `client_secret`. Raises Taken and NoAdminGroup."""
     if connection_id and not _is_id(connection_id):
         return None
     args = (
@@ -259,6 +320,8 @@ async def write(
         else:
             row = await pg.fetchrow(_INSERT, org, str(uuid.uuid4()), *args)
     except pg.PostgresRefusedError as e:
+        if e.constraint == "org_oidc_connections_admin_group":
+            raise NoAdminGroup from None
         if e.sqlstate != "23505":  # not a unique key
             raise
         # The (org, issuer) key's default name ends in _issuer_key.

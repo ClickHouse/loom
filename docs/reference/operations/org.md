@@ -223,19 +223,21 @@ Set the org's default retention.
 
 ## `org.sso.set`
 
+A field left out keeps its stored value on a change, or takes its default on a create.
+
 `POST /v1/org.sso.set` · MCP `loom_org_sso_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org whose connections these are: the caller's own. |
 | `connection_id` | `str` | `''` | The connection to change; empty creates one. |
-| `issuer` | `str` | required | The identity provider's issuer URL (https, at a public host); its /.well-known/openid-configuration must name the same issuer. |
-| `client_id` | `str` | required | The client id registered at the provider. |
+| `issuer` | `str \| None` | `None` | The identity provider's issuer URL (https, at a public host), whose /.well-known/openid-configuration must name the same issuer; required to create. |
+| `client_id` | `str \| None` | `None` | The client id registered at the provider; required to create. |
 | `client_secret` | `str` | `''` | The client's secret; required to create, empty keeps the stored one. |
-| `email_domains` | `list[str]` | *(computed)* | Domains a first sign-in's verified email must be at to get an account; empty admits every domain. |
-| `jit_role` | `Literal['viewer', 'writer']` | `'writer'` | The role a sign-in through the connection carries; default writer. |
-| `admin_group` | `str` | `''` | The provider group (an exact `groups` entry) whose members sign in as the org's admin; empty names none. |
-| `enabled` | `bool` | `True` | Whether the connection signs the org's people in; at most one is enabled. |
+| `email_domains` | `list[str] \| None` | `None` | Domains a first sign-in's verified email must be at to get an account; empty admits every domain, the default. |
+| `jit_role` | `Literal['viewer', 'writer'] \| None` | `None` | The role a sign-in through the connection carries; default writer. |
+| `admin_group` | `str \| None` | `None` | The provider group (an exact `groups` entry) whose members sign in as the org's admin; an enabled connection needs one. |
+| `enabled` | `bool \| None` | `None` | Whether the connection signs the org's people in; default true, at most one is enabled. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

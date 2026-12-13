@@ -21,6 +21,7 @@ from server.auth import attempts, claims, oauth, scim
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.jwt import new_jti
 from server.auth.oauth_store import CodeReplayed, Device, token_id
+from server.auth.org_connections import DEPLOYMENT_IDP, Via
 from server.core.ttl_cache import TtlCache
 from server.observability import audit
 from server.settings import settings
@@ -250,19 +251,10 @@ def _busy_page() -> Response:
     )
 
 
-# Who to revoke an IdP refresh token at: an org and its connection's (id, issuer), or
-# ("", ("", "")) for the deployment's IdP (`oauth.revoke_at_idp`).
-_Idp = tuple[str, tuple[str, str]]
-
-
-def _idp_of(device: Device) -> _Idp:
-    """The IdP the token a device grant holds came from."""
-    return device["org"], (device.get("connection_id", ""), device.get("connection_issuer", ""))
-
-
-async def _revoke_all(dropped: list[tuple[str, _Idp]]) -> None:
-    for token, (org, connection) in dropped:
-        await oauth.revoke_at_idp(token, org, connection)  # a no-op for ''
+async def _revoke_all(dropped: list[tuple[str, Via]]) -> None:
+    """Revoke each IdP refresh token at the IdP it came from."""
+    for token, via in dropped:
+        await oauth.revoke_at_idp(token, via)  # a no-op for ''
 
 
 async def signed_in(
@@ -271,24 +263,16 @@ async def signed_in(
     upstream_refresh: str,
     *,
     verified_email: str = "",
-    connection: tuple[str, str] = ("", ""),
+    via: Via = DEPLOYMENT_IDP,
 ) -> Response:
     """The user has signed in: remember who, and ask them to confirm. Two
     different people signing in with one code means one of them got it from
     the other's screen; neither can tell which, so the grant ends and the
-    terminal has to start again. `connection`: the org connection's (id, issuer) the
-    sign-in came through."""
+    terminal has to start again. `via`: the IdP the sign-in came through."""
     subject, org, *_ = identity
-    mine: _Idp = (org, connection)
     if refused := await oauth._refused_sign_in(
         subject,
-        {
-            "kind": "device",
-            "user_code": user_code,
-            "connection_org": org,
-            "connection_id": connection[0],
-            "connection_issuer": connection[1],
-        },
+        {"kind": "device", "user_code": user_code, **via.pending_fields()},
         upstream_refresh,
         org=org,
         verified_email=verified_email,
@@ -299,7 +283,7 @@ async def signed_in(
         for attempt in range(3):
             device = await oauth.store.device_by_user_code(_user_code_id(user_code))
             if device is None or device["status"] != "pending":
-                outcome, dropped = "decided", [(upstream_refresh, mine)]
+                outcome, dropped = "decided", [(upstream_refresh, via)]
                 break
             try:
                 outcome, dropped = await _sign_in(
@@ -308,7 +292,7 @@ async def signed_in(
                     upstream_refresh,
                     ticket,
                     verified_email=verified_email,
-                    connection=connection,
+                    via=via,
                 )
                 break
             except claims.Changed:
@@ -316,7 +300,7 @@ async def signed_in(
                     raise
                 # Someone signed in on it at the same moment: decide again on what they wrote.
     except claims.Busy:
-        await _revoke_all([(upstream_refresh, mine)])
+        await _revoke_all([(upstream_refresh, via)])
         return _busy_page()
     await _revoke_all(dropped)
     if device is None:
@@ -358,20 +342,19 @@ async def _sign_in(
     ticket: str,
     *,
     verified_email: str = "",
-    connection: tuple[str, str] = ("", ""),
-) -> tuple[str, list[tuple[str, _Idp]]]:
+    via: Via = DEPLOYMENT_IDP,
+) -> tuple[str, list[tuple[str, Via]]]:
     """Record who signed in on `device`: the outcome, and the IdP tokens no
     longer needed with the IdP each came from."""
     subject, org, namespaces, roles = identity
-    mine: _Idp = (org, connection)
+    held = device["upstream_refresh"], Via.of_session(device)
     # One principal is its (org, subject): an `alice` of another org is someone else.
     if device["subject"] and (device["org"], device["subject"]) != (org, subject):
         await oauth.store.save_device(
             device | {"status": "denied", "ticket": "", "upstream_refresh": ""}
         )
-        return "conflict", [(upstream_refresh, mine), (device["upstream_refresh"], _idp_of(device))]
+        return "conflict", [(upstream_refresh, via), held]
     # The same person signing in again replaces their IdP token.
-    previous = device["upstream_refresh"], _idp_of(device)
     signed_in_device: Device = {
         **device,
         "subject": subject,
@@ -381,11 +364,11 @@ async def _sign_in(
         "upstream_refresh": upstream_refresh,
         "verified_email": scim.normalized(verified_email),
         "ticket": token_id(ticket),
-        "connection_id": connection[0],
-        "connection_issuer": connection[1],
+        "connection_id": via.connection_id,
+        "connection_issuer": via.issuer,
     }
     await oauth.store.save_device(signed_in_device)
-    return "confirm", [previous] if previous[0] != upstream_refresh else []
+    return "confirm", [held] if held[0] != upstream_refresh else []
 
 
 async def deny(user_code: str) -> None:
@@ -416,11 +399,18 @@ async def device_approve(request: Request) -> Response:
             or not secrets.compare_digest(device["ticket"], token_id(ticket))
         ):
             return _expired_page()
-        if approved and await scim.refuses_subject(
-            device["subject"], org=device["org"], verified_email=device.get("verified_email", "")
+        via = Via.of_session(device)
+        # The org connection it signed in through may have changed since: then it mints nothing.
+        if approved and (
+            await scim.refuses_subject(
+                device["subject"],
+                org=device["org"],
+                verified_email=device.get("verified_email", ""),
+            )
+            or not await oauth.connection_serves(via)
         ):
             approved = False
-        dropped = [("" if approved else device["upstream_refresh"], _idp_of(device))]
+        dropped = [("" if approved else device["upstream_refresh"], via)]
         device |= {
             "status": "approved" if approved else "denied",
             "ticket": "",  # one use
