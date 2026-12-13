@@ -21987,6 +21987,7 @@ class MemoryProposalsOutput(TypedDict, total=False):
     expiring_3d: NotRequired[int]
     corrected_7d: NotRequired[int]
     capture_ttl_days: NotRequired[int]
+    legend: NotRequired[str]
 
 
 class MemoryProposal(TypedDict, total=False):
@@ -22023,6 +22024,9 @@ class MemoryProposal(TypedDict, total=False):
     replaces_total: NotRequired[int]
     flagged_total: NotRequired[int]
     expiring: NotRequired[bool]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    label: NotRequired[str]
 
 
 class ProposalAdviceReason(TypedDict, total=False):

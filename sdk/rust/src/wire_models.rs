@@ -55277,6 +55277,30 @@ pub struct ReplacedMemory {
     pub kept_tags: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryProposalSaidBy {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+    #[serde(rename = "mixed")]
+    Mixed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryProposalStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposal {
@@ -55344,6 +55368,12 @@ pub struct MemoryProposal {
     pub flagged_total: Integer,
     #[serde(default = "default_memory_proposal_expiring")]
     pub expiring: bool,
+    #[serde(default = "default_memory_proposal_said_by")]
+    pub said_by: MemoryProposalSaidBy,
+    #[serde(default = "default_memory_proposal_stage")]
+    pub stage: MemoryProposalStage,
+    #[serde(default = "default_memory_proposal_label")]
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55385,6 +55415,8 @@ pub struct MemoryProposalsOutput {
     pub corrected_7d: Integer,
     #[serde(default = "default_memory_proposals_output_capture_ttl_days")]
     pub capture_ttl_days: Integer,
+    #[serde(default = "default_memory_proposals_output_legend")]
+    pub legend: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90583,6 +90615,15 @@ fn default_memory_proposal_flagged_total() -> Integer {
 fn default_memory_proposal_expiring() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_proposal_said_by() -> MemoryProposalSaidBy {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_stage() -> MemoryProposalStage {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -90618,6 +90659,9 @@ fn default_memory_proposals_output_corrected_7d() -> Integer {
 }
 fn default_memory_proposals_output_capture_ttl_days() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_proposals_output_legend() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_provenance_output_source_trace() -> String {
     serde_json::from_str("\"\"").expect("schema default")

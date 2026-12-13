@@ -11157,6 +11157,9 @@ type MemoryProposal struct {
 	ReplacesTotal  *int64                          `json:"replaces_total,omitempty"`
 	FlaggedTotal   *int64                          `json:"flagged_total,omitempty"`
 	Expiring       *bool                           `json:"expiring,omitempty"`
+	SaidBy         *string                         `json:"said_by,omitempty"`
+	Stage          *string                         `json:"stage,omitempty"`
+	Label          *string                         `json:"label,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -11220,6 +11223,7 @@ type MemoryProposalsOutput struct {
 	Expiring3D     *int64             `json:"expiring_3d,omitempty"`
 	Corrected7D    *int64             `json:"corrected_7d,omitempty"`
 	CaptureTTLDays *int64             `json:"capture_ttl_days,omitempty"`
+	Legend         *string            `json:"legend,omitempty"`
 }
 
 // MemoryProvenanceInput is the request to memory.provenance.

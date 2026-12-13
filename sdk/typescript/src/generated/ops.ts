@@ -10757,6 +10757,9 @@ export interface MemoryProposal {
   replaces_total?: number;
   flagged_total?: number;
   expiring?: boolean;
+  said_by?: "" | "user" | "assistant" | "mixed";
+  stage?: "" | "decided" | "undecided";
+  label?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -10804,6 +10807,7 @@ export interface MemoryProposalsOutput {
   expiring_3d?: number;
   corrected_7d?: number;
   capture_ttl_days?: number;
+  legend?: string;
 }
 
 export interface MemoryProvenanceInput {

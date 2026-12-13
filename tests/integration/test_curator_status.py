@@ -1050,7 +1050,7 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     assert (out.pop("mirrored_source"), out.pop("mirrored_source_note")) == (False, "")
     assert all(
         entry["title"]
-        and entry["needed_for"] in ("pass", "opinions", "drafts")
+        and entry["needed_for"] in ("pass", "opinions", "drafts", "repeated_questions")
         and entry["changed_by"]
         for entry in setup.values()
     )

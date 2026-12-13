@@ -1846,6 +1846,17 @@ async def _amend(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     _bot(space, "memory.amend", {**OWNED, "value": MARK, **span})
 
 
+async def _apply_everywhere(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    """The service account's memory kept for one session, stored as a proposal under the
+    rule, applied everywhere: the version that drops the scope would serve its text, and
+    the commit refuses it as it refuses any writer who would serve a pending proposal."""
+    scoped = {**NEW, "value": MARK, "tags": ["scope:session", "lineage:sess-review"]}
+    kept = _proposed(_bot(space, "memory.set", scoped))
+    applied = _bot(space, "memory.apply_everywhere", {"memory_id": kept["memory_id"]})
+    assert applied.status_code == 403, applied.text[:400]
+    assert applied.json()["detail"]["code"] == "AUTH_INSUFFICIENT", applied.text[:400]
+
+
 async def _restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     assert space.set("facts/retired", MARK, "alice").status_code == 200
     await asyncio.to_thread(space.serves, "facts/retired", MARK)
@@ -2118,6 +2129,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "memory.update": [{**OWNED, "value": MARK}],
     "memory.update_by_id": _by_id,
     "memory.amend": _amend,
+    "memory.apply_everywhere": _apply_everywhere,
     "memory.append_batch": [
         {"agent": AGENT, "entries": [{"memory_key": "events/1", "value": MARK}]}
     ],

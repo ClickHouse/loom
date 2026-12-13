@@ -78,7 +78,7 @@ class CodeDiagramOutput(BaseModel):
     # Why it may: calls_only, module_edges_skipped and module_edges_capped (module),
     # truncated, treesitter_only_files and the other coverage causes of code.callers.
     causes: list[str] = []
-    # The flowchart; paste it unchanged inside a ```mermaid code block.
+    # The flowchart; paste it unchanged into a code block whose language is mermaid.
     mermaid: str
     # The nodes drawn, the `more` node aside.
     nodes: int
