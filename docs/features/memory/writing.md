@@ -540,8 +540,9 @@ $ loom call memory.verify memory_key=vendor/rate_limit agent=<writer agent>
 
 The attestation writes a version that names who confirmed it in `verified_by`, which
 `memory.history` lists, and moves the time a week on from then. A restatement of the
-same value on `memory.set`, or a new value on `memory.set`, `memory.update` or
-`memory.update_by_id`, confirms the row the same way. On a row with a one-off
+same value on `memory.set`, or on `memory.bulk_set` for an active row, or a new value on
+`memory.set`, `memory.update` or `memory.update_by_id`, confirms the row the same way
+(a batch leaves a conflicted row's time as it is). On a row with a one-off
 `recheck_at` and no cadence, a confirmation clears a date that has passed and keeps one
 still ahead. If the limit changed, write the new value: it supersedes the old one as any
 revision does, and the cadence starts again from it. A touch, a lock, a status change
@@ -551,7 +552,8 @@ field that would change the row's time: `memory.set` and `memory.pin` answer 423
 of such a row.
 
 A recheck time never takes a row out of service. A row past its `valid_to` drops from
-search, and one past its expiry from every read, whatever its recheck time. A row that is
+search, and one past its expiry from `memory.get` and search (`memory.list` and
+`memory.bulk_get` serve it until the expiry sweep), whatever its recheck time. A row that is
 no longer current is never due: superseded, rejected, a duplicate or a proposal, redacted,
 or past its expiry or its `valid_to`. Whether a row is due is a question about now: an
 answer for another time (`known_as_of`, `as_of`) says nothing of it, so `memory.get` and
@@ -561,7 +563,9 @@ writer keeping its own capture attests nothing and keeps the time, as a reopen d
 kept capture that replaces another row of the same writer starts with the capture's own
 recheck time, none unless the capture set one: the replaced row's time ends with it.
 `memory.copy_to`, `memory.cross_promote` and a copy rule carry the source's recheck time to
-the copy, and a confirmation of a cadence never brings the date the writer set forward. A
+the copy, and a confirmation of a cadence never brings the date the writer set forward.
+The `scope='shared'` copy `memory.promote` writes holds no recheck time, so a hit on it
+carries no `recheck_due`: the row it was promoted from carries the time. A
 `memory.set` whose value the store already holds under another key writes nothing there
 (`merged_into_key`, `noop`), so it sets no recheck time either: set it on the key that
 holds the value. Under the Postgres authority, while a process of a build without recheck

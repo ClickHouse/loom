@@ -147,7 +147,7 @@ def render_reader_block(
         use = f" [use: {step}]" if step else ""
         # An event's label is the line's one parenthetical: no code or recheck note beside it.
         due = RECHECK_NOTE if _get(h, "recheck_due") else ""
-        code = "" if event else code_change.hit_note(h) + due
+        notes = "" if event else code_change.hit_note(h) + due
         by = author_label([writer]) if writer else ""
         text = served_label.lead(lbl) + (f"{lead} {text}" if lead else text)
         items = ""
@@ -160,7 +160,7 @@ def render_reader_block(
         if noted:
             note, read_named = unshown_note(read=not read_named), True
         parts.append(
-            f"[{_date_of(h)}] [{key}]{use} ({mtype}){code}{by} {text}"
+            f"[{_date_of(h)}] [{key}]{use} ({mtype}){notes}{by} {text}"
             f"{_restatement_note(h, keys)}{items}{note}"
         )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)

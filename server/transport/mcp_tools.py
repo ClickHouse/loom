@@ -1080,7 +1080,7 @@ def _memory_section_lines(
         ns_label = h.get("namespace") or "-"
         # An event's label is the line's one parenthetical: no code or recheck note beside it.
         due = RECHECK_NOTE if h.get("recheck_due") else ""
-        code = "" if event else code_change.hit_note(h) + due
+        notes = "" if event else code_change.hit_note(h) + due
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
@@ -1090,7 +1090,7 @@ def _memory_section_lines(
             # No item is printed under the hit: the note ends its own text.
             note, read_named = unshown_note(read=not read_named), True
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){notes}{by} {said}"
             f"{excerpt[:200]}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")

@@ -670,6 +670,28 @@ def test_a_batch_revision_confirms_and_a_batch_first_write_has_no_time() -> None
     assert (first["recheck_at"], first["recheck_after_seconds"]) == (None, 0)
 
 
+def test_a_batch_restatement_confirms_a_time_a_confirmation_moves() -> None:
+    """Fails when a batch entry restating an active row whose cadence, or passed one-off
+    date, a confirmation would move counts unchanged and writes no version, so the time
+    stays where a single memory.set would have moved it. A time a confirmation keeps (a
+    one-off date ahead), no time, and a conflicted row still count unchanged."""
+    from server.memory.app.bulk_rows import _restates_stored_row
+
+    entry = SimpleNamespace(memory_key="k", tags=(), sensitivity="", pinned=False, ttl_seconds=None)
+
+    def restates(**over: Any) -> bool:
+        live = _row(memory_key="k", **over)
+        state = _BulkWriteState(existing_rows={"k": live}, now_utc=_NOW.replace(tzinfo=UTC))
+        return _restates_stored_row(state, entry)
+
+    passed, ahead = _NOW - timedelta(days=1), _NOW + timedelta(days=1)
+    assert not restates(recheck_at=ahead, recheck_after_seconds=_WEEK)
+    assert not restates(recheck_at=passed)
+    assert restates(recheck_at=ahead)
+    assert restates()
+    assert restates(recheck_at=passed, recheck_after_seconds=_WEEK, status="conflicted")
+
+
 def test_a_merged_row_is_due_when_its_first_source_is_at_the_shortest_cadence() -> None:
     from tests.unit.test_memory_consolidate_handler import _T0, _cand, _input
 
@@ -991,18 +1013,25 @@ def test_the_rollout_gate_names_the_migration_that_adds_the_columns() -> None:
 
 
 class _Fleet:
-    """`instances.read_live` over a fleet a test sets: the calls it got, and `down` to fail."""
+    """`instances.read_live` over a fleet a test sets: the calls it got, and `down` to fail.
+    `older_age_s` is how long ago a process below the migration last beat, as
+    `instances.read_below` reads it (far past by default)."""
 
     def __init__(self, *versions: int) -> None:
         self.rows = [{"schema_version": v} for v in versions]
         self.calls: list[tuple[Any, bool]] = []
         self.down = False
+        self.older_age_s = 10**9
 
     async def read_live(self, ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
         self.calls.append((ch, all_deployments))
         if self.down:
             raise ConnectionError("ClickHouse is down")
         return list(self.rows)
+
+    async def read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
+        assert migration == recheck.MIGRATION
+        return int(self.older_age_s * 1000), False
 
 
 @pytest.fixture
@@ -1014,6 +1043,7 @@ def _fleet(monkeypatch: pytest.MonkeyPatch) -> _Fleet:
     monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
     monkeypatch.setattr(pg_publish, "_default_client", lambda: "ch")
     monkeypatch.setattr(instances, "read_live", fleet.read_live)
+    monkeypatch.setattr(instances, "read_below", fleet.read_below)
     # A heartbeat cache of this process's deployment alone is never what decides.
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": recheck.MIGRATION}])
     return fleet
@@ -1062,6 +1092,28 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
     _fleet.rows.append({"schema_version": recheck.MIGRATION - 1})
     await pg_publish.refuse_recheck_before_rollout([_timed()])
     assert len(_fleet.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_time_waits_out_an_older_build_that_stopped_moments_ago(
+    _fleet: _Fleet,
+) -> None:
+    """Fails when a timed commit passes, and the check latches, while a process of a build
+    without the columns beat within the margin it may still commit in: its beats failing,
+    or its shutdown drain after its stop beat, which leaves it out of the live processes."""
+    from server.core.errors import OverloadedError
+    from server.core.usage_counts import older_build_margin_s
+    from server.memory.store import pg_publish
+
+    _fleet.rows = [{"schema_version": recheck.MIGRATION}]
+    _fleet.older_age_s = older_build_margin_s() - 1
+    with pytest.raises(OverloadedError) as ei:
+        await pg_publish.refuse_recheck_before_rollout([_timed()])
+    assert ei.value.extra["retry_after_s"] == 30 and "rollout" in ei.value.message
+    assert pg_publish._recheck_kept_everywhere is False
+    _fleet.older_age_s = older_build_margin_s() + 1
+    await pg_publish.refuse_recheck_before_rollout([_timed()])
+    assert pg_publish._recheck_kept_everywhere is True
 
 
 @pytest.mark.asyncio
@@ -1167,6 +1219,29 @@ async def test_the_revisions_own_commit_raises_the_refusal_of_a_first_write(
     with pytest.raises(pg_publish.RecheckRefusedFirstWrite) as raised:
         await mu._commit_revision(_row(), _timed(), [], None)
     assert raised.value.extra["retry_after_s"] == 30
+
+
+@pytest.mark.asyncio
+async def test_an_ask_leg_whose_key_was_deleted_since_is_not_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a key deleted between an ask leg's read and the head read, which keeps
+    deleted heads, is named in `recheck_due_keys` and labelled due."""
+    from server.memory.app.ask import pool
+    from server.memory.store import reads
+
+    passed = _NOW - timedelta(days=1)
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        return {k: {"status": "active", "recheck_at": passed, "tombstoned_at": _NOW} for k in keys}
+
+    monkeypatch.setattr(reads, "guidance_heads", heads)
+    monkeypatch.setattr("server.core.datetimes.naive_utc_now", lambda: _NOW)
+    injected = _hit(memory_key="injected")
+    injected._row_identity = ("a", "-", "-")
+    run = SimpleNamespace(search_input=SimpleNamespace(org="o", namespace="ns"), ranked=[injected])
+    await pool._mark_recheck(run)
+    assert not injected.recheck_due and due_keys(run.ranked, ["injected"]) == []
 
 
 def test_a_row_that_is_not_current_reads_as_having_no_recheck_time() -> None:

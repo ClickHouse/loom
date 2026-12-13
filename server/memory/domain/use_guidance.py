@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
@@ -221,7 +222,7 @@ def guidance_for_row(
     )
 
 
-def _recheck(row: Mapping[str, Any], now: Any) -> RecheckState:
+def _recheck(row: Mapping[str, Any], now: datetime) -> RecheckState:
     """A current row's recheck state; a row that is not current reads as having none."""
     return recheck_state(row.get("recheck_at"), now) if recheck_current(row, now) else "not_set"
 

@@ -27,6 +27,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.usage_counts import older_build_margin_s
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain import recheck
 from server.memory.store import pg_memory, review_gate
@@ -127,16 +128,21 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     worker's version (docs/architecture/rolling-upgrades.md, rule 248). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
     `.env` has none); a read that fails, or finds no live process because none runs,
-    refuses too. Once a process has seen every live process keep the columns it checks no
-    more."""
+    refuses too. A process of such a build that beat within `older_build_margin_s` may
+    still commit while its beats fail or in its shutdown drain, after its stop beat, so
+    the refusal holds until its newest beat is older (`instances.read_below`). Once a
+    process has seen every live process keep the columns, and no older build beat within
+    that margin, it checks no more."""
     global _recheck_kept_everywhere
     if _recheck_kept_everywhere or not any(_holds_recheck_time(r) for r in rows):
         return
+    ch = _default_client()
     try:
-        live = await instances.read_live(_default_client(), all_deployments=True)
+        live = await instances.read_live(ch, all_deployments=True)
+        older_age_ms, _ = await instances.read_below(ch, recheck.MIGRATION)
     except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
         log.warning("recheck rollout check: the live processes were not read: %s", e)
-        live = []
+        live, older_age_ms = [], 0
     if not live:
         raise RecheckRolloutRefused(
             "no live Loom process was read (ClickHouse did not answer, or no server is "
@@ -149,6 +155,12 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
             "a live process of a build that does not keep recheck times still serves; "
             "retry once the rollout is done (a write already answered may be in: read it "
             "back first)",
+            retry_after_s=30,
+        )
+    if older_age_ms / 1000 <= older_build_margin_s():
+        raise RecheckRolloutRefused(
+            "a process of a build that does not keep recheck times beat moments ago and "
+            "may still commit while it stops; retry once the rollout is done",
             retry_after_s=30,
         )
     _recheck_kept_everywhere = True

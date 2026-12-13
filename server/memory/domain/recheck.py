@@ -36,7 +36,8 @@ MAX_RECHECK_SECONDS = 10 * 365 * 86_400
 RECHECK_NOTE = " (recheck due)"
 # The statuses of a row a read still serves as current: only such a row is due.
 DUE_STATUSES = frozenset(SERVED_STATUSES)
-# What `current` checks, as SQL over loom.memory (the worklist's `recheck_due` kind).
+# What `current` checks, as SQL over loom.memory's live rows (the worklist's `recheck_due`
+# kind, which reads no deleted row).
 CURRENT_SQL = (
     f"status IN ({', '.join(repr(s) for s in SERVED_STATUSES)}) AND redacted_at IS NULL"
     " AND (expires_at IS NULL OR expires_at > now())"
@@ -58,9 +59,10 @@ def _field(row: Any, name: str) -> Any:
 
 def current(row: Any, now: datetime) -> bool:
     """Whether `row` (a row or a mapping of its columns) is still served as a current fact,
-    the only kind that falls due: active or conflicted, not redacted (a redacted head, an
-    anonymized shell or the restore of a redacted key, holds no text to check), not past
-    its expiry or its `valid_to`. A column the read did not select counts as unset."""
+    the only kind that falls due: active or conflicted, not deleted, not redacted (a
+    redacted head, an anonymized shell or the restore of a redacted key, holds no text to
+    check), not past its expiry or its `valid_to`. A column the read did not select counts
+    as unset."""
 
     def passed(column: str) -> bool:
         at = _field(row, column)
@@ -69,6 +71,7 @@ def current(row: Any, now: datetime) -> bool:
     status = _field(row, "status") or _field(row, "status_text") or "active"
     return (
         str(status) in DUE_STATUSES
+        and _field(row, "tombstoned_at") is None
         and _field(row, "redacted_at") is None
         and not passed("expires_at")
         and not passed("valid_to")

@@ -498,11 +498,16 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     extraction must not revive a row a later write retired. An entry that does change one
     of the three writes the row as active, as memory.set does. Only a level the entry names
     counts: an extracted fact names none, and keeps the stored one. The same bytes under
-    another scope key are a revision: the user restated the fact with another limit."""
+    another scope key are a revision: the user restated the fact with another limit. So is
+    a restatement of an active row whose recheck time a confirmation moves (a cadence, a
+    one-off date passed), as on memory.set; a conflicted row's stays skipped, so a
+    replayed batch changes no status."""
     live = state.existing_rows.get(entry.memory_key)
     if live is not None and fact_scope.scope_key(
         entry.tags or (), live.session_id
     ) != fact_scope.scope_key(live.tags, live.session_id):
+        return False
+    if live is not None and live.status == "active" and _confirming_moves(live, state.now_utc):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -514,6 +519,12 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         and not adds_pin
         and getattr(entry, "ttl_seconds", None) is None
     )
+
+
+def _confirming_moves(live: Any, now: datetime) -> bool:
+    """Whether a version confirming `live` stores another recheck time than it holds."""
+    held = {"recheck_at": live.recheck_at, "recheck_after_seconds": live.recheck_after_seconds}
+    return recheck.next_columns(live, confirmed=True, now=now) != held
 
 
 def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
