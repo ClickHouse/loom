@@ -1224,6 +1224,46 @@ operations, as a replica of the earlier build during a
 [rolling upgrade](../architecture/rolling-upgrades.md), shows one line saying copy rules
 are not available, with no action.
 
+### Library writes and the revision you opened
+
+Each Library write of one document stores only over the document the person opened, with
+`expected_revision` ([concurrent edits](knowledge.md#concurrent-edits)):
+
+- **Add**, of a file or of pasted text, creates only: nothing is stored where a document
+  is live. A file's address is checked before its bytes are sent, and its ingest carries
+  the same guard, which a write that lands first fails.
+- **Replace content** (**Edit content** and **Re-upload** in the preview), **Edit
+  details** and **Delete** store only over the revision the preview loaded, else the one
+  read as the dialog opens or as the delete is confirmed. The dialog's title,
+  description, tags and source link come from the document's row in the list, which can
+  be older than that revision: when the document's text was written, or its title or
+  tags edited, after the list was read, the dialog or the delete sends nothing, says the
+  document changed since the list was read and offers **Reload**. A delete that finds no
+  document live is sent create-only, so a document added at the address meanwhile stays.
+- A document stored before Loom numbered revisions is written without the guard. A
+  replace numbers it; an edit of details or a delete does not.
+
+An edit of details keeps the revision, so the guard does not see it. The list check sees
+an edit of the title or tags made before the dialog opened, but not an edit of the
+description alone, which the read of the document does not return; a save stores over an
+edit of details made after its dialog opened.
+
+When another write landed first, nothing is stored. The dialog keeps what was typed and
+says what is live now: its revision and when it was written, who wrote it when the
+server's answer names the writer (the check of a file's address and the read as a dialog
+opens do not), and the server's note; **Copy your text** copies the pasted text. A
+replace, an edit or a delete offers **Reload**, which closes the dialog, reads the list
+again and opens the document with its row as it is now. An add whose address is taken
+offers **Replace it**, over the revision the notice names, and **Add as** the first
+address after it at which no document is live (`guides/setup-2.md` after
+`guides/setup.md`). A replica of the earlier build ignores the guard and stores the
+write, which the dialog reads as stored
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+The writes of many documents are not guarded: a folder or several files replace the
+documents found at their addresses whatever their revision (each new one is added only
+where none is live), and neither a bulk delete nor **Move to…** names a revision.
+
 ### Served revisions
 
 **Served revisions** shows which revisions of one item reads were served, and the runs

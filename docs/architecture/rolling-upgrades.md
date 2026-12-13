@@ -4852,6 +4852,46 @@ full stop covers it.
      `knowledge.get`, which reads the document, serves every digit, until N parses the
      document again. A rollback changes no data.
 
+249. **Every erasure deletes, and none tombstones** (no migration): N's saga deletes every
+     row of its scope in every table, and its census counts every row of the scope. N-1
+     stamps `tombstoned_at` on the soft-delete tables for a request without `purge` and for
+     any single namespace, and then counts only the rows a read serves. N records `purge`
+     true on every ledger row; its `erasure.request` accepts the removed `purge`, as a field
+     or as a key of a namespace list's object, applies nothing from it and names it in
+     `ignored_args`. An N dashboard sends no `purge`, so an erasure N-1 serves for it
+     tombstones. N-1 resuming a saga N started reads `purge` true and deletes, except a
+     single namespace's, which it tombstones. N resuming a saga N-1 started deletes what its
+     remaining steps reach. A checkpoint of `memory_embeddings.tombstone` N-1 wrote covers
+     only the user's own search rows, where N's step also takes those of the summaries and
+     the shared copies; the summaries' search rows go in whichever build's
+     `consolidated.tombstone` ran, and the copies' in N's `shared.tombstone`, before the
+     copies, so neither is left. When the row records `purge` false, the recovery worker
+     also runs again the finished steps that own a table N-1 stamps, so the first attempt
+     deletes their tombstones. A saga N-1 completes during the rollout or after a rollback
+     leaves its tombstones. Once N serves alone, run `loom erasure-re-verify --purge`, then
+     again with `--resume`: for every completed saga that may have tombstoned (its row
+     records `purge` false, or it erased a single namespace before the ledger kept a census)
+     it counts and deletes the rows of its scope stamped at or before its census, in the
+     tables the census counts and, for a namespace, the entity alias map. A row written
+     since, served or stamped later, stays. A `memory.delete` tombstones its row on both
+     builds. `tests/integration/test_erasure.py`,
+     `tests/integration/test_erasure_re_verify_completed_ch.py`,
+     `tests/integration/test_erasure_summary_derived_live_ch.py`,
+     `tests/unit/test_erasure_census_tail.py` and `tests/unit/test_erasure_detached.py`
+     check it, and the mixed-version gate does not check this rule.
+
+250. **The Library guards its writes** (no migration, dashboard only): N's dashboard
+     sends `expected_revision` on each Library write of one document, `0` on an add and
+     on a delete that finds nothing live, and reads a revision, its `ingested_at`, title
+     and tags with a `knowledge.get` of one line (`lines`). An N-1 replica ignores the
+     guard on `knowledge.add`, `upsert`, `delete` and `update_metadata` (rule 238), stores
+     the write and answers without `outcome`, which N's dashboard reads as stored: while
+     N-1 serves, an add can replace the document at a taken address and a replace, an
+     edit or a delete can land over a revision written since, as from N-1's own
+     dashboard. N-1's `knowledge.ingest` already applies the guard. An N-1 replica that
+     predates `lines` answers the whole text, of which the dashboard reads only those
+     four fields. A rollback serves N-1's dashboard, which sends no guard.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

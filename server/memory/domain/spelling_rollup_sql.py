@@ -20,12 +20,6 @@ from server.memory.domain.temporal_sql import served_status_sql
 
 TABLE = "loom.memory_spelling_freq"
 VIEW = "loom.memory_spelling_freq_refresh"
-# The refresh's high-water mark, kept in its sentinel row: it has folded every
-# `memory_embeddings` version at or below it.
-FOLDED_UP_TO_SQL = (
-    "SELECT max(ts_hwm) AS v FROM loom.memory_spelling_freq"
-    " WHERE org = '' AND namespace = '' AND word = '' AND spelling = ''"
-)
 
 
 # The rows the roll-up counts: vector rows of the default read set (served statuses, no

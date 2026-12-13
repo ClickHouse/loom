@@ -366,9 +366,8 @@ Tombstoned turns are filtered from every read but `erasure.export`, which return
 unless asked with `include_tombstoned: false`. They are removed from disk only if the
 operator set a table TTL (`LOOM_RETENTION_CONVERSATIONS_DAYS`, 0 = keep forever). That
 TTL covers `loom.conversations` only: a turn's embedding row, which keeps up to 2,048
-characters of its text, has no TTL. Once its message has expired, an erasure request
-tombstones it, and a `session` erasure (what `conversation.delete` runs) or a
-`namespace_list` erasure with `purge` removes it.
+characters of its text, has no TTL. Once its message has expired, an erasure deletes
+it, the `session` erasure that `conversation.delete` runs included.
 `erasure.export` does not return embedding rows, so the excerpt of a turn the TTL
 expired is erased with the subject but is not in their export.
 
