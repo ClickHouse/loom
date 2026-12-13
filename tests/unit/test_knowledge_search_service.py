@@ -418,6 +418,30 @@ async def test_a_tie_group_below_the_merged_page_names_no_leg(
 
 
 @pytest.mark.asyncio
+async def test_a_deeper_page_replaces_the_page_fetched_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five chunks of one score: a page of two is cut through the short list, and a page
+    of four reads the group whole. A search fetches the page of two and then, as under
+    the Postgres authority once a stale hit left a full page, the page of four, which it
+    serves. Fails when its answer still names the leg of the page the deeper one
+    replaced."""
+    tied = [("n", f"kb://{i}.md", 2.0, 0.9 - i / 10) for i in range(5)]
+    _serve_search(monkeypatch, _LexicalStores(tied))
+    once = await _answer(["n"], top_k=2)
+    assert once.tie_shortlisted_legs == ["lexical"]
+
+    async def twice(org: str, fetch: Any, k: int) -> tuple[list[ChunkHit], int]:
+        await fetch(k)
+        return await fetch(2 * k), 0
+
+    monkeypatch.setattr(pg_serving, "served_search", twice)
+    out = await _answer(["n"], top_k=2)
+    assert [hit.source_uri for hit in out.results] == ["kb://4.md", "kb://3.md"]
+    assert (out.lexical_methods, out.tie_shortlisted_legs) == (["text"], [])
+
+
+@pytest.mark.asyncio
 async def test_a_short_page_adds_a_note_and_stays_out_of_provider_health(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

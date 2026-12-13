@@ -361,7 +361,7 @@ async def test_a_search_at_a_past_time_ranks_from_text(
     an_hour_ago = record_bound_ns(datetime.now(UTC) - timedelta(hours=1))
     page = await lexical_leg.rank(_q(["deploy"], record_ns=an_hour_ago), ch=ch)
     assert sorted(h.source_uri for h in page.hits) == ["kept", "retired"]
-    assert counted["ranked"] == [("text", 1)] and not ch.rankings()
+    assert counted["ranked"] == [("text", 1)] and page.methods == ("text",) and not ch.rankings()
     # Read now, the same namespace ranks from its postings and the version is retired.
     now = await lexical_leg.rank(_q(["deploy"]), ch=ch)
     assert [h.source_uri for h in now.hits] == ["kept"]
