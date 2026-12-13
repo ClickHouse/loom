@@ -10,15 +10,18 @@ distance orders it, and a page left short by a chunk retired after the ranking."
 
 from __future__ import annotations
 
+import functools
 import math
 import random
 from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.knowledge.app import bm25 as knowledge_bm25
-from server.knowledge.app import lexical_leg, search, search_legs
+from server.knowledge.app import lexical_leg, pg_serving, search, search_legs
 from server.knowledge.app.search import ChunkHit
+from server.knowledge.store import pg_documents
 from tests.unit.test_lexical_ranked_page import Chunks, Key, Row, _key, _q
 
 _HIT_COLUMNS = ("content", "context", "tags")
@@ -233,6 +236,34 @@ async def test_a_key_the_late_read_does_not_return_is_replaced_by_the_next_hit(
     assert _keys(page) == [_key(0), _key(100), _key(101), _key(102)]
     assert dropped == 1 and _key(2) not in table.read("rows")
     assert judged[0] == [_key(0), _key(100), _key(101), _key(2)]
+
+
+async def test_a_second_version_of_a_chunk_on_the_page_takes_no_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a source with no head serves every version ClickHouse
+    holds, and a search keeps one hit per chunk. The page's lexical hit is retired
+    before the late read, and the next fused hit is another version of a chunk the page
+    holds. Fails when that version takes the place, or when its row is read."""
+    lexical, vector = _staggered()
+    again = (*_key(100)[:3], 2)
+    lexical[2] = (again, *lexical[2][1:])
+
+    async def no_heads(org: str, sources: list[tuple[str, str]]) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "serving", no_heads)
+    page, dropped, table = await _fused(
+        monkeypatch,
+        lexical,
+        vector,
+        top_k=4,
+        retired={_key(1)},
+        keep=functools.partial(pg_serving.keep_served_chunks, "o"),
+    )
+    assert _keys(page) == [_key(0), _key(100), _key(101), _key(102)]
+    assert dropped == 0 and again not in table.read("rows")
 
 
 async def test_lexical_mode_reads_the_page_as_before(monkeypatch: pytest.MonkeyPatch) -> None:

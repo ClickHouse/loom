@@ -79,11 +79,11 @@ class LegPools:
         exact distance of a hit ranked without them are read at its key under the
         request's scope (`lexical_leg.read`), so only hits of the page are read.
 
-        `keep` is that serving rule. It judges the page again once the rows are read,
-        since a row holds the revision the rule reads under the Postgres authority. A
-        hit that leaves the page here, because the scope no longer holds its row or
-        the rule leaves it out, gives its place to the next fused hit, which the rule
-        judges beside the page before its row is read."""
+        `keep` is that serving rule (`pg_serving.keep_served_chunks`). It judges the page
+        again once the rows are read, since a row holds the revision the rule reads
+        under the Postgres authority. A hit that leaves the page here, because the scope
+        no longer holds its row or the rule leaves it out, gives its place to the next
+        fused hit, which the rule judges beside the page before its row is read."""
         if not any(hit.unread for hit in served):
             return served, 0
         page, dropped, want = list(served), 0, len(served)

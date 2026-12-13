@@ -73,14 +73,30 @@ class _Ranked(_Hit, Protocol):
     def chunk_idx(self) -> int: ...
 
 
+async def keep_served_chunks[H: _Ranked](org: str, hits: list[H]) -> tuple[list[H], int]:
+    """The ranked hits a search serves, in order, and how many stale ones were left out
+    (`keep_served`). Under the Postgres authority it keeps one hit per chunk, the best
+    ranked: a source with no head serves every version ClickHouse holds. Under the
+    ClickHouse authority an address serves one version, so its chunks are one each
+    already."""
+    kept, dropped = await keep_served(org, hits)
+    if not pg.enabled():
+        return kept, dropped
+    seen: set[tuple[str, str, int]] = set()
+    first = []
+    for h in kept:
+        if (key := (h.namespace, h.source_uri, h.chunk_idx)) not in seen:
+            seen.add(key)
+            first.append(h)
+    return first, dropped
+
+
 async def served_search[H: _Ranked](
     org: str, fetch: Callable[[int], Awaitable[list[H]]], k: int, *, by_date: bool = False
 ) -> tuple[list[H], int]:
-    """`fetch(k)`'s hits that are served, and how many stale ones it left out. When it
-    left any out of a full page, more may rank past it, so it fetches once more, `2 * k`
-    deep. Under the Postgres authority it keeps one hit per chunk, the best ranked: a
-    source with no head serves every version ClickHouse holds. Under the ClickHouse
-    authority an address serves one version, so its chunks are one each already.
+    """`fetch(k)`'s hits that are served, one per chunk (`keep_served_chunks`), and how
+    many stale ones it left out. When it left any out of a full page, more may rank past
+    it, so it fetches once more, `2 * k` deep.
 
     `by_date` is a search ordered by date. Under the ClickHouse authority it is served
     `fetch(k)`'s hits as they are: it keeps one hit a document itself, the row dated
@@ -92,16 +108,8 @@ async def served_search[H: _Ranked](
 
     async def once(n: int) -> tuple[list[H], int, int]:
         hits = await fetch(n)
-        kept, dropped = await keep_served(org, hits)
-        if not pg.enabled():
-            return kept, dropped, len(hits)
-        seen: set[tuple[str, str, int]] = set()
-        first = []
-        for h in kept:
-            if (key := (h.namespace, h.source_uri, h.chunk_idx)) not in seen:
-                seen.add(key)
-                first.append(h)
-        return first, dropped, len(hits)
+        kept, dropped = await keep_served_chunks(org, hits)
+        return kept, dropped, len(hits)
 
     kept, dropped, fetched = await once(k)
     if len(kept) < fetched and fetched >= k:

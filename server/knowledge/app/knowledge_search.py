@@ -407,7 +407,7 @@ async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> l
         return await legs.ranked()
 
     hits, _ = await pg_serving.served_search(org, fetch, top_k)
-    hits, _ = await captured[0].read(hits, functools.partial(pg_serving.keep_served, org))
+    hits, _ = await captured[0].read(hits, functools.partial(pg_serving.keep_served_chunks, org))
     close = _close()
     return [h for h in hits[:top_k] if 1.0 - h.distance >= close or h.keys_matched]
 
@@ -884,7 +884,7 @@ def _namespaces_search(
         hits, gone = await pg_serving.served_search(input.org, fetch, page_k, by_date=recent)
         # The rows of the fused page's lexical hits, read once the rule has judged it.
         hits, late = await captured[0].read(
-            hits, functools.partial(pg_serving.keep_served, input.org)
+            hits, functools.partial(pg_serving.keep_served_chunks, input.org)
         )
         dropped.count += gone + late
         if recent:
