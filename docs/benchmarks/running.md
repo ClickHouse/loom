@@ -57,7 +57,7 @@ export LOOM_INSTANCE_LABEL=iso:stale-recall LOOM_BUILD_COMMIT="$(git rev-parse H
 export LOOM_BASE_URL=http://127.0.0.1:7790
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f -v "$LOOM_CH_CONTAINER" >/dev/null' EXIT
 until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
   kill -0 "$server_pid" || exit 1
   sleep 2
@@ -113,7 +113,7 @@ export LOOM_INSTANCE_LABEL=iso:glossary LOOM_BUILD_COMMIT="$(git rev-parse HEAD)
 .venv/bin/python -m server.embedding.local_models fetch bge-small
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f -v "$LOOM_CH_CONTAINER" >/dev/null' EXIT
 until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
   kill -0 "$server_pid" || exit 1
   sleep 2
