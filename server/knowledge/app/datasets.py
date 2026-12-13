@@ -46,7 +46,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetGetInput,
     KnowledgeDatasetGetOutput,
 )
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, source_claims
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain.extract.artifact import Artifact, Table
 from server.knowledge.store import datasets as datasets_repo
@@ -400,14 +400,13 @@ async def _switch(
     may have committed (sent, its answer lost). Once committed, the replaced snapshot's
     rows go, unless the projection into loom.datasets failed: that table still names
     them."""
-    from server.knowledge.app.ingest_run import claim_source
     from server.knowledge.store import documents as documents_repo
 
     org, ns, uri = input.org, input.namespace, input.source_uri
     sent = False
     projected = True  # the ClickHouse-alone write raises on failure, before this matters
     try:
-        async with claim_source(org, ns, uri) as held:
+        async with source_claims.claim_source(org, ns, uri) as held:
             if not held:
                 raise BackendUnavailableError(
                     "another write of this source holds it", operation="knowledge.dataset_approve"

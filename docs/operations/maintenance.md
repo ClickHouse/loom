@@ -56,7 +56,10 @@ before ClickHouse applies it; watch `system.mutations`.
   does not take (too long by Loom's own count, or refused by the provider with a 400,
   403, 413 or 422) is left as it was and counted in `left_out`, and the walk goes on past
   it. Any other failure, or a provider that refuses a short probe word too, fails the
-  call: run it again with the same `cursor` once the cause is fixed.
+  call: run it again with the same `cursor` once the cause is fixed. A page that would
+  outlast the call's [write deadline](../architecture/failure-and-recovery.md#the-write-deadline)
+  ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
+  there; one that embedded nothing by then fails with 504: run it with a smaller `limit`.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded

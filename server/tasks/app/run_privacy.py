@@ -23,7 +23,7 @@ from server.tasks.api.models_run import RunRow
 STORE_WRITES: Final = "store_writes"
 _CLIENTS: Final = frozenset({"claude-code", "codex"})
 _COUNTS: Final = ("loom", "native", "harness")
-_COUNT_MAX: Final = 10_000
+_COUNT_MAX: Final = 10_000  # not a setting: the plugins clamp each count to it
 
 
 def _count(value: Any) -> int | None:
