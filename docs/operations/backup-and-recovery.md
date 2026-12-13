@@ -573,7 +573,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   revocations, each with its time. A session's erasure is read from the audit row of its
   completion once the ledger, which keeps a session saga's rows for 6 days, no longer
   holds it, as long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS`, for
-  good at 0); a session erasure whose audit row was not written is not in it. Any other
+  good at 0): a session saga writes that row before its completed row, and fails when the
+  write fails ([one session](../features/memory/retention-and-erasure.md#one-session)). Any other
   erasure requested before those 89 days is not in it: restore a backup younger than
   that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
@@ -610,8 +611,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   unread, a point later than the export, and a run while a worker reported a pass within
   two lease terms (a minute by default). A point older than the erasures the file holds,
   or than the session erasures the audit log kept, is refused too;
-  `--past-erasure-window` carries every other kind, and says the session erasures are
-  not carried. The apply names each
+  `--past-erasure-window` carries every other kind and the session erasures the ledger
+  still held, and says the others are not carried. The apply names each
   erasure whose refusals the file holds from the point on and which it does not carry,
   one requested before the file's window, by the line of the file that holds its user or
   namespace: its deletes are not carried. It then exits 3 once nothing failed: start the

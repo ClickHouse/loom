@@ -246,7 +246,8 @@ _ERASURES = (
     "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
 )
 # The session erasures each org completed, by the audit row of their completion, which
-# outlives the ledger's rows: the first of each id (a rerun writes another).
+# outlives the ledger's rows: the first of each id (a rerun writes another). A session saga
+# writes it before its completed row, and fails when it is not written.
 _SESSION_ERASURES = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_value') AS scope_value, "
@@ -565,10 +566,11 @@ async def _session_erasures(
     """The session erasures the ledger read leaves out, as it gives each: the ledger keeps
     a session saga's rows for a reader 6 days (`LIVE_SESSION_ROWS`), its completion's
     audit row as long as the audit log's retention (`sessions_from`). The row's time
-    stands for the request's (a session saga ends within half an hour), and a session's
-    turns always leave the parts."""
+    stands for the request's, and a session's turns always leave the parts."""
+    from server.cli.instance_export import stream_rows
+
     read = {str(r["id"]) for r in held}
-    rows = await ch.query_all(_SESSION_ERASURES)
+    # The whole audit log, streamed: a read under the read limit could fail the export.
     return [
         {
             "id": str(r["id"]),
@@ -583,7 +585,7 @@ async def _session_erasures(
             "status": "completed",
             "completed_at": r["completed_at"],
         }
-        for r in rows
+        async for r in stream_rows(ch, _SESSION_ERASURES, {})
         if str(r["id"]) not in read and kept(str(r["org"]))
     ]
 
@@ -765,11 +767,11 @@ async def _apply_refusal(
             "Pass --past-erasure-window to carry every other kind and name each erasure "
             "requested before then, to send again"
         )
-    sessions = _sessions_from(header, "")
-    if sessions is not None and point < sessions and not past_window:
+    sessions_from = _sessions_from(header, "")
+    if sessions_from is not None and point < sessions_from and not past_window:
         return (
             f"the point {point.isoformat()} is older than the session erasures the record "
-            f"holds (from {sessions.isoformat()}): the audit log keeps their rows "
+            f"holds (from {sessions_from.isoformat()}): the audit log keeps their rows "
             "LOOM_RETENTION_AUDIT_LOG_DAYS. Pass --past-erasure-window to carry every other "
             "kind, then send `erasure.request` again for each session erased since the point"
         )
@@ -844,8 +846,8 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
                 file=sys.stderr,
             )
             return 2
-    uncarried = _uncarried_erasures(path, run) + _uncarried_sessions(run)
-    uncarried += await _unfinished_erasures(path, run)
+    uncarried = _uncarried_erasures(path, run) + await _unfinished_erasures(path, run)
+    sessions_left = _uncarried_sessions(run)
     later = await _later_checkpoints(path, run)
     for row in later:
         print(
@@ -872,8 +874,13 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "`erasure.request` for each one named",
             file=sys.stderr,
         )
-        return UNCARRIED_EXIT
-    return 0
+    if sessions_left:
+        print(
+            "loom restore-carry: the record may lack session erasures since the point: "
+            "send `erasure.request` for each session erased since then that no line names",
+            file=sys.stderr,
+        )
+    return UNCARRIED_EXIT if uncarried or sessions_left else 0
 
 
 # Entries a step reads the copy for at once.
@@ -990,18 +997,18 @@ def _uncarried_erasures(path: Path, run: _Apply) -> int:
     return len(lines)
 
 
-def _uncarried_sessions(run: _Apply) -> int:
-    """1, with the line that says so, when the point is older than the session erasures
-    the record holds (`--past-erasure-window`): a session's erasure records no refusal,
-    so none erased since the point is named."""
+def _uncarried_sessions(run: _Apply) -> bool:
+    """Whether the point is older than the session erasures the record holds
+    (`--past-erasure-window`), with the line that says so: a session's erasure records
+    no refusal, so none erased since the point is named."""
     if run.sessions_from is None or run.point >= run.sessions_from:
-        return 0
+        return False
     print(
-        f"  the session erasures completed before {run.sessions_from.isoformat()} are not "
-        "carried: the store's audit log, which LOOM_RETENTION_AUDIT_LOG_DAYS bounds, no "
-        "longer held them"
+        f"  the session erasures completed before {run.sessions_from.isoformat()} are "
+        "carried only where the ledger still held them: the store's audit log, which "
+        "LOOM_RETENTION_AUDIT_LOG_DAYS bounds, no longer held their receipts"
     )
-    return 1
+    return True
 
 
 def _since(point: datetime) -> datetime:

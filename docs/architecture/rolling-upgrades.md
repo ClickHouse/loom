@@ -4607,6 +4607,16 @@ full stop covers it.
      the table and its rows, which age out under its 180-day TTL.
      `tests/unit/test_code_agent_use_migration.py` checks the table, and the
      mixed-version gate does not check this rule.
+236. **A session erasure's receipt before its completed row** (no migration): N writes a
+     session saga's `erasure.completed` audit row before the completed ledger row, and
+     records the saga `failed` when the write fails, which the recovery worker runs
+     again. N-1 writes it after the completed row and passes a failed write, so a session
+     erasure N-1 completed may have no receipt, and `loom restore-carry export` no longer
+     holds one without it once the ledger's 6 days have passed. For a backup from before
+     N served alone, send `erasure.request` again for each session N-1 erased since the
+     backup that the apply does not name ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
+     A rollback changes no data. `tests/unit/test_erasure_session_scope.py` checks N's
+     side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

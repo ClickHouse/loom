@@ -414,6 +414,44 @@ async def test_session_saga_announces_nothing(monkeypatch: pytest.MonkeyPatch) -
     assert announced == [] and bumped == []
 
 
+async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger drops a session saga's rows 7 days after its request, and then its
+    receipt is its only record: written before the completed row, and one not written
+    fails the run, which the recovery worker runs again."""
+    saga_runner(monkeypatch)
+    written: list[str] = []
+    down = [True]
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+
+    async def receipt(event_type: str, **kw: Any) -> str:
+        if down[0]:
+            raise BackendUnavailableError("audit log unavailable")
+        written.append(event_type)
+        return ""
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", receipt)
+    input, row, erasure_id, now = await saga.begin_erasure(_request(_scope(), purge=True))
+    out = await saga.run_saga(
+        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+    )
+    assert out.status == "failed" and str(out.failure_reason).startswith("receipt: ")
+    assert "completed" not in written and written[-1] == "failed"
+    down[0] = False
+    written.clear()
+    result = recovery.RecoveryResult()
+    await recovery._resume_one(
+        row=_ledger_row(erasure_id, now, steps_completed=out.steps_completed),
+        cfg=recovery.RecoveryConfig(),
+        result=result,
+    )
+    assert result.completed == 1 and written[-2:] == ["erasure.completed", "completed"]
+
+
 async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     """A step that fails ends the saga `failed` with the steps before it checkpointed; the
     recovery worker runs the rest and the census."""

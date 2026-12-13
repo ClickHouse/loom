@@ -463,7 +463,9 @@ stored instance-transfer bundles and fails a running transfer, whose refusal nam
 `erasure.status` answers a session erasure to its requester, while they may read the
 namespace, and to the namespace's admins. `erasure.list` shows it to its requester and to
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
-ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
+ledger rows expire after 7: its `erasure.completed` audit row is the lasting record. The
+saga writes that row before its completed row, and a write that fails fails the saga,
+which the recovery worker runs again, so a completed session erasure always has it.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
@@ -689,10 +691,11 @@ written by a build that keeps no census. The receipt's fields:
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
-is written after the completed row on a best-effort basis and kept for
-`LOOM_RETENTION_AUDIT_LOG_DAYS`. When the requester got no answer (a saga the recovery
-worker finished, one run detached, a call that timed out), read `erasure.status` within 89
-days.
+is kept for `LOOM_RETENTION_AUDIT_LOG_DAYS`. It is written after the completed row on a
+best-effort basis, but for a session erasure, whose ledger rows expire after 7 days: that
+saga writes it first and fails when the write fails. When the requester got no answer (a
+saga the recovery worker finished, one run detached, a call that timed out), read
+`erasure.status` within 89 days.
 
 #### Sources left without a reader
 

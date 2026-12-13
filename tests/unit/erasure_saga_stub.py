@@ -105,6 +105,7 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", _noop)
     monkeypatch.setattr("server.observability.audit.emit", _noop)
+    monkeypatch.setattr("server.observability.audit.emit_strict", _noop)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
     monkeypatch.setattr(erasure_census, "residue_census", _clean)
 

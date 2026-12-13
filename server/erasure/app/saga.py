@@ -675,6 +675,15 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
+    session = input.scope_type == "session"
+    if session:
+        # The ledger drops a session saga's rows 7 days after its request, and then the
+        # receipt is its only record (`loom restore-carry export` reads it): written
+        # before the completed row, one not written fails the run, which runs again.
+        try:
+            await _audit_completed(input, row, erasure_id, run.steps, census, strict=True)
+        except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
+            return await _record_failed(run, ErasureStepError("receipt", e))
     await checkpoint(
         row=row,
         status="completed",
@@ -686,7 +695,8 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     if pg.enabled():
         await _complete_ledger_row(input.org, erasure_id, completed_at)
 
-    await _audit_completed(input, row, erasure_id, run.steps, census)
+    if not session:
+        await _audit_completed(input, row, erasure_id, run.steps, census)
 
     return ErasureRequestOutput(
         erasure_id=erasure_id,
@@ -709,9 +719,13 @@ async def _audit_completed(
     erasure_id: str,
     steps: list[_ErasureStepResult],
     census: dict[str, int] | None,
+    *,
+    strict: bool = False,
 ) -> None:
-    """The durable receipt is safe for the namespace administrator who reads it."""
-    await audit.emit(
+    """The durable receipt is safe for the namespace administrator who reads it. `strict`
+    raises when its row is not written."""
+    emit = audit.emit_strict if strict else audit.emit
+    await emit(
         event_type="erasure.completed",
         org=input.org,
         namespace=audit_namespace(input.scope_type, input.scope_value),

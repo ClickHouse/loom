@@ -1610,7 +1610,7 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     """The ledger keeps a session saga's rows for a reader 6 days; its completion's audit
     row stays, and a rerun writes another under its id."""
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
-    done = datetime(2000, 1, 1, 0, 0, 5)
+    done = "2000-01-01T00:00:05Z"
     sessions = [
         {"id": "e-s", "org": "o", "scope_value": scope, "requester": "u1", "completed_at": done},
         {"id": "e-1", "org": "o", "scope_value": "u1", "requester": "ops", "completed_at": done},
@@ -1637,8 +1637,10 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
         "mirror_marked": False,
         "requested_at": "2000-01-01T00:00:05+00:00",
     }
-    # Whatever their age: the audit log keeps them for good at its default retention.
+    # Whatever their age, streamed: the audit log keeps them for good at its default
+    # retention, and a read of all of it has no time limit.
     (read,) = ch.statements("event_type = 'erasure.completed'")
+    assert read.kind == "raw_stream"
     assert "JSONExtractString(subject, 'scope_type') = 'session'" in read.sql
     assert "ts >=" not in read.sql and header["sessions_from"] is None
 
@@ -1664,7 +1666,12 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
         restore_carry.apply_record(out, old, apply=False, ch=copy.ch, past_window=True)
     )
     assert rc == restore_carry.UNCARRIED_EXIT
-    assert "the session erasures completed before " in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "the session erasures completed before " in captured.out
+    assert "carried only where the ledger still held them" in captured.out
+    # No erasure is named: the summary says so, and counts none.
+    assert "the record may lack session erasures since the point" in captured.err
+    assert "erasures are not carried" not in captured.err
 
 
 def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(
