@@ -111,13 +111,15 @@ turns before a window ride as `last_messages`, which the extractor reads to reso
 reference and does not extract again.
 
 A plugin's session capture (a `source:` tag) is extracted with a prompt of its own, at
-every capture size. It holds no conversation rule or example, and is under 12,000
+every capture size. It holds no conversation rule or example, and is under 10,500
 characters, less than a fifth of the conversation prompt for an input of either size,
 because most captures hold nothing to keep and the prompt is then what the call costs. A
 session that made a tested change is sent about 1,200 characters more (the
-[fix record](#the-fix-record) rules). What the user states that holds beyond the session is kept: a standing rule, a
-preference, a decision, a fact about their setup. What the user asks for the task alone is
-not. An option a turn put forward that no user turn decided is one fact with
+[fix record](#the-fix-record) rules), and a capture that counts user corrections about
+1,400 more ([user corrections](#user-corrections)). What the user states that holds
+beyond the session is kept: a standing rule, a preference, a decision, a fact about their
+setup. What the user asks for the task alone is not. An option a turn put forward that
+no user turn decided is one fact with
 `"stage": "proposed"`, written as the option, then the hedge: "Move CI caching to a Redis
 sidecar — floated by the assistant; the user said maybe later". The parser writes the
 hedge in that form whatever punctuation the model used, and the write types the fact
@@ -793,12 +795,15 @@ write is named in `pipeline_errors` and the rule is dropped.
 
 ## User corrections
 
-The coding-session prompt ends with a USER CORRECTIONS section: the answer's second key,
-`user_corrections`, lists the current user turns that tell the agent it was wrong and say
-or plainly imply what is right; a bare refusal ("not now") is not one. A capture that sends `count_user_corrections: true` records them as private
-events ([user corrections](user-corrections.md)); any other capture of the same prompt
-discards the list. The coverage sweep copies the prompt's output schema without the
-section, so it is never asked for corrections.
+A capture that counts user corrections (it sends `count_user_corrections: true` and every
+[switch](user-corrections.md#switches) is on) gets the coding-session prompt followed by a
+USER CORRECTIONS section. The section asks for a second key, `user_corrections`: the
+current user turns that tell the agent it was wrong and say or plainly imply what is
+right, where a bare refusal ("not now") is not one. It says the key changes nothing about
+`facts`. The capture records the list as private events
+([user corrections](user-corrections.md)). Every other capture gets the coding-session
+prompt alone, and the coverage sweep is sent the prompt without the section, so neither
+is asked for corrections.
 
 A capture that counts user corrections is also shown the heads of up to 8 memories the
 session was served (from `served_keys` and the run's read receipts), after the nearest

@@ -170,6 +170,7 @@ def _extraction_system_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
+    ask_user_corrections: bool = False,
     types_block: str = "",
 ) -> str:
     """The extractor's system prompt: the base prompt (under the strict-examples
@@ -182,6 +183,7 @@ def _extraction_system_prompt(
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
+        ask_user_corrections=ask_user_corrections,
     )
     # The preamble binds the reply to numbered examples and rules out judging
     # whether a case is worth a fact; a coding session's prompt has no such
@@ -521,6 +523,7 @@ async def extract_from_messages(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
+    ask_user_corrections: bool = False,
 ) -> ExtractionResult:
     """Run one LLM completion to extract memorable facts from messages.
 
@@ -558,16 +561,14 @@ async def extract_from_messages(
 
     `coding_session` marks a coding plugin's session capture: its system prompt is the
     coding-session prompt alone, under which zero facts is an answer, not a misfire.
-    `fix_record` adds that prompt's rules for the record of a change its tests passed on.
+    `fix_record` adds that prompt's rules for the record of a change its tests passed on,
+    `ask_user_corrections` its USER CORRECTIONS section (a capture that counts them).
     """
     if not messages:
         return _no_messages_result()
     client = _extractor_client(org=org, namespace=namespace, llm_cache=llm_cache)
     user_prompt = _build_extraction_user_prompt(
-        messages,
-        observation_date,
-        existing_memories,
-        last_messages,
+        messages, observation_date, existing_memories, last_messages
     )
     compact = _use_compact_prompt(messages) if compact_prompt is None else compact_prompt
     # The prompt without the operator's policy; each call appends the policy
@@ -580,6 +581,7 @@ async def extract_from_messages(
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
+        ask_user_corrections=ask_user_corrections,
         types_block=types_block,
     )
     system_prompt = with_policy(base_prompt, operator_policy)
@@ -590,10 +592,11 @@ async def extract_from_messages(
     _parse = FactsAndCorrections()
     parse_discards = _parse.discards
 
+    retry_addendum = _retry_addendum(coding_session, ask_user_corrections)
     accumulated, facts, truncation = await _complete_and_parse(
         client,
         base_prompt=base_prompt,
-        retry_addendum=_retry_addendum(coding_session),
+        retry_addendum=retry_addendum,
         user_prompt=user_prompt,
         max_tokens=max_tokens,
         json_format=json_format,
@@ -606,7 +609,7 @@ async def extract_from_messages(
     if not facts and (not coding_session or parse_discards) and _is_nontrivial(messages):
         facts, accumulated = await _zero_fact_retry(
             client,
-            system=with_policy(base_prompt + _retry_addendum(coding_session), operator_policy),
+            system=with_policy(base_prompt + retry_addendum, operator_policy),
             user=user_prompt,
             max_tokens=max_tokens,
             response_format=json_format,

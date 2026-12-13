@@ -108,6 +108,21 @@ def test_merge_shifts_turns_and_none_if_any_segment_none() -> None:
     assert uc.merge_user_corrections([]) == []
 
 
+def test_merge_keeps_an_index_inside_its_segment() -> None:
+    """An index past its segment's end would land on a turn of the next segment, which
+    that reply never saw: it names no turn. The last segment ends with the window."""
+    parts = [
+        (0, NS(user_corrections=[{"turn": 3}, {"turn": 4, "subject": "past_end"}])),
+        (4, NS(user_corrections=[{"turn": 1}, {"turn": 9}])),
+    ]
+    assert uc.merge_user_corrections(parts) == [
+        {"turn": 3},
+        {"turn": None, "subject": "past_end"},
+        {"turn": 5},
+        {"turn": 13},
+    ]
+
+
 def test_pick_served_scores_and_breaks_ties_by_recency() -> None:
     heads = [
         ("package_manager", "Use npm for installs."),

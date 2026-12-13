@@ -31,7 +31,8 @@ class UserCorrectionEvent(BaseModel):
     excerpt: str = ""
     # The memory the user said is wrong; '' when the correction names none.
     memory_key: str = ""
-    # True when the session was served that memory before the correction.
+    # True when the session was served that memory (its plugin's served keys, or a read
+    # under its session or run).
     served: bool = False
     # The memory that already states the instruction.
     stated_key: str = ""
@@ -39,7 +40,8 @@ class UserCorrectionEvent(BaseModel):
     msg_id: str = ""
     # True once the author or an admin dismissed the event.
     dismissed: bool = False
-    # The offer the event counts toward: corrections of one subject share it.
+    # The offer the event counts toward: corrections in one repository that name the same
+    # stated memory, else the same contradicted memory, else the same subject, share it.
     offer_id: str
 
 
@@ -51,13 +53,14 @@ class UserCorrectionsListInput(BaseModel):
     org: str
     namespace: str
     # "mine" lists the caller's own corrections; "all" lists every author's for an admin of
-    # the namespace and answers totals only to anyone else.
+    # the namespace and answers totals only to anyone else; default "mine".
     scope: Literal["mine", "all"] = "mine"
-    # How many ISO weeks back, this one included, the totals and events reach (1-12).
+    # How many ISO weeks back, this one included, the totals and events reach (1-12);
+    # default 12.
     weeks: int = Field(default=12, ge=1, le=12)
     # True also lists dismissed corrections; default false.
     include_dismissed: bool = False
-    # The most events returned, newest first (1-200).
+    # The most events returned, newest first (1-200); default 50.
     limit: int = Field(default=50, ge=1, le=200)
 
 

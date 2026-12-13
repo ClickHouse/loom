@@ -45,6 +45,9 @@ class WorkflowState:
     existing_memories: list[dict[str, str]] = field(default_factory=list)
     # Whether the capture declared that it counts user corrections (`count_user_corrections`).
     count_user_corrections: bool = False
+    # Whether its extractor is asked for them: declared, and every switch open (the fetch
+    # step decides, `user_corrections.asked`). Only then are heads read and events written.
+    ask_user_corrections: bool = False
     # The memory keys the session was served: the plugin's stash, then (fetch step) the run's
     # receipt keys too. Empty unless the capture counts user corrections.
     served_keys: list[str] = field(default_factory=list)

@@ -55,7 +55,7 @@ def test_a_coding_session_is_extracted_with_its_own_prompt_at_every_size(compact
     assert "EXAMPLE 1" not in prompt
     # Most captures hold nothing to keep, so this prompt is what their call costs: the
     # sizes the extraction page states, against the conversation prompt's shortest form.
-    assert len(prompt) < 12000
+    assert len(prompt) < 10500
     assert 5 * len(prompt) < len(system_prompt(None, session=False))
     # Shown existing memories, which only a short capture is, it ends with the
     # fence note: the one other system text a session capture is sent.

@@ -569,7 +569,7 @@ async def _project_extraction(
         _project_evidence_links(),
         _project_chunks(),
         _project_session_summary(),
-        user_corrections.record(input, msgs, state, evidence_ids),
+        user_corrections.record(state, msgs, evidence_ids),
     )
     return int(links)
 

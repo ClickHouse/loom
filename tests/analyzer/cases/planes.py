@@ -1417,6 +1417,10 @@ async def _user_correction_reads(ch: RecordingCH, v: dict[str, Any]) -> None:
     await read_receipts.keys_read_in_session(
         ORG, NS, ["k1", "k2"], _DT, session_id="s1", run_id="run-1", ch=ch
     )
+    # A capture that names no run matches its session alone.
+    await read_receipts.keys_read_in_session(
+        ORG, NS, ["k1"], _DT, session_id="s1", run_id="-", ch=ch
+    )
     await namespaces.user_corrections_switch(ORG, NS, ch=ch)
     await user_corrections.corrections(
         ORG,

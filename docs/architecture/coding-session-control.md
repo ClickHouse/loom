@@ -348,15 +348,18 @@ A coding plugin's session capture can declare that it counts the turns where the
 corrects the agent (`count_user_corrections` on `memory.set_from_messages`), and send the
 memory keys the session was served (`served_keys`) so that a correction can name the one it
 contradicts ([user corrections](../features/memory/user-corrections.md)). The server decides
-the rest: the extraction prompt asks for the corrections in the same call
-(`server/memory/domain/extraction_prompts.py`, `_USER_CORRECTIONS_SECTION`), the fetch step
-adds the run's read-receipt keys to the plugin's and shows the extractor up to 8 heads
-(`server/memory/app/user_corrections.py`, `served_context`), and the recorder writes the
-turns and the corrections that pass `server/memory/domain/user_corrections.py` (`validate`)
-once every gate holds: the declaration, a coding capture, the reply's list,
-`LOOM_MEMORY_USER_CORRECTIONS_ENABLED`, the namespace's `user_corrections` switch and a
-fleet at the table's migration. A switch line (`loom: …`) is never examined. An event is
-read by its author and the namespace's admins (`memory.user_corrections.list`).
+the rest. The fetch step asks the extractor for corrections only when every gate holds
+(`server/memory/app/user_corrections.py`, `asked`): the declaration, a coding capture that
+a model reads (`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`), `LOOM_MEMORY_USER_CORRECTIONS_ENABLED`,
+the namespace's `user_corrections` switch and a fleet at the table's migration. Such a
+capture's prompt then ends with the corrections section, which asks for them in the same
+call (`server/memory/domain/extraction_prompts.py`, `USER_CORRECTIONS_SECTION`); every
+other capture gets the coding-session prompt alone. The same step adds the run's
+read-receipt keys to the plugin's and shows the extractor up to 8 heads (`served_context`),
+and the recorder writes the turns and the corrections that pass
+`server/memory/domain/user_corrections.py` (`validate`) when the reply carried the list. A
+switch line (`loom: …`) is never examined. An event is read by its author and the
+namespace's admins (`memory.user_corrections.list`).
 
 ## Restatements of a replaced value
 

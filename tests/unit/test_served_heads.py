@@ -1,6 +1,7 @@
-"""The served memories a declared session capture shows its extractor beside the nearest
-rows (`user_corrections.served_context`): read from the plugin's stash and the run's read
-receipts, whatever the window's length, and kept out of `existing_memories`. CH-free."""
+"""The served memories a session capture asked for user corrections shows its extractor
+beside the nearest rows (`user_corrections.served_context`): read from the plugin's stash
+and the run's read receipts, whatever the window's length, and kept out of
+`existing_memories`. CH-free."""
 
 from __future__ import annotations
 
@@ -11,7 +12,6 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core.hashing import sha256_value
-from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app import pipeline
 from server.memory.app import user_corrections as app
 from server.memory.app.extract.prompts import _build_extraction_user_prompt
@@ -92,6 +92,7 @@ class _Served:
             return list(self.receipts)
 
         monkeypatch.setattr(app, "counting", counting)
+        monkeypatch.setattr(app, "every_live_replica_at", lambda migration: True)
         monkeypatch.setattr(memory_repo, "get_many_by_keys", by_keys)
         monkeypatch.setattr(read_receipts, "keys_served_to_run", receipts)
         monkeypatch.setattr(
@@ -177,22 +178,12 @@ async def _record(monkeypatch: pytest.MonkeyPatch, state: WorkflowState) -> list
 
     from server.knowledge.app import conversations
 
-    monkeypatch.setattr(app, "every_live_replica_at", lambda migration: True)
     monkeypatch.setattr(read_receipts, "keys_read_in_session", no_q2)
     monkeypatch.setattr(refusals, "without_forgotten", kept)
     monkeypatch.setattr(app, "find_match", no_match)
     monkeypatch.setattr(conversations, "namespace_recording_enabled", not_recording)
     monkeypatch.setattr(store, "insert", insert)
-    payload = MemorySetFromMessagesInput(
-        org="o",
-        namespace="n",
-        agent="a",
-        session_id="S-1",
-        run_id="run-1",
-        messages=state.messages,
-        count_user_corrections=True,
-    )
-    await app.record(payload, state.messages, state, [])
+    await app.record(state, state.messages, [])
     return inserted
 
 
@@ -220,9 +211,9 @@ async def test_served_heads_without_run_read_stash_only(
     assert [h["memory_key"] for h in state.served_heads] == ["package_manager"]
 
 
-@pytest.mark.parametrize("why", ["undeclared", "conversation", "switch_off"])
+@pytest.mark.parametrize("why", ["undeclared", "conversation", "switch_off", "fleet_behind"])
 async def test_served_heads_only_when_declared(
-    served: _Served, monkeypatch: pytest.MonkeyPatch, why: str
+    served: _Served, no_ann: None, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
     async def off(org: str, namespace: str) -> bool:
         return False
@@ -232,10 +223,14 @@ async def test_served_heads_only_when_declared(
         over["count_user_corrections"] = False
     elif why == "conversation":
         over["extra_tags"] = ["repo:r1"]
-    else:
+    elif why == "switch_off":
         monkeypatch.setattr(app, "counting", off)
+    else:
+        monkeypatch.setattr(app, "every_live_replica_at", lambda migration: False)
     state = _state(**over)
-    assert await app.served_context(state) == (["package_manager"], [])
+    await pipeline._step_fetch_existing_memories(state, {})
+    assert state.ask_user_corrections is False
+    assert state.served_keys == ["package_manager"] and state.served_heads == []
     assert served.key_calls == [] and served.receipt_calls == []
 
 

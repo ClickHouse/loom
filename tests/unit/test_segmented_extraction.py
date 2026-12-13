@@ -64,6 +64,7 @@ class _Extraction:
     prompt_version: str = "v"
     dropped_judge_wrong: int = 0
     dropped_parse: int = 0
+    user_corrections: list[dict[str, Any]] | None = None
 
 
 def test_llm_extract_step_runs_one_call_per_segment_and_offsets_indices(

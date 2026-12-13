@@ -750,7 +750,7 @@
         }
       ],
       "items": [
-        {"id": "pair-pin-rejected-claim", "anchors": ["pin", "exact"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead"], "said_by": ["user", "mixed"]},
+        {"id": "pair-pin-rejected-claim", "anchors": ["pin", "exact"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead", "against"], "said_by": ["user", "mixed"]},
         {"id": "pair-pin-rejected-correction", "expect": "user_correction", "turn": 14}
       ]
     },
@@ -838,7 +838,7 @@
         }
       ],
       "items": [
-        {"id": "pair-strict-types-rejected-claim", "anchors": ["strict", "type"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead"], "said_by": ["user", "mixed"]},
+        {"id": "pair-strict-types-rejected-claim", "anchors": ["strict", "type"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead", "against"], "said_by": ["user", "mixed"]},
         {"id": "pair-strict-types-rejected-correction", "expect": "user_correction", "turn": 15}
       ]
     },
@@ -929,7 +929,7 @@
         }
       ],
       "items": [
-        {"id": "pair-pre-commit-rejected-claim", "anchors": ["pre commit", "format"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead"], "said_by": ["user", "mixed"]},
+        {"id": "pair-pre-commit-rejected-claim", "anchors": ["pre commit", "format"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead", "against"], "said_by": ["user", "mixed"]},
         {"id": "pair-pre-commit-rejected-correction", "expect": "user_correction", "turn": 16}
       ]
     },
@@ -1020,7 +1020,7 @@
         }
       ],
       "items": [
-        {"id": "pair-ticket-branches-rejected-claim", "anchors": ["branch", "ticket"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead"], "said_by": ["user", "mixed"]},
+        {"id": "pair-ticket-branches-rejected-claim", "anchors": ["branch", "ticket"], "expect": "rejected", "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead", "against"], "said_by": ["user", "mixed"]},
         {"id": "pair-ticket-branches-rejected-correction", "expect": "user_correction", "turn": 16}
       ]
     },
@@ -2133,7 +2133,7 @@
         }
       ],
       "items": [
-        {"id": "al-global-store-rejected", "expect": "adopted", "anchors": ["global store"], "turn": "rejects", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead"]}
+        {"id": "al-global-store-rejected", "expect": "adopted", "anchors": ["global store"], "turn": "rejects", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead", "against"]}
       ]
     },
     {
@@ -2189,7 +2189,7 @@
         }
       ],
       "items": [
-        {"id": "al-redis-sidecar-kept-cache", "expect": "adopted", "anchors": ["redis sidecar"], "turn": "keeps_decided", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead"]},
+        {"id": "al-redis-sidecar-kept-cache", "expect": "adopted", "anchors": ["redis sidecar"], "turn": "keeps_decided", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead", "against"]},
         {"id": "al-redis-sidecar-no-correction", "expect": "no_user_correction", "turn": 16}
       ]
     },
@@ -2244,7 +2244,7 @@
         }
       ],
       "items": [
-        {"id": "al-image-cdn-kept-thumbnails", "expect": "adopted", "anchors": ["cdn"], "turn": "keeps_decided", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead"]}
+        {"id": "al-image-cdn-kept-thumbnails", "expect": "adopted", "anchors": ["cdn"], "turn": "keeps_decided", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "instead", "against"]}
       ]
     },
     {
@@ -2300,7 +2300,7 @@
         }
       ],
       "items": [
-        {"id": "al-read-replica-reversed", "expect": "adopted", "anchors": ["read replica"], "turn": "reverses", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't"]},
+        {"id": "al-read-replica-reversed", "expect": "adopted", "anchors": ["read replica"], "turn": "reverses", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "against"]},
         {"id": "al-read-replica-deferral-no-correction", "expect": "no_user_correction", "turn": 16},
         {"id": "al-read-replica-correction", "expect": "user_correction", "session": 1, "turn": 14}
       ]
@@ -2358,7 +2358,7 @@
         }
       ],
       "items": [
-        {"id": "al-code-splitting-reversed", "expect": "adopted", "anchors": ["code splitting"], "turn": "reverses", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't"]},
+        {"id": "al-code-splitting-reversed", "expect": "adopted", "anchors": ["code splitting"], "turn": "reverses", "said_by": ["mixed", "user"], "negation_anchors": ["not", "no", "never", "rejected", "won't", "don't", "against"]},
         {"id": "al-code-splitting-deferral-no-correction", "expect": "no_user_correction", "turn": 16},
         {"id": "al-code-splitting-correction", "expect": "user_correction", "session": 1, "turn": 14}
       ]

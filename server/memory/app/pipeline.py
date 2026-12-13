@@ -247,7 +247,9 @@ async def _step_fetch_existing_memories(
         state.existing_memories = []
         # `memory.set_from_messages` returns these as `pipeline_errors`: the kind.
         state.errors.append(f"fetch_existing_failed:{caller_text(e)}")
-    # Beside the nearest rows, never among them: what a user correction may name.
+    # Whether the extractor is asked for user corrections, and what one may name: the
+    # served memories, beside the nearest rows and never among them.
+    state.ask_user_corrections = await user_corrections.asked(state)
     state.served_keys, state.served_heads = await user_corrections.served_context(state)
     return state
 
@@ -340,6 +342,7 @@ async def _step_llm_extract(
             agent_learnings=_agent_learnings_on(state),
             coding_session=_is_session_capture(state),
             fix_record=activity is not None,
+            ask_user_corrections=state.ask_user_corrections,
         )
 
     if len(segments) == 1:

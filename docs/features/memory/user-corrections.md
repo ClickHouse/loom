@@ -20,10 +20,12 @@ when it holds beyond the session; the event records that the agent had to be cor
 
 ## What is recorded
 
-The coding-session extraction prompt ([extraction](extraction.md)) ends with a section that
-asks for a second key beside `facts`: `user_corrections`, one item per current user turn that
-corrects the agent. The same model call answers both keys, so a capture costs no extra call.
-Each item names the turn, a `subject` in snake_case (`package_manager`), what was wrong and
+A capture that counts user corrections ([switches](#switches)) is extracted with the
+coding-session prompt ([extraction](extraction.md)) followed by a section that asks for a
+second key beside `facts`: `user_corrections`, one item per current user turn that corrects
+the agent. The section says the key changes nothing about `facts`, and every other capture
+is sent the coding-session prompt alone. The same model call answers both keys, so a capture
+costs no extra call. Each item names the turn, a `subject` in snake_case (`package_manager`), what was wrong and
 what to do instead (each at most 80 characters, one line), and, by index into the memories
 the extractor was shown, the memory it contradicts and a memory that already states the
 instruction.
@@ -79,20 +81,25 @@ candidates retires nothing; the entry's own key still does.
 
 ## Switches
 
-A capture records user corrections only when all of these hold:
+A capture counts user corrections only when all of these hold. When one does not, its
+extractor is not asked for them, it is shown no served heads, and it writes no row:
 
 | Switch                                                                       | Off means                      |
 | ---------------------------------------------------------------------------- | ------------------------------ |
-| The capture sends `count_user_corrections: true` (a coding plugin's capture) | no rows, no served heads       |
-| The capture is a coding plugin's session capture (a `source:` tag)           | no rows, no served heads       |
-| `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` (default `true`, live)                | no rows anywhere               |
-| The namespace's `user_corrections` is not `false` (`namespace.register`)     | no rows in that namespace      |
-| Every live replica runs the migration that adds the table                    | no rows until the rollout ends |
+| The capture sends `count_user_corrections: true` (a coding plugin's capture) | not counted                    |
+| The capture is a coding plugin's session capture (a `source:` tag)           | not counted                    |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES` (default `true`, a model reads them)  | not counted anywhere           |
+| `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` (default `true`, live)                | not counted anywhere           |
+| The namespace's `user_corrections` is not `false` (`namespace.register`)     | not counted in that namespace  |
+| Every live replica runs the migration that adds the table                    | not counted until rollout ends |
 
 A namespace admin turns counting off for a namespace with
 `namespace.register(user_corrections=false)`; `namespace.get` and `namespace.list` show the
 value, `null` when it was never set. Each replica reads the switch at most once a minute. A
-switch that cannot be read counts nothing.
+switch that cannot be read counts nothing. A `namespace.register` that a build without user
+corrections serves, during a rollback to it, resets a stored `false` to `null`: after
+rolling forward again, check `user_corrections` on the namespaces that turned counting off
+and set it again ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 
 An SDK caller of `memory.set_from_messages` sends no `count_user_corrections` and writes no
 event.

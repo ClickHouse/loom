@@ -158,28 +158,25 @@ async def keys_read_in_session(
     ch: _CHClient | None = None,
 ) -> set[str]:
     """Those of `keys` (at most `MATCH_ITEMS`) a read served in the namespace since `since`
-    under the session or its run. No key, no statement."""
+    under the session or its run. Only a named id matches: a read that named no session or
+    run is stored under `'-'`, which is no one's. No key or no named id, no statement."""
     from server.core.repo_base import _default_client
 
     wanted = list(dict.fromkeys(keys))[:MATCH_ITEMS]
-    if not wanted:
+    ids = {col: v for col, v in (("session_id", named(session_id)), ("run_id", named(run_id))) if v}
+    if not wanted or not ids:
         return set()
+    # The column names are the literals above; the ids are bound.
+    either = " OR ".join(f"{col} = {{{col}:String}}" for col in ids)
     rows = await (ch or _default_client()).query_all(
-        """
+        f"""
         SELECT DISTINCT item_key FROM loom.read_receipts
-        WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
-          AND item_key IN {keys:Array(String)} AND ts >= {since:DateTime}
-          AND (session_id = {sid:String} OR run_id = {run:String})
-        LIMIT {n:UInt32}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'memory'
+          AND item_key IN {{keys:Array(String)}} AND ts >= {{since:DateTime}}
+          AND ({either})
+        LIMIT {{n:UInt32}}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "keys": wanted,
-            "since": since,
-            "sid": session_id,
-            "run": run_id,
-            "n": len(wanted),
-        },
+        params={"org": org, "ns": namespace, "keys": wanted, "since": since, "n": len(wanted)}
+        | ids,
     )
     return {str(r["item_key"]) for r in rows}

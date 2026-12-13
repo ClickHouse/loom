@@ -2908,9 +2908,9 @@ failure never fails the capture.
   lack (`without_head_links`) before `forget_targets` runs. The heads are read across
   agents under the request's read scope, so a link to one must not reach
   `_retire_forgotten`, which deletes under `agent="*"`.
-- **The fleet.** No row is written until every live replica runs the table's migration
-  (`instances.every_live_replica_at`): an older replica's erasure has no step for it
-  ([rolling upgrades](rolling-upgrades.md#the-rules)).
+- **The fleet.** No extractor is asked for corrections and no row is written until every
+  live replica runs the table's migration (`instances.every_live_replica_at`): an older
+  replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 

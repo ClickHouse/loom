@@ -15,7 +15,6 @@ from server.core.instances import every_live_replica_at
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.app.user_corrections_switch import counting
-from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app.blacklist_guard import find_match
 from server.memory.app.chunk_projection import message_index_to_evidence_id
 from server.memory.app.extract.keys import _sanitize_key
@@ -40,17 +39,32 @@ _OP = "memory.set_from_messages"
 _TEXT = ("claim", "instruction", "excerpt")
 
 
-def _declared(state: WorkflowState) -> bool:
-    return state.count_user_corrections and memory_stage.is_coding_capture(state.extra_tags)
+async def asked(state: WorkflowState) -> bool:
+    """Whether the capture's extractor is asked for user corrections: the capture declared
+    that it counts them, it is a coding plugin's session capture whose turns a model reads,
+    the namespace counts them (`counting`, which reads the setting), and every live replica
+    runs the migration, so each one's erasure knows the table."""
+    if not (
+        state.count_user_corrections
+        and settings.memory_extract_session_captures
+        and memory_stage.is_coding_capture(state.extra_tags)
+        and await counting(state.org, state.namespace)
+    ):
+        return False
+    if not every_live_replica_at(uc.MIGRATION):
+        degradations.partial(_OP, "user_corrections_unrecorded", "a live replica is older")
+        return False
+    return True
 
 
 async def served_context(state: WorkflowState) -> tuple[list[str], list[dict[str, str]]]:
-    """The keys the session was served (the stash, then the run's receipt keys) and the
-    heads of at most `SERVED_HEADS` of them the window's user turns share a word with, as
-    `_fetch_relevant_existing_memories` dicts: what a user correction can name as
-    contradicted or stated, whatever the window's length. Fail-open: (stash, [])."""
+    """For a capture asked for user corrections, the keys the session was served (the
+    stash, then the run's receipt keys) and the heads of at most `SERVED_HEADS` of them the
+    window's user turns share a word with, as `_fetch_relevant_existing_memories` dicts:
+    what a correction can name as contradicted or stated, whatever the window's length.
+    Fail-open: (stash, [])."""
     stash = list(state.served_keys)
-    if not (_declared(state) and await counting(state.org, state.namespace)):
+    if not state.ask_user_corrections:
         return stash, []
     try:
         receipts = (
@@ -125,42 +139,26 @@ def without_head_links(
     ]
 
 
-async def record(
-    input: MemorySetFromMessagesInput,
-    msgs: list[dict[str, Any]],
-    state: WorkflowState,
-    evidence_ids: list[str],
-) -> None:
-    """Write a declared session capture's user turns and the corrections the extractor
-    found in them, through the refusal fence. Each gate that says no writes nothing; an
-    error is logged and noted, never raised: the capture stands."""
+async def record(state: WorkflowState, msgs: list[dict[str, Any]], evidence_ids: list[str]) -> None:
+    """Write the user turns of a capture asked for user corrections and the corrections the
+    extractor found in them, through the refusal fence. An error is logged and noted, never
+    raised: the capture stands."""
+    if not state.ask_user_corrections:
+        return
     set_query_tag("memory.user_corrections.record")
     try:
-        await _record(input, msgs, state, evidence_ids)
+        await _record(state, msgs, evidence_ids)
     except Exception as e:  # noqa: BLE001 — a user correction event must not fail the capture
-        log.warning("user corrections of %s/%s not recorded: %s", input.org, input.namespace, e)
+        log.warning("user corrections of %s/%s not recorded: %s", state.org, state.namespace, e)
         degradations.partial(_OP, "user_corrections_unrecorded", e)
 
 
 async def _record(
-    input: MemorySetFromMessagesInput,
-    msgs: list[dict[str, Any]],
-    state: WorkflowState,
-    evidence_ids: list[str],
+    state: WorkflowState, msgs: list[dict[str, Any]], evidence_ids: list[str]
 ) -> None:
-    if not (input.count_user_corrections and settings.memory_user_corrections_enabled):
-        return
-    if not _declared(state):
-        return
     if state.user_corrections is None:
         # The reply carried no list: "no data" for the window, never a false zero.
         record_memory_drop(stage="user_corrections", reason="corrections_key_missing")
-        return
-    if not every_live_replica_at(uc.MIGRATION):
-        # An older replica's erasure has no step for the table.
-        degradations.partial(_OP, "user_corrections_unrecorded", "a live replica is older")
-        return
-    if not await counting(state.org, state.namespace):
         return
     found, drops = uc.validate(
         state.user_corrections, msgs, state.last_messages, state.prompt_memories()
@@ -187,7 +185,7 @@ async def _record(
         "agent": state.agent,
         "user_id": state.user_id,
         "session_id": state.session_id,
-        "run_id": input.run_id,
+        "run_id": state.run_id,
         "author": session_owner(),
         "actor": writer_actor(),
         "source_class": "derived",

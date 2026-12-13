@@ -4,8 +4,9 @@ namespace's totals only."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
 from server.core.datetimes import naive_utc_now
@@ -38,9 +39,10 @@ async def handle_user_corrections_list(
         shown = "all"
     else:
         shown = "totals"
-    weeks = await store.weekly_counts(input.org, input.namespace, since)
-    rows = (
-        await store.corrections(
+    # Three independent reads under one latency budget: together, not in turn.
+    weeks, rows, on = await asyncio.gather(
+        store.weekly_counts(input.org, input.namespace, since),
+        store.corrections(
             input.org,
             input.namespace,
             author=session_owner() if shown == "own" else None,
@@ -49,10 +51,11 @@ async def handle_user_corrections_list(
             limit=input.limit,
         )
         if shown != "totals"
-        else []
+        else _no_events(),
+        counting(input.org, input.namespace),
     )
     return UserCorrectionsListOutput(
-        counting=await counting(input.org, input.namespace),
+        counting=on,
         shown=shown,
         corrections=sum(int(w["corrections"]) for w in weeks),
         turns=sum(int(w["turns"]) for w in weeks),
@@ -76,3 +79,7 @@ async def handle_user_corrections_list(
             for r in rows
         ],
     )
+
+
+async def _no_events() -> list[dict[str, Any]]:
+    return []

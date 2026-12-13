@@ -14,6 +14,8 @@ from server.memory.domain.extraction_prompts import (
     _EXTRACTION_SYSTEM_PROMPT,
     _RETRY_PROMPT_ADDENDUM,
     _STRUCTURED_ANSWER_PROMPT_BLOCK,
+    USER_CORRECTIONS_RETRY,
+    USER_CORRECTIONS_SECTION,
     compact_extraction_prompt,
 )
 from server.settings import settings
@@ -35,14 +37,17 @@ def _extraction_base_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
+    ask_user_corrections: bool = False,
 ) -> str:
     """The extraction system prompt before the preamble: a coding session's own
     prompt at every input size, which takes no flag-gated block (`agent_learnings`
-    is not read for it) and asks for a `fix_record` only when the session made a
-    change its tests passed on, else the full or the compact examples plus the
+    is not read for it), asks for a `fix_record` only when the session made a
+    change its tests passed on and for user corrections only when the capture counts
+    them (`ask_user_corrections`), else the full or the compact examples plus the
     flag-gated blocks."""
     if coding_session:
-        return _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
+        prompt = _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
+        return prompt + USER_CORRECTIONS_SECTION if ask_user_corrections else prompt
     base_prompt = (
         compact_extraction_prompt(_EXTRACTION_SYSTEM_PROMPT)
         if compact
@@ -107,9 +112,11 @@ def _offered(name: str, description: str) -> str:
     return f"  - {name}: {text}" if text else f"  - {name}"
 
 
-def _retry_addendum(coding_session: bool) -> str:
+def _retry_addendum(coding_session: bool, ask_user_corrections: bool = False) -> str:
     """What the retry of a misfired call appends to the base prompt."""
-    return _CODING_SESSION_RETRY_ADDENDUM if coding_session else _RETRY_PROMPT_ADDENDUM
+    if not coding_session:
+        return _RETRY_PROMPT_ADDENDUM
+    return _CODING_SESSION_RETRY_ADDENDUM + (USER_CORRECTIONS_RETRY if ask_user_corrections else "")
 
 
 def _build_extraction_user_prompt(

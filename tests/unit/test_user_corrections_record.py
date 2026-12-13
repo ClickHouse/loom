@@ -1,6 +1,7 @@
-"""The recorder (`user_corrections.record`): a declared session capture writes one row per
-user turn it examined and one per correction that holds, through the refusal fence; every
-gate that says no writes nothing, and no failure fails the capture. CH-free."""
+"""The recorder (`user_corrections.record`): a session capture asked for user corrections
+(`user_corrections.asked`) writes one row per user turn it examined and one per correction
+that holds, through the refusal fence; every gate that says no writes nothing, and no
+failure fails the capture. CH-free."""
 
 from __future__ import annotations
 
@@ -12,17 +13,19 @@ import pytest
 
 from server.llm import customer
 from server.llm.fake import FakeLLMClient
-from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app import user_corrections as app
 from server.memory.app.extract.corrections_parse import FactsAndCorrections
-from server.memory.app.extract.prompts import _build_extraction_user_prompt
+from server.memory.app.extract.prompts import (
+    _build_extraction_user_prompt,
+    _extraction_base_prompt,
+)
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import user_corrections as uc
-from server.memory.domain.extraction_prompts import _CODING_SESSION_SYSTEM_PROMPT
 from server.memory.domain.provenance import pipeline_session_owner_var
 from server.memory.store import read_receipts, refusals
 from server.memory.store import user_corrections as store
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 
 CODING = ["source:claude-code", "lineage:abc", "repo:r1"]
 MSGS = [
@@ -104,19 +107,6 @@ def rec(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     return _Recorder(monkeypatch)
 
 
-def _input(**over: Any) -> MemorySetFromMessagesInput:
-    base: dict[str, Any] = dict(
-        org="o",
-        namespace="n",
-        agent="a",
-        session_id="S-1",
-        run_id="run-1",
-        messages=MSGS,
-        count_user_corrections=True,
-    )
-    return MemorySetFromMessagesInput(**{**base, **over})
-
-
 def _state(items: list[dict[str, Any]] | None = None, **over: Any) -> WorkflowState:
     base: dict[str, Any] = dict(
         org="o",
@@ -137,9 +127,11 @@ async def _record(
     state: WorkflowState | None = None,
     msgs: list[dict[str, Any]] = MSGS,
     evidence: list[str] | None = None,
-    **input_over: Any,
 ) -> None:
-    await app.record(_input(**input_over), msgs, state or _state(), evidence or [])
+    """The fetch step's decision, then the recorder, as a capture runs them."""
+    state = state or _state()
+    state.ask_user_corrections = await app.asked(state)
+    await app.record(state, msgs, evidence or [])
 
 
 async def test_capture_writes_turns_and_the_correction(rec: _Recorder) -> None:
@@ -164,7 +156,8 @@ async def test_capture_writes_turns_and_the_correction(rec: _Recorder) -> None:
 
 async def _fake_items(no_customer: None, msgs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     user = _build_extraction_user_prompt(msgs, "2026-11-18", None)
-    reply = await FakeLLMClient().complete(_CODING_SESSION_SYSTEM_PROMPT, user)
+    system = _extraction_base_prompt(False, coding_session=True, ask_user_corrections=True)
+    reply = await FakeLLMClient().complete(system, user)
     parse = FactsAndCorrections()
     parse(reply.text)
     return parse.user_corrections
@@ -196,22 +189,29 @@ async def test_instruction_that_corrects_nothing_is_no_event(
     assert rec.kind("correction") == [] and len(rec.kind("turn")) == 1
 
 
-@pytest.mark.parametrize("why", ["sdk", "setting_off", "conversation", "switch_off"])
+@pytest.mark.parametrize(
+    "why", ["sdk", "setting_off", "conversation", "switch_off", "extraction_off"]
+)
 async def test_sdk_caller_writes_nothing(
     rec: _Recorder, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
     state = _state()
-    over: dict[str, Any] = {}
+    # No reply list either: a capture not asked counts no missing key.
+    state.user_corrections = None
     if why == "sdk":
-        over["count_user_corrections"] = False
         state.count_user_corrections = False
     elif why == "setting_off":
         monkeypatch.setattr(settings, "memory_user_corrections_enabled", False)
+        rec.counting = False  # `counting` reads the setting
     elif why == "conversation":
         state.extra_tags = ["repo:r1"]
-    else:
+    elif why == "switch_off":
         rec.counting = False
-    await _record(state, **over)
+    else:
+        # No model reads a session capture: nobody was asked.
+        monkeypatch.setattr(settings, "memory_extract_session_captures", False)
+    await _record(state)
+    assert state.ask_user_corrections is False
     assert rec.rows == [] and rec.drops == [] and rec.partials == []
 
 
@@ -225,7 +225,9 @@ async def test_missing_key_counts_drop(rec: _Recorder) -> None:
 
 async def test_fleet_behind_records_degradation(rec: _Recorder) -> None:
     rec.fleet = False
-    await _record()
+    state = _state()
+    await _record(state)
+    assert state.ask_user_corrections is False
     assert rec.rows == [] and rec.partials == ["user_corrections_unrecorded"]
 
 
@@ -238,9 +240,8 @@ async def test_namespace_read_failure_writes_nothing(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(namespaces, "user_corrections_switch", broken)
     assert await switch.counting("o", "n") is False
-    state = _state()
-    # No served heads either: the fetch step reads the same switch.
-    assert await app.served_context(state) == ([], [])
+    # Not asked, so no served heads either.
+    assert await app.asked(_state()) is False
 
 
 async def test_namespace_off_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -346,6 +347,34 @@ async def test_contradicted_key_served_or_read(rec: _Recorder) -> None:
     rec.q2.clear()
     await _record(_state([item], served_heads=[HEAD], served_keys=["package_manager"]))
     assert rec.kind("correction")[0]["served"] == 1 and rec.q2 == []
+
+
+@pytest.mark.parametrize(
+    ("sid", "run", "named"),
+    [
+        ("S-1", "run-1", {"session_id": "S-1", "run_id": "run-1"}),
+        ("S-1", "-", {"session_id": "S-1"}),
+    ]
+    + [("-", "run-1", {"run_id": "run-1"}), ("-", "-", {})],
+)
+async def test_session_read_matches_named_ids_only(
+    sid: str, run: str, named: dict[str, str]
+) -> None:
+    """A read that named no session or run is stored under '-', so matching '-' would mark
+    served a key this session never read."""
+    ch = RecordingCH().on("FROM loom.read_receipts", [{"item_key": "package_manager"}])
+    got = await read_receipts.keys_read_in_session(
+        "o", "n", ["package_manager"], datetime(2026, 11, 1), session_id=sid, run_id=run, ch=ch
+    )
+    stmts = ch.statements("FROM loom.read_receipts")
+    if not named:
+        assert got == set() and stmts == []
+        return
+    (stmt,) = stmts
+    assert got == {"package_manager"}
+    for col in ("session_id", "run_id"):
+        assert (f"{col} = {{{col}:String}}" in stmt.sql) is (col in named)
+    assert {c: stmt.params[c] for c in named} == named
 
 
 async def test_author_is_session_owner_on_replay(rec: _Recorder) -> None:

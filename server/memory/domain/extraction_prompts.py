@@ -2016,40 +2016,36 @@ None from `parse_header` crashed request construction. Fixed in
 # schema only the fields a coding fact uses and the two that end a state the
 # user bounds (the parser defaults the rest).
 CODING_SESSION_ANCHOR = "CODING SESSION — REUSABLE CODEBASE KNOWLEDGE ONLY"
-# The head of the coding-session prompt's last section. The coverage sweep copies the
-# OUTPUT SCHEMA up to it, so the sweep is never asked for user corrections.
-USER_CORRECTIONS_BANNER: Final = "=" * 62 + "\nUSER CORRECTIONS"
-
-
-# The coding-session prompt's last section: the second key of its answer.
-_USER_CORRECTIONS_SECTION: Final = (
-    USER_CORRECTIONS_BANNER
-    + """
+# What a capture that counts user corrections is asked beside its facts, after the
+# coding-session prompt (`_extraction_base_prompt`) and after its retry addendum. Any
+# other capture is sent that prompt alone, so its facts are asked for as they were.
+USER_CORRECTIONS_SECTION: Final = """
+==============================================================
+USER CORRECTIONS
 ==============================================================
 
-The JSON object always has a second key, "user_corrections": one item for
-each current user turn that corrects you: it says something you did, said
-or suggested was wrong and says or plainly implies what is right ("no, use
-pnpm, not npm"). Not a correction: a bare refusal ("no", "skip that", "not
-now"), a new request or an instruction that corrects nothing ("run the
-tests first"), a turn that starts with "loom:", or a correction of anyone
-but you. At most one item per turn; report it even when an existing memory
-already says the same. Each item: "turn" (the turn's integer index in
-current_messages), "subject" (snake_case name of what was wrong, as a
-memory key names it: "package_manager"), "claim" (what was wrong, at most
-12 words), "instruction" (what to do instead, at most 12 words),
-"contradicts" (index of the existing memory it says is wrong, else null),
-"stated_by" (index of an existing memory that already states the
-instruction, else null).
+The JSON object has a second key, "user_corrections". It changes nothing
+about "facts": every rule above still applies to them, the stage,
+decision and hedge rules included.
 
-Example. [0:assistant] "I'll install it with npm." [1:user] "no, use pnpm, not npm"
+"user_corrections" has one item for each current user turn that says
+something you did, said or suggested was wrong and says or plainly
+implies what is right ("no, use pnpm, not npm"). Not one: a bare refusal
+("no", "skip that", "not now"), a request that corrects nothing ("run the
+tests first"), a turn that starts with "loom:", or a correction of anyone
+but you. List a correction even when an existing memory states it. An
+item: "turn" (the turn's integer index in current_messages), "subject"
+(snake_case name of what was wrong, as a memory key names it), "claim"
+and "instruction" (what was wrong and what is right, at most 12 words
+each), "contradicts" (index of the existing memory it says is wrong, else
+null) and "stated_by" (index of an existing memory that already states
+the instruction, else null):
 {"turn": 1, "subject": "package_manager", "claim": "install with npm", "instruction": "use pnpm, not npm", "contradicts": null, "stated_by": null}
 
-Every answer has both keys. {"facts": [], "user_corrections": []} is the right
-answer for a session that established nothing reusable and in which the
-user corrected nothing. No markdown. No commentary. Only the JSON object.
+Every answer has both keys: "user_corrections" is [] when no turn
+corrects you.
 """
-)
+USER_CORRECTIONS_RETRY: Final = 'Keep the "user_corrections" key: [] when no turn corrects you.\n'
 
 
 def _coding_session_prompt(fix_record: str = "") -> str:
@@ -2164,7 +2160,7 @@ It does not state an instruction the user now gives for all later work
 OUTPUT SCHEMA
 ==============================================================
 
-Return exactly one JSON object. Its "facts" key is a list of objects:
+Return exactly one JSON object with one key, "facts", a list of objects:
 
   "key": short_snake_case naming the SUBJECT and the ATTRIBUTE, never the
     value (`user_merge_strategy`). A new value for an attribute already
@@ -2226,11 +2222,10 @@ The example's fact in this schema:
 "relations":[{{"s":"request.__init__","v":"indexes_result_of","o":"parse_header"}}],
 "source_message_indices":[0]}}]}}
 
-"facts": [] is the right value for a session that established nothing
+{{"facts": []}} is the right answer for a session that established nothing
 reusable about the code and in which the user stated nothing durable.
 No markdown. No commentary. Only the JSON object.
-
-{_USER_CORRECTIONS_SECTION}"""
+"""
 
 
 _CODING_SESSION_SYSTEM_PROMPT = _coding_session_prompt()
@@ -2314,8 +2309,8 @@ _CODING_SESSION_RETRY_ADDENDUM = """
 
 The previous reply held no usable fact: it was not the JSON object of the
 OUTPUT SCHEMA, or none of its facts was an object with a "key" and a
-"value". Answer again in that schema, under the same rules. {"facts": [],
-"user_corrections": []} is still the right answer for a session with nothing to extract or report.
+"value". Answer again in that schema, under the same rules. {"facts": []}
+is still the right answer for a session with nothing to extract.
 """
 
 

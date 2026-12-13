@@ -131,15 +131,24 @@ def merge_user_corrections(parts: Sequence[tuple[int, Any]]) -> list[dict[str, A
     """The corrections of a window extracted in segments, each item's `turn` moved to the
     whole window (`turn + start`), in segment order; None when any segment's reply did not
     carry the list, so the window counts as not examined rather than as correction-free."""
+    ordered = sorted(parts, key=lambda p: p[0])
     out: list[dict[str, Any]] = []
-    for start, ex in sorted(parts, key=lambda p: p[0]):
+    for i, (start, ex) in enumerate(ordered):
+        # A segment ends where the next starts; the last one where the window does (`validate`).
+        end = ordered[i + 1][0] if i + 1 < len(ordered) else None
         items = getattr(ex, "user_corrections", None)
         if items is None:
             return None
         for item in items:
             turn = item.get("turn")
-            # Not an index: left for `validate` to drop, never shifted into one.
-            index = isinstance(turn, int) and not isinstance(turn, bool) and turn >= 0
+            # Not a turn of this segment: left for `validate` to drop, never shifted onto a
+            # turn of the next one, which this reply never saw.
+            index = (
+                isinstance(turn, int)
+                and not isinstance(turn, bool)
+                and turn >= 0
+                and (end is None or turn + start < end)
+            )
             out.append({**item, "turn": turn + start if index else None})
     return out
 

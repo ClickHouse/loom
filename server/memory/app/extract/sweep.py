@@ -24,7 +24,7 @@ from server.memory.app.extract.models import ExtractedFact, ExtractionError
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.turns import _format_indexed_turns
 from server.memory.domain.extraction_policy import with_policy
-from server.memory.domain.extraction_prompts import USER_CORRECTIONS_BANNER
+from server.memory.domain.extraction_prompts import USER_CORRECTIONS_SECTION
 from server.observability import degradations
 from server.observability.genai import generation_attrs, llm_stage
 from server.settings import settings
@@ -57,18 +57,16 @@ def slim_sweep_system_prompt(system_prompt: str, types_block: str) -> str:
     namespace's entity types block (`entity_types_block`, "" without types).
     Falls back to the full prompt, which already holds the block, when the
     schema header is not found. Pure."""
+    # The sweep is never asked for user corrections; the rest of the prompt it keeps.
+    system_prompt = system_prompt.replace(USER_CORRECTIONS_SECTION, "")
     i = system_prompt.find("OUTPUT SCHEMA")
     if i < 0:
         return system_prompt + _COVERAGE_SWEEP_ADDENDUM
     # The header line and its rule of '=' just above it.
     start = system_prompt.rfind("\n", 0, max(0, i - 1))
     start = system_prompt.rfind("\n", 0, start) + 1 if start > 0 else 0
-    # The schema ends at the examples or at the coding prompt's user corrections, which
-    # the sweep is not asked for.
     j = system_prompt.find("EXAMPLE", i)
-    k = system_prompt.find(USER_CORRECTIONS_BANNER, i)
-    ends = [x for x in (j, k) if x > 0]
-    schema = system_prompt[start : min(ends) if ends else len(system_prompt)].rstrip()
+    schema = system_prompt[start : j if j > 0 else len(system_prompt)].rstrip()
     return _SLIM_SWEEP_ROLE + schema + _COVERAGE_SWEEP_ADDENDUM + types_block
 
 

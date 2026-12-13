@@ -2915,10 +2915,10 @@ List the user corrections session captures recorded in a namespace, with the nam
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `scope` | `Literal['mine', 'all']` | `'mine'` | "mine" lists the caller's own corrections; "all" lists every author's for an admin of the namespace and answers totals only to anyone else. |
-| `weeks` | `int` | `12` | How many ISO weeks back, this one included, the totals and events reach (1-12). |
+| `scope` | `Literal['mine', 'all']` | `'mine'` | "mine" lists the caller's own corrections; "all" lists every author's for an admin of the namespace and answers totals only to anyone else; default "mine". |
+| `weeks` | `int` | `12` | How many ISO weeks back, this one included, the totals and events reach (1-12); default 12. |
 | `include_dismissed` | `bool` | `False` | True also lists dismissed corrections; default false. |
-| `limit` | `int` | `50` | The most events returned, newest first (1-200). |
+| `limit` | `int` | `50` | The most events returned, newest first (1-200); default 50. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
