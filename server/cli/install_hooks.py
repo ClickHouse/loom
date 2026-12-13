@@ -549,25 +549,28 @@ class _Install:
             self._node = resolve_node()[0]
         return self._node
 
-    def bundle(self) -> tuple[Path, bool]:
-        """(the installed bundle, whether this run wrote it), with config.json written."""
+    def bundle(self, *, label: str) -> tuple[Path, bool]:
+        """(the installed bundle, whether this run wrote it), with config.json written;
+        `label` goes to `config`."""
         if self._bundle_error:
             raise self._bundle_error
         if self._bundle is None:
             try:
                 bundle = install_bundle(dry_run=self.dry_run)
-                self.config()
+                self.config(label=label)
             except HookInstallError as e:
                 self._bundle_error = e
                 raise
             self._bundle = bundle
         return self._bundle
 
-    def config(self) -> None:
-        """~/.loom/config.json at this run's server and token, where the hook reads them."""
+    def config(self, *, label: str) -> None:
+        """~/.loom/config.json at this run's server and token, where the hook reads them.
+        The lines it prints name `label`: the client, or Cursor's capture, that first needs
+        the file this run."""
         if self._config is None:
             self._config = write_loom_config(
-                self.server_url, self.token, label="code hook", dry_run=self.dry_run
+                self.server_url, self.token, label=label, dry_run=self.dry_run
             )
         if not self._config:
             raise HookInstallError("the hook reads its server and token from that file")
@@ -581,7 +584,7 @@ class _Install:
         verified = HOOK_CLIENTS[client].allow_verified
         if verified:
             node = "" if client == "opencode" else self.node()
-            bundle, fresh = self.bundle()
+            bundle, fresh = self.bundle(label=client)
             if client == "cursor" and not self.dry_run:
                 _cursor_self_test(node, bundle)
             ours = {} if client == "opencode" else _entries(client, node, bundle)
@@ -633,12 +636,23 @@ class _Install:
         wrapper's text, and the lines `install` prints when it installs or changes the
         capture; None for no capture. `install` writes the wrapper. It exports the server,
         the token's namespace and the `loom` CLI's directory, then runs the shipped
-        capture script."""
-        had = bool(_wrappers(_read(path)))
-        answer = self.record_sessions.answer("cursor", True if had else None, dry_run=self.dry_run)
-        if not (had if answer is None else answer):
+        capture script. A token that names no single namespace keeps a stored capture as
+        it is, its wrapper with the text it has and no lines."""
+        stored = _wrappers(_read(path))
+        answer = self.record_sessions.answer(
+            "cursor", True if stored else None, dry_run=self.dry_run
+        )
+        if not (stored if answer is None else answer):
             return None
         namespace = _only_namespace(self.token)
+        if not namespace and stored:
+            # The kept capture reads this run's token from config.json, as a kept hook does.
+            self.config(label="cursor capture")
+            print(
+                "cursor: transcript capture kept as it is: the token does not name exactly "
+                "one namespace"
+            )
+            return stored[-1], _read(stored[-1]), []
         if not namespace:
             print(
                 "cursor: transcript capture was not installed: the token does not name exactly "
@@ -646,7 +660,7 @@ class _Install:
                 "(integrations/cursor/README.md)"
             )
             return None
-        bundle, _ = self.bundle()
+        bundle, _ = self.bundle(label="cursor capture")
         wrapper = bundle / _WRAPPER
         loom = Path(shutil.which("loom") or Path(sys.executable).with_name("loom")).resolve()
         text = (
@@ -829,7 +843,7 @@ def install_hooks(
             if client in chosen:
                 run.install(client)
             else:
-                run.config()
+                run.config(label=client)
         except (HookInstallError, OSError) as e:
             print(f"ERROR ({client}): {e}", file=sys.stderr)
             failed.append(client)

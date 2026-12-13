@@ -81,30 +81,28 @@ that holds parts.
 
 ### Under the Postgres authority
 
-Under the Postgres authority the three tables have Postgres twins,
+Under the Postgres authority the suites live in Postgres alone, in
 `loom.suite_revisions`, `loom.suite_result_sets` and `loom.suite_drafts`
-(`server/knowledge/store/pg_suites.py`), and both stores are written while a build that
-writes ClickHouse alone may still serve ([rolling upgrades](rolling-upgrades.md), "The
-regression suites in Postgres"). Each row carries an `id` in both stores; a ClickHouse
-row with `id` `''` is one such a build sent.
+(`server/knowledge/store/pg_suites.py`): no read or write sends a ClickHouse statement
+([rolling upgrades](rolling-upgrades.md), "The regression suites in Postgres").
 
 - A write (publish, `submit_results`, `add_draft`, `dismiss_drafts`) runs one Postgres
   transaction on a short dedicated session that holds the namespace's suite lock, waited
-  for 2 s, then 503. A publish holds it exclusive and takes its claim after it; the
-  other writes hold it shared, so they do not wait for each other. For each insert the
-  write commits a `loom.suite_sends` row, inserts the Postgres row in the transaction,
-  sends the ClickHouse insert, and deletes the send row; then it commits. A cancelled
-  request still runs the transaction to its end.
-- A read takes from Postgres every row but the copies stamped at or after the
-  backfill's boundary, and from ClickHouse the rows with `id` `''` stamped at or after
-  it, and adds the two up: the higher revision is the head, the requirement and the
-  document selection each come from the higher revision that states one, result set
-  counts of one kind add and the deciding set is the greater by the same order. A draft
-  is pending when neither side dismisses it or holds it in a revision.
-- The `suites_backfill` worker copies the `id` `''` rows into Postgres a page at a time,
-  each page under the namespace's lock held shared. It walks the namespaces in key order
-  and records the last one it copied, so a pass cut short goes on from there, and moves
-  the boundary to the walk's start less an hour once the walk ends.
+  for 2 s, then 503. A publish holds it exclusive and takes no claim; the other writes
+  hold it shared, so they do not wait for each other. A cancelled request still runs the
+  transaction to its end.
+- A read is one Postgres statement: a suite's head is its highest revision, and the
+  requirement and the document selection each come from the highest revision at or
+  below it that states one. A draft is pending while no dismissal and no revision of its
+  suite names it.
+- A process that boots under the Postgres authority first copies the rows a
+  ClickHouse-only deployment left in the three ClickHouse tables, once
+  (`server/knowledge/app/suites_boot.py`). It walks the namespaces in key order and
+  copies each a page at a time, each page under the namespace's lock held shared, and
+  records the last namespace it copied, so a boot cut short goes on from there and
+  processes booting together share the walk. A copy's id is derived from the row, so a
+  second copy inserts nothing. Once the walk ends, `loom.suites_backfill` records it and
+  no later boot copies.
 
 ## Publishing
 
@@ -121,9 +119,10 @@ In order:
    every live replica stores a document selection
    ([rolling upgrades](#rolling-upgrades)). The highest of the three is the one checked.
 4. A claim on the namespace's suites, held for the rest of the call. A publish that
-   cannot take it within 5 seconds answers 503.
-5. Under the claim, two reads: the current revision of every suite of the namespace
-   (coverage only) and this suite's current row with its cases.
+   cannot take it within 5 seconds answers 503. Under the Postgres authority, the
+   namespace's suite lock held exclusive instead, waited for 2 seconds.
+5. Under the claim or the lock, two reads: the current revision of every suite of the
+   namespace (coverage only) and this suite's current row with its cases.
 6. The coverage rules, on the selections in force after the publish: a first revision
    covers a key, a key prefix, a document address or an address prefix, and a suite
    that covers something holds a case. Then the origin rule (below), which needs the
@@ -845,10 +844,9 @@ stay stored until the namespace is erased.
 Under the Postgres authority the step also deletes the Postgres rows, which the census
 counts as `pg:loom.suite_revisions`, `pg:loom.suite_result_sets` and
 `pg:loom.suite_drafts`. It runs on the saga's long session and takes the namespaces'
-suite locks exclusive. While a send row of them is live it rolls back and sleeps until
-that row's deadline; the third try that finds one fails the step, and the saga runs it
-again. With none it deletes the three tables' ClickHouse rows, each mutation waited for
-to its end, then their Postgres rows and the send rows, and commits. The transaction
+suite locks exclusive, so no write and no page of the boot's copy commits beside it. It
+deletes the three tables' ClickHouse rows, which a ClickHouse-only deployment left, each
+mutation waited for to its end, then their Postgres rows, and commits. The transaction
 sends nothing to Postgres until the three mutations are done, so its idle timeout
 covers the three whole waits (`erasure_mutation_wait_s` each).
 

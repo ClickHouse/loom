@@ -74,7 +74,7 @@ class PassDetail:
 
     at: str = ""  # ISO 8601 UTC, when the pass finished the repository
     outcome: Outcome = ""
-    error: str = ""  # failed: the error, first 500 characters
+    error: str = ""  # failed: the error as `caller_text` shows it, first 500 characters
     skipped_reason: str = ""  # skipped: why (no git mirror on this host)
     failures: int = 0  # consecutive failed passes
     head: str = ""  # the indexed head the pass saw

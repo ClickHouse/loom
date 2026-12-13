@@ -202,9 +202,9 @@ async def pg_conn(pg_authority: str) -> AsyncIterator[Any]:
 @pytest.fixture
 async def process_ch(pg_authority: str) -> AsyncIterator[None]:
     """This process's ClickHouse client, connected as a server's is, for a test that commits
-    here: the commit reads the namespace's review rule and its required regression
-    suites through it, and refuses with 503 when a read it needs fails. After
-    `pg_authority`, so a test that skips never connects it."""
+    here: the commit reads the namespace's review rule through it, and refuses with 503
+    when a read it needs fails. After `pg_authority`, so a test that skips never connects
+    it."""
     from server.core.ch import get_client
 
     ch = get_client()
