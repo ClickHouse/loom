@@ -38,9 +38,12 @@ class Cursor:
     """Where the pass stands: the sweeps over every namespace it has finished, and in
     the sweep under way the namespace it is in, the leg of that namespace and the last
     key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
-    `began` is when the sweep under way began and `since` when the one before it did
-    (ISO, UTC; empty for none). `keyed` counts the sweeps finished since a sweep keys
-    the row links: a read finds a link's row by that key."""
+    `began` is when the sweep under way began, and `since` where its window starts:
+    when the sweep before it began, or, when that one passed a namespace of a suspended
+    org, the earlier of that and where that one's window started (ISO, UTC; empty for
+    none). `keyed` counts the sweeps finished since a sweep keys the row links: a read
+    finds a link's row by that key. `passed_suspended` says the sweep under way passed
+    a suspended org's namespace."""
 
     sweeps: int = 0
     org: str = ""
@@ -50,6 +53,7 @@ class Cursor:
     began: str = ""
     since: str = ""
     keyed: int = 0
+    passed_suspended: bool = False
 
     def passed(self, org: str, namespace: str) -> bool:
         """Whether a sweep that keys links has gone past the namespace."""
@@ -61,29 +65,31 @@ class Cursor:
 
     def written_since(self) -> datetime | None:
         """The time from which a sweep reads key links and rows: a key link seen, or a
-        row whose head was written, since the sweep before this one began, less the
-        clock margin. None in a first sweep, which reads every one."""
+        row whose head was written, from `since` on, less the clock margin. None in a
+        first sweep, which reads every one."""
         try:
             return datetime.fromisoformat(self.since) - _CLOCK_MARGIN if self.since else None
         except ValueError:
             return None
 
     def text(self) -> str:
-        """The cursor as the status row stores it: eight elements, `keyed` last, so
-        the build before reads the first seven as its own. What is too long to store is
-        left blank, the last key first, then the leg, then the namespace: the next pass
-        reads from the start of what is left."""
+        """The cursor as the status row stores it: eight elements, `keyed` the eighth,
+        so the build before reads the first seven as its own, and a ninth, true, when
+        the sweep passed a suspended org's namespace. What is too long to store is left
+        blank, the last key first, then the leg, then the namespace: the next pass reads
+        from the start of what is left."""
         when = [self.sweeps, self.began, self.since]
+        last = [self.keyed, True] if self.passed_suspended else [self.keyed]
         for where in (
             [self.org, self.namespace, self.leg, list(self.after)],
             [self.org, self.namespace, self.leg, []],
             [self.org, self.namespace, "", []],
             [self.org, "", "", []],
         ):
-            text = json.dumps([*when, *where, self.keyed], ensure_ascii=False, separators=_COMPACT)
+            text = json.dumps([*when, *where, *last], ensure_ascii=False, separators=_COMPACT)
             if len(text) <= MAX_CURSOR:
                 return text
-        return json.dumps([*when, "", "", "", [], self.keyed], separators=_COMPACT)
+        return json.dumps([*when, "", "", "", [], *last], separators=_COMPACT)
 
     @classmethod
     def parse(cls, text: str) -> Cursor:
@@ -106,8 +112,17 @@ class Cursor:
         leg = parts[5] if parts[5] in LEGS else LEGS[0]
         after = parts[6] if isinstance(parts[6], list) else []
         keyed = max(parts[7], 0)
+        passed_suspended = parts[8:9] == [True]
         return cls(
-            sweeps, parts[3], parts[4], leg, tuple(str(a) for a in after), began, since, keyed
+            sweeps,
+            parts[3],
+            parts[4],
+            leg,
+            tuple(str(a) for a in after),
+            began,
+            since,
+            keyed,
+            passed_suspended,
         )
 
 

@@ -96,12 +96,14 @@ _ROW_KEY = "agent, user_id, session_id, memory_key"
 _HEAD = "memory_id, memory_key, agent, user_id, session_id, content_sha256"
 
 
-def _heads_sql(columns: str, found: str, kept: str = "") -> str:
-    """`columns` of the heads of the rows `found` finds that `kept` keeps, read in two
-    steps: the sort keys of the stored versions `found` finds, without FINAL, then the
-    heads of those keys under FINAL, which merges only their granules. Read by an id or
-    a key name alone, FINAL merges the namespace's heads. A key's head can carry another
-    id than an older version of it, so a condition on ids is tested again in `kept`."""
+def _heads_sql(columns: str, found: str, kept: str) -> str:
+    """A read of `columns` of heads in two steps. The first reads, without FINAL, the
+    sort keys of the stored versions that match `found`. The second reads the heads of
+    those keys under FINAL, which merges only their granules, and keeps those that
+    match `kept` (every one when it is empty). Read by an id or a key name alone, FINAL
+    merges every head of the namespace. A key's head can carry another id than an
+    older version of that key, so a condition on ids in `found` is repeated in
+    `kept`."""
     where = f"\n            WHERE {kept}" if kept else ""
     return f"""
             SELECT {columns}
@@ -538,11 +540,10 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
 
     `owed` reads each link's newest copy: a test over every stored copy would pass over
     a link written again without a key while an older copy has one, and the merge
-    would then remove the key. `heads` finds a row by id as a read by id does: the keys
-    any version of the id was written under, then those keys under `FINAL`. A link
-    whose row is gone, or is stored under another user, joins nothing and is left. An
-    id two keys hold takes the key of a row that holds the link's value now, else of a
-    holder, else the least key.
+    would then remove the key. `heads` finds a row by id as a read by id does
+    (`_heads_sql`). A link whose row is gone, or is stored under another user, joins
+    nothing and is left. An id two keys hold takes the key of a row that holds the
+    link's value now, else of a holder, else the least key.
 
     A pair link of a 'high' row to a pair the row does not name gets no key: the row's
     other links are taken to be gone (`temporal_sql.edge_holder_sql`), so a keyed copy
@@ -554,6 +555,13 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
     if tables is PAIRS:
         holder = EDGE_HOLDER_SQL
         named = "AND (h.sensitivity != 'high' OR hasAll(h.entities, [l.entity_a, l.entity_b]))"
+    owed = "memory_id IN (SELECT memory_id FROM owed)"
+    heads = _heads_sql(
+        "memory_id, user_id, agent, session_id, memory_key, content_sha256, sensitivity,"
+        f" entities, ({holder}) AS holds",
+        owed,
+        owed,
+    )
     return f"""
         INSERT INTO {tables.rowed}
             ({", ".join(link_columns(tables))})
@@ -564,16 +572,7 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
               AND memory_id <= {{last:UUID}}
               AND {_NO_KEY}
         ),
-        heads AS (
-            SELECT memory_id, user_id, agent, session_id, memory_key, content_sha256,
-                   sensitivity, entities, ({holder}) AS holds
-            FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND (agent, user_id, session_id, memory_key) IN (
-                  SELECT agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND memory_id IN (SELECT memory_id FROM owed))
-            WHERE memory_id IN (SELECT memory_id FROM owed)
+        heads AS ({heads}
         )
         SELECT {{org:String}}, {{ns:String}}, {of_link},
                h.agent, h.session_id, h.memory_key

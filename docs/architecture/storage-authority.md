@@ -1048,15 +1048,17 @@ lease into it, so the time one namespace's publish takes sets the rate
 ([delivery drain rate](../benchmarks/results.md#delivery-drain-rate)).
 
 A memory row reaches ClickHouse after its commit and carries the time it was written. The
-`graph_relink` worker's later sweeps read the key links seen and the rows written since the
-sweep before began, so a sweep begins no later than the commit of the oldest memory row
-Postgres still owes ClickHouse (`pg_memory.oldest_owed_row_commit`). A row published after a
-sweep passed its namespace is then read by the next one. A parked delivery counts too, since
-a retry sends it, and holds every sweep's start back until it is retried or deleted
-(`parked_deliveries` counts them); one parked because its payload was cleared never sends
-and does not count. Deliveries of a suspended, deleting or deleted org do not count either:
-no claim takes them, and the sweep passes that org's namespaces. Under the ClickHouse
-authority a write is in ClickHouse when it answers, and a sweep begins at its own start.
+`graph_relink` worker's later sweeps read the rows written since the sweep before began, so
+a sweep begins no later than the commit of the oldest memory row Postgres still owes
+ClickHouse (`pg_memory.oldest_owed_row_commit`). A row published after a sweep passed its
+namespace is then read by the next one. A parked delivery counts too, since a retry sends
+it, and holds every sweep's start back until it is retried or deleted (`parked_deliveries`
+counts them); one parked because its payload was cleared never sends and does not count.
+Deliveries of a suspended, deleting or deleted org do not count either, since no claim takes
+them. A sweep passes that org's namespaces. When it passed a suspended org's, the next
+sweep's window starts where its own did, so the rows that org wrote since a sweep last read
+its namespaces are read once it is active again. Under the ClickHouse authority a write is
+in ClickHouse when it answers, and a sweep begins at its own start.
 
 ### Only durable revisions are published
 

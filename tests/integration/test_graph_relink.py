@@ -767,12 +767,8 @@ async def test_a_later_sweep_judges_only_the_rows_written_since_the_sweep_before
     )
 
 
-async def _sweeps_around(
-    ch: Any, org: str, monkeypatch: pytest.MonkeyPatch, between: Callable[[], Awaitable[None]]
-) -> tuple[Any, Any, Any, _Inserts]:
-    """The first two sweeps over a graph fixture in the test's namespace, `between` run
-    after the first, then a sweep of every key link and row: (first, second, every,
-    what the last inserted)."""
+def _sweep_only_ours(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
+    """A sweep visits the test's namespace alone."""
     from server.memory.app import graph_relink
 
     ours = (org, NS)
@@ -781,6 +777,17 @@ async def _sweeps_around(
         return [ours][:limit] if ours >= (org, namespace) else []
 
     monkeypatch.setattr(graph_relink.store, "namespaces_from", only_ours)
+
+
+async def _sweeps_around(
+    ch: Any, org: str, monkeypatch: pytest.MonkeyPatch, between: Callable[[], Awaitable[None]]
+) -> tuple[Any, Any, Any, _Inserts]:
+    """The first two sweeps over a graph fixture in the test's namespace, `between` run
+    after the first, then a sweep of every key link and row: (first, second, every,
+    what the last inserted)."""
+    from server.memory.app import graph_relink
+
+    _sweep_only_ours(monkeypatch, org)
     await _legacy_naming(ch, org, "Alice knows Bob", "held", "alice", "bob")
     await _legacy_stated(ch, org, "I no longer like jazz", JAZZ, "denied")
     first = await graph_relink.relink(ch, Cursor())
@@ -839,6 +846,44 @@ async def test_a_row_published_after_a_sweep_passed_it_is_linked_by_the_next(
     first, second, every, inserts = await _sweeps_around(ch, org, monkeypatch, published)
 
     assert (first.found, second.found) == (3, 1)
+    assert (every.found, every.keyed, inserts.rows) == (0, 0, {})
+
+
+async def test_a_key_link_seen_before_a_sweep_passed_a_suspended_org_is_read_once_it_is_back(
+    ch, org, monkeypatch
+) -> None:
+    # A key link seen after the first sweep began, then a sweep while the org is
+    # suspended, which passes its namespace, then one once it is active again. Fails
+    # when the sweep that passed it starts the next window at its own start: no sweep
+    # reads that key link then, and the row it names keeps no link at its value.
+    from server.core import org_registry
+    from server.memory.app import graph_relink
+
+    now = naive_utc_now()
+    starts = iter([now - timedelta(hours=2), now, now])
+    refusals = iter([[], [org], []])
+
+    async def sweep_start(refused: list[str]) -> str:
+        return next(starts).replace(microsecond=0).isoformat()
+
+    async def work_refused() -> list[str]:
+        return next(refusals)
+
+    monkeypatch.setattr(graph_relink, "_sweep_start", sweep_start)
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    _sweep_only_ours(monkeypatch, org)
+    await _legacy_stated(ch, org, "I like jazz", JAZZ, "first")
+    first = await graph_relink.relink(ch, Cursor())
+    await _legacy_stated(
+        ch, org, "I like soul", ("user", "like", "soul"), "late", now - timedelta(hours=1)
+    )
+
+    passed = await graph_relink.relink(ch, first.cursor)
+    back = await graph_relink.relink(ch, passed.cursor)
+
+    assert (first.found, passed.found, back.found) == (1, 0, 1)
+    inserts = _Inserts(ch)
+    every = await graph_relink.relink_namespace(inserts, Cursor(3, org, NS))
     assert (every.found, every.keyed, inserts.rows) == (0, 0, {})
 
 

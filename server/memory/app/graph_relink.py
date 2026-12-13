@@ -32,8 +32,16 @@ A first sweep reads every key link and every row. A later one reads, for the thi
 fourth legs, the key links seen since the sweep before it began, and for the last
 three, which read a row's text, the rows whose head was written since then. A row
 written since under a key link seen before was written by a build that links its own
-facts: it holds nothing by that link, and a later sweep gives it no link at no value.
-Under FINAL a page reads only the heads of its own rows, found by their sort keys
+facts and holds nothing by that link: the link at `NO_VALUE` a read of every key link
+would write for it changes no judgement. Two things keep that window whole. Every
+writer stamps a key link with the time it lands, a replayed write too
+(`projections.write_entity_triples`). A sweep passes the namespaces of an org that is
+not active. When it passed a suspended org's, the next sweep's window starts no later
+than its own did, so what that org wrote is read once it is active again; a deleting or
+deleted org is never active again.
+
+A page's own reads take their heads under FINAL in two steps: the sort keys of its
+rows, then the heads of those keys, so the merge covers only their granules
 (`store.graph_relink._heads_sql`).
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
@@ -41,6 +49,7 @@ that was erased gets no link: the candidates are read from the rows as they are.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -73,6 +82,8 @@ from server.memory.store import graph_relink as store
 from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
 from server.workers import pass_context
+
+log = logging.getLogger(__name__)
 
 # Key links, rows of their keys, or rows, one page reads.
 PAGE = 1000  # not a setting: the page size of one read
@@ -140,16 +151,28 @@ async def relink(
         )
         for org, namespace in names[:_NAMESPACES]:
             if (org, namespace) != (progress.cursor.org, progress.cursor.namespace):
-                progress.cursor = _at_namespace(at, org, namespace)
+                progress.cursor = _at_namespace(progress.cursor, org, namespace)
             if not org_registry.takes_work(org, refused):
-                continue  # its org is not active on this cell: the sweep passes it
+                # Its org is not active on this cell: the sweep passes it. A suspended org
+                # can be active again, and what it wrote is read then.
+                if not org_registry.retired(org):
+                    progress.cursor = replace(progress.cursor, passed_suspended=True)
+                continue
             pass_context.set_namespace(namespace)
             if not await _relink_namespace(ch, progress, budget, page):
                 return progress
+        at = progress.cursor
         if len(names) <= _NAMESPACES:
-            # The next sweep reads the rows written since this one began.
-            progress.cursor = Cursor(at.sweeps + 1, since=at.began, keyed=at.keyed + 1)
+            # The next sweep reads what was written since this one began. When this one
+            # passed a suspended org, it reads from the earlier of that and where this
+            # one's window starts: ISO times of one form compare as text, "" first.
+            since = min(at.since, at.began) if at.passed_suspended else at.began
+            progress.cursor = Cursor(at.sweeps + 1, since=since, keyed=at.keyed + 1)
             progress.swept = True
+            if at.passed_suspended:
+                log.info(
+                    "graph_relink: passed a suspended org; the next sweep reads from %r", since
+                )
         else:
             progress.cursor = _at_namespace(at, *names[_NAMESPACES])
         pass_context.set_cursor(progress.cursor.text())
@@ -177,7 +200,15 @@ _Leg = Callable[[Any, Cursor, Progress, int], Awaitable["store.Page | store.Reti
 
 def _at_namespace(at: Cursor, org: str, namespace: str) -> Cursor:
     """The start of a namespace in the sweep `at` is in."""
-    return Cursor(at.sweeps, org, namespace, began=at.began, since=at.since, keyed=at.keyed)
+    return Cursor(
+        at.sweeps,
+        org,
+        namespace,
+        began=at.began,
+        since=at.since,
+        keyed=at.keyed,
+        passed_suspended=at.passed_suspended,
+    )
 
 
 async def relink_namespace(
