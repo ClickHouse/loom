@@ -149,6 +149,14 @@ async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
     return n + await ledger_steps.delete_search_misses_by_user(org, spellings)
 
 
+async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
+    """The user's code traces and outcome rows: those filed under the user id, and those
+    made with a token of any of the user's spellings (`CODE_CALLER`)."""
+    return await ledger_steps.delete_code_search_trace_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     """The reports the user filed, and the user's name on the reports they took."""
     return await ledger_steps.delete_knowledge_reports_by_user(
@@ -423,6 +431,47 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
     return dropped
 
 
+async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
+    """Wait until no fill statement of the postings worker in these namespaces can
+    still write a posting, or in any namespace of the org for None: one that read a
+    chunk before `chunks.supersede` ended would write its postings after the delete.
+    The worker records each fill statement's start before it sends it, and a statement
+    that starts later reads no erased chunk. Nothing, unless a namespace filled inside
+    the fence."""
+    wait_s = await memory_steps.chunk_terms_fill_wait_seconds(org, namespaces)
+    if wait_s > 0:
+        await sleep(wait_s)
+
+
+async def _step_erase_chunk_terms_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The postings of the user's chunks, once no fill statement of the org that began
+    before the chunk step ended can still write one."""
+    await _wait_out_terms_fill(org, None, sleep)
+    return await memory_steps.delete_chunk_terms_by_user(org, user_id)
+
+
+async def _step_erase_chunk_terms_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's postings, after the same wait on its own fill statements."""
+    await _wait_out_terms_fill(org, namespaces_of(namespace), sleep)
+    return await memory_steps.delete_chunk_terms_by_namespace(org, namespace)
+
+
+async def delete_chunk_terms_of_fill(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Every posting of the namespace, for the postings worker's answer to a reset: the
+    term rows, then every row once none is left, as the namespace's erasure deletes
+    them. The rows are derived from chunks `loom.chunks` still holds, and the worker
+    writes them again. False when a chunk written during the delete kept term rows: the
+    chunk rows stay, and a sweep would read their chunks as filled."""
+    _rows, every = await memory_steps.delete_namespace_chunk_terms(org, namespace, ch=ch)
+    return every
+
+
 async def _step_drop_chunk_vectors_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -560,7 +609,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
-    ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_user),
+    ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),
@@ -659,8 +708,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # namespace.
     ("chunks.supersede", memory_steps.supersede_chunks_by_user),
     # The postings of the user's chunks, found by their chunk rows and not through
-    # loom.chunks, whose rows a purge has deleted by now.
-    ("chunk_terms.erase", memory_steps.delete_chunk_terms_by_user),
+    # loom.chunks, whose rows a purge has deleted by now. The step first waits out a
+    # fill statement of the postings worker that began before the step above ended.
+    ("chunk_terms.erase", _step_erase_chunk_terms_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
@@ -737,7 +787,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # deletes the original blob bytes and tombstones the whole-document rows.
     ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
     # The postings of the namespace's chunks: the words of the text the step above hid.
-    ("chunk_terms.erase", memory_steps.delete_chunk_terms_by_namespace),
+    ("chunk_terms.erase", _step_erase_chunk_terms_by_ns),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_tombstone_documents_by_ns),

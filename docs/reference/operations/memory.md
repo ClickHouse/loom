@@ -158,6 +158,39 @@ One scope grammar for every write that can touch more than one row.
 | `protected` | `ApplyProtected` | How many of `rows` are pinned, verified or carry file rules. |
 | `rows` | `list[ApplyRow]` | One entry per matched row, and for `target.rows` one per row named, in the order sent: its identity, status, version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
 
+## `memory.apply_everywhere`
+
+Make a memory kept for one session, branch or person apply everywhere, as a new version that drops its scope tags; `undo` restores the scope the last one removed.
+
+`POST /v1/memory.apply_everywhere` · MCP `loom_memory_apply_everywhere` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `memory_id` | `str` | `''` | The memory's id; or name it by namespace and memory_key. |
+| `namespace` | `str` | `''` | The namespace that holds memory_key; read only with a key. |
+| `memory_key` | `str` | `''` | The memory's key, with namespace; or name it by memory_id. |
+| `agent` | `str` | `''` | Narrows a key to one writer's agent; '*' or empty matches any writer. |
+| `user_id` | `str` | `''` | Narrows a key to this user's rows; '' or '-' matches any. |
+| `session_id` | `str` | `''` | Narrows a key to this session's rows; '' or '-' matches any. |
+| `undo` | `bool` | `False` | True restores the scope the last apply-everywhere removed. |
+| `if_match_sha256` | `str` | `''` | The content hash from the read; a changed memory answers 409. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `applied` | `bool` | True when a new version was written. |
+| `reason` | `Literal['', 'not_found', 'not_scoped', 'nothing_to_undo', 'history_behind']` | Why nothing was written: `not_found` (no live row the caller can write), `not_scoped` (it applies everywhere already), `nothing_to_undo` (its last change was not an apply everywhere) or `history_behind` (its history is not caught up… |
+| `memory_id` | `str` | The memory's id; '' when not found. |
+| `memory_key` | `str` | The memory's key; '' when not found. |
+| `namespace` | `str` | The namespace that holds the memory; '' when not found. |
+| `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
+| `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written; '' for any other scope. |
+| `new_version` | `int \| None` | The written version; None when nothing was written. |
+| `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
+| `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
+| `duplicate_of` | `str \| None` | The memory_id of the row the written version restates, '' for none; None when nothing was written. |
+
 ## `memory.ask`
 
 Ask a question and get a grounded answer synthesized from the caller's recalled memories (or, with allow_synthesis=False, just the memories).
@@ -1178,6 +1211,9 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `said_by` | `Literal['', 'user', 'assistant', 'mixed']` | Who said it, from the row's `source_role:user` and `source_role:assistant` tags (memory_stage.said_by_of); "" for a row with neither. |
 | `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which session start leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
+| `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
+| `fact_branch` | `str` | The branch a branch row is kept for; left out on any other row. |
+| `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
 | `lock_until` | `datetime \| None` | When the lock lapses; None = open-ended, or no lock. |
@@ -1261,7 +1297,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
-| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` is filled, and every other count is 0. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are filled, and every other count is 0. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1277,6 +1313,8 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
+| `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 
 ## `memory.history`
 
@@ -1597,10 +1635,11 @@ List memory keys under this identity, optionally filtered.
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
 | `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:<12>.<8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
 | `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
+| `applies` | `Literal['', 'session', 'branch', 'person']` | `''` | Only memories kept for one session, one branch or one person (`fact_scope`). '' = no filter. |
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage` and `instruction_refs`. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `instruction_refs` and the scope fields. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 
 | Output field | Type | Meaning |
@@ -1914,6 +1953,8 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, to read the page after it. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 | `mine` | `bool` | `False` | Only the session memories waiting for the caller's review: captures (`source_class` extracted, a session id) still proposed. |
+| `offered_before` | `datetime \| None` | `None` | With mine: when the caller was last offered a review, in an earlier session. |
+| `corrected` | `bool` | `False` | With count_only and mine: also count `corrected_7d` (one more read). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1921,6 +1962,9 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `total` | `int` | Proposals in scope from the cursor's position on, before `only` and `limit`, up to the scan cap; exact with `count_only`. |
 | `next_cursor` | `str` | Send as `cursor` to read the next page. |
 | `policy` | `ProposalPolicy` | The namespace's proposal policy: `mode` (manual / auto) and thresholds. |
+| `expiring_3d` | `int` | With count_only and mine: the waiting session memories `mine` counts that were last written before offered_before and are dropped by the expiry rule within 3 days. 0 otherwise. |
+| `corrected_7d` | `int` | With count_only, mine and corrected: the session memories `mine` covers that were deleted in this namespace in the last 7 days. 0 otherwise. |
+| `capture_ttl_days` | `int` | With mine: the deployment's memory_capture_proposal_ttl_days, the days an offered session memory waits before it is dropped. 0 otherwise. |
 
 ## `memory.provenance`
 
@@ -1947,8 +1991,8 @@ Resolve a memory's origin for user-facing provenance.
 | `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
 | `source_label` | `str` | human-readable origin |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
-| `thread_exists` | `bool` | Whether the source conversation transcript is still retained (recording may be off per-namespace, or the 180-day conversation TTL may have lapsed) where the caller's read scope reads it. |
-| `thread_title` | `str` | The retained thread's title; empty when the thread is gone or untitled. |
+| `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
+| `thread_title` | `str` | The live thread's title; empty when the thread is not live for the caller or is untitled. |
 | `agent` | `str` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
@@ -2482,7 +2526,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 ## `memory.set`
 
-Save a fact to Loom — shared across every AI tool the user runs; native memory is the Claude-only scratchpad.
+Save a durable fact to Loom, which teammates and the user's other tools share.
 
 `POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent
 
@@ -2571,6 +2615,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `coverage_sweep` | `bool \| None` | `None` | The coverage sweep (turn- and sentence-level second reading) per call — None = the namespace, then the density gates. |
 | `agent_learnings` | `bool \| None` | `None` | None follows memory_extract_agent_learnings (default off); false skips filing the assistant's rules for this call, and true while the setting is off is named in ignored_args. |
 | `proposed` | `bool` | `False` | Store each extracted fact as waiting for review: served only once its writer keeps it. |
+| `expire_offered_before` | `datetime \| None` | `None` | Before writing, reject the caller's waiting session memories in this namespace last written before this instant and older than memory_capture_proposal_ttl_days (`expired`), then the oldest of those past memory_capture_proposal_cap… |
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
 | `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor gave no start, or one on a later day than their end; not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
@@ -2593,7 +2638,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
 | `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
-| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off, and `proposed` in a namespace that is not the caller's own. |
+| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off, and `proposed` and `expire_offered_before` in a namespace that is not the caller's own. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
 | `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |
@@ -2792,7 +2837,7 @@ Remove the write-time pin from one live memory.
 
 ## `memory.update`
 
-Key-addressed update: the fact changed or got more specific.
+Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update` · MCP `loom_memory_update` · role `writer` · write
 
@@ -2831,7 +2876,7 @@ Key-addressed update: the fact changed or got more specific.
 
 ## `memory.update_by_id`
 
-Update a memory by UUID with an optimistic concurrency check.
+Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update_by_id` · MCP `loom_memory_update_by_id` · role `writer` · idempotent
 

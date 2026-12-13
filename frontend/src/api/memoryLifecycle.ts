@@ -52,12 +52,22 @@ export interface MemoryEvidenceItem {
   observed_at: string | null;
   content: string;
   span: string;
+  /** The recorded conversation the turn is in, when the caller can open it; "" otherwise. */
+  thread_id?: string;
+  /** The turn in that conversation while it is live; "" otherwise. */
+  msg_id?: string;
+  /** Whether `thread_id` names a conversation the caller can open; null for a turn whose
+   *  capture named no session, for a memory, and for an evidence row the caller cannot
+   *  read. A server that predates turn links leaves it out. */
+  recorded?: boolean | null;
 }
 
+/** `degraded` names `memory.evidence: turn_links_unread` when the conversation links could
+ *  not be read: no item then carries one, whether or not its session is recorded. */
 export async function memoryEvidence(
   id: Identity,
   memoryKey: string,
-): Promise<{ found: boolean; items: MemoryEvidenceItem[]; truncated: boolean }> {
+): Promise<{ found: boolean; items: MemoryEvidenceItem[]; truncated: boolean; degraded?: string[] }> {
   return post("/v1/memory.evidence", { ...id, memory_key: memoryKey, limit: 20 });
 }
 

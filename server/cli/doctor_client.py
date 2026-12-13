@@ -1463,7 +1463,8 @@ def client_checks(
     now: float | None = None,
 ) -> list[Check]:
     """Every client-side line, in reading order: server, token, auth,
-    namespace, the two clients' wiring, the hooks' Node, stranded captures."""
+    namespace, the two clients' wiring, the hooks' Node, stranded captures,
+    the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
@@ -1524,6 +1525,9 @@ def client_checks(
     checks.extend(codex_checks(home, base_url, env=env, post_json=probe, now=now))
     checks.extend(node_checks(home, env, project))
     checks.append(flush_check(tmp, now))
+    from server.cli.native_memory import native_memory_checks  # it imports this module
+
+    checks.extend(native_memory_checks(home, env, project))
     return checks
 
 

@@ -135,8 +135,8 @@ empty, so an install without one refuses to start. The cell's name and the route
 are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment that
 holds many orgs with no router ([with no router](../architecture/cells.md#with-no-router))
 takes the overlay over the EKS one alone and names its bucket the same way; the router's
-limit, the Postgres parameter, payload clearing and the extractor's sizes below do not apply
-to it.
+limit, the Postgres parameter, payload clearing and the extractor's and the embedding
+worker's sizes below do not apply to it.
 
 ClickHouse advises keeping a table under about 1,000 partitions, and the tables that
 partition by org (`namespaces`, `user_state`, `namespace_grants` and the rest) hold one
@@ -209,6 +209,11 @@ every model call counted. A pass reads the cap before its calls; the rows of a n
 past it wait for a later pass, and a namespace with its own `daily_cost_cap_usd` keeps that
 cap. A ClickHouse-only deployment keeps the defaults: 40 rows a pass 60 s apart, one call at
 a time, and $1.00.
+
+It sizes the embedding worker for re-embedding after a restore: passes of 4,000 stubs back
+to back with four embedding calls in flight, where the defaults embed 100 stubs a pass 5 s
+apart, one call at a time
+([sizing](cell-administration.md#size-a-hosted-cells-re-embedding)).
 
 Two settings are not the chart's. After attach, bound the cell at half of that advice with
 the router operator credential:

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A plugin-only client's status check. No Loom checkout, Python or SDK needed.
-import { readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -25,6 +25,8 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { claudeStartDir } from "../lib/claude-start-dir.mjs";
+import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
   entryIsFixed,
@@ -33,6 +35,7 @@ import {
   hooksServerUrl,
   installContext,
   installMode,
+  installNative,
   installPointers,
   installRecall,
   ranAsPlugin,
@@ -44,6 +47,8 @@ import {
 import { pointersStatus } from "../lib/pointers-status.mjs";
 import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
+import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
+import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -100,6 +105,12 @@ export async function clientStatus({
   // The checkout's last saved repository rules sync (`lastSyncOutcome`), where
   // the memory plane runs; unset elsewhere.
   instructionsSync,
+  // Under Codex, whether it runs every wired hook (`untrustedHooks`): an
+  // untrusted prompt hook never applies a `loom:` switch. Unset elsewhere.
+  trust = null,
+  // The native memory beside Loom (`nativeStatusLine`), in the doctor's
+  // words; "" where it cannot be read.
+  native = "",
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -200,6 +211,7 @@ export async function clientStatus({
     if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block${rule}`);
     else add("instructions", "WARN", missingBlockMessage(instructions));
   }
+  if (trust) add("hooks", trust.grade, trust.detail);
   // Why a prompt here gets code pointers or does not, with the facts by name
   // in the result's `pointers`. It asks the server only after the server,
   // the token and its acceptance passed: a rejected token's lookup would read
@@ -218,12 +230,26 @@ export async function clientStatus({
   }
   const syncGap = syncGapLine(instructionsSync);
   if (syncGap) add("repository rules", "WARN", syncGap);
+  if (native) add("native memory", "PASS", native);
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
     checks,
     ...(arriving ? { pointers: arriving.section } : {}),
   };
+}
+
+/** The status row of `client`'s native memory seen from where the session
+ *  started, as the doctor reads it: Claude Code's Bash tool keeps a `cd`
+ *  between calls. The `native_memory` option reaches hooks alone: what the
+ *  last SessionStart saved stands in. */
+function nativeLine(client) {
+  const state = nativeState(client, { start: client === "claude-code" ? claudeStartDir() : process.cwd() });
+  const mode = nativeMemoryMode({
+    ...process.env,
+    CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: process.env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || installNative(),
+  });
+  return nativeStatusLine(state, { mark: state.known ? readJsonFile(nativeMarkPath(state), null) : null, mode });
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
@@ -276,6 +302,13 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         root,
         serverUrl: asked.serverUrl,
       },
+      // Under Codex, a Loom hook it has not run since its neighbours did.
+      trust: fixed
+        ? untrustedHooks({
+            client: "codex",
+            wiring: JSON.parse(readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")),
+          })
+        : null,
       // The option reaches hooks alone: the one the last SessionStart saved
       // stands in for it, below the variable as for the hooks. Code mode has
       // no recall for the setting to turn off.
@@ -290,6 +323,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
       // this process name the hooks' server, which keys it.
       instructionsSync:
         planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
+      native: nativeLine(fixed ? "codex" : "claude-code"),
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

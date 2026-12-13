@@ -35,6 +35,7 @@ _POSTGRES_ROWS = {
     "pg_payload_clear",
     "org_usage_recount",
     "usage_reconcile",
+    "worker_account_link_sweep",
 }
 _CELL_ROWS = {"org_directory_sync", "org_backfill"}
 

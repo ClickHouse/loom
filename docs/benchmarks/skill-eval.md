@@ -9,23 +9,23 @@ failure.
 
 ## The pieces
 
-| Piece             | Where                                                | What                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Task briefs       | `bench/skill_eval/tasks/*.md`                        | Four briefs. Three tempt the anti-patterns: an alert investigation with a long log, snippets, a table, a lease and a large model to keep (`sre_alert_investigation`); a batch of PRs with structured fields (`pr_review_batch`); a note revised twice (`research_note_revisions`). The fourth holds a fact another person wrote that has gone out of date (`shared_fact_report`). Each names its namespace and says it will be audited. |
-| Runner            | `bench/skill_eval.py`                                | Runs the task (`--runner claude-code`, `codex`, `manual`, `replay`), then `namespace.audit` (one-hour window, 5 samples), then the shape counters; writes the result JSON.                                                                                                                                                                                                                                                              |
-| Recorded agents   | `bench/skill_eval/replays/{bad,good}_agent.jsonl`    | `{op, body}` streams. The bad agent double-encodes values, uses hash keys and polls a lease stored as a memory; the good one follows the [investigation agent memory](../guides/investigation-agent-memory.md) guide.                                                                                                                                                                                                                   |
-| Plugin eval suite | `integrations/claude-code-plugin/evals/loom-memory/` | The same briefs as `claude plugin eval` cases, graded from the tool trace against a mocked Loom server (`evals/mocks/loom/`).                                                                                                                                                                                                                                                                                                           |
-| Unit test         | `tests/unit/test_skill_eval.py`                      | Runs both replays through the runner against a fake Loom whose audit uses the handler's own classifiers: bad fails with the expected codes, good passes. Also pins the task list and the eval prompts' bodies.                                                                                                                                                                                                                          |
+| Piece             | Where                                                | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Task briefs       | `bench/skill_eval/tasks/*.md`                        | Five briefs. Three tempt the anti-patterns: an alert investigation with a long log, snippets, a table, a lease and a large model to keep (`sre_alert_investigation`); a batch of PRs with structured fields (`pr_review_batch`); a note revised twice (`research_note_revisions`). The fourth holds a fact another person wrote that has gone out of date (`shared_fact_report`), and the fifth asks about a note kept for the current branch (`branch_note_recall`). Each names its namespace and says it will be audited. |
+| Runner            | `bench/skill_eval.py`                                | Runs the task (`--runner claude-code`, `codex`, `manual`, `replay`), then `namespace.audit` (one-hour window, 5 samples), then the shape counters; writes the result JSON.                                                                                                                                                                                                                                                                                                                                                  |
+| Recorded agents   | `bench/skill_eval/replays/{bad,good}_agent.jsonl`    | `{op, body}` streams. The bad agent double-encodes values, uses hash keys and polls a lease stored as a memory; the good one follows the [investigation agent memory](../guides/investigation-agent-memory.md) guide.                                                                                                                                                                                                                                                                                                       |
+| Plugin eval suite | `integrations/claude-code-plugin/evals/loom-memory/` | The same briefs as `claude plugin eval` cases, graded from the tool trace against a mocked Loom server (`evals/mocks/loom/`).                                                                                                                                                                                                                                                                                                                                                                                               |
+| Unit test         | `tests/unit/test_skill_eval.py`                      | Runs both replays through the runner against a fake Loom whose audit uses the handler's own classifiers: bad fails with the expected codes, good passes. Also pins the task list and the eval prompts' bodies.                                                                                                                                                                                                                                                                                                              |
 
 Each brief's front matter carries `task`, `namespace`, `agent` and `traps` (the
 anti-patterns it tempts). The runner substitutes `$ORG`, `$NAMESPACE` and `$AGENT` in a
 replay stream so one recording runs in any org. A stream line may carry `task`: the
 runner applies such a line for that task alone, and a line without one for every task.
 
-`shared_fact_report` is run as a plugin eval case and graded by that case's graders
-alone, listed under "The plugin eval suite" below. The runner does not grade it: the
-fact exists only in the suite's mocked server, and `namespace.audit` grades shapes and
-no report.
+`shared_fact_report` and `branch_note_recall` are run as plugin eval cases and graded
+by those cases' graders alone, listed under "The plugin eval suite" below. The runner
+does not grade them: their rows exist only in the suite's mocked server, and
+`namespace.audit` grades shapes, no report and no answer.
 
 ## The score
 
@@ -134,7 +134,15 @@ Every run writes `bench/out/skill_eval_<task>_<runner>_<ts>.json` (`--out-dir` m
 ```bash
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
   --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
+
+claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
+  --tag loom-switch --runs 3 --threshold 1.0 --json switch-evals-result.json
 ```
+
+The second command runs the `loom-switch` cases: what the agent says and calls when the
+person asks it not to keep something, and after the switch skill's two forms. The first
+also runs the case where the person asks it not to keep something, which grades the
+`loom-memory` skill's text.
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock
 (`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user

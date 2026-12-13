@@ -61,7 +61,7 @@ export const DEFAULT_MAX_CHARS = 1600;
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
 const RECALL_HEADER = "Loom recall for this prompt:";
 
-const RECALLED_TAG = "loom-recalled-data";
+export const RECALLED_TAG = "loom-recalled-data";
 // The tag name's letters alone: what neutraliseTagName looks for.
 const TAG_SKELETON = RECALLED_TAG.replace(/[^a-z]/g, "");
 const TAG_REMOVED = "[loom tag removed]";
@@ -571,9 +571,11 @@ function cutRecord(text, max, key) {
   return `${line.slice(0, labels)}${kept}${mark}`;
 }
 
-// The label the server prints before a record's text, `(undecided, said=assistant) `
-// or `(out of date: …) `: no part of the stored text.
-const LABEL_LEAD = /^\((?:undecided|out of date:)[^()]*\) /;
+// The label the server prints before a record's text, `(undecided, said=assistant) `,
+// `(out of date: …) ` or where a scoped row applies (`(this session only) `,
+// `(applies to: …) `, `(branch feat/x only) `, `(session ended) `): no part of the
+// stored text. A label never holds a parenthesis (`served_label.label_text`).
+const LABEL_LEAD = /^\((?:undecided|out of date:|this session only|applies to|branch |session ended)[^()]*\) /;
 
 /** Whether a record's line holds its stored text to the end: what follows its
  *  labels and the label that opens its text, without the key a line ends with

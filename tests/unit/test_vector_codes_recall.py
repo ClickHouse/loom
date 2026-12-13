@@ -1205,10 +1205,13 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
 
 def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:
     from server.memory.app import conflicts
+    from server.memory.domain import fact_scope
     from server.memory.store import conflict_resolver
 
     ch = _Capture()
-    asyncio.run(conflicts.nearest_peer_rows(ch, {"max_dist": 0.5}))
+    asyncio.run(
+        conflicts.nearest_peer_rows(ch, {"max_dist": 0.5}, write_scope=fact_scope.EVERYWHERE_KEY)
+    )
     assert ch.sent[0]["k"] == _limit("memory_set_peer_scan")
 
     ch = _Capture()

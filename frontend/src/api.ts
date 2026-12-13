@@ -239,8 +239,20 @@ export async function whoami(asToken?: string): Promise<WhoAmI> {
 /** `undecided`: an idea put forward in a session and never decided, which session start
  *  leaves out. `decided` or "" for any other row. */
 export type MemoryStage = "" | "decided" | "undecided";
+/** Where a memory applies: everywhere, or only in one session, on one branch or for one
+ *  person (its `scope:` tag). */
+export type FactScope = "everywhere" | "session" | "branch" | "person";
 
-export interface MemoryListEntry {
+/** Where a row applies, as memory.list and memory.get send it: the scope, the branch of a
+ *  branch row, and whose a person row is ("(applies to you)"). Absent for a row that
+ *  applies everywhere and from a server a release behind. */
+export interface FactScopeFields {
+  fact_scope?: FactScope;
+  fact_branch?: string;
+  fact_scope_label?: string;
+}
+
+export interface MemoryListEntry extends FactScopeFields {
   version_text?: string;
   memory_key: string;
   memory_type: string; // semantic/episodic/procedural/preference + custom types
@@ -669,7 +681,7 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
 
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
  *  doesn't exist; gate on it before reading the other fields. */
-export interface MemoryDetail {
+export interface MemoryDetail extends FactScopeFields {
   found: boolean;
   memory_id?: string;
   value: unknown;
@@ -866,6 +878,18 @@ export interface MemoryById {
   sensitivity?: string;
 }
 
+/** POST /v1/memory.apply_everywhere: whether a new version was written, and why not
+ *  (`not_found`, `not_scoped`, `nothing_to_undo`, `history_behind`). */
+export interface ApplyEverywhereResult {
+  applied: boolean;
+  reason: "" | "not_found" | "not_scoped" | "nothing_to_undo" | "history_behind";
+  memory_id: string;
+  memory_key: string;
+  scope_before: string;
+  scope_after: string;
+  content_sha256: string;
+}
+
 export interface VerifyResult {
   found: boolean;
   changed: boolean;
@@ -1003,6 +1027,9 @@ export interface ConflictRow {
   pinned: boolean;
   created_at: string;
   conflict_with: string[];
+  // The caller's read scope left out a peer the row names (absent from a server that does
+  // not say).
+  conflict_with_hidden?: boolean;
   content_sha256: string;
   // A high row comes without its value; the inspector reads it by key.
   sensitivity?: string;
@@ -1183,7 +1210,7 @@ export interface MemoryProvenance {
   source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
+  thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
   thread_title: string;
   agent: string;
   session_id: string;

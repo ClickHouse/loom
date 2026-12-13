@@ -59,6 +59,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "code.changed_paths": ("sdk_method",),
     "code.context_pack": (
         "sdk_method",
         "dashboard",
@@ -75,6 +76,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.coverage.unwatch": ("sdk_method",),
     "code.coverage.watch": ("sdk_method",),
     "code.coverage_claim": ("sdk_method",),
+    "code.diagram": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.edit_context": ("sdk_method",),
     "code.enclosing": (
         "sdk_method",
@@ -152,6 +157,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "code.repo.set_source": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.set": (
         "sdk_method",
         "dashboard",
     ),
@@ -301,6 +318,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "conversation.undo_import": ("sdk_method",),
     "conversation.unsave_message": ("sdk_method",),
     "conversation.update": (
         "sdk_method",
@@ -810,6 +828,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.append_batch": ("sdk_method",),
     "memory.apply": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.apply_everywhere": (
         "sdk_method",
         "dashboard",
     ),

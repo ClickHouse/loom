@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Coroutine
 from typing import Any
 
 from server.core import pg
@@ -81,6 +81,19 @@ def index_late_rows(rows: list[dict[str, Any]], *, ch: Any) -> asyncio.Task[Any]
     return schedule(memory_repo.index_late_rows(late, ch=ch), name="loom-bm25-late-rows")
 
 
+async def await_followups(followups: list[Awaitable[Any]]) -> list[Any]:
+    """Run a committed row's awaited follow-ups together and return their results.
+
+    The first failure is raised once all have ended, so one failed step does not abandon
+    the others.
+    """
+    results = await asyncio.gather(*followups, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return results
+
+
 def _forget_scope(task: asyncio.Task[Any]) -> None:
     _SCOPES.pop(task, None)
 
@@ -122,4 +135,4 @@ async def settle(org: str, namespace: str, *, timeout_s: float) -> int:
     return len(live)
 
 
-__all__ = ["drain", "index_late_rows", "pending", "schedule", "settle"]
+__all__ = ["await_followups", "drain", "index_late_rows", "pending", "schedule", "settle"]

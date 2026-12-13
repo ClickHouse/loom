@@ -99,7 +99,9 @@ _CALLERS = {
     "then reinforces",
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
-    "loses is residue the reconcile removes",
+    "loses is residue the reconcile removes; the versions a history lists answer the "
+    "caller and send nothing",
+    "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
     "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
     "rows still stand (storage-authority.md)",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",

@@ -28,6 +28,7 @@ from server.code.api.models_common import (
     _lead_first,
     _lead_namespaces,
     _LessonsOut,
+    _NamedNamespace,
     _PrPostImage,
     _ResultLessons,
     _trim_namespaces,
@@ -103,7 +104,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
 # ============================================================
 
 
-class CodeSymbolInput(_CodeIdentity):
+class CodeSymbolInput(_NamedNamespace):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
@@ -200,6 +201,10 @@ class CodeSymbolInput(_CodeIdentity):
     # branch. `namespaces` without `presence` is refused: the rank interleave is
     # code.search's shape, not a definition lookup's.
     namespaces: list[str] = Field(default_factory=list, max_length=8)
+    # A repository group (code.repo_group.list), with `presence` only: every indexed
+    # member, all of which the caller must read, up to 16 members. Exclusive with
+    # `namespaces`; `namespace`, when set, must be one of them.
+    repo_group: str = ""
     # Answer per namespace in `namespaces` whether the definition is there (the
     # `presence` / `summary` blocks) instead of returning definitions.
     presence: bool = False
@@ -335,10 +340,11 @@ class CodeSymbolOutput(BaseModel):
     # True when the served definitions carry more than one distinct name/signature pair,
     # not counting, for a `path:line`, a definition around another one in the same file.
     ambiguous: bool = False
-    # For a class / interface / enum definition, its type hierarchy from the `inherits`
-    # edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes":
-    # [...]} of {symbol, kind, via (extends | implements), tier, confidence, path,
-    # line}. Absent for functions and when the seed has no hierarchy edge.
+    # For a class / struct / interface / enum / trait definition or a Swift extension, its
+    # type hierarchy from the `inherits` edges of both tiers, folded by qualified name:
+    # {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends | implements),
+    # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
+    # edge.
     hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     # Source pointers when nothing resolved, or other hits outside a file-clue target.
     candidates: list[dict[str, Any]] = Field(default_factory=list)

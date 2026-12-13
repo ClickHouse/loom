@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 232 tables + 6 views + 24 materialized views.
+-- Counts: 233 tables + 6 views + 24 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (232)
+-- Tables (233)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -214,7 +214,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_runs
     `budget_seconds` UInt32 DEFAULT 0,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `used_versions` Array(UInt64) DEFAULT [],
-    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, run_id)
@@ -1041,6 +1042,22 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, path, pr_number, comment_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.code_repo_groups
+CREATE TABLE IF NOT EXISTS loom.code_repo_groups
+(
+    `org` LowCardinality(String),
+    `repo_group` String,
+    `members` Array(String),
+    `description` String DEFAULT '',
+    `created_at` DateTime64(3) DEFAULT now64(3),
+    `updated_at` DateTime64(3) DEFAULT now64(3),
+    `is_deleted` UInt8 DEFAULT 0,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, repo_group)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.code_repos
 CREATE TABLE IF NOT EXISTS loom.code_repos
 (
@@ -1156,7 +1173,12 @@ CREATE TABLE IF NOT EXISTS loom.code_search_outcome
     `targets` Array(String) DEFAULT [],
     `source` LowCardinality(String) DEFAULT '',
     `tokens_saved` UInt32 DEFAULT 0,
-    `spans` Array(String) DEFAULT []
+    `spans` Array(String) DEFAULT [],
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `client` LowCardinality(String) DEFAULT '',
+    `actor` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -1202,7 +1224,13 @@ CREATE TABLE IF NOT EXISTS loom.code_search_trace
     `reason` LowCardinality(String) DEFAULT '',
     `args_json` String DEFAULT '',
     `error_code` LowCardinality(String) DEFAULT '',
-    `error_text` String DEFAULT ''
+    `error_text` String DEFAULT '',
+    `session_id` String DEFAULT '-',
+    `client` LowCardinality(String) DEFAULT '',
+    `actor` LowCardinality(String) DEFAULT '',
+    `origin` LowCardinality(String) DEFAULT '',
+    INDEX session_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX actor_bloom_idx actor TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

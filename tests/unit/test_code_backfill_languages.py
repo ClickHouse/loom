@@ -31,19 +31,12 @@ _TREE = [
 ]
 
 
-@pytest.fixture
-def kotlin_lane(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A build whose Kotlin lane parses; C# parses on this build already."""
-    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS | {"kotlin"})
-
-
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     code.register_code_cli(parser.add_subparsers(dest="cmd"))
     return parser
 
 
-@pytest.mark.usefixtures("kotlin_lane")
 def test_the_flag_takes_the_lanes_this_build_parses() -> None:
     args = _parser().parse_args(["code", "backfill", "--languages", "csharp, Kotlin,csharp,"])
     assert args.languages == ("csharp", "kotlin")
@@ -56,17 +49,18 @@ _NO_LANE = "not a lane that replaced a text reading (csharp, php, kotlin, swift)
 @pytest.mark.parametrize(
     ("value", "refused"),
     [
-        ("php", "php: this build has no parser for it; nothing to re-read"),
+        ("swift", "swift: this build has no parser for it; nothing to re-read"),
         ("csharp,dart", f"dart: {_NO_LANE}"),
         ("python", f"python: {_NO_LANE}"),
         (",", "name at least one language"),
     ],
     ids=["lane-not-parsed", "no-lane", "parsed-but-never-text", "empty"],
 )
-@pytest.mark.usefixtures("kotlin_lane")
 def test_a_language_this_build_has_no_lane_for_exits_2(
-    value: str, refused: str, capsys: pytest.CaptureFixture[str]
+    value: str, refused: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # a build without the Swift lane, whichever lanes this one parses
+    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS - {"swift"})
     with pytest.raises(SystemExit) as exit_:
         _parser().parse_args(["code", "backfill", "--languages", value])
     assert exit_.value.code == 2
@@ -74,7 +68,6 @@ def test_a_language_this_build_has_no_lane_for_exits_2(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kotlin_lane")
 async def test_the_run_takes_every_file_of_its_languages_under_the_prefixes(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -162,7 +155,6 @@ def test_the_run_is_a_repair_with_the_edge_pass_over_its_files(
     assert "repair complete at" in capsys.readouterr().out
 
 
-@pytest.mark.usefixtures("kotlin_lane")
 def test_the_edge_pass_of_the_run_can_be_declined(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

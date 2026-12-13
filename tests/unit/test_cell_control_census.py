@@ -206,7 +206,10 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/vector_index_ddl.py": {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
-    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 6},
+    "server/core/vectors/index/state.py": {
+        ("sql", "INSERT INTO", "{t}"): 5,
+        ("write_layered_sql", "INSERT INTO", "{t}"): 1,
+    },
     # Each namespace's Postgres write stamp, only ever raised.
     "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # Each index table, emptied when a re-embedding publishes.

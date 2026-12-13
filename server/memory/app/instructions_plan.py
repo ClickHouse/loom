@@ -155,6 +155,11 @@ class _Files:
     def old_text(self) -> str:
         return self.texts.get(self.target, "")
 
+    def editable(self, path: str, index: int) -> bool:
+        """Whether the plan edits line `index` of `path`: a target line outside a generated
+        block, which `loom instructions sync` rewrites from its source."""
+        return path == self.target and index not in self.docs[path].generated
+
 
 def _read_files(input: InstructionsPlanInput) -> _Files:
     """The request's files, checked: each an instruction file, each path once, each text at
@@ -716,12 +721,13 @@ class _Planner:
         memory that went away or is out of date, rewrite the line of one that changed,
         else leave it (the file wins on wording). A line whose namespace's out-of-date
         check could not be read is neither removed as out of date nor rewritten. Only
-        target lines are edited; the others are listed with `applied` false."""
+        target lines outside a generated block are edited; the others are listed with
+        `applied` false."""
         for cited in self.cited:
             head = self.heads.get(cited.memory.identity)
             ref = self.refs.get(cited.memory.key)
             line_text = self.files.docs[cited.path].lines[cited.index]
-            applied = cited.path == self.files.target
+            applied = self.files.editable(cited.path, cited.index)
             reason = _removal(cited.memory, head) or self._out_of_date_words(cited.memory)
             if reason:
                 # A reviewer kept this line when a Loom PR proposed removing it.
@@ -874,12 +880,12 @@ class _Planner:
             self.out.updated.append(entry)
 
     def _stated_in_file(self, rule: _Rule, hit: _FileLine) -> None:
-        """A startup line states the rule: mark it in place when it is a target line the
-        server saw whole and no marker ends it yet."""
+        """A startup line states the rule: mark it in place when it is an editable target line
+        the server saw whole and no marker ends it yet."""
         self.scanned.already_stated += 1
         line_text = self.files.docs[hit.path].lines[hit.index]
         markable = (
-            hit.path == self.files.target
+            self.files.editable(hit.path, hit.index)
             and REDACTED not in line_text
             and not ends_with_marker(line_text)
             and hit.index not in self.edits.mark

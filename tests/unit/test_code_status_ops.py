@@ -701,25 +701,34 @@ async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_par
     text_exts = [
         {"ext": ".cs", "files": 7},
         {"ext": ".kt", "files": 3},
+        {"ext": ".kts", "files": 1},
+        {"ext": ".swift", "files": 3},
         {"ext": ".scala", "files": 2},
     ]
-    # this build reads C#: its text rows predate the lane, and the step re-reads them; it
-    # has no Kotlin lane, so the Kotlin files are a text-only language like any other
+    # this build reads C# and Kotlin: their text rows predate the lanes, and the step
+    # re-reads them; it has no Swift lane, so the Swift files are a text-only language like
+    # any other
     out = await _coverage_with(monkeypatch, text_exts=text_exts)
-    csharp, kotlin, scala = out.text_languages
+    csharp, kotlin, swift, scala = out.text_languages
     assert (csharp.name, csharp.extensions, csharp.files) == ("C# (not re-read yet)", [".cs"], 7)
     assert csharp.next_step == (
         "loom code backfill --org clickhouse --namespace code-clickhouse --languages csharp --embed"
     )
-    assert [(t.name, t.files, t.next_step) for t in (kotlin, scala)] == [
-        ("Kotlin", 3, ""),
+    assert (kotlin.name, kotlin.extensions, kotlin.files) == (
+        "Kotlin (not re-read yet)",
+        [".kt", ".kts"],
+        4,
+    )
+    assert kotlin.next_step.endswith("--languages kotlin --embed")
+    assert [(t.name, t.files, t.next_step) for t in (swift, scala)] == [
+        ("Swift", 3, ""),
         ("Scala", 2, ""),
     ]
-    # a build with the Kotlin lane names its rows the same way
-    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS | {"kotlin"})
+    # a build with the Swift lane names its rows the same way
+    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS | {"swift"})
     out = await _coverage_with(monkeypatch, text_exts=text_exts)
-    assert out.text_languages[1].name == "Kotlin (not re-read yet)"
-    assert out.text_languages[1].next_step.endswith("--languages kotlin --embed")
+    assert out.text_languages[2].name == "Swift (not re-read yet)"
+    assert out.text_languages[2].next_step.endswith("--languages swift --embed")
 
 
 @pytest.mark.asyncio

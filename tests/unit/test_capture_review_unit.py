@@ -1,7 +1,7 @@
 """Whether a namespace is the caller's own (`capture_review.own`), whose captures the
 `mine` listing holds there (`capture_review.captures_of`) and who else sees them
-(`capture_review.visible_to`), when a capture's `proposed` is settled, and which texts
-its writer dropped before (`capture_review.rejected_before`)."""
+(`capture_review.visible_to`), when a capture's `proposed` and `expire_offered_before`
+are settled, and which texts its writer dropped before (`capture_review.rejected_before`)."""
 
 from __future__ import annotations
 
@@ -146,7 +146,8 @@ async def test_mine_counts_only_the_captures_the_caller_decides(
     class CH:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             sent.append((sql, dict(params or {})))
-            return [{"n": 3}]
+            # `count_pending` answers `n`; a `mine` count answers `waiting` and `expiring`.
+            return [{"n": 3, "waiting": 3, "expiring": 1}]
 
     async def policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy()
@@ -159,7 +160,7 @@ async def test_mine_counts_only_the_captures_the_caller_decides(
             MemoryProposalsInput(org="o", namespace="n", mine=mine, count_only=True)
         )
     ((sql, params),) = sent
-    assert out.total == 3
+    assert (out.total, out.expiring_3d) == (3, 1 if mine else 0)
     assert (CAPTURE_SQL in sql, "actor = {me:String}" in sql) == (mine, mine)
     assert params.get("me") == ("process:sa:agent" if mine else None)
 
@@ -203,6 +204,35 @@ async def test_capture_review_is_settled_when_the_request_arrives(
     (stored,) = queued
     assert stored.proposed is own
     assert out.ignored_args == ([] if own else ["proposed"])
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.parametrize("own", [True, False], ids=["own", "shared"])
+async def test_an_offer_time_alone_is_settled_when_the_request_arrives(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """Fails when `expire_offered_before` sent without `proposed` (review turned off while
+    memories still wait) is kept in a namespace that is not the caller's own, is lost in
+    one that is, or is dropped without being named in `ignored_args`."""
+    from server.memory.app import extraction_queue
+    from server.memory.app.extract import handler
+
+    queued: list[Any] = []
+
+    async def enqueue(input: Any, *, scope: Any, rule_agent: str = "", ch: Any = None) -> str:
+        queued.append(input)
+        return "q1"
+
+    monkeypatch.setattr(extraction_queue, "enqueue", enqueue)
+    own_namespace(monkeypatch, own)
+    offer = "2026-01-02T03:04:05Z"
+    with acting_as(principal("writer", subject="sa:agent")):
+        out = await handler.handle_memory_set_from_messages(
+            _capture_request(defer=True, expire_offered_before=offer)
+        )
+    (stored,) = queued
+    assert (stored.expire_offered_before is not None) is own and not stored.proposed
+    assert out.ignored_args == ([] if own else ["expire_offered_before"])
 
 
 async def test_a_capture_without_review_reads_no_ownership(monkeypatch: pytest.MonkeyPatch) -> None:

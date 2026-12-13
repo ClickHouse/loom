@@ -111,7 +111,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/bots.list` | `platform_admin` | Every registered bot: its namespaces and roles, key or issuer, and limits. |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
-| `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events) for ops alerting. |
+| `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget. |
 | `POST /v1/admin/cell.blacklist_global_add` | `platform_admin automation bot` | Add one exact global blacklist pattern with the verified bot as its author. |
 | `POST /v1/admin/cell.blacklist_global_list` | `platform_admin automation bot` | List exact-global blacklist rows and report whether more rows exist. |
 | `POST /v1/admin/cell.bot_identity` | `platform_admin bot` | Report the calling bot's fresh public identity; it grants no automation purpose. |
@@ -272,6 +272,8 @@ each gate and the handler do.
 | request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead.                                                                                                                                                                                                                    |
 | request   | `X-Loom-Repo: repo:<10 hex>`                          | The repository the call works in, as the coding-agent plugins tag it: a memory search, `context.pack` and `memory.for_file` leave out the memories an instruction file there already carries at their current text. Any other value names none.                                                                                                      |
 | request   | `X-Loom-Client: <client>`                             | The calling client, such as `claude-code` or `codex`, recorded on the call's trace. With `X-Loom-Repo`, a memory is left out only for a client (`claude-code` or `codex`) that loads the file holding it; without the header, only what both load is left out.                                                                                       |
+| request   | `X-Loom-Lineage: <id>`                                | The session line the call works in: a letter or digit, then up to 127 letters, digits, `_`, `.`, `:` or `-`, lowercased. Automatic surfaces serve a session-only memory on its line alone ([scoped memories](../architecture/memory-architecture.md#scoped-memories)). Any other value names none.                                                   |
+| request   | `X-Loom-Branch: <branch>`                             | The branch the call works on, with `X-Loom-Repo`: the automatic surfaces serve a memory kept for one branch only on that branch of that repository. Trimmed and lowercased; a value outside `[a-z0-9._/+-]{1,200}` names none.                                                                                                                       |
 | request   | `X-Loom-Call-Origin` and the other invocation headers | Optional caller metadata (origin, caller type, hook, conversation, prompt, tool call, benchmark ids) for the call's trace; see [Loom call observations](../operations/monitoring.md#loom-call-observations). A supplied `traceparent` parents the request span; the call span links to both.                                                         |
 | response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                                                                                     |
 | response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                                                                                       |
@@ -534,10 +536,14 @@ Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect`,
-`knowledge.schema_checks.list` and `knowledge.citations.check` aside, the admin
-reads `knowledge.suites.get`, `knowledge.suites.list` and
-`knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and
-`knowledge.corrections.list`), `knowledge.citations.check`,
+`knowledge.schema_checks.list` and `knowledge.citations.check` aside,
+`knowledge.reports.list`, the writer reads `knowledge.corrections.get`,
+`knowledge.corrections.list` and `knowledge.source.worker_resources`, and the
+admin reads `knowledge.suites.get`, `knowledge.suites.list`,
+`knowledge.suites.results`, `knowledge.gaps.list`,
+`knowledge.query_history.list`, `knowledge.source.worker_profiles`,
+`knowledge.source.push_status` and `knowledge.source.worker_assign_preview`),
+`knowledge.citations.check`,
 `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim` and

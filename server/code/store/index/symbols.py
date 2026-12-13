@@ -805,6 +805,7 @@ class SymbolsMixin(CodeRepoBase):
                 "module",
                 "trait",
                 "impl",
+                "type_extension",
                 "model",
                 "macro",
             ),

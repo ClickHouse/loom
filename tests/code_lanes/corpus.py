@@ -152,6 +152,25 @@ LANES: tuple[Lane, ...] = (
         "js/", "javascript", "CommonJS exports, prototype methods, an IIFE and function expressions"
     ),
     Lane(
+        "kotlin/",
+        "kotlin",
+        "an inventory module: a data class with a bodied property and a companion, a sealed "
+        "class, an interface, an object, extension functions, a `fun interface`, a class that "
+        "delegates an interface, calls and constructions bound within the file and across it "
+        "(a Java class's too), and imports resolved to Kotlin and Java files, through the Java "
+        "root beside the Kotlin one and from a file outside its package's directories",
+        limits="an import resolves under the file's own source root and the Java or Kotlin "
+        "root beside it, so a test's import of a main class names no file, and an import of a "
+        "top-level function names a file only when the file is named after it",
+        manifests=((".java", frozenset({"java"})),),
+        inert=(
+            (
+                "kotlin/inventory/build.gradle.kts",
+                "a Gradle script: code outside every definition calls from no unit",
+            ),
+        ),
+    ),
+    Lane(
         "lua/",
         "lua",
         "module functions, methods, a local function, calls across files and `require` "
@@ -162,6 +181,24 @@ LANES: tuple[Lane, ...] = (
         "doc",
         "sections, cross-document links, backticked references to the TLA+ spec's names, "
         "and fenced code whose names are not references",
+    ),
+    Lane(
+        "php/",
+        "php",
+        "a shop: an abstract base model, a trait, an enum with a method, an interface, a "
+        "class extending the base and using the trait, a function declared behind "
+        "`function_exists`, calls bound within the file and across it, `new` and static "
+        "calls, `use` and `require_once __DIR__` includes resolved to files, a script's "
+        "top-level calls bound from the file, and a template's PHP blocks in HTML",
+        limits="names bind as written, though PHP resolves function and class names "
+        "whatever their case; a call on a class (`A::b()`) binds a method of any class: the "
+        "class it names is not read, as a receiver's type is not, so a facade call such as "
+        "`Auth::user()` binds the repository's only `user()` method; a `use` resolves by "
+        "guessing PSR-4's path, without the autoload map, so a class from a package the "
+        "repository does not hold resolves to nothing, unless a file at the end of its path "
+        "(`Eloquent/Model.php` or `Model.php` for `Illuminate\\Database\\Eloquent\\Model`) is "
+        "under the importing file's directory, an ancestor or the root; the Laravel route "
+        "registrations and Symfony route attributes derive no facet",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),
@@ -218,6 +255,18 @@ LANES: tuple[Lane, ...] = (
         "terminators; psql \\ir includes; ClickHouse DDL of the vendored schema; a "
         "materialized view into a rollup, a view and a CTE",
         limits="a psql `\\ir` include names the file as written",
+    ),
+    Lane(
+        "swift/",
+        "swift",
+        "a notes package: a protocol with bodyless requirements, an enum with a method, a "
+        "struct with an initializer and a computed property, an extension conforming it to "
+        "the protocol, a class with `init`, `deinit` and an override over a base class with "
+        "a subscript, a typealias, calls bound within the file and across it, constructions "
+        "of a struct and a class, a `main.swift` whose top-level code binds from the file, "
+        "and an XCTest case",
+        limits="an `import` names a module: no include edges; an extension in another file "
+        "keeps its own row, so its members do not fold into the type's",
     ),
     Lane(
         "tla/",

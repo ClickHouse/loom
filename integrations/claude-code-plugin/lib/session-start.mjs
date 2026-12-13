@@ -342,14 +342,6 @@ export function indexStatusBody(hit) {
   return hit && hit.org && hit.namespace ? { org: hit.org, namespace: hit.namespace } : {};
 }
 
-/** The checkout the hook payload names, falling back to this process's cwd.
- *  The code block (remote, branch, cache root) must come from the project the
- *  session opened, not from the directory node happened to start in. */
-export function checkoutDir(payload, fallback = process.cwd()) {
-  const cwd = payload && typeof payload.cwd === "string" ? payload.cwd.trim() : "";
-  return cwd || fallback;
-}
-
 /** The session primer's code block in local-first mode: no repo map, no
  *  arbitration towards the index — the working tree is what this user wants
  *  searched, the guard stands down whatever the commits, and the index is named

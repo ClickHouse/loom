@@ -104,7 +104,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `outcome` | `Literal['', 'positive', 'negative', 'none']` | `''` | Outcome applied to memories_used. "" derives from status: completed → positive, failed → negative, cancelled → none. |
 | `weight` | `int` | `1` | Event count each usage, evidence or harm event for `memories_used` carries (1–100). |
 | `duration_ms` | `int` | `0` | Wall-clock override; 0 = computed from started_at. |
-| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except `session_run`, which only the server writes (one sent is dropped), and `retain`, which the close sets to the retain mode it applied. |
+| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except the server's own `session_run`, `retain` and `store_writes`. |
 | `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
 
@@ -196,7 +196,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `offset` | `int` | `0` | Runs to skip before the page (0-100,000); default 0, the first page. |
 | `order_by` | `Literal['started_desc', 'started_asc', 'duration_desc', 'duration_asc', 'relied_on_desc', 'relied_on_asc']` | `'started_desc'` | Sort by start time, duration (0 while active) or memories relied on; default newest first. |
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
-| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds runs that neither relied on nor wrote a memory. |
+| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds runs that neither relied on nor wrote a memory, unless they went off the record. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
 | `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |

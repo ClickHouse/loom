@@ -1965,6 +1965,34 @@ The control's processes and `run` take `LOOM_STORAGE_AUTHORITY=clickhouse` and n
 run: `run` stops on one made while its clients run, and the report refuses one made before.
 Commit write-ups after the run's report.
 
+#### The usage events' retention
+
+`bench/usage_window_gate.py` replays one namespace's usage under a retention of N days on
+`loom.memory_usage_events` and under none, and compares the fact leg's top 10 on 500
+seeded pools of 50 memories; its docstring gives the procedure and the non-vacuity rules.
+It needs no provider, embedder or server:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/usage_window_gate.py export --out /tmp/usage-dump
+PYTHONPATH=$PWD .venv/bin/python bench/usage_window_gate.py run /tmp/usage-dump
+```
+
+On a local deployment's namespace with the most credits (1.49 million events over 159
+days, 15,859 folded memories, 3 rejections at a quarantine threshold of 3):
+
+| N        | Credits outside the window | Pools the window moves | Same top 10 | Quarantine changes | Verdict |
+| -------- | -------------------------- | ---------------------- | ----------- | ------------------ | ------- |
+| 31       | 280,304                    | 0 of 500               | 500         | 0                  | none    |
+| 90       | 1,447                      | 0 of 500               | 500         | 0                  | none    |
+| 180, 365 | 0                          | 0 of 500               | 500         | 0                  | none    |
+
+No candidate gets a verdict. The fold reads only the `used_cited` credit, the retractions
+and the credit clock from the window; every other counter comes from
+`loom.memory_usage_totals`, which keeps the whole history. This namespace holds no
+`used_cited` credit, and the window changes no pooled memory's fold; at 180 and 365 days
+the history is also shorter than the window. The retention stays off by default until a
+namespace that relies on `used_cited` credits passes.
+
 ### Documents at scale
 
 `bench/documents_scale.py` loads a synthetic document corpus straight into ClickHouse

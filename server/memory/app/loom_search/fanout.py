@@ -42,6 +42,7 @@ from server.memory.app.loom_search.answer_first import TURNS_BESIDE_A_LEAD, Lead
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
+from server.memory.app.serve_line import drop_off_line_search_hits
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
@@ -236,7 +237,8 @@ async def _conversation_leg(conv_input: Any | None, scope: ReadFilters) -> Any:
 
     if conv_input is None or scope.narrowed:
         return ConversationSearchOutput(hits=[])
-    return await handle_conversation_search(conv_input)
+    # loom_search offers no delete, so it reads no session's writers.
+    return await handle_conversation_search(conv_input, deletable=False)
 
 
 async def _prepare_knowledge(
@@ -435,6 +437,7 @@ async def search_sections(
     tracker_plan: TrackerSearchPlan | None,
     reviewed_only: bool = False,
     phrase: str | None = None,
+    include_scoped: bool = False,
 ) -> dict[str, Any]:
     """The assembled loom_search payload for `query` addressed to
     (`org`, `namespace`); every leg reads the namespaces `namespaces_to_search`
@@ -452,7 +455,10 @@ async def search_sections(
     filters the rows before the cut. The knowledge, profile, conversations and tracker
     legs are not started: their planes record no review by another person. The first
     three answer `NOT_SEARCHED`; a refusal of the memory leg is raised, since a
-    section error would read as an empty filtered answer."""
+    section error would read as an empty filtered answer.
+
+    The memory rows kept for a session, branch or person off the request's line are left
+    out unless `include_scoped` (`serve_line.drop_off_line_search_hits`)."""
     from server.auth.fanout import namespaces_to_search
     from server.knowledge.api.models_conversations import ConversationSearchInput
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -562,6 +568,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
+            await drop_off_line_search_hits(org, namespace, mem_result.results, include_scoped)
             memory = mem_result.model_dump()
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)

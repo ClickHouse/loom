@@ -45,6 +45,11 @@ Codex records each approval as a `trusted_hash` under `[hooks.state]` in
 not run, including under `codex exec`. Approval permits execution; use
 [Checking it works](#checking-it-works) to verify that capture reaches the server.
 
+Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, and until
+`loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
+[off the record](claude-code.md#off-the-record). The `hooks` row of the `loom-status`
+skill names a Loom hook Codex has not run.
+
 ### The token
 
 A single-user server on the same machine needs no token. Otherwise the helper and the
@@ -146,6 +151,7 @@ outranks the file.
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
 | no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
 | a hook's `systemMessage` is not shown                            | the session-start notice is the first line of the primer's needs-attention section, `Tell the user once: …`, for the agent to pass on ([needs attention at session start](claude-code.md#needs-attention-at-session-start))                                                                                                                                                |
+| Codex's own memories                                             | with `features.memories` on and rollout summaries in its memories folder, session start counts them and tells the user once how to switch them off; `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json` drops the line and keeps the notice for a new turn-on ([needs attention](claude-code.md#needs-attention-at-session-start))             |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
@@ -155,9 +161,20 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
-[claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
-name (`$loom-status`) or let its description trigger it.
+`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch` and
+`improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills). Codex
+loads them from the plugin; invoke one by name (`$loom-status`) or let its description
+trigger it. `loom-switch` never loads on its own: only `$loom-switch <switch>` runs it.
+
+## Off the record
+
+A `loom:` switch typed as a prompt's first line steers one session: `loom: off-record`
+keeps the rest of it out of Loom until `loom: on-record`, `loom: no-recall` answers one
+prompt without recall, and `loom: help` says where the session stands. Codex cannot block
+a prompt, so the plugin tells the agent to reply with the switch's answer. The switches,
+what they stop and what they do not are in
+[off the record](claude-code.md#off-the-record); they take effect once the plugin's
+hooks are [approved](#approve-the-hooks).
 
 ## AGENTS.md
 

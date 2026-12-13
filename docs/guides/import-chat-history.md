@@ -1,9 +1,10 @@
 # Import chat history
 
-`loom ingest-transcript` copies an account export or a local session file onto the
-conversation plane, one thread per conversation, so a later search can read those turns.
+`loom ingest-transcript` copies an account export, a transcript file, or the sessions
+coding tools keep on this machine onto the conversation plane, one thread per
+conversation, so a later search can read those turns.
 
-An export or a session file stays on disk until you import it. The import writes nothing
+An export or a session stays on disk until you import it. The import writes nothing
 while the namespace has conversation logging off. Turn logging on first, import, then
 read the thread back.
 
@@ -50,6 +51,7 @@ listed index or a conversation id. `--list` does not need a token.
 ```console
 $ loom ingest-transcript --file export.zip --namespace local --title Cache
 ✓ ingested 2 turns across 1 claude conversation(s) on local (0 skipped)
+undo: loom ingest-transcript --undo imp_5e81f2c04a9d7b36 --namespace local
 ```
 
 Each selected conversation is its own thread. The thread id is the export's conversation
@@ -63,42 +65,145 @@ $ loom ingest-transcript --file export.zip --namespace local --title Cache
 ✓ ingested 0 turns across 1 claude conversation(s) on local (2 skipped)
 ```
 
-## Sessions the coding agent already stored
+## Sessions on this machine
 
-`--discover` lists Claude Code and Codex session files and writes nothing. With no
-sessions it prints `No Claude Code or Codex sessions found.` When it finds some, each
-line is the project path, the client, the session count, the date span and the size.
-`--project` matches that path or its last path component, and it can be repeated.
-`--newest N` keeps the N newest matches. `--retention-days N` keeps sessions whose last
-turn is within N days, and it requires `--project`; `0` uses the namespace retention
-setting, or no limit when that setting is unset. The tighter of the two windows wins
-when both are set.
+Without `--file`, the command reads the sessions these coding tools keep on this machine.
+It opens every file and database read only and writes nothing beside them.
 
-`--project` checks the logging switch before it writes. With logging off it prints
-`recording is disabled for namespace local; skipping import` and exits 0. With logging
-on, the thread id is the session id from the file, not a path hash. The turn
-metadata records `source_class` `imported` and the client name. A second run
-adds no turns:
+| `--client`    | Where the sessions are                                                                                                                                               |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | `projects/*/*.jsonl` under `$CLAUDE_CONFIG_DIR`, default `~/.claude`                                                                                                 |
+| `codex`       | `sessions/**/*.jsonl` under `$CODEX_HOME`, default `~/.codex`                                                                                                        |
+| `gemini`      | `tmp/<project>/chats/session-*.json` and `.jsonl` under `~/.gemini` (`$GEMINI_CLI_HOME` replaces `~`) and `~/.cache/.gemini`                                         |
+| `opencode`    | the `opencode*.db` store (or `$OPENCODE_DB`) and the older `storage/` folder under `$XDG_DATA_HOME/opencode`, default `~/.local/share/opencode`                      |
+| `vscode`      | GitHub Copilot chat in VS Code: `workspaceStorage/*/chatSessions/` and `globalStorage/emptyWindowChatSessions/` in the user folder of `Code` and `Code - Insiders`   |
+| `copilot-cli` | `session-state/*/events.jsonl` and the older flat `session-state/*.jsonl` under `$COPILOT_HOME`, default `~/.copilot`                                                |
+| `cursor`      | the Cursor IDE's `globalStorage/state.vscdb` in the user folder of `Cursor`, and cursor-agent's `chats/*/*/store.db` under `$CURSOR_CONFIG_DIR`, default `~/.cursor` |
+
+A user folder is `<config>/<product>/User`, where `<config>` is `$XDG_CONFIG_HOME` (default
+`~/.config`) on Linux, `~/Library/Application Support` on macOS and `%APPDATA%` on Windows.
+
+A session import is a dry run unless you pass `--apply`. With no other flag it takes the
+sessions of the current checkout: the nearest folder at or above the current directory
+that holds `.git` (the current directory itself outside a checkout), and its subfolders.
+The project of a VS Code or Cursor session in a remote window (Remote-SSH, WSL, a dev
+container) is the window's URI, which is in no local checkout: `--discover` takes it, and
+so does `--project` with the URI or its last path component.
+
+- `--project` names another project, by path or by its last path component, and can be
+  repeated. `--discover` takes every project.
+- `--client` keeps the sessions of one client and can be repeated.
+- `--since` keeps sessions whose last turn is on or after a day, `--until` those whose
+  first turn is on or before one (`YYYY-MM-DD`), and `--newest N` the N newest.
+- `--retention-days N` drops sessions whose last turn is older than N days. The tighter of
+  it and the namespace's conversation retention wins; `0` uses the namespace's alone.
 
 ```console
-$ loom ingest-transcript --project my-app --namespace local
-importing 1 session(s) into local (0 past retention)
-✓ imported 1 session(s) (2 new turns) into local
-$ loom ingest-transcript --project my-app --namespace local
-importing 1 session(s) into local (0 past retention)
-✓ imported 0 session(s) (0 new turns) into local
+$ loom ingest-transcript --namespace local
+importing sessions of /home/me/src/my-app (--project chooses another, --discover lists every project)
+target: namespace local: your own namespace: only you read these sessions
+off-the-record marks: run ledgers of local and coding (where the coding-agent plugin records)
+/home/me/src/my-app  (2 sessions)
+  gemini  0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90  2026-11-30  6 turns  9.1 KiB
+  claude-code  5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13  2026-11-28  14 turns  48.2 KiB  (2 kept off the record)
+would import 2 session(s) (20 turns; 2 kept off the record; 0 skipped; 0 past retention) into local
+dry run: nothing was written; re-run with --apply to write
 ```
 
-`--thread-id` cannot be combined with `--project`. `--file` and `--project` cannot be
-combined either.
+The `target` line says who reads what you import: only you in your own namespace,
+otherwise how many people and agents hold a grant on it. With logging off the command
+prints `Record conversations is off for <namespace>, so nothing is stored.` and who turns
+it on, and exits 0. `--apply` needs a token and `--namespace`, and prints a line per
+session:
+
+```console
+$ loom ingest-transcript --namespace local --apply
+...
+importing 2 session(s) into local (0 past retention)
+[1/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
+[2/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record
+✓ imported 2 session(s) (20 new turns) into local
+undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+```
+
+Each session is one thread, whose id is the session id. Each turn keeps the time the tool
+recorded and carries `source_class` `imported`, the client id in `metadata.source` and the
+run's batch id in `metadata.import_batch`. A second run writes only the turns that are
+new. While a scan or the off-the-record check runs longer than two seconds, a terminal
+shows one status line on standard error, cleared before any other line; a pipe or a file
+gets none.
+
+A session the Claude Code or Codex plugin already captured lands in its thread twice: the
+plugin's turns under the plugin's agent, the import's under `ingest-cli`. A Cursor
+conversation's thread is its composer or agent id, so one the
+[Cursor hook](../features/integrations/cursor.md#transcript-capture) captured into
+`cursor-<id>` is imported as a second thread.
+
+### Undo an import
+
+An import that wrote a turn ends with its `undo:` line, and so does one that Ctrl-C stops
+after it sent a turn. `--undo` with the batch id removes the turns that run wrote. Alone
+it counts them; `--apply` removes them:
+
+```console
+$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+would remove 20 turns in 2 threads of batch imp_3c0d9a71e25b4f86 from local; turns removed this way are not imported again by a later run
+$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --apply
+removed 20 turns…
+✓ removed 20 turns of batch imp_3c0d9a71e25b4f86 from local
+```
+
+It removes only turns you wrote and nobody saved. A session left with no turn loses
+its title too, and the titler can title it again once new turns of it are imported. One
+request removes the turns of at most 10 sessions and about 700 turns, so a batch takes as
+many requests as the larger count needs. After an error or Ctrl-C, run the same command
+again to remove the rest and the titles of the sessions the stopped run emptied. A removed
+turn stays as a tombstone, and the server stores no turn its tombstone holds, so
+importing the same session again counts those turns as skipped.
+
+### Turns kept off the record
+
+A Claude Code or Codex session can hold turns its person kept
+[off the record](../features/integrations/claude-code.md#off-the-record). The import
+leaves out every turn inside a span of the session's record under
+`~/.loom/state/sessions/`, every turn from before the time its copied history ends, and
+every turn after a `loom: off-record` line that no span records, up to the next
+`loom: on-record` line, as the plugin leaves them out of what it sends. Text typed after
+`loom: on-record` in the prompt that ended a span is imported. It removes the switch
+lines. The listing and the progress lines count the turns left out.
+
+A session is skipped whole, with its reason on its line, when:
+
+- its record cannot be read (`its off-the-record record under ~/.loom/state cannot be read (<reason>)`);
+- the plugin could not write a span durably (`Loom could not record its off-the-record span durably`);
+- a run ledger marks it off and this machine holds no span record for it;
+- a run ledger cannot be read (`the run ledger could not be read to check for off-the-record marks`).
+
+The ledgers read are those of the target namespace and of the namespace the plugin records
+to. Without a token, a dry run checks the local record only and its summary ends
+`; run ledger not checked without a token`.
+
+### How a store is read
+
+A JSON or JSONL file is read as it is. A SQLite store is opened read only: in place while
+the tool holds it in write-ahead-log mode (taking a read mark in the store's `-shm`
+index, as any reader does), and as immutable while it is closed, kept only when the file
+did not change during the read. Otherwise, or when the file changed, the
+store is copied to a private temporary folder and read there, after
+`copying <path> (<size>) to read it while <tool> holds it`. A store over 2 GiB is not
+copied: the line says to close the tool and run again. A file or store in a format the
+command does not know is listed on standard error (`skipped <path>: <reason>`) and the
+rest are read.
 
 ## One file
 
 A `.md` file is alternating `# user` and `# assistant` sections (also `# system` and
 `# tool`). A `.json` file is an array of `{role, content}`. A `.jsonl` file is a Claude
-Code or Codex session. `--dry-run` counts turns and names the thread. Without
-`--thread-id` the thread id is `ingest-` plus the first 16 hex characters of a hash
-of the resolved file path, so moving the file starts a new thread.
+Code or Codex session, imported as a session import imports it: with the times the tool
+recorded, and without the turns kept off the record. `--file` writes without `--apply`;
+`--dry-run` counts turns and names the thread. Without `--thread-id` the thread id is
+`ingest-` plus the first 16 hex characters of a hash of the resolved file path, so moving
+the file starts a new thread.
 
 ```console
 $ loom ingest-transcript --file notes.md --namespace local --dry-run
@@ -107,20 +212,24 @@ would ingest 2 turns into thread ingest-6b36fd0e6c333f63
   [1] 72 bytes
 $ loom ingest-transcript --file notes.md --namespace local --thread-id notes-demo
 ✓ ingested 2 turns into thread notes-demo on local
+undo: loom ingest-transcript --undo imp_9b2e4c61d07a3f58 --namespace local
 $ loom ingest-transcript --file notes.md --namespace local --thread-id notes-demo
 ✓ ingested 0 turns into thread notes-demo on local
 ```
 
-The CLI writes as `--agent` (default `ingest-cli`). A `.jsonl` file records
-`source_class` `imported` on the turn metadata. A markdown file and a JSON array do not.
+The CLI writes as `--agent` (default `ingest-cli`), and every turn carries the run's batch
+id, so `--undo` removes a file's import too. A `.jsonl` file records `source_class`
+`imported`. A markdown file and a JSON array do not, and their turns are stamped at import
+time.
 
 ## Check the import
 
 `conversation.threads` lists recent threads. Its `window_days` defaults to 30 and cannot
-exceed 365. An export whose turns are older than that window is stored and still absent
-from the default list. The older export in the listing above showed up only after
-`window_days` was widened. The file imported in the same run was already in the
-default list, because its turns were stamped at import time.
+exceed 365. An export, a session or a `.jsonl` file keeps the times its turns were
+written, so one older than that window is stored and still absent from the default list
+until `window_days` is widened; a session import says how many of its sessions that
+holds. A markdown file or a JSON array is stamped at import time and is in the default
+list at once.
 
 ```console
 $ loom call conversation.threads org=dev namespace=local agent='*' window_days=365
@@ -142,18 +251,18 @@ Ranking and the excerpt length are in
 
 ## Limits
 
-- **Logging off stores nothing.** A zip import stops and prints
-  `recording is disabled on <namespace>; stopped after 0 turn(s)`. A `--project` import
-  prints `recording is disabled for namespace <namespace>; skipping import`. Both exit 0.
-  A single file does not check `stored`. With logging off it still prints
-  `✓ ingested N turns`, and `conversation.threads` stays empty. Turn logging on and run
-  the same command again: the turns were never stored, so the second run writes them.
+- **Logging off stores nothing.** A session import reads the switch first; a zip or a
+  file import stops at the first turn the server does not store and prints
+  `stopped after 0 turn(s)`. Both print
+  `Record conversations is off for <namespace>, so nothing is stored.` with who turns it
+  on, and exit 0. Turn logging on and run the same command again: the turns were never
+  stored, so the second run writes them.
 - **A zip turn is redacted and cut on the client** before the request. The client
   redacts private keys, tokens, secret assignments, and the caller's own token, then
   cuts the text to
   [`LOOM_TRANSCRIPT_EXPORT_MAX_CONTENT_CHARS`](../reference/configuration.md#transcript-export-import)
-  (8000). A `.jsonl` file and a `--project` import run the same redaction and are not
-  cut to that cap. A markdown file and a JSON array are sent as parsed: no redaction
+  (8000). A `.jsonl` file and a session import run the same redaction and are not cut
+  to that cap. A markdown file and a JSON array are sent as parsed: no redaction
   and no cap.
 - **The default thread list is 30 days.** Widen `window_days` to see an older export.
   `conversation.get` and `conversation.search` still find those turns.
@@ -162,12 +271,29 @@ Ranking and the excerpt length are in
   is 0, and a namespace `retention_days` of 0 inherits it. When either is positive, a
   turn whose timestamp is older than that many days is not stored. A zip import uses
   `conversation.import`, which answers `stored: false`, `reason: "deleted"`, and counts
-  that turn in its skipped number. A `--project` import drops those sessions first and
+  that turn in its skipped number. A session import drops those sessions first and
   prints how many were past retention.
 - **A repeated import skips turns it already stored.** It does not refresh a turn whose
-  text you edited in the file. Delete the thread first
+  text you edited in the file. Delete the session first
   ([`conversation.delete`](../reference/operations/conversation.md#conversationdelete),
-  admin) if you need to load a corrected copy.
+  as the writer who imported it or an admin) if you need to load a corrected copy.
+- **Codex archived sessions are not read.** Codex moves an archived session out of
+  `sessions/`; import one with `--file`.
+- **cursor-agent records no time per message.** Its turns start at the time the chat was
+  created, one millisecond apart, in their order.
+- **Only VS Code chat and opencode leave out an answer still being written.** Every other
+  client's answers are imported as stored: an answer the tool is still writing when the
+  import runs is stored cut short, and a later run does not replace it. Let the answer
+  finish first, or delete the thread and import it again.
+- **A Cursor conversation's size is its record's.** A listing shows the size of its
+  `composerData` row, not of its messages. A scan reads no message except the first one of
+  a conversation the composer headers place in no folder, to find its project.
+- **Turns an earlier build imported keep their import time.** A later import finds them
+  stored and leaves them as they are. Delete the thread and import it again to give its
+  turns the times the tool recorded.
+- **The plugin's namespace is resolved in this shell.** The import reads `LOOM_NAMESPACE`,
+  `~/.loom/config.json` and its own token, as the plugin does. A session the plugin
+  recorded under another namespace is checked against its local span record only.
 - **Imported turns are transcripts, not facts.** A fact extracted from them is a
   separate write. See [extraction](../features/memory/extraction.md).
 

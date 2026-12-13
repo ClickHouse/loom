@@ -83,7 +83,7 @@
     },
     {
       "name": "loom_memory_set",
-      "description": "Save a fact to Loom — shared across every AI tool the user runs.",
+      "description": "Save a durable fact to Loom, which teammates and the user's other tools share.",
       "inputSchema": {
         "properties": {
           "namespace": {
@@ -456,6 +456,10 @@
           "reviewed_only": {
             "type": "boolean",
             "description": "Only memory another person verified."
+          },
+          "include_scoped": {
+            "type": "boolean",
+            "description": "Also memories kept for one session, branch or person; true when the user means this task, session or branch."
           },
           "known_as_of": {
             "type": "string",

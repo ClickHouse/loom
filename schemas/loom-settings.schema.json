@@ -2196,12 +2196,12 @@
         "code_search_fanout_max_namespaces": {
           "default": 8,
           "type": "integer",
-          "description": "Max namespaces one request fans out to; can only lower the wire cap of 8."
+          "description": "Max namespaces a `namespaces` list may name, and how many namespaces one request reads at once (a repository group's up to 16 members take turns); can only lower the wire cap of 8."
         },
         "code_search_fanout_timeout_ms": {
           "default": 3000,
           "type": "integer",
-          "description": "Wall deadline (ms) per namespace in a multi-namespace search; a late namespace is dropped and named in `fanout.dropped`."
+          "description": "Wall deadline (ms) of a search or presence check over several namespaces, the wait for a turn included, or the request's `deadline_ms` when that is shorter; a late namespace is named in `fanout.dropped` (search) or answers `unknown` with reason `deadline` (presence)."
         },
         "code_search_file_saturation": {
           "default": 0.5,
@@ -2976,6 +2976,20 @@
           "type": "boolean",
           "description": "Send the optional dimensions request parameter to a compatible endpoint. False uses its native output width; responses must still match embedding_dim."
         },
+        "embedding_worker_batch_size": {
+          "default": 100,
+          "maximum": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Stubs one recovery worker pass embeds, and the memories its orphan scans read."
+        },
+        "embedding_worker_concurrency": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Embedding calls one recovery worker pass has in flight (1: one at a time), each for one org's stubs; an org with more than a pass's stubs over this value is split up."
+        },
         "embedding_worker_enabled": {
           "default": true,
           "type": "boolean",
@@ -3517,6 +3531,13 @@
           "default": 1230,
           "type": "integer",
           "description": "Characters between chunk starts: below chunk_size the chunks overlap; above it the step is chunk_size, so no text falls between chunks."
+        },
+        "knowledge_chunk_terms_behind_interval_seconds": {
+          "default": 10,
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at its budget with postings left to write (1 to 60)."
         },
         "knowledge_connected_lease_ttl_s": {
           "default": 60.0,
@@ -4928,6 +4949,20 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a namespace's calibration row is cached, so a row written on another replica serves here within it."
+        },
+        "memory_capture_proposal_cap": {
+          "default": 30,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Offered session memories one writer keeps waiting in a namespace: past it the oldest are rejected as `backlog` at the next capture, and past three times it the oldest of all waiting ones. A deployment setting, not a namespace one."
+        },
+        "memory_capture_proposal_ttl_days": {
+          "default": 14,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a session memory waiting for its writer's review (capture review) is kept once it has been offered to them; older offered ones are rejected as `expired` at the writer's next capture. A deployment setting, not a namespace one."
         },
         "memory_capture_structured_answers": {
           "default": true,
@@ -6627,7 +6662,7 @@
           "default": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. loom.requests and loom.request.duration need operations x 3 transports x 3 status classes; loom.request.errors error codes x 3 transports x 2."
+          "description": "Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. loom.request.duration needs operations x 3 transports x 3 status classes, loom.requests x 4 (ok within its budget or over it, client, server); loom.request.errors error codes x 3 transports x 2."
         },
         "otel_metrics_delta_temporality": {
           "default": false,
@@ -7175,6 +7210,11 @@
           "default": 0,
           "type": "integer",
           "description": "Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it."
+        },
+        "retention_memory_usage_events_days": {
+          "default": 0,
+          "type": "integer",
+          "description": "Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's retention_days does not reach it); 0 = forever, else at least 31. Its readers count only credits of the last N - 1 days, and only while the credit's label is kept; the usage totals keep their whole history. The table drops whole parts of its monthly partitions, so a row stays up to about N + 32 days. After N is set or lowered, the retention_recalc worker recalculates every partition's expiry, so rows written before also leave. A change of N can leave out or count again credits between the two windows' starts until the larger N has passed, never below zero."
         },
         "retention_patch_fold_age_s": {
           "default": 604800,

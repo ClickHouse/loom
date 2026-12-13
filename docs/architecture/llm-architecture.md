@@ -120,8 +120,9 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   moment, run one. Its entries are keyed by the model's alias and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
-- **Batches.** OpenAI and Gemini take up to 100 inputs per request; `memory.set` embeds
-  value and key in one request.
+- **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
+  with tiktoken or, without it, as UTF-8 bytes, which no token count exceeds; a Gemini
+  request carries up to 100 inputs. `memory.set` embeds value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
   `server/embedding/prefix.py`) and `ctx[<variant>]:<model>` (the served model over
   rewritten text, `server/embedding/alias.py`) are built only when listed in
@@ -547,15 +548,15 @@ templates; `customer.require()` renders them from the call's attribution, and th
 them beside the customer header on every chat, embedding, rerank and classify request to the
 gateway.
 
-| Placeholder   | A request                                                                       | A job (`customer.for_org`)                                    |
-| ------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `{org}`       | the org it addresses                                                            | the row's org                                                 |
-| `{namespace}` | the namespace the transport recorded                                            | the row's namespace                                           |
-| `{subject}`   | the token's subject                                                             | the row's writer, else the agent whose own namespace it is in |
-| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                           | the same, of that subject                                     |
-| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names | the same                                                      |
-| `{email}`     | a person's address: the subject, or its verified directory spelling             | the same                                                      |
-| `{user_id}`   | the request's `user_id`, else the subject                                       | the row's `user_id`, else the subject                         |
+| Placeholder   | A request                                                                                                        | A job (`customer.for_org`)                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `{org}`       | the org it addresses                                                                                             | the row's org                                                 |
+| `{namespace}` | the namespace the transport recorded                                                                             | the row's namespace                                           |
+| `{subject}`   | the token's subject                                                                                              | the row's writer, else the agent whose own namespace it is in |
+| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                                                            | the same, of that subject                                     |
+| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names                                  | the same                                                      |
+| `{email}`     | a person's address: the subject, or its verified directory spelling                                              | the same                                                      |
+| `{user_id}`   | the user the request's op ledger row names (its `user_id`, or the user its token is pinned to), else the subject | the row's `user_id`, else the subject                         |
 
 - **Empty is left out.** A header whose template renders empty is not sent, so a bare
   placeholder is left out when its value is unknown; text around a placeholder is sent as

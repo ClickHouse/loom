@@ -15,6 +15,7 @@ from server.memory.app.extract.models import (
     ExtractedFact,
     ExtractionError,
 )
+from server.memory.app.extract.scope_parse import parse_scope
 from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
 
@@ -215,6 +216,7 @@ def _parse_fact_list(
                 topics=topics,
                 evidence=evidence,
                 stage=stage,
+                scope=parse_scope(raw.get("scope")),
             )
         )
     return facts

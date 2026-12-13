@@ -121,8 +121,9 @@ prints the counts by `stage` and `reason` for the window, with the last time eac
 was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts DESC`
 shows the items (`item` holds a key or field name, never used as a metric label).
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
-`write`, `entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
-`conflict.deferred`.
+`extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
+`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
+write answered) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's

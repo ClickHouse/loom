@@ -106,6 +106,69 @@ test("sessionMemoryBody is a deferred set_from_messages for the session", () => 
   assert.equal(b.messages[0].timestamp, "2026-09-12T10:00:01Z");
 });
 
+test("sessionMemoryBody tags the capture with its line of work", () => {
+  const body = (line) =>
+    sessionMemoryBody(scope, { session_id: "S2", cwd: "/repo" }, transcriptTurns(objs), {
+      now: "2026-09-12T11:00:00Z",
+      line,
+    }).extra_tags;
+  const line = { repo: "repo:0a1b2c3d4e", branch: "feat/x", lineage: "s1", session: "s2" };
+  assert.deepEqual(body(line), ["source:claude-code", "project:loom", "branch:feat/x", "lineage:s1"]);
+  // On the default branch no branch, and a session that continues none carries no lineage.
+  assert.deepEqual(body({ ...line, branch: "", lineage: "s2" }), ["source:claude-code", "project:loom"]);
+  // The scope's own tags never hold the line: a later capture of the scope does not inherit it.
+  assert.deepEqual(scope.tags, ["project:loom"]);
+});
+
+test("a transcript row's uuid rides as the msg_id of its message and context turn", () => {
+  const rows = [
+    { type: "user", uuid: "u-0", message: { content: "Earlier: the cache key holds the tenant." } },
+    { type: "assistant", uuid: "a-1", message: { content: [{ type: "text", text: "Noted." }] } },
+    { type: "user", uuid: "u-2", message: { content: "Fix the flaky test in ingest." } },
+    { type: "user", message: { content: "A row with no uuid gets no msg_id." } },
+    { type: "assistant", uuid: "a-4", message: { content: [{ type: "text", text: "Pinned the order." }] } },
+  ];
+  const turns = transcriptTurns(rows);
+  assert.deepEqual(
+    turns.map((t) => t.msg_id),
+    ["u-0", "a-1", "u-2", undefined, "a-4"],
+  );
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns.slice(2), { before: turns.slice(0, 2) });
+  assert.deepEqual(
+    b.messages.map((m) => m.msg_id),
+    ["u-2", undefined, "a-4"],
+  );
+  assert.ok(!("msg_id" in b.messages[1]));
+  assert.deepEqual(
+    b.last_messages.map((m) => m.msg_id),
+    ["u-0", "a-1"],
+  );
+});
+
+test("a journal capture's turns carry the msg_id the conversation hook records them under", () => {
+  const rows = parseJournal(
+    [
+      JSON.stringify({ role: "user", content: "Fix the flaky test in ingest, it races the queue.", at: "t1" }),
+      JSON.stringify({ role: "assistant", content: "Pinned the order of the two writes.", at: "t2" }),
+    ].join("\n"),
+  );
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, journalTurns(rows, "s1"));
+  assert.deepEqual(
+    b.messages.map((m) => m.msg_id),
+    ["s1-j0", "s1-j1"],
+  );
+});
+
+test("a msg_id longer than the server takes is left off, and the capture is still sent", () => {
+  const turns = [
+    { role: "user", content: "Fix the flaky test in ingest.", msg_id: "x".repeat(200) },
+    { role: "assistant", content: "Pinned the order of the two writes.", msg_id: "x".repeat(201) },
+  ];
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns);
+  assert.equal(b.messages[0].msg_id.length, 200);
+  assert.ok(!("msg_id" in b.messages[1]));
+});
+
 test("too little to remember is null; the tail is kept under the bound", () => {
   assert.equal(sessionMemoryBody(scope, { session_id: "s1" }, [{ role: "user", content: "hi" }]), null);
   assert.equal(
@@ -426,6 +489,13 @@ test("SessionEnd body from a transcript carries no captured secret", () => {
   const wire = JSON.stringify(body);
   assert.ok(!wire.includes(GH_TAIL), wire);
   assert.ok(wire.includes("[redacted]"));
+});
+
+test("a branch named after a token is not sent as a capture tag", () => {
+  const line = { repo: "repo:0a1b2c3d4e", branch: `fix/${GH_TOKEN}`, lineage: "s1", session: "s2" };
+  const body = sessionMemoryBody(scope, { session_id: "s2" }, transcriptTurns(objs), { line });
+  assert.deepEqual(body.extra_tags, ["source:claude-code", "project:loom", "lineage:s1"]);
+  assert.ok(!JSON.stringify(body).includes(GH_TAIL.toLowerCase()));
 });
 
 test("SessionEnd body from the journal carries no captured secret, even at the clip edge", () => {

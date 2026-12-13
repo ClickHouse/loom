@@ -323,6 +323,24 @@ def _parse_csharp(path: str, source: bytes) -> ParsedFile:
     return parse_csharp(path, source)
 
 
+def _parse_kotlin(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_kotlin import parse_kotlin
+
+    return parse_kotlin(path, source)
+
+
+def _parse_swift(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_swift import parse_swift
+
+    return parse_swift(path, source)
+
+
+def _parse_php(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_php import parse_php
+
+    return parse_php(path, source)
+
+
 def _parse_thrift(path: str, source: bytes) -> ParsedFile:
     from server.code.domain.extract.lang_thrift import parse_thrift
 
@@ -476,6 +494,9 @@ _PARSERS = {
     "java": _parse_java,
     "ruby": _parse_ruby,
     "csharp": _parse_csharp,
+    "kotlin": _parse_kotlin,
+    "swift": _parse_swift,
+    "php": _parse_php,
     "vue": _parse_vue,
     "svelte": _parse_svelte,
     "astro": _parse_astro,
@@ -503,7 +524,7 @@ FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
 
 # The lanes cut on their symbol spans and bound by their reference sites (`lane_units`), by
 # their module under `server.code.domain.extract`: those without a grammar, and the grammar
-# lanes that stay out of the stamped chunker and edge walker (Ruby, C#)
+# lanes that stay out of the stamped chunker and edge walker (Ruby, C#, Kotlin, Swift, PHP)
 _LANE_MODULES: dict[str, str] = {
     "csharp": "lang_csharp",
     "gotemplate": "lang_gotemplate",
@@ -511,9 +532,12 @@ _LANE_MODULES: dict[str, str] = {
     "hcl": "lang_hcl",
     "jsonnet": "lang_jsonnet",
     "k8s": "lang_k8s",
+    "kotlin": "lang_kotlin",
     "lua": "lang_lua",
+    "php": "lang_php",
     "proto": "lang_proto",
     "ruby": "lang_ruby",
+    "swift": "lang_swift",
     "thrift": "lang_thrift",
 }
 LANE_UNIT_LANGS: frozenset[str] = frozenset(_LANE_MODULES)

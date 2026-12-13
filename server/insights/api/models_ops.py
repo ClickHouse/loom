@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.insights.domain.objectives import BurnState, ObjectiveName
+
 
 class OpsHealthInput(BaseModel):
     org: str
@@ -247,6 +249,32 @@ class OpsIncidentSources(BaseModel):
     read: OrgRead = "unread"
 
 
+class OpsObjective(BaseModel):
+    """One request objective by the chart's thresholds and windows, for the caller's org.
+
+    It leaves out `ops.incidents`' own polls and has no pending period; no state makes
+    `status` `degraded`."""
+
+    # `latency`: 99% of an SLO class's ok calls within their op's latency budget;
+    # `server_faults`: 99.9% of the org's calls without a server fault; both over 30 days.
+    objective: ObjectiveName
+    # The SLO class of a `latency` row (`code`, `search`, `read`, `write` or `admin`); empty
+    # for `server_faults`, which counts every class.
+    slo_class: str
+    # Calls the objective counted in the last hour: ok calls for `latency`, every call for
+    # `server_faults`.
+    calls: int
+    # Of those, the calls that missed it: over their op's latency budget, or failed on the
+    # server.
+    missed: int
+    # The hour's share of missed calls over the share the objective allows (1% or 0.1%).
+    burn: float
+    # `fast_burn` when the share passes 14.4 times the allowed one over the last hour and 5
+    # minutes, `slow_burn` when it passes 6 times over 6 hours and 30 minutes, the long
+    # window holding 20 ok calls (`latency`) or 5 failures (`server_faults`); else `within`.
+    state: BurnState
+
+
 class OpsIncidentsOutput(BaseModel):
     """The deployment's current incidents, as the server that answers sees them. A
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
@@ -267,3 +295,8 @@ class OpsIncidentsOutput(BaseModel):
     # The org's document sources whose last sync failed, for its admin to fix; by
     # default none, unread (`{failing: 0, sample: [], read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)
+    # The org's request objectives when `requests` is `read` on a ClickHouse-only
+    # deployment: `server_faults` once the org has calls in the last 6 hours, then `latency`
+    # for each SLO class with ok calls in them; null otherwise (under the Postgres authority
+    # the chart's burn-rate alerts hold the objectives).
+    objectives: list[OpsObjective] | None = None

@@ -17,10 +17,15 @@ from tests.unit.session_reach_fakes import every_session
 
 @pytest.fixture(autouse=True)
 def _every_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests are not about session reach: the caller reads every session."""
+    """These tests are not about session reach or delete rights (test_conversation_delete):
+    the caller reads every session and may delete none."""
     from server.knowledge.app import conversations as app
 
+    async def no_deletes(*_: object) -> set[tuple[str, str]]:
+        return set()
+
     monkeypatch.setattr(app, "session_reach", every_session)
+    monkeypatch.setattr(app, "deletable_sessions", no_deletes)
 
 
 def _thread(
@@ -189,6 +194,36 @@ async def test_thread_found_without_messages(
     assert out.messages == []
     # No message slice → no list_thread call.
     assert list_called["v"] is False
+    assert out.deletable is False
+
+
+@pytest.mark.asyncio
+async def test_a_thread_says_whether_the_caller_may_delete_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as app
+    from server.knowledge.store import conversations as conversation_repo
+
+    asked: list[set[tuple[str, str]]] = []
+
+    async def deletable(org: str, sessions: set[tuple[str, str]], mine: object) -> set:
+        asked.append(sessions)
+        return sessions
+
+    async def fake_fetch_thread(*a, **kw):
+        return _thread()
+
+    async def fake_count(*a, **kw):
+        return 1
+
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fake_fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", fake_count)
+    monkeypatch.setattr(app, "deletable_sessions", deletable)
+    out = await app.handle_conversation_get(
+        ConversationGetInput(org="clickhouse", namespace="finance", agent="*", thread_id="t-1")
+    )
+    assert out.deletable is True and asked == [{("finance", "t-1")}]
 
 
 @pytest.mark.asyncio

@@ -332,6 +332,19 @@ test("the Codex copy checks the hooks' server and makes no source comparison", a
   assert.equal(out.includes(live), false);
 });
 
+test("codex hooks row: the Codex copy warns while no Loom hook has run, Claude Code's has no such row", async () => {
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const codex = JSON.parse(await statusProcess("codex-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  const row = codex.checks.find((c) => c.name === "hooks");
+  assert.equal(row.grade, "WARN");
+  assert.equal(row.detail, "no Loom hook has run under Codex on this machine; trust them in /hooks");
+  const claude = JSON.parse(await statusProcess("claude-code-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  assert.equal(
+    claude.checks.some((c) => c.name === "hooks"),
+    false,
+  );
+});
+
 test("status warns, without failing, about a server older than the plugin's minimum", async () => {
   const fetchImpl = async (url) => ({
     status: 200,
@@ -864,6 +877,88 @@ test("the check reads the outcome the hooks' server wrote", async () => {
     );
     const [check] = JSON.parse(out).checks.filter((c) => c.name === "repository rules");
     assert.equal(check.detail, syncGapLine(sync[id]));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("native memory row is PASS with the doctor's words", async () => {
+  const native = "Claude Code auto memory is on for this project, with no notes yet (decided by default)";
+  const result = await clientStatus({ serverUrl, token: token(), scope, now, ...responses(), native });
+  assert.deepEqual(result.checks.at(-1), { name: "native memory", grade: "PASS", detail: native });
+  assert.equal(result.ok, true);
+  const quiet = await clientStatus({ serverUrl, token: token(), scope, now, ...responses() });
+  assert.equal(
+    quiet.checks.some((c) => c.name === "native memory"),
+    false,
+  );
+});
+
+test("as a process the native memory row reads the folder of the checkout it runs in, and the saved option", async () => {
+  // The long spelling of a Windows temp path, as git and realPath give it.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+  const config = path.join(root, "cfg");
+  try {
+    const project = path.join(root, "app");
+    fs.mkdirSync(project);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    const memory = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+    fs.mkdirSync(memory, { recursive: true });
+    fs.writeFileSync(path.join(memory, "a.md"), "x");
+    const row = async (option) => {
+      const out = await statusProcess(
+        "claude-code-plugin",
+        { token: token(Math.floor(Date.now() / 1000) + 3600) },
+        { CLAUDE_CONFIG_DIR: config },
+        { CLAUDE_PLUGIN_ROOT: "/plugin", ...option },
+        { root: project },
+      );
+      return JSON.parse(out).checks.find((c) => c.name === "native memory");
+    };
+    const line = `Claude Code auto memory is on for this project: 1 note in ${memory} (decided by default); Loom works beside it`;
+    assert.deepEqual(await row({}), { name: "native memory", grade: "PASS", detail: line });
+    // The option reaches hooks alone: the status script reads what session start saved.
+    assert.deepEqual(await row({ CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both" }), {
+      name: "native memory",
+      grade: "PASS",
+      detail: `${line}; native_memory=both keeps session start quiet about it`,
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("after a cd below the start directory the native memory row reads the settings the doctor reads", async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+  const config = path.join(root, "cfg");
+  try {
+    const project = path.join(root, "app");
+    const sub = path.join(project, "src");
+    fs.mkdirSync(path.join(project, ".claude"), { recursive: true });
+    fs.mkdirSync(sub);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    const local = path.join(project, ".claude", "settings.local.json");
+    fs.writeFileSync(local, JSON.stringify({ autoMemoryEnabled: false }));
+    // The session's transcript folder is named for the directory it started in.
+    const folder = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(path.join(folder, "memory"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "memory", "a.md"), "x");
+    fs.writeFileSync(path.join(folder, "s-1.jsonl"), "");
+    const out = await statusProcess(
+      "claude-code-plugin",
+      { token: token(Math.floor(Date.now() / 1000) + 3600) },
+      { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: "s-1" },
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root: sub },
+    );
+    assert.deepEqual(
+      JSON.parse(out).checks.find((c) => c.name === "native memory"),
+      {
+        name: "native memory",
+        grade: "PASS",
+        detail: `Claude Code auto memory is off for this project (decided by ${local})`,
+      },
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

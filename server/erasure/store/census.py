@@ -30,6 +30,7 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CODE_CALLER_UP_TO,
     CORRECTION_PERSON,
     LABEL_ACTOR,
     LIVE,
@@ -473,14 +474,23 @@ _CENSUS: tuple[Substrate, ...] = (
         sequential=True,  # a transfer indexed after the step's read must fail the census
         session_step="instance_transfers.drop",
     ),
+    # A code call's trace and outcome rows: in the user scope those filed under the user id
+    # or made with the user's token, up to the second the erasure was recorded in. The
+    # user's later calls keep adding rows.
     Substrate(
         "loom.code_search_trace",
         "1",
-        UID,
+        CODE_CALLER_UP_TO,
         "code_search_trace.delete",
         "code_search_trace.delete",
     ),
-    Substrate("loom.code_search_outcome", "1", None, "code_search_trace.delete", None),
+    Substrate(
+        "loom.code_search_outcome",
+        "1",
+        CODE_CALLER_UP_TO,
+        "code_search_trace.delete",
+        "code_search_trace.delete",
+    ),
     Substrate("loom.events", "1", UID, "events.delete", "events.delete"),
     Substrate("loom.memory_drops", "1", None, "memory_drops.delete", None),
     # memory.delete_version's owed checks: a row's identity and key, 30-day TTL.
@@ -797,8 +807,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org, left `deleted` with no map, plan or result: found through the counted rows that
     # name its orgs, before those are deleted.
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
-    # The state of a namespace's document vector index: names, a method word, counters
-    # and a cursor that is a copy of a `loom.chunks` key; no chunk text and no vector.
+    # The state of a namespace's document vector index and of its postings: names, a
+    # method or state word, counters, version ids and a cursor that is a copy of a
+    # `loom.chunks` key; no chunk text and no vector.
     # A namespace erasure deletes its rows after the drop, a user erasure writes its
     # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),
@@ -896,6 +907,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "join rule, an encrypted fetch token) — deployment configuration keyed by "
         "(org, namespace), holding no memory or source content; retired by active=false."
     ),
+    "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
     "loom.audit_checkpoints": "hash-chain checkpoints over the audit log; digests only.",
     "loom.blacklist_version": "singleton version counter for the blacklist cache.",
@@ -1286,7 +1298,8 @@ async def table_residue(
         # and the principals the user's usage labels carry (`LABEL_ACTOR`).
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
-        # Where the count of the user's read receipts stops (`RECEIPT_READER_UP_TO`).
+        # Where the count of the user's read receipts and code calls stops
+        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`).
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the

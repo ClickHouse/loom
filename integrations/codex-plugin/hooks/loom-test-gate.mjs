@@ -69,6 +69,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { cachedUnindexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { commandText, normalizeToolName, readsOnly } from "../lib/shell-command.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { readAllLines } from "../lib/transcript.mjs";
@@ -126,6 +127,11 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // Off the record: no lookup (Codex starts this hook itself).
+  if (offView(payload).off) {
+    scheduleExit(0);
+    return;
+  }
   if (AFTER_TOOL) {
     const advice = await advise(payload, token);
     scheduleExit(0);
