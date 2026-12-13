@@ -47,6 +47,12 @@ describe("ReportsPanel", () => {
     expect(await screen.findByRole("region", { name: "Your open outdated reports (1)" })).toBeInTheDocument();
   });
 
+  it("counts the reports read as a floor when more match", async () => {
+    vi.mocked(listReports).mockResolvedValue({ reports: [report(), report({ report_id: "r-2" })], truncated: true });
+    render(<ReportsPanel place={PLACE} sourceUri="loom://docs/setup.md" admin />);
+    expect(await screen.findByRole("region", { name: "Open outdated reports (2+)" })).toBeInTheDocument();
+  });
+
   it("draws nothing with no open report or a refused read", async () => {
     vi.mocked(listReports).mockResolvedValue({ reports: [] } as never);
     const { container } = render(<ReportsPanel place={PLACE} sourceUri="loom://docs/setup.md" admin />);

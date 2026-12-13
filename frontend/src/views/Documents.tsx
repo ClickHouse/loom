@@ -647,8 +647,9 @@ export function Documents() {
     return () => clearTimeout(t);
   }, [tagKey]);
   const shownScope = useRef("");
-  // The tags and the date range the rows on screen were read for, and why the last read failed.
-  const readStamp = `${serverTags}\n${readRange}`;
+  // The tags, the date range and the filters the rows on screen were read for, and why the
+  // last read failed.
+  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
@@ -666,6 +667,7 @@ export function Documents() {
     if (resolving || noPlace || (across && placesWaiting)) {
       shownScope.current = "";
       setRows(null);
+      setChecked([]);
       setLoadError(null);
       return;
     }
@@ -677,6 +679,7 @@ export function Documents() {
     if (shownScope.current !== scope) {
       shownScope.current = scope;
       setRows(null);
+      setChecked([]);
       // The last place's failure is not this one's, nor its earlier load on another visit.
       setLoadError(null);
     }
@@ -739,7 +742,7 @@ export function Documents() {
           // range comes with the address, so the first read of a place can be inside one:
           // one that returned none says nothing of the library, and its passages are offered.
           if (r.rows?.length || readIsRanged) setListedScope(at);
-          else if (!tags.length) setListedScope("");
+          else if (!tags.length && !filter.stale && !filter.mine) setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
           setRowsFor(stamp);
@@ -755,6 +758,7 @@ export function Documents() {
         setLoadError(refused ? null : e);
         setLoadErrorFor(places.length === 1 ? places[0] : "");
         setRows([]);
+        setChecked([]);
         setRowsScope(scope);
         setRowsFor(stamp);
         setReadOf(null);
@@ -797,10 +801,12 @@ export function Documents() {
     reloadCollections();
   }, [refusedShown, shown, collection, reloadCollections, pickCollection, fallback]);
 
-  // The library is empty only when nothing narrowed the read and the read worked.
+  // The library is empty only when the rows shown are of the read asked for, nothing
+  // narrowed it and it worked.
   const emptyLibrary =
     rows !== null &&
     rows.length === 0 &&
+    rowsFor === readStamp &&
     !loadError &&
     serverTags === "[]" &&
     tagKey === serverTags &&

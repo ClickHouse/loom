@@ -591,18 +591,19 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   anchors** takes its place and lists the anchors it mutes. A caller who cannot read the
   change sees the mark's `cannot_check_note` instead. A known viewer of the namespace sees
   these controls disabled with the writer role they need.
-- **Panels.** Under the text, **Open outdated reports (n)** lists the document's open
-  `outdated` reports, each linking to the Review queue (**Your open outdated reports**
-  for someone who does not administer the namespace, who sees only their own).
-  **Covers** lists each anchor with its channel, what it resolved to, its state and
-  whether it tracks code changes, then the anchor warnings. Where no wider switch (the
-  repository, an excluded path, the namespace) turns automatic anchors off, it starts
-  with **Automatic anchors for this document**, which sends `auto_anchors` with
-  `knowledge.update_metadata` at the revision read and reads the outline again; a known
-  viewer sees it disabled with the writer role they need. **Stale history** lists every
-  episode: when it opened and closed, how, and who closed it ("Dana (person, via CLI)");
-  only an open episode carries a trust word. A history the server did not serve is said
-  to be unread, never shown as empty.
+- **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
+  document's open `outdated` reports, each linking to the Review queue, and counts them
+  as 20+ when more are open (**Your open outdated reports** for someone who does not
+  administer the namespace, who sees only their own). **Covers** lists each anchor with
+  its channel, what it resolved to, its state and whether it tracks code changes, then
+  the anchor warnings. When the document's scope names a repository, the caller reads
+  every repository of that scope, and no wider switch (the repository, an excluded path,
+  the namespace) turns automatic anchors off, it starts with **Automatic anchors for this
+  document**, which sends `auto_anchors` with `knowledge.update_metadata` at the revision
+  read and reads the outline again; a known viewer sees it disabled with the writer role
+  they need. **Stale history** lists every episode: when it opened and closed, how, and
+  who closed it ("Dana (person, via CLI)"); only an open episode carries a trust word. A
+  history the server did not serve is said to be unread, never shown as empty.
 - **Writes.** After a text write through **Add document**, the anchor warnings the write
   answered are shown as served.
 

@@ -169,6 +169,9 @@ export function LivingEmpty({
   );
 }
 
+/** What a row's stewardship word reads of an item. */
+const STATE_FIELDS = ["target_kind", "target_key", "state"] as const;
+
 /** The stewardship state of each listed document: one `stewardship.list` per namespace
  *  listed, a few at a time, kept for the page. A namespace whose read is absent or refused
  *  gives no state. */
@@ -191,7 +194,10 @@ export function useStewardshipStates(
       // Another org's page: its reads are not this one's.
       if (asked.current !== read) return;
       try {
-        const list = await listStewardship({ org, namespace }, { mine: false, problemsOnly: false, limit: 500 });
+        const list = await listStewardship(
+          { org, namespace },
+          { mine: false, problemsOnly: false, limit: 500, fields: STATE_FIELDS },
+        );
         if (asked.current !== read) return;
         const docs = new Map<string, string>();
         for (const item of list.items ?? [])

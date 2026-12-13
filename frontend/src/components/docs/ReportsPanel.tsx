@@ -1,6 +1,6 @@
 import { type MouseEvent, useId, useState } from "react";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listReports, type ReportRow } from "../../api/reports";
+import { listReports, type ReportList, type ReportRow } from "../../api/reports";
 import { docsText } from "../../lib/docsText";
 import { listTime } from "../../lib/format";
 import { isModifiedClick } from "../../lib/graphLink";
@@ -46,11 +46,11 @@ function ReportLink({ report, namespace }: { report: ReportRow; namespace: strin
  *  title says whose they are. Nothing is drawn when there is none, or when the read is
  *  absent or refused. */
 export function ReportsPanel({ place, sourceUri, admin }: ReportsPanelProps) {
-  const [rows, setRows] = useState<ReportRow[]>([]);
+  const [read, setRead] = useState<ReportList>({});
   const heading = useId();
   useAbortableEffect(
     async (signal, live) => {
-      setRows([]);
+      setRead({});
       try {
         const answer = await listReports(place, {
           states: [...OPEN_STATES],
@@ -60,15 +60,18 @@ export function ReportsPanel({ place, sourceUri, admin }: ReportsPanelProps) {
           limit: REPORTS_READ,
           signal,
         });
-        if (live()) setRows(answer.reports ?? []);
+        if (live()) setRead(answer);
       } catch {
         // Absent, refused or failed: the panel is a pointer, never an error of the view.
       }
     },
     [place.org, place.namespace, sourceUri],
   );
+  const rows = read.reports ?? [];
   if (rows.length === 0) return null;
-  const title = docsText(admin ? "ui.reports.title" : "ui.reports.title_mine", { n: String(rows.length) });
+  // More open reports match than were read: the count is a floor.
+  const n = `${rows.length}${read.truncated ? "+" : ""}`;
+  const title = docsText(admin ? "ui.reports.title" : "ui.reports.title_mine", { n });
   return (
     <section aria-labelledby={heading} className="border-t border-border pt-2 pb-3">
       <SectionHeading id={heading} level={3} label={title} />

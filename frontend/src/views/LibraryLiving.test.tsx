@@ -61,4 +61,17 @@ describe("useStewardshipStates", () => {
     expect(listStewardship).toHaveBeenCalledTimes(10);
     expect(new Set(vi.mocked(listStewardship).mock.calls.map(([id]) => id.namespace)).size).toBe(10);
   });
+
+  it("asks for each item's target and state only, and words a document by its state", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({
+      items: [{ target_kind: "document", target_key: "loom://Setup", state: "due" }],
+    });
+    const { result } = renderHook(() => useStewardshipStates("acme", ["team"]));
+    await act(async () => {});
+    expect(listStewardship).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team" },
+      expect.objectContaining({ fields: ["target_kind", "target_key", "state"] }),
+    );
+    expect(result.current("team", "loom://Setup")).toBe("due");
+  });
 });

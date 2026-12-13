@@ -147,6 +147,34 @@ describe("The Library's stale sections", () => {
     expect(within(empty).getByRole("button", { name: "Stewardship…" })).toBeInTheDocument();
   });
 
+  it("says no library is empty while the read after a filter is turned off is out", async () => {
+    await library();
+    api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null, checked: CHECKED });
+    await userEvent.click(screen.getByRole("button", { name: "Possibly stale" }));
+    await settle();
+    let land: (answer: unknown) => void = () => {};
+    api.listKnowledge.mockReturnValue(new Promise((resolve) => (land = resolve)));
+    await userEvent.click(screen.getByRole("button", { name: "Possibly stale" }));
+    await settle();
+    expect(lastOpts()).not.toHaveProperty("stale");
+    expect(screen.queryByText("Your library is empty")).toBeNull();
+    expect(screen.getByRole("button", { name: "Possibly stale" })).toBeInTheDocument();
+    await act(async () => land({ rows: [ROW], next_cursor: null, checked: CHECKED }));
+    await settle();
+    expect(screen.getByRole("button", { name: "Preview Setup" })).toBeInTheDocument();
+  });
+
+  it("keeps no check state of an earlier read after a failed one", async () => {
+    await library();
+    expect(screen.getByRole("button", { name: "Possibly stale" })).toBeInTheDocument();
+    api.listKnowledge.mockRejectedValue(new Error("unavailable"));
+    await userEvent.type(screen.getByLabelText("Search library"), "tag:spec");
+    await waitFor(() => expect(lastOpts()).toMatchObject({ tags: ["spec"] }));
+    await settle();
+    expect(screen.queryByRole("button", { name: "Preview Setup" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Possibly stale" })).toBeNull();
+  });
+
   it("lists nothing from a server that ignores the filter, and offers no more of it", async () => {
     await library();
     api.listKnowledge.mockResolvedValue({ rows: [ROW], next_cursor: "c2", ignored_args: ["stale", "order"] });
