@@ -2409,7 +2409,9 @@ create is refused in the client with `SchemaPendingError`; the ledger row says w
 the request went without. The pending set is re-read at most once a minute. That read is
 the service's own, whatever the statement that needed it: it goes out outside a caller's
 coordination session and outside the analyst login an `insights.query` statement carries,
-whose grants stop at the memory plane and would refuse `loom._migrations`.
+whose grants stop at the memory plane and would refuse `loom._migrations`. It carries
+`log_comment = 'ch.schema_guard'` and no request `query_id`, so `system.query_log` lists it
+under no operation, worker or command.
 
 ## Read-your-writes
 
