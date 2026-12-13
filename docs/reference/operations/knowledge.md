@@ -429,6 +429,7 @@ Fetch a single document by source_uri.
 | `found` | `bool` | False when no document matched; every other field except `source_uri` is then None (and, on a read with `known_as_of` or `revision`, `history_coverage`). |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
+| `description` | `str \| None` | The document's description; '' when it has none. |
 | `content` | `str \| None` | The document's full extracted text; with `lines`, only those lines, joined by "\n". |
 | `line_count` | `int \| None` | With `lines`: how many lines the document's text holds; null otherwise. |
 | `tags` | `list[str] \| None` | The document's tags. |

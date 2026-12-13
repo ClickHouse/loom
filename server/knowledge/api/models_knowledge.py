@@ -935,6 +935,9 @@ class KnowledgeGetOutput(BaseModel):
     source_uri: str
     # Document title.
     title: str | None = None
+    # The document's description; '' when it has none. An upsert replaces it whole: send
+    # it back with the title, tags and metadata to keep it.
+    description: str | None = None
     # The document's full extracted text; with `lines`, only those lines, joined by "\n".
     content: str | None = None
     # With `lines`: how many lines the document's text holds; null otherwise.

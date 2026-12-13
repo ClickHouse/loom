@@ -4892,6 +4892,14 @@ full stop covers it.
      predates `lines` answers the whole text, of which the dashboard reads only those
      four fields. A rollback serves N-1's dashboard, which sends no guard.
 
+251. **`knowledge.get` answers the description** (no migration): nothing is gated. N's
+     `knowledge.get` answers the document's `description` beside its title, tags and
+     metadata, so a read-modify-write loop sends it back and its `knowledge.upsert`, which
+     replaces the description whole, keeps it. N-1's answers none: a loop that read
+     through N-1 sends no description, and either build then stores the document without
+     one. A rollback stores nothing N-1 cannot read; the mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

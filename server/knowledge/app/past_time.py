@@ -341,8 +341,8 @@ async def _identified(
     asked: _Asked,
     found: _Found,
 ) -> KnowledgeGetOutput:
-    """The passages of an earlier ingestion with the head row's title, tags and
-    metadata, which are today's; none of the three for a document deleted now, whose
+    """The passages of an earlier ingestion with the head row's title, description, tags
+    and metadata, which are today's; none of the four for a document deleted now, whose
     row is no longer the document's."""
     from server.knowledge.domain.sources import json_object
 
@@ -389,6 +389,7 @@ async def _identified(
         found=True,
         source_uri=uri,
         title=None if deleted else head.title,
+        description=None if deleted else head.description,
         content=None,
         tags=None if deleted else head.tags,
         metadata=None if deleted else json_object(head.metadata),

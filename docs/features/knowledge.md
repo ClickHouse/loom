@@ -3894,9 +3894,8 @@ write, rather than send it again. A write that sent no `expected_revision` raise
 
 A read-modify-write loop redoes its edit on whatever landed first, and stops when that was
 a delete. An upsert replaces the title, description, tags and metadata whole, so the loop
-sends the title, tags and metadata it read. `knowledge.get` does not answer the
-description, so the loop clears it. A document at revision 0 has no number yet, so the
-loop writes it once without `expected_revision`:
+sends the title, description, tags and metadata `knowledge.get` answered. A document at
+revision 0 has no number yet, so the loop writes it once without `expected_revision`:
 
 ```python
 from loom import Agent
@@ -3912,6 +3911,7 @@ async def append_line(bot: Agent, source_uri: str, line: str) -> int:
             f"{doc['content']}{line}\n",
             source_uri=source_uri,
             title=doc["title"],
+            description=doc["description"],
             tags=doc["tags"],
             metadata=doc["metadata"],
             expected_revision=doc["revision"] or None,
@@ -3937,6 +3937,7 @@ async function appendLine(
       source_uri,
       content: `${doc.content}${line}\n`,
       title: doc.title ?? "",
+      description: doc.description ?? "",
       tags: doc.tags ?? [],
       metadata: doc.metadata ?? {},
       expected_revision: doc.revision || undefined,

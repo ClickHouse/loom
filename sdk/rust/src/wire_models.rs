@@ -4029,6 +4029,8 @@ pub struct KnowledgeGetOutput {
     pub source_uri: String,
     #[serde(default = "default_knowledge_get_output_title")]
     pub title: Option<String>,
+    #[serde(default = "default_knowledge_get_output_description")]
+    pub description: Option<String>,
     #[serde(default = "default_knowledge_get_output_content")]
     pub content: Option<String>,
     #[serde(default = "default_knowledge_get_output_line_count")]
@@ -84504,6 +84506,9 @@ fn default_knowledge_add_output_properties_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_get_output_title() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_description() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_content() -> Option<String> {

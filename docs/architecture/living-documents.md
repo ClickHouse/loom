@@ -401,6 +401,10 @@ conflicting entry answers `conflict` in `outcomes`, and the others are written; 
 Postgres authority a refused commit is sent again without the guarded entry whose head
 moved.
 
+`knowledge.get` answers what a guarded edit sends back: the revision, and the title,
+description, tags and metadata, which a text write replaces whole, so an edit that left one
+out would clear it.
+
 ### What a write answers
 
 Every answer carries `outcome`, `revision` (the live revision after the call, 0 when none
@@ -461,7 +465,9 @@ a write stored after its first retirement. Under the Postgres authority such a w
 refused with 409 `PRECONDITION_FAILED`, or answered as a `conflict` when it is guarded. A
 build a release behind answers without `outcome` or `outcomes`, which every SDK reads as
 null, and ignores `expected_revision`: it names the field in `ignored_args`, except in a
-`knowledge.bulk_add` entry, which it drops ([rolling upgrades](rolling-upgrades.md)).
+`knowledge.bulk_add` entry, which it drops ([rolling upgrades](rolling-upgrades.md)). Its
+`knowledge.get` answers no `description`, so an edit that read there sends none back and
+stores the document without one.
 
 The SDKs tell such an answer by the field only a build that applied the guard sends.
 `server/operations/applied_fields.py` names, per op, the request fields a client checks
