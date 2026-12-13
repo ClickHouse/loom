@@ -49,6 +49,8 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
+_Embedded = tuple[list[float] | None, str]  # (vector, error)
+
 
 def _batch_size() -> int:
     return settings.embedding_worker_batch_size
@@ -244,7 +246,7 @@ async def _embed_group(
     embedder: Any,
     rows: list[dict[str, Any]],
     fills: list[_Fill | None],
-    got: list[tuple[list[float] | None, str]],
+    got: list[_Embedded],
 ) -> None:
     """One provider batch for the rows of one customer: each row's embed text, then the
     key-axis texts of their fills, each once. Sets `got[i]` to row i's `(vector, error)`.
@@ -254,7 +256,7 @@ async def _embed_group(
     every text fails would be retried forever. Its other rows keep `got`'s HELD."""
     texts = [f.embed_text if f else r["content_excerpt"] for r, f in zip(rows, fills, strict=True)]
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
-    embedded: list[tuple[list[float] | None, str]] = []
+    embedded: list[_Embedded] = []
     try:
         await _embed_batch(embedder, texts + key_texts, embedded)
     except asyncio.CancelledError:
@@ -266,8 +268,8 @@ async def _embed_group(
 def _settle(
     fills: list[_Fill | None],
     key_texts: list[str],
-    embedded: list[tuple[list[float] | None, str]],
-    got: list[tuple[list[float] | None, str]],
+    embedded: list[_Embedded],
+    got: list[_Embedded],
 ) -> None:
     """Sets `got[i]` from `embedded`, the results so far of each row's text and then of
     `key_texts`. A row is embedded when both of its vectors came back: its key-axis vector
@@ -293,7 +295,7 @@ async def _embed_rows(
     writers: dict[tuple[str, ...], str] | None = None,
     fills: list[_Fill | None] | None = None,
     started: float | None = None,
-) -> list[tuple[list[float] | None, str]]:
+) -> list[_Embedded]:
     """Embed each writer's rows together; held identities retry without spending attempts.
     `fills`, one per row, holds the texts of a row whose head was read (`_fill_of`); a
     row without one is embedded by its own `content_excerpt`.
@@ -323,9 +325,7 @@ async def _embed_rows(
         for i in range(0, len(positions), share)
     ]
     # One slot per row of each part, set as its call answers: a cut call keeps what it found.
-    got: list[list[tuple[list[float] | None, str]]] = [
-        [(None, HELD)] * len(positions) for _, positions in parts
-    ]
+    got: list[list[_Embedded]] = [[(None, HELD)] * len(positions) for _, positions in parts]
     untaken = iter(zip(parts, got, strict=True))
 
     async def take_parts() -> None:
@@ -340,7 +340,7 @@ async def _embed_rows(
     except TimeoutError:
         if not cut.expired():
             raise
-    out: list[tuple[list[float] | None, str]] = [(None, HELD)] * len(rows)
+    out: list[_Embedded] = [(None, HELD)] * len(rows)
     for (_, positions), slots in zip(parts, got, strict=True):
         for i, one in zip(positions, slots, strict=True):
             out[i] = one
@@ -366,7 +366,7 @@ async def _embed_part(
     who: customer.Attribution,
     writers: dict[tuple[str, ...], str],
     fills: list[_Fill | None],
-    got: list[tuple[list[float] | None, str]],
+    got: list[_Embedded],
 ) -> None:
     """Sets `got[j]` to the `(vector, error)` of the row at `positions[j]`, all of writer
     `who`; a held row keeps its HELD."""
@@ -415,9 +415,7 @@ def _hold(rows: list[dict[str, Any]], writers: dict[tuple[str, ...], str], secon
 _ALONE_UP_TO = 100
 
 
-async def _embed_batch(
-    embedder: Any, texts: list[str], out: list[tuple[list[float] | None, str]]
-) -> None:
+async def _embed_batch(embedder: Any, texts: list[str], out: list[_Embedded]) -> None:
     """Appends `(vector, error)` per input to `out`, batching the happy path. The results
     go in as each call answers, in input order, so a cut call keeps those it got.
 

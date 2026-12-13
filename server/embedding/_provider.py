@@ -70,10 +70,12 @@ def count_tokens(text: str) -> int:
 
 
 def check_size(text: str, limit: int, model: str) -> int:
-    """Refuses `text` past `limit` tokens by `count_tokens`, and returns at least its cl100k
-    token count, from the same encoding: that count with tiktoken, else its UTF-8 bytes. A
-    byte-level BPE token holds at least one byte, where the estimate counts Chinese,
-    Japanese or Korean text at about a quarter of its tokens."""
+    """Refuses `text` past `limit` tokens by `count_tokens`; returns the tokens the request
+    budget counts for it: tiktoken's count, else its UTF-8 bytes.
+
+    Without tiktoken the bytes are an upper bound on the cl100k count, because a byte-level
+    BPE token holds at least one byte, where the len/4 estimate counts Chinese, Japanese or
+    Korean text at about a quarter of its tokens."""
     n = count_tokens(text)
     if n > limit:
         raise EmbedderInputTooLarge(

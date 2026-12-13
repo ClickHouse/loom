@@ -123,8 +123,8 @@ async def test_without_tiktoken_a_request_holds_at_most_300000_bytes(
 async def test_with_tiktoken_a_request_holds_at_most_300000_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With an encoder, the request budget counts each text by the encoding that checked its
-    size: one encoding a text."""
+    """With an encoder, the request budget reuses the count from the size check, so each
+    text is encoded once."""
     encoder = _OneTokenPerCharacter()
     monkeypatch.setattr(_provider, "_encoder", lambda: encoder)
     client = _Client()
