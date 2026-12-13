@@ -872,6 +872,25 @@ test("a record behind a scope label holds its stored text to the end", () => {
   assert.deepEqual(renderRecall(stored, [], { maxChars: 8000 }).whole, []);
 });
 
+test("the contradicted part of the legend stays while a kept line carries the label, which is no part of the text", () => {
+  const contradicted =
+    "(contradicted by the user on <date>) means the user said in a session that saw this memory that it is " +
+    "wrong, so confirm it with them first and call memory.user_corrections.dismiss {memory_key} if it still holds";
+  const npm = "Install dependencies with npm";
+  const marked = `- [memory:app/pm] (contradicted by the user on 2026-03-05; confirm first) ${JSON.stringify(npm)}`;
+  const plain = "- [memory:app/plain] Deploys are Tue/Thu.";
+  const pack = memories([
+    ["", legend(contradicted)],
+    ["memory:app/pm", marked],
+    ["memory:app/plain", plain],
+  ]);
+  const out = renderRecall(pack, [], { maxChars: 4000 });
+  assert.deepEqual(recalled(out.text), [OWN, legend(contradicted), marked, plain]);
+  assert.deepEqual(out.whole, ["memory:app/pm"]);
+  // The marked line was shown before: the plain one comes without the part.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/pm"]).text), [OWN, plain]);
+});
+
 test("heldCommits asks git about commit ids only, and no checkout holds none", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-held-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

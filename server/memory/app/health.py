@@ -16,7 +16,8 @@ saved over the runs closed in the same window (`store_writes`, `health_store_wri
 `events_only` reports the out-of-date memories alone. It also reports the conflicted
 rows in the caller's read scope (`conflicted`): the count the session primer's conflicts
 line and the Review queue badge read, cached per read scope for
-`settings.memory_conflicts_count_ttl_s`.
+`settings.memory_conflicts_count_ttl_s`, and the weekly rate of user corrections
+(`user_corrections`, `user_corrections_ops.user_corrections_rate`).
 """
 
 from __future__ import annotations
@@ -32,10 +33,12 @@ from server.memory.api.models_admin import (
     MemoryHealthInput,
     MemoryHealthOutput,
     MemoryHealthStoreWrites,
+    UserCorrectionRate,
 )
 from server.memory.app.conflicts_ops import conflicted_count
 from server.memory.app.event_ref_reads import event_staleness
 from server.memory.app.health_store_writes import store_write_health
+from server.memory.app.user_corrections_ops import user_corrections_rate
 from server.memory.domain.request_repo import current_request_repo
 from server.observability import degradations
 
@@ -246,6 +249,13 @@ async def _store_writes(input: MemoryHealthInput, since: date) -> MemoryHealthSt
     return await store_write_health(input.org, input.namespace, datetime.combine(since, time.min))
 
 
+async def _correction_rate(input: MemoryHealthInput) -> UserCorrectionRate | None:
+    """The weekly user-correction rate over `correction_weeks`; none with `events_only`."""
+    if input.events_only:
+        return None
+    return await user_corrections_rate(input.org, input.namespace, input.correction_weeks)
+
+
 async def _event_fields(org: str, namespace: str) -> dict[str, Any]:
     """The `staleness.event_*` fields: the out-of-date memories and the coverage of the
     repositories they name, the request's X-Loom-Repo repository first. {} (every field
@@ -264,12 +274,15 @@ async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
-    rows, events, conflicted, store_writes = await asyncio.gather(
+    rows, events, conflicted, store_writes, corrections = await asyncio.gather(
         _live_rows(input, since),
         _event_fields(input.org, input.namespace),
         conflicted_count(input.org, input.namespace),
         _store_writes(input, since),
+        _correction_rate(input),
     )
     report = summarise(rows, silent_after_days=input.silent_after_days, top_k=input.top_k)
     report["staleness"].update(events)
-    return MemoryHealthOutput(**report, conflicted=conflicted, store_writes=store_writes)
+    return MemoryHealthOutput(
+        **report, conflicted=conflicted, store_writes=store_writes, user_corrections=corrections
+    )

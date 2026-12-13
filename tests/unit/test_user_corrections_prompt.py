@@ -126,3 +126,22 @@ async def test_fake_llm_names_contradicted_memory(fake: None) -> None:
     found = await app.find_corrections(_state(turns, existing_memories=[nearest]))
     assert found.items is not None
     assert [i["contradicts"] for i in found.items] == [None]
+
+
+async def test_fake_llm_names_stating_memory(fake: None) -> None:
+    # A shown memory that holds the instruction whole states it, and is never the one the
+    # correction contradicts.
+    turns = [
+        {"role": "assistant", "content": "Deploying with the fabric script."},
+        {"role": "user", "content": "no, deploy with make release"},
+    ]
+    stating = {"memory_key": "release_steps", "value": "Deploy with make release, then tag."}
+    head = {"memory_key": "deploy_command", "value": "Deploy with the fabric script"}
+    found = await app.find_corrections(
+        _state(turns, existing_memories=[stating], served_heads=[head])
+    )
+    assert found.items is not None
+    assert [(i["stated_by"], i["contradicts"]) for i in found.items] == [(0, 1)]
+    found = await app.find_corrections(_state(turns, existing_memories=[stating]))
+    assert found.items is not None
+    assert [(i["stated_by"], i["contradicts"]) for i in found.items] == [(0, None)]

@@ -32,6 +32,11 @@ OUT_OF_DATE_PART: Final = (
     "so don't rely on it and, once per session, ask the user about all such memories "
     "together whether to update, delete or keep each"
 )
+CONTRADICTED_PART: Final = (
+    "(contradicted by the user on <date>) means the user said in a session that saw this "
+    "memory that it is wrong, so confirm it with them first and call "
+    "memory.user_corrections.dismiss {memory_key} if it still holds"
+)
 # Only a server with sign-in tells one writer from another: without it every row is the
 # one user's, though a line still prints `by=unknown` or a pipeline actor.
 OTHERS_CLAUSE: Final = " (a line with by= is a teammate's: tell the user, never change it)"
@@ -54,16 +59,22 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart("said=assistant", SAID_PART, WRITER_CLAUSE),
     LegendPart("(undecided", RULE_PART),
     LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
+    LegendPart("(contradicted", CONTRADICTED_PART),
 )
 
 
-def label(stage: str, said_by: str, *, out_of_date: str = "", scope: str = "") -> str:
-    """The one parenthetical a line carries, or "". An out-of-date phrase wins. Else an
-    undecided row's label carries the row's scope label (`scope_label`) after its own
-    words, `(undecided, this session only)`, so the legend still tells the reader to ask
-    before acting on it; a decided row's is its scope label alone."""
+def label(
+    stage: str, said_by: str, *, out_of_date: str = "", contradicted_on: str = "", scope: str = ""
+) -> str:
+    """The one parenthetical a line carries, or "". An out-of-date phrase wins, then the
+    day a user contradicted the row (`contradicted_on`). Else an undecided row's label
+    carries the row's scope label (`scope_label`) after its own words, `(undecided, this
+    session only)`, so the legend still tells the reader to ask before acting on it; a
+    decided row's is its scope label alone."""
     if out_of_date:
         return f"(out of date: {out_of_date})"
+    if contradicted_on:
+        return f"(contradicted by the user on {contradicted_on}; confirm first)"
     if stage != "undecided":
         return scope
     undecided = "(undecided, said=assistant" if said_by == "assistant" else "(undecided"
@@ -71,12 +82,23 @@ def label(stage: str, said_by: str, *, out_of_date: str = "", scope: str = "") -
 
 
 def line_label(
-    stage: str, said_by: str, event: EventFlag | Mapping[str, Any] | None, *, scope: str = ""
+    stage: str,
+    said_by: str,
+    event: EventFlag | Mapping[str, Any] | None,
+    *,
+    contradicted_on: str = "",
+    scope: str = "",
 ) -> str:
     """The one parenthetical a line serving a memory prints: the out-of-date label when an
-    event makes the memory out of date (`event`, a flag or its dump), else the label of its
-    stage and its scope label (`scope`, `label`)."""
-    return label(stage, said_by, out_of_date=phrase(event) if event else "", scope=scope)
+    event makes the memory out of date (`event`, a flag or its dump), else the label of the
+    day a user contradicted it, of its stage and of its scope (`label`)."""
+    return label(
+        stage,
+        said_by,
+        out_of_date=phrase(event) if event else "",
+        contradicted_on=contradicted_on,
+        scope=scope,
+    )
 
 
 # What `label_text` removes besides control characters: a label is one parenthetical,

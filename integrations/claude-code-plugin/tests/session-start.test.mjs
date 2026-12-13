@@ -884,7 +884,14 @@ test("the owned endpoint selects the SessionStart plane even when LOOM_MODE diff
       `^Loom: LOOM_MODE=code does not change this Claude Code install, whose MCP endpoint selects memory;[^\n]*\n+# Loom memory primer: ${TAG_OWN}${SWITCHES}\n$`,
     ),
   );
-  assert.deepEqual(memory.ops, ["collection.list", "conflicts.list", "context.pack", "namespace.get", "task.counts"]);
+  assert.deepEqual(memory.ops, [
+    "collection.list",
+    "conflicts.list",
+    "context.pack",
+    "memory.user_corrections.list",
+    "namespace.get",
+    "task.counts",
+  ]);
   const both = await sent("schema_profile=plugin&mode=both");
   assert.deepEqual(both.ops, [...code.ops, ...memory.ops].sort());
   const handWired = await sent(null, { LOOM_MODE: "code" });
@@ -1065,6 +1072,7 @@ test("the plugin's new session on a connection that carries the checkout is told
       "collection.list",
       "conflicts.list",
       "context.pack",
+      "memory.user_corrections.list",
       "namespace.get",
       "task.counts",
     ]);
@@ -2145,6 +2153,45 @@ test("conflicts: the slot-5 line weekly unless the count rose, and the review no
   const rose = JSON.parse(await start());
   assert.match(rose.systemMessage, /4 conflicted rows/);
   assert.match(rose.hookSpecificOutput.additionalContext, /\n4 memories in code-x conflict;/);
+});
+
+test("user corrections: the counting notice once, the offer's line and trailer in slot 6, nothing from a 404", async (t) => {
+  const offer = {
+    offer_id: "uc_0123456789abcdef",
+    n: 2,
+    subject: "package_manager",
+    claim: "install with npm",
+    instruction: "use pnpm, not npm",
+    stated_key: "",
+    sessions: [{ session_id: "s1", at: "2026-03-02", goal: "" }],
+  };
+  const loom = await fakeLoom({
+    answers: { "memory.user_corrections.list": () => ({ counting: true, shown: "own", offers: [offer] }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  const first = JSON.parse(await start());
+  assert.deepEqual(loom.bodies["memory.user_corrections.list"], { org: "o", namespace: "code-x", offers_only: true });
+  assert.match(first.systemMessage, /^Loom counts user corrections in code-x: /);
+  assert.ok(
+    first.hookSpecificOutput.additionalContext.endsWith(
+      `\n\n${HEADER}\nAsk the user whether to pin uc_0123456789abcdef (corrected in 2 sessions); accept only on yes, ` +
+        "decline on no: use pnpm, not npm\nOffers: loom_op memory.user_corrections.accept {offer_id} on yes, " +
+        'memory.user_corrections.decline {offer_id} on no. apply_to "team" pins it for everyone in code-x; ask first.\n',
+    ),
+    first.hookSpecificOutput.additionalContext,
+  );
+  // The offer was printed: it waits for its count to rise, and so do its words.
+  assert.doesNotMatch(await start(), /systemMessage|needs attention/);
+
+  const older = await fakeLoom({ answers: { "memory.user_corrections.list": () => null } });
+  t.after(older.close);
+  const other = checkout(t);
+  assert.doesNotMatch(
+    await startSession(older.url, other.dir, other.home, { env: memoryPlugin(older.url) }),
+    /user corrections|whether to pin/,
+  );
 });
 
 test("the extraction worker off shows its gap line at most weekly; a fake LLM shows none", async (t) => {

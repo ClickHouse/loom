@@ -182,6 +182,7 @@ CACHE_NAMES = frozenset(
         "memory.scope_merged",
         "memory.spelling_failures",
         "memory.summary_entities",
+        "memory.user_contradicted",
         "memory.verb_synonyms",
         "memory.webhook_health",
         "observability.capture_consent",

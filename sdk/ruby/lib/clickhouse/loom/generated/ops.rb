@@ -299,7 +299,7 @@ module ClickHouse
         "memory.for_file" => OpSpec.new("memory.for_file", "memory", "for_file", true, true, "viewer", "stable", %w[org namespace path tags top_k token_budget include_conflicted extra_namespaces include_taken_up].freeze, %w[org namespace path].freeze),
         "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow].freeze, %w[org namespace agent memory_key].freeze),
         "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id known_as_of as_of stated_dates_only omit_high_value].freeze, %w[org memory_id].freeze),
-        "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k events_only].freeze, %w[org namespace].freeze),
+        "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k events_only correction_weeks].freeze, %w[org namespace].freeze),
         "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit since until cursor].freeze, %w[org namespace agent memory_key].freeze),
         "memory.import" => OpSpec.new("memory.import", "memory", "import", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id entries dry_run].freeze, %w[org namespace agent entries].freeze),
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[org namespace content source_uri heading_level extra_tags].freeze, %w[org namespace content].freeze),
@@ -347,7 +347,11 @@ module ClickHouse
         "memory.unpin" => OpSpec.new("memory.unpin", "memory", "unpin", true, false, "admin", "experimental", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
         "memory.update" => OpSpec.new("memory.update", "memory", "update", false, false, "writer", "stable", %w[org namespace memory_key value agent user_id session_id run_id tags concepts confidence reason if_match_sha256 char_limit revive entities relations].freeze, %w[org namespace memory_key].freeze),
         "memory.update_by_id" => OpSpec.new("memory.update_by_id", "memory", "update_by_id", true, false, "writer", "stable", %w[org memory_id value tags concepts if_match_sha256 char_limit revive entities relations].freeze, %w[org memory_id].freeze),
-        "memory.user_corrections.list" => OpSpec.new("memory.user_corrections.list", "memory", "user_corrections_list", true, true, "viewer", "experimental", %w[org namespace scope weeks include_dismissed limit].freeze, %w[org namespace].freeze),
+        "memory.user_corrections.accept" => OpSpec.new("memory.user_corrections.accept", "memory", "user_corrections_accept", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id offer_id apply_to].freeze, %w[org namespace agent offer_id].freeze),
+        "memory.user_corrections.decline" => OpSpec.new("memory.user_corrections.decline", "memory", "user_corrections_decline", true, false, "writer", "experimental", %w[org namespace offer_id].freeze, %w[org namespace offer_id].freeze),
+        "memory.user_corrections.dismiss" => OpSpec.new("memory.user_corrections.dismiss", "memory", "user_corrections_dismiss", true, false, "writer", "experimental", %w[org namespace event_id memory_key].freeze, %w[org namespace].freeze),
+        "memory.user_corrections.list" => OpSpec.new("memory.user_corrections.list", "memory", "user_corrections_list", true, true, "viewer", "experimental", %w[org namespace scope weeks include_dismissed limit offers_only].freeze, %w[org namespace].freeze),
+        "memory.user_corrections.undecline" => OpSpec.new("memory.user_corrections.undecline", "memory", "user_corrections_undecline", true, false, "writer", "experimental", %w[org namespace subject].freeze, %w[org namespace subject].freeze),
         "memory.verify" => OpSpec.new("memory.verify", "memory", "verify", true, false, "writer", "stable", %w[org memory_id namespace agent user_id session_id memory_key revoke if_match_sha256 actor].freeze, %w[org].freeze),
         "memory_schema.approve" => OpSpec.new("memory_schema.approve", "memory_schema", "approve", false, false, "admin", "experimental", %w[org namespace name decision reviewed_by].freeze, %w[org namespace name decision].freeze),
         "memory_schema.list" => OpSpec.new("memory_schema.list", "memory_schema", "list", true, true, "viewer", "experimental", %w[org namespace include_proposed limit].freeze, %w[org namespace].freeze),
@@ -2837,11 +2841,39 @@ module ClickHouse
           call_op("memory.update_by_id", body, fields, request_options)
         end
 
+        # `memory.user_corrections.accept` (writer, writes, Idempotency-Key, experimental).
+        # Accept one of the caller's offers, on the user's yes: pin the correction as a memory
+        # Required: org, namespace, agent, offer_id.
+        def user_corrections_accept(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.accept", body, fields, request_options)
+        end
+
+        # `memory.user_corrections.decline` (writer, writes, Idempotency-Key, experimental).
+        # Decline one of the caller's offers, on the user's no: it is not offered again until
+        # Required: org, namespace, offer_id.
+        def user_corrections_decline(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.decline", body, fields, request_options)
+        end
+
+        # `memory.user_corrections.dismiss` (writer, writes, Idempotency-Key, experimental).
+        # Dismiss user corrections: one event, or the corrections of a served memory that
+        # Required: org, namespace.
+        def user_corrections_dismiss(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.dismiss", body, fields, request_options)
+        end
+
         # `memory.user_corrections.list` (viewer, read-only, experimental).
         # List the user corrections session captures recorded in a namespace, with the
         # Required: org, namespace.
         def user_corrections_list(body = nil, request_options: nil, **fields)
           call_op("memory.user_corrections.list", body, fields, request_options)
+        end
+
+        # `memory.user_corrections.undecline` (writer, writes, Idempotency-Key, experimental).
+        # Undo the caller's declines of an offer, so it is offered again while it is open.
+        # Required: org, namespace, subject.
+        def user_corrections_undecline(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.undecline", body, fields, request_options)
         end
 
         # `memory.verify` (writer, writes, Idempotency-Key).

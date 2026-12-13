@@ -19,6 +19,7 @@ import {
   endedScopeAttention,
   gapLine,
   markQuestionAsked,
+  noticeShown,
   partialLine,
   questionAsked,
   resetShown,
@@ -102,6 +103,15 @@ test("an item of a slot with a trailer prints only when the trailer fits too", (
   assert.deepEqual(sectionLines(out.section), [wordsOf(38), trailer, "Also waiting: 1 thing."]);
   assert.deepEqual(out.printed, ["a"]);
   assert.ok(tokensOf(out.section) <= MAX_TOKENS);
+});
+
+test("an item left in Also waiting brings no trailer: slot 6 prints its first item only", (t) => {
+  const run = composer(dirs(t));
+  const gap = item(6, "gap", { noun: ["operator gap", "operator gaps"] });
+  const offer = item(6, "offer", { trailer: "Answer with accept or decline.", noun: ["offer", "offers"] });
+  const out = run({ items: [gap, offer] });
+  assert.deepEqual(sectionLines(out.section), ["Do gap.", "Also waiting: 1 offer."]);
+  assert.deepEqual(out.printed, ["gap"]);
 });
 
 test("the Also waiting line takes the last item line's place when it would not fit", (t) => {
@@ -266,6 +276,39 @@ test("conflicts weekly unless risen: an unchanged count prints no line until a w
   assert.deepEqual(run({ items: conflicts(4), now: NOW + 3 * HOUR }).printed, ["conflicts"], "a rise is");
   assert.equal(run({ items: conflicts(4), now: NOW + 4 * HOUR }).section, "");
   assert.deepEqual(run({ items: conflicts(4), now: NOW + 3 * HOUR + WEEK_MS }).printed, ["conflicts"]);
+});
+
+test("onRise: printed once, then again only when its rise grew and the last print is a week old", (t) => {
+  const run = composer(dirs(t));
+  const offer = (rise) => [item(6, "user-correction:uc_1", { rise, onRise: true })];
+  assert.deepEqual(run({ items: offer(2) }).printed, ["user-correction:uc_1"]);
+  assert.equal(run({ items: offer(2), now: NOW + 2 * WEEK_MS }).section, "", "an unchanged count is never again");
+  assert.equal(run({ items: offer(3), now: NOW + HOUR }).section, "", "a rise within the week waits");
+  assert.deepEqual(run({ items: offer(3), now: NOW + WEEK_MS }).printed, ["user-correction:uc_1"]);
+  assert.equal(run({ items: offer(3), now: NOW + 3 * WEEK_MS }).section, "");
+  assert.equal(run({ items: offer(2), now: NOW + 4 * WEEK_MS }).section, "", "a lower count is not news");
+});
+
+test("an onRise item folded into Also waiting is printed at a later start", (t) => {
+  const run = composer(dirs(t));
+  const filler = ["a", "b", "c"].map((key) => item(1, key));
+  const offer = item(6, "user-correction:uc_1", { rise: 2, onRise: true });
+  assert.match(run({ items: [...filler, offer] }).section, /Also waiting: 1 thing\.$/, "counted once, not by its rise");
+  assert.deepEqual(run({ items: [offer], now: NOW + HOUR }).printed, ["user-correction:uc_1"]);
+});
+
+test("noticeShown: a once notice shown in this scope at the version asked or above", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const notice = (version) => ({ priority: 3, key: "counted", text: "Counted.", once: true, version });
+  const shown = (version, scopeKey = SCOPE) => noticeShown("counted", version, { scopeKey, durable: where.durable });
+  assert.equal(shown(1), false);
+  run({ notices: [{ priority: 1, key: "first", text: "First.", once: true }, notice(1)] });
+  assert.equal(shown(1), false, "a notice that waited for a later start was not shown");
+  run({ notices: [notice(1)] });
+  assert.equal(shown(1), true);
+  assert.equal(shown(2), false);
+  assert.equal(shown(1, "https://other.example|acme|team"), false, "per scope");
 });
 
 test("a weekly item folded into Also waiting is not marked as printed", (t) => {

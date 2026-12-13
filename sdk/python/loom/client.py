@@ -3133,6 +3133,33 @@ class MemoryOps:
             await self._agent.call("memory.update_by_id", body, **options),
         )
 
+    async def user_corrections_accept(
+        self, body: _ops.MemoryUserCorrectionsAcceptBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsAcceptOutput:
+        """`memory.user_corrections.accept`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsAcceptOutput",
+            await self._agent.call("memory.user_corrections.accept", body, **options),
+        )
+
+    async def user_corrections_decline(
+        self, body: _ops.MemoryUserCorrectionsDeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsDeclineOutput:
+        """`memory.user_corrections.decline`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsDeclineOutput",
+            await self._agent.call("memory.user_corrections.decline", body, **options),
+        )
+
+    async def user_corrections_dismiss(
+        self, body: _ops.MemoryUserCorrectionsDismissBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsDismissOutput:
+        """`memory.user_corrections.dismiss`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsDismissOutput",
+            await self._agent.call("memory.user_corrections.dismiss", body, **options),
+        )
+
     async def user_corrections_list(
         self, body: _ops.MemoryUserCorrectionsListBody | None = None, /, **options: Any
     ) -> _ops.MemoryUserCorrectionsListOutput:
@@ -3140,6 +3167,15 @@ class MemoryOps:
         return cast(
             "_ops.MemoryUserCorrectionsListOutput",
             await self._agent.call("memory.user_corrections.list", body, **options),
+        )
+
+    async def user_corrections_undecline(
+        self, body: _ops.MemoryUserCorrectionsUndeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsUndeclineOutput:
+        """`memory.user_corrections.undecline`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsUndeclineOutput",
+            await self._agent.call("memory.user_corrections.undecline", body, **options),
         )
 
     async def verify(

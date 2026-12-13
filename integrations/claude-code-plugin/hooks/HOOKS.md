@@ -701,8 +701,8 @@ in.
   empty, are counted in one `Also waiting: …` line. When that line does not
   fit either, it takes the last item line's place, never one of the first
   slot's, and then leaves out its groups from the last slot back. The last
-  slot (operator gaps, native memory, ended notes, the capture review gap)
-  prints one line, its first item's; the others are counted and keep no
+  slot (operator gaps, user-correction offers, native memory, ended notes, the
+  capture review gap) prints one line, its first item's; the others are counted and keep no
   marker, so a later start prints them. It counts
   inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer over the budget loses whole
   trailing lines of the pack text, inside the recalled-data block, and
@@ -719,8 +719,16 @@ in.
   in the namespace. Each is
   printed at most once a week per server, org and namespace, and the
   conflicts line sooner when the count rose; a count back at zero starts
-  over. The notice, the first due by priority: a start that could keep no
-  record of a session continuing an off-the-record one, at every such start;
+  over. Then the person's open user-correction offers (one
+  `memory.user_corrections.list` with `offers_only`, at most 1.5 s, with user
+  corrections counted: **loom-session-start, user corrections**, below), each a
+  line that asks the agent to ask the person whether to pin it, followed by one
+  line naming `memory.user_corrections.accept` and `.decline`; an offer's line
+  is printed when the offer first appears and again only when its count of
+  sessions rose and its last print is a week old, and one counted in "Also
+  waiting" brings no such line. The notice, the first due by priority: a start
+  that could keep no record of a session continuing an off-the-record one, at
+  every such start;
   a shared namespace that
   records everyone's sessions (`namespace.get` answers recording on and
   `own: false`), with how a member deletes their own, once on this machine
@@ -730,8 +738,12 @@ in.
   as itself in a namespace its creator owns (`own: false`,
   `own_with_personal_token: true`), and once more, naming `record_sessions`,
   when that option is turned on; with `record_sessions` on in a shared
-  namespace, once, that its admin sets its recording; then the review notice
-  for conflicted rows, at most once a day unless the count changed; once
+  namespace, once, that its admin sets its recording; once per server, org and
+  namespace where the list answers `counting: true`, that Loom counts user
+  corrections there, who sees them and how to stop it; then, with a printed
+  offer line, the offer worded for the person with its sessions and the
+  Memories page's link; then the review notice for conflicted rows, at most
+  once a day unless the count changed; once
   on this machine whatever the server or namespace, the `loom:` switches; last,
   the native memory notice (below). A server
   that answers no `own` shows none of the first three. Under Claude Code's plugin
@@ -778,6 +790,13 @@ in.
   recording on in an own namespace, the primer tells the agent how to stop
   it when the user asks: on the recording line, or, where the toolset lists
   no conversation tool (the default `coding` one), on a line of its own.
+- **loom-session-start, user corrections.** With user corrections counted
+  (`LOOM_USER_CORRECTIONS`, else the plugin option `user_corrections`, else
+  `user_corrections` in `~/.loom/config.json`, default on) the session start
+  asks for the person's open offers and shows the counting notice
+  (**needs attention**, above); off, it asks nothing and the session capture
+  declares nothing. A server without the op (404), an error or a slow answer
+  shows no line and no notice.
 - **loom-file-context.** After a local read of a file in the checkout and
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules
@@ -786,7 +805,8 @@ in.
   whose tags carry an id only this install can compute, and after the block,
   in the plugin's words, how to remove a wrong team rule and read rows left
   out (each only when the server's text ends with that footer). Every
-  request carries `include_taken_up: true`, so the server adds the file rules
+  request carries the session's run in `X-Loom-Run-Id`, so the rows it prints
+  are filed under the run's read receipts, and `include_taken_up: true`, so the server adds the file rules
   of the memory namespaces the person took up, which the request does not
   name: each prints inside the block on one line that names its namespace
   and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`,
@@ -2798,8 +2818,15 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   the checkout, one git ignores, one of another repository inside it. The
   edit-tool calls are read from a Claude Code transcript; a Codex session's
   list is sent without that check. A server before 1.4.0 ignores the field.
-  The
-  hook removes the session's recalled-key stash, whatever it sent
+  Once a session start showed the person that Loom counts user corrections in
+  the namespace, and while they are counted (**loom-session-start, user
+  corrections**), each window declares `count_user_corrections: true` and sends
+  the keys of the recalled-key stash as `served_keys` (at most 200, first
+  recalled first), so the server can record the turns where the person corrects
+  the agent and name the memory a correction contradicts. A server that does
+  not know the fields names them in `ignored_args`. The
+  hook removes the session's recalled-key stash after the last window is
+  handed off, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;
   loom-session-start removes this user's tmp state files untouched for 24

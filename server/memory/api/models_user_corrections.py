@@ -3,10 +3,12 @@ corrected the coding agent, which session captures record as private events."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from server.memory.api.models_common import _Identity
 
 
 class UserCorrectionEvent(BaseModel):
@@ -45,6 +47,37 @@ class UserCorrectionEvent(BaseModel):
     offer_id: str
 
 
+# An offer's id: `uc_` and the 16 hex of its group.
+OFFER_ID_PATTERN = r"^uc_[0-9a-f]{16}$"
+
+
+class UserCorrectionSession(BaseModel):
+    """One session in which the caller gave an offer's correction."""
+
+    session_id: str
+    # The day of the session's first correction of the offer.
+    at: date
+    # The goal of the session's run, at most 80 characters; '' when no run is recorded.
+    goal: str = ""
+
+
+class UserCorrectionOffer(BaseModel):
+    """A correction the caller gave in two or more sessions, offered to pin as a memory."""
+
+    # The id `memory.user_corrections.accept` and `.decline` take.
+    offer_id: str
+    # The sessions the correction was given in.
+    n: int
+    # The newest correction's subject, what was wrong and what to do instead.
+    subject: str
+    claim: str
+    instruction: str
+    # The memory that already states the instruction, which an accept pins or copies.
+    stated_key: str = ""
+    # The newest sessions the correction was given in, at most 5.
+    sessions: list[UserCorrectionSession] = Field(default_factory=list)
+
+
 class UserCorrectionsListInput(BaseModel):
     """List the user corrections session captures recorded in a namespace, with the
     namespace's totals. A reader sees their own; an admin may ask for every author's; a
@@ -62,6 +95,8 @@ class UserCorrectionsListInput(BaseModel):
     include_dismissed: bool = False
     # The most events returned, newest first (1-200); default 50.
     limit: int = Field(default=50, ge=1, le=200)
+    # True answers the caller's open offers in place of events; default false.
+    offers_only: bool = False
 
 
 class UserCorrectionsListOutput(BaseModel):
@@ -76,5 +111,92 @@ class UserCorrectionsListOutput(BaseModel):
     corrections: int
     # The namespace's user turns captures examined over `weeks`.
     turns: int
-    # The events `shown` names, newest first; empty for totals.
+    # The events `shown` names, newest first; empty for totals and with `offers_only`.
     events: list[UserCorrectionEvent] = Field(default_factory=list)
+    # With `offers_only`, the caller's open offers, newest correction first, at most 20;
+    # empty for a token narrowed below the namespace.
+    offers: list[UserCorrectionOffer] = Field(default_factory=list)
+
+
+class UserCorrectionsDismissInput(BaseModel):
+    """Dismiss user corrections: one event, or the corrections of a served memory that
+    still holds. A memory is no longer marked contradicted once its corrections are
+    dismissed. The author dismisses their own; an admin of the namespace any author's."""
+
+    org: str
+    namespace: str
+    # The event to dismiss; send exactly one of `event_id` and `memory_key`.
+    event_id: str = Field(default="", max_length=64)
+    # The memory whose served corrections to dismiss: the caller's, or every author's for
+    # an admin.
+    memory_key: str = Field(default="", max_length=200)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> UserCorrectionsDismissInput:
+        if bool(self.event_id) == bool(self.memory_key):
+            raise ValueError("send exactly one of event_id and memory_key")
+        return self
+
+
+class UserCorrectionsDismissOutput(BaseModel):
+    # The corrections dismissed.
+    dismissed: int
+    # "not_found" when nothing the caller may dismiss matched; else "".
+    reason: str = ""
+
+
+class UserCorrectionsAcceptInput(_Identity):
+    """Accept one of the caller's offers, on the user's yes: pin the correction as a memory
+    for the caller alone (`me`) or for everyone in the namespace (`team`)."""
+
+    # The offer, as `memory.user_corrections.list` with `offers_only` names it.
+    offer_id: str = Field(pattern=OFFER_ID_PATTERN)
+    # "me" (default) pins it for the caller's own sessions; "team" for every member of the
+    # namespace: ask the user before sending it.
+    apply_to: Literal["me", "team"] = "me"
+
+
+class UserCorrectionsAcceptOutput(BaseModel):
+    # The key written or pinned; with `already_accepted` or `team_key_held`, the key that
+    # holds it.
+    memory_key: str = ""
+    # "stored", "proposed" (waits for an admin's review), "pinned" (a memory already
+    # stating it), or "" when nothing was written.
+    status: str = ""
+    # Who the pin applies to; "" when nothing was written.
+    applied_to: Literal["me", "team", ""] = ""
+    # One sentence for the user on what happened.
+    says: str = ""
+    # "" on success; "not_found", "already_accepted", "team_key_held", or the refusal code
+    # of the write.
+    reason: str = ""
+
+
+class UserCorrectionsDeclineInput(BaseModel):
+    """Decline one of the caller's offers, on the user's no: it is not offered again until
+    the caller gives the correction in another session."""
+
+    org: str
+    namespace: str
+    # The offer, as `memory.user_corrections.list` with `offers_only` names it.
+    offer_id: str = Field(pattern=OFFER_ID_PATTERN)
+
+
+class UserCorrectionsDeclineOutput(BaseModel):
+    declined: bool
+    # "not_found" when the offer is not one of the caller's open offers; else "".
+    reason: str = ""
+
+
+class UserCorrectionsUndeclineInput(BaseModel):
+    """Undo the caller's declines of an offer, so it is offered again while it is open."""
+
+    org: str
+    namespace: str
+    # The declined offer's subject or its offer id.
+    subject: str = Field(min_length=3, max_length=80)
+
+
+class UserCorrectionsUndeclineOutput(BaseModel):
+    # The declines undone.
+    undeclined: int

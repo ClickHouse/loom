@@ -1343,7 +1343,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/conversations.py", "deletable_sessions", never),
         # A namespace's user-correction totals are answered either way; this picks whether
         # every author's events are listed with them.
-        ("server/memory/app/user_corrections_ops.py", "handle_user_corrections_list", never),
+        ("server/memory/app/user_corrections_ops.py", "_shown", never),
+        # A user correction is dismissed either way when it is the caller's own; this picks
+        # whether another author's is dismissed too.
+        ("server/memory/app/user_corrections_ops.py", "handle_user_corrections_dismiss", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's

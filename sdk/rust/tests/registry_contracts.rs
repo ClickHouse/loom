@@ -3562,6 +3562,11 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.health:store_writes"
     );
+    assert_eq!(
+        encoded["user_corrections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:user_corrections"
+    );
 }
 #[test]
 fn memory_reindex() {
@@ -17356,4 +17361,90 @@ fn memory_user_corrections_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.user_corrections.list:events"
     );
+    assert_eq!(
+        encoded["offers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.user_corrections.list:offers"
+    );
+}
+#[test]
+fn memory_user_corrections_dismiss() {
+    let value: clickhouse_loom::UserCorrectionsDismissInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::UserCorrectionsDismissOutput =
+        serde_json::from_str("{\"dismissed\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.user_corrections.dismiss:reason"
+    );
+}
+#[test]
+fn memory_user_corrections_accept() {
+    let value: clickhouse_loom::UserCorrectionsAcceptInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"offer_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::UserCorrectionsAcceptOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["memory_key"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.user_corrections.accept:memory_key"
+    );
+    assert_eq!(
+        encoded["status"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.user_corrections.accept:status"
+    );
+    assert_eq!(
+        encoded["applied_to"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.user_corrections.accept:applied_to"
+    );
+    assert_eq!(
+        encoded["says"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.user_corrections.accept:says"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.user_corrections.accept:reason"
+    );
+}
+#[test]
+fn memory_user_corrections_decline() {
+    let value: clickhouse_loom::UserCorrectionsDeclineInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"offer_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::UserCorrectionsDeclineOutput =
+        serde_json::from_str("{\"declined\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.user_corrections.decline:reason"
+    );
+}
+#[test]
+fn memory_user_corrections_undecline() {
+    let value: clickhouse_loom::UserCorrectionsUndeclineInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::UserCorrectionsUndeclineOutput =
+        serde_json::from_str("{\"undeclined\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }

@@ -22,6 +22,10 @@ from server.memory.app.search.dispute_mark import (
     read_marks,
 )
 from server.memory.app.search.pg_validation import doc_key, doc_version
+from server.memory.app.search.user_contradicted import (
+    apply_user_contradicted,
+    read_contradicted,
+)
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import fact_scope, memory_stage
@@ -322,6 +326,8 @@ async def attach_search_guidance(
         if input._dispute_mark
         else _no_marks()
     )
+    # Never raises: an early exit leaves no failure unread.
+    contradicted = asyncio.create_task(read_contradicted(input, timeout_s))
     if usable:
         eligible = list(usable.values())
         # The event read bounds and catches itself: it never fails the others.
@@ -364,5 +370,6 @@ async def attach_search_guidance(
                     hit.code_state = UNLINKED
         kept.append(hit)
     apply_marks(hits, marks)
+    apply_user_contradicted(kept, await contradicted)
     mark_hits(input.org, kept, await current_serve_line(input.org, input.namespace))
     return kept
