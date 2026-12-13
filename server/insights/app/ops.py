@@ -425,12 +425,12 @@ SESSION_BUILD_COMMANDS = (
 )
 
 
-async def _session_search_checks(ch: Any) -> list[OpsHealthCheck]:
+async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     """The gaps in past-session search, a `warn` check named `session_search` each: the
     extraction worker is off (it writes the turns a client sends with `defer`, the only
     ones a namespace keeps with recording off; a fake LLM still writes them), no embedder
     (no search by meaning), or old parts without the text indexes (word search reads them
-    whole). One `ok` check when there is none."""
+    whole). One `ok` check when there is none. `ops.health` and `loom doctor` print them."""
     from server.embedding.embedder import embedder_is_fake
     from server.settings import settings
 
@@ -562,7 +562,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         )
 
     checks.append(await _clickhouse_parts_check(ch))
-    checks.extend(await _session_search_checks(ch))
+    checks.extend(await session_search_checks(ch))
 
     try:
         from server.insights.app import op_mix as _op_mix

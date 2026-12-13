@@ -231,7 +231,8 @@ The first adds a text index on `loom.conversations` (`content_text`, on
 `lowerUTF8(content)`) and one on `loom.memory_evidence` (`content_lc_text`), and creates
 `loom.session_term_freq` with the two views that fill it on insert. It changes metadata
 only. Parts written before it stay without the indexes until they are built, out of band,
-a partition at a time; until then the search reads those parts by scan:
+a partition at a time; until then the search reads those parts by scan, and `loom doctor`
+and `ops.health` print a `partial: session word search` line with the count of those parts:
 
 ```bash
 python -P -m scripts.ops.materialize_partitions --table conversations --index content_text --yes

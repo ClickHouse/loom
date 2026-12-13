@@ -115,7 +115,9 @@ runtime overrides; `problem:code_tier_failing` is at most `WARN`, as it never de
 `status`. The same read finds why out-of-date checks do not run for some repositories:
 each `problem:out_of_date_checks_<cause>` is a `PASS` line whose detail starts
 `(optional)`, names up to five of the repositories and the forge hosts, and gives the fix
-as `set <setting>`.
+as `set <setting>`. With ClickHouse reachable it prints the `session_search` checks of
+[`ops.health`](#opshealth): a `WARN` line for each gap in past-session search, with its
+fix, or one `PASS` line. A probe that cannot read the parts is a `WARN` line too.
 
 `--client` also checks this machine as a coding-agent client: the server URL and token
 the hooks would use (`--server-url`, `--token` override them), whether the token is
@@ -142,6 +144,7 @@ and flags only.
 | `memory_schema_contract` | the persisted `loom.memory` columns against the schema dump           |
 | `op_mix`                 | the recent operation mix in `loom.agent_events`                       |
 | `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger   |
+| `session_search`         | past-session search: extraction worker, embedder, unindexed old parts |
 
 ### ops.incidents
 
