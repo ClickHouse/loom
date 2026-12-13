@@ -2567,10 +2567,10 @@ async def test_a_later_page_drops_a_hit_whose_document_hash_is_not_its_heads(
     """A parked hit keeps the content hash of its document's row, and a later page serves
     it only while the head that page reads holds that hash. The document of a commit the
     authority lost is dropped and counted, whether its key's head is an older revision
-    or holds another body under the document's version, and whether the page was parked
-    while the authority held the commit or from rows the first page did not check after
-    the loss. The journal alone passes all of them: it holds a revision at or below each
-    document's version."""
+    or holds another body under the document's version. A page parked after the loss
+    holds only the first: the head read at parking keeps a hit whose head holds another
+    body under its version off the page, uncounted. The journal alone passes all of
+    them: it holds a revision at or below each document's version."""
     from server.core import pg
     from server.memory.app.search import guidance
     from server.memory.app.search.output import _parked_slice
