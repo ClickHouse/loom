@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -462,6 +462,20 @@ bench-code-legs:
 			--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) \
 			--compare-extra "$$arm" --track-misses || rc=1; \
 	done; exit $$rc
+
+# Living documents release replay (bench/living_docs/README.md): the history replay of at
+# least three repositories on a private ClickHouse, then the top-3 search replay on its final
+# state. It indexes for hours, so it runs only on request; with the fake embedder and LLM in
+# the env file it calls no provider. A killed run continues where it stopped. The labels and
+# their score follow by hand (bench/living_docs_label.py):
+#   make bench-living-docs REPOS="mono=<url> lib=<url> svc=<url>" ENV_FILE=$PWD/.env
+bench-living-docs:
+	@$(BENCH_PYTHON) bench/living_docs_replay.py --env-file $(or $(ENV_FILE),$(CURDIR)/.env) \
+		--out $(or $(OUT),/tmp/loom_living_docs) --work $(or $(WORK),/tmp/loom_living_docs_work) \
+		$(foreach r,$(REPOS),--repo $(r))
+	@$(BENCH_PYTHON) bench/living_docs_search_replay.py \
+		--env-file $(or $(ENV_FILE),$(CURDIR)/.env) --replay $(or $(OUT),/tmp/loom_living_docs) \
+		--seed $(or $(SEED),7) $(if $(CAPTURED),--captured $(CAPTURED))
 
 bench-clickgap-replay:
 	@$(BENCH_PYTHON) bench/clickgap_code_replay.py \
