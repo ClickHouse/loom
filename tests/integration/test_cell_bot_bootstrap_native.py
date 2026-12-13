@@ -84,6 +84,9 @@ async def _fixed_records(ch, conn):
         ),
         "ch_authority": await ch.query_all("SELECT * FROM loom.storage_authority"),
         "ch_term_df": await ch.query_all("SELECT * FROM loom.code_term_df LIMIT 2"),
+        "ch_retention": await ch.query_all(
+            "SELECT * FROM loom.retention_tables ORDER BY table_name LIMIT 2"
+        ),
         "pg_migrations": [
             dict(row)
             for row in await conn.fetch("SELECT * FROM loom.pg_migrations ORDER BY filename")
@@ -149,7 +152,8 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
 
     conn = None
     previous_deployment = cell.deployment_id()
-    initial_ch = {"loom._migrations", "loom.code_term_df"}
+    # A migration seeds loom.retention_tables with the usage events' default window.
+    initial_ch = {"loom._migrations", "loom.code_term_df", "loom.retention_tables"}
     fixed_ch = initial_ch | {"loom.storage_authority"}
     fixed_pg = {"loom.pg_migrations", "loom.authority"}
     keys = tmp_path / "native-bootstrap"
@@ -203,7 +207,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         await ch.execute("SYSTEM WAIT VIEW loom.code_term_df_refresh")
         before_ch, before_pg = await _catalog(ch, conn)
         _only_counts(before_ch, initial_ch)
-        assert before_ch["loom.code_term_df"] == 1
+        assert before_ch["loom.code_term_df"] == before_ch["loom.retention_tables"] == 1
         _only_counts(before_pg, {"loom.pg_migrations"})
         assert before_pg["loom.pg_migrations"] > 0
         # This is the ordinary initializer, not hand-inserted authority or cell state.
@@ -218,6 +222,11 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             0.0,
         )
         assert watermark["term"].isascii() and watermark["term"].isdecimal()
+        (retention,) = fixed["ch_retention"]
+        assert (retention["table_name"], retention["default_days"]) == (
+            "loom.memory_usage_events",
+            65535,
+        )
         authority = {
             key: fixed["ch_authority"][0][key] for key in ("authority", "epoch", "deployment_id")
         }
