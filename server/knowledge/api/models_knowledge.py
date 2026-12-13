@@ -793,9 +793,9 @@ class KnowledgeOutlineOutput(BaseModel):
     document_anchors: list[AnchorOut] = Field(default_factory=list)
     # What is wrong with the anchors the document's last write declared.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
-    # Where the document's repository scope comes from: its namespace's repository
-    # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), or
-    # none (`none`).
+    # Where the repository scope comes from: the namespace's repository (`trunk`), a
+    # `repo:` tag (`tag`), the `loom-repo:` frontmatter (`frontmatter`) or none (`none`);
+    # `default` (a namespace's default repository) is reserved, not served yet.
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)

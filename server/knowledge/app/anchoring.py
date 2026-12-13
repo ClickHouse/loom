@@ -143,13 +143,14 @@ class _ScopeInputs:
 
     def scope(self, row: DocumentRow, fm: Frontmatter) -> RepoScope:
         """The scope the parse will find, capped as it caps it."""
-        scope = grammar.repository_scope(
-            trunk_repo=self.trunk_repo,
-            tags=row.tags,
-            frontmatter_repo=fm.repo,
-            frontmatter_repo_id=self.frontmatter_repo_id,
+        return grammar.capped_scope(
+            grammar.repository_scope(
+                trunk_repo=self.trunk_repo,
+                tags=row.tags,
+                frontmatter_repo=fm.repo,
+                frontmatter_repo_id=self.frontmatter_repo_id,
+            )
         )
-        return RepoScope(scope.repo_ids[: grammar.SCOPE_REPOS_MAX], scope.via, scope.ref)
 
 
 def _rules(targets: Mapping[str, AnchorTarget]) -> AnchorRules:

@@ -209,6 +209,11 @@ def repository_scope(
     return RepoScope((), "none")
 
 
+def capped_scope(scope: RepoScope) -> RepoScope:
+    """`scope` with its first `SCOPE_REPOS_MAX` repositories."""
+    return RepoScope(scope.repo_ids[:SCOPE_REPOS_MAX], scope.via, scope.ref)
+
+
 def row_inputs(tags: Sequence[str]) -> str:
     """The SHA-256 of what beside the text decides a parse: the sorted `repo:` tags."""
     repo_tags = sorted(t for t in tags if _REPO_TAG.fullmatch(t))
@@ -365,7 +370,7 @@ def parse_document(
     if fm.repo and not frontmatter_repo_id and not repo_ref_shape(fm.repo):
         decl.warnings.append(AnchorWarning("bad_syntax", fm.repo, "frontmatter", "", "loom-repo"))
     if len(scope.repo_ids) > SCOPE_REPOS_MAX:
-        scope = RepoScope(scope.repo_ids[:SCOPE_REPOS_MAX], scope.via, scope.ref)
+        scope = capped_scope(scope)
         decl.limit(f"repositories:{SCOPE_REPOS_MAX}")
     decl.inline(text)
     explicit = decl.bounded()
