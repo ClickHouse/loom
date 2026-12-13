@@ -658,7 +658,7 @@ changes the stage the server reads from the tags.
 
 ### Out-of-date memories
 
-A memory that calls a PR or issue unfinished ("waiting on #4127") is out of date once the
+A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once the
 item merges or closes after the memory was written
 ([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 Its drawer shows the event, such as "Out of date: PR #4127 merged {day}, after this memory

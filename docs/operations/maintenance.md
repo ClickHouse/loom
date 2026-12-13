@@ -139,7 +139,9 @@ The writers of `loom.entity_edges` filter lexical junk (pronouns, interjections,
 verbs, contraction fragments, two-character tokens) out of the graph.
 
 A namespace whose graph outlived its memories is listed by
-`loom erasure-re-verify --org ORG --orphan-graph` and purged with `--erase`.
+`loom erasure-re-verify --org ORG --orphan-graph`. Deleted, cleared and expired memories
+keep their edges, so the list can hold namespaces nobody asked to erase; `--erase` purges
+every listed namespace, its restorable memories and graph history included.
 
 ## Erasure
 

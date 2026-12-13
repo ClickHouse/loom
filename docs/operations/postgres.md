@@ -473,14 +473,14 @@ passes `autovacuum_freeze_max_age` (200,000,000 by default) about daily and ever
 of the database, `memory_revisions` included, takes an anti-wraparound vacuum that often.
 Postgres stops taking writes when the database's transaction id age nears 2^31. The
 retention workers read the ages (`loom.pg.database.xid_age`, `mxid_age`,
-`loom.pg.table.xid_age`), alerting above 1,000,000,000; a healthy database stays under
-about 400,000,000 at the default freeze age. They also read what holds the xmin horizon
-(`loom.pg.database.oldest_xmin_age` by `holder`), alerting above 10,000,000: a long
-transaction, an inactive replication slot or a forgotten prepared transaction stops
-vacuum from removing dead rows in every table and, held long enough, from freezing.
-End the transaction, drop or advance the slot, or commit or roll back the prepared
-transaction. A running VACUUM and a logical walsender are not counted. The reads need no
-grant beyond the server's role.
+`loom.pg.table.xid_age`), and `LoomTransactionIdWraparound` fires above 1,000,000,000; a
+healthy database stays under about 400,000,000 at the default freeze age. They also read
+what holds the xmin horizon (`loom.pg.database.oldest_xmin_age` by `holder`), and
+`LoomXminHorizonHeld` fires above 10,000,000: a long transaction, an inactive replication
+slot or a forgotten prepared transaction stops vacuum from removing dead rows in every table
+and, held long enough, from freezing. End the transaction, drop or advance the slot, or
+commit or roll back the prepared transaction. A running VACUUM and a logical walsender are
+not counted. The reads need no grant beyond the server's role.
 
 ## Rolling upgrades and rollback
 

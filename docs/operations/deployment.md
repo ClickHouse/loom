@@ -123,7 +123,7 @@ of the request SLI rollup. Only the replica-version and system-table reads and t
 when boot migrations are off. A server that does not migrate warns without `SELECT` on
 `loom_telemetry.*`: `/v1/admin/schema.status` then reports the rollup missing, the view
 refresh gauges leave its refresh out, and `loom.sli.rollup_lag_s` and
-`loom.sli.rollup_missed_rows` are never reported, so alerts on them cannot fire.
+`loom.sli.rollup_missed_rows` are never reported, so `LoomSliRollupMissedRows` cannot fire.
 `loom doctor` reports the checks as `clickhouse_preflight`.
 
 ### Local stack from a clone
@@ -1576,7 +1576,7 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 | Deploys         | A pinned image or commit. With the pair, keep the stopped colour. Read the [upgrade procedure](./upgrades.md#upgrade-procedure) once before the first cut.                                                                                                                                                                                                                    |
 | Host            | For the pair, an AppArmor host with `deploy/apparmor/loom-repo-sandbox` loaded and its throwaway-container check passed ([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)).                                                                                                                                                                        |
 | Backups         | Cloud's native backups, or `BACKUP DATABASE` / a backup tool on OSS ([choosing a backup](./backup-and-recovery.md#choosing-a-backup)). Rehearse with `./scripts/ops/backup_drill.sh`, and with `--postgres` on a restored copy or point-in-time clone of a cell's Postgres (`LOOM_PG_DRILL_DSN`) to time its restore; after a restore run `python dev/verify_audit_chain.py`. |
-| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health`; run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                                                              |
+| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health` ([watch](./monitoring.md#watch)); run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                             |
 | Size            | Scale web replicas and `LOOM_WEB_WORKERS` by signal. The live `loom.instances` rows count the replicas the rate limits divide by; `LOOM_REPLICA_COUNT` is only their floor ([failure and recovery](../architecture/failure-and-recovery.md), [performance tuning](../guides/performance-tuning.md)).                                                                          |
 
 ## Related

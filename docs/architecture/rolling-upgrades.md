@@ -4745,7 +4745,19 @@ full stop covers it.
      gate does not check this rule
      ([user corrections](memory-architecture.md#user-corrections)).
 
-243. **A recheck time on a memory** (migration `217_memory_recheck.sql`: `recheck_at` and
+243. **Four cue classes dropped** (no migration, `CUE_VERSION` 3): nothing is gated. N
+     cues a ref only by "until", "in progress", "draft" and "not merged" wording, and its
+     reads never mark by `waiting`, `blocked`, `open` or `todo`, also on a ref N-1 wrote.
+     N-1 still marks by those four on the refs it wrote, so while both serve, a memory
+     whose only cue is one of them reads out of date on N-1 alone. N raises
+     `CUE_VERSION`, so its event backfill reads every memory that may name code once more
+     and rewrites those refs (rule 208). N-1 leaves the refs and the backfill cursor N
+     wrote alone, since their cue version is higher than its own. After a rollback, a
+     memory whose refs N rewrote marks only by the classes N kept.
+     `tests/unit/test_event_refs.py` checks that a dropped class never marks, and the
+     mixed-version gate does not check this rule.
+
+244. **A recheck time on a memory** (migration `217_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -4807,7 +4819,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 243);
+  recheck columns (rule 244);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
