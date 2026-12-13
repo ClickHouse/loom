@@ -1,6 +1,7 @@
 """Under the Postgres authority, with Postgres refusing every connection, an op whose
-rows Postgres holds answers 503 POSTGRES_UNAVAILABLE and writes nothing to ClickHouse:
-it never falls back to a ClickHouse-only path.
+rows Postgres holds, or whose write passes a refusal check Postgres holds, answers 503
+POSTGRES_UNAVAILABLE and writes nothing to ClickHouse: it never falls back to a
+ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
 its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
@@ -64,6 +65,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "memory.import": ("memory.import", {**_IDENT, "entries": [{"memory_key": "k", "value": "v"}]}),
     "memory.import_curated": ("memory.import_curated", {**_DOC, "content": "a document"}),
+    # Its chunks are ClickHouse's alone, but their insert passes the refusal fence, which
+    # Postgres holds under its authority.
+    "memory.import_evidence": (
+        "memory.import_evidence",
+        {**_IDENT, "chunks": [{"session_id": "s", "content": "a chunk"}]},
+    ),
     "memory.pin": ("memory.pin", _TEXT),
     "memory.unpin": ("memory.unpin", _KEY),
     "memory.lock": ("memory.lock", {**_KEY, "reason": "held"}),
@@ -249,7 +256,6 @@ EXEMPT: dict[str, str] = {
             "memory.extraction_retry_mine",
             "memory.extraction_status",
             "memory.extraction_status_mine",
-            "memory.import_evidence",
             "memory.lineage",
             "memory.link",
             "memory.recall",
@@ -451,9 +457,8 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         .on(re.compile(r"revision, content\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("toUnixTimestamp64Milli(now64(3))", [{"cutoff_ms": 1_767_225_600_000}])
         .on("HAVING n >= 2 AND accepted = 0", _OFFERS)
-        # The undecline's read; the next route's needle matches it too.
+        .on("kind = 'correction' AND memory_key = {key:String}", [_EVENT])
         .on("kind = 'decline' AND (subject", [_DECLINE])
-        .on("dismissed_by, version FROM loom.memory_user_corrections FINAL", [_EVENT])
     )
     monkeypatch.setattr(ch, "_ch", recording)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
