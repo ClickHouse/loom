@@ -8,8 +8,11 @@ minimal APIs' `Map*` registrations.
   A template that starts with `/` or `~/` ignores the class's. `[controller]` is the class
   name less `Controller` and `[action]` the method name less `Async`, both lower-cased, and
   `[area]` is the parameter `{area}`. A verb with no template in a class with no route is
-  routed by convention and yields none. The facet sits on the attribute's line, which is
-  inside the method's span: attributes are children of its declaration.
+  routed by convention and yields none. A class with no `[Route]` of its own whose base
+  class is not `Controller` or `ControllerBase` may inherit its base's, which is not read:
+  only its absolute templates count, as under a class route that is not a literal. The
+  facet sits on the attribute's line, which is inside the method's span: attributes are
+  children of its declaration.
 - **Minimal APIs.** `MapGet("/x", …)`, `MapPost`, `MapPut`, `MapPatch`, `MapDelete`, `Map`
   (`ANY`) and `MapMethods("/x", new[] { "PUT", "PATCH" }, …)` on the line of the call,
   under the `MapGroup("/p")` prefixes of the receiver it is called on: a chain
@@ -24,7 +27,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.domain.extract.lane_tree import MAX_ROUTE_PATH, RouteFacets, route_join
 from server.code.domain.extract.lang_sql_model import Facet
@@ -48,19 +51,19 @@ _MAP_VERBS: dict[str, str] = {
     "Map": "ANY",
 }
 _MAP_METHODS, _MAP_GROUP = "MapMethods", "MapGroup"
+# the framework's controller bases, which carry no `[Route]` a class could inherit
+_FRAMEWORK_BASES = frozenset({"Controller", "ControllerBase"})
 # the declarations whose methods are no controller's actions
 _NOT_CONTROLLERS = frozenset({"struct_declaration", "interface_declaration", "record_declaration"})
 _TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.I)
 
 
-class _Controller:
+class _Controller(NamedTuple):
     """A class's route prefixes (None for one that is not a literal) and the value of its
     `[controller]` token."""
 
-    __slots__ = ("prefixes", "token")
-
-    def __init__(self, prefixes: list[str | None], token: str) -> None:
-        self.prefixes, self.token = prefixes, token
+    prefixes: list[str | None]
+    token: str
 
 
 class _CsRoutes:
@@ -90,8 +93,7 @@ class _CsRoutes:
                 self._bind(node)
             elif t in ("comment", "using_directive"):
                 continue
-            kids = node.named_children
-            stack.extend((kids[i], controller) for i in range(len(kids) - 1, -1, -1))
+            stack.extend((kid, controller) for kid in reversed(node.named_children))
         return self.out.facets
 
     def text(self, node: Any) -> str:
@@ -138,7 +140,20 @@ class _CsRoutes:
         name = node.child_by_field_name("name")
         token = self.text(name).removesuffix("Controller").lower() if name is not None else ""
         prefixes = [self._template(a) for n, a, _ in self._attributes(node) if n == "Route"]
+        if not prefixes and self._app_base(node):
+            prefixes = [None]  # the base's `[Route]`, which the class inherits, is not read
         return _Controller(prefixes, token[:MAX_ROUTE_PATH])
+
+    def _app_base(self, node: Any) -> bool:
+        """Whether a class derives from a class other than `Controller` or `ControllerBase`:
+        its base list's first entry, where C# puts the base class."""
+        bases = next((c for c in node.named_children if c.type == "base_list"), None)
+        base = bases.named_children[0] if bases is not None and bases.named_children else None
+        if base is None:
+            return False
+        if base.type in ("qualified_name", "alias_qualified_name"):
+            base = base.child_by_field_name("name")
+        return base is None or self.text(base) not in _FRAMEWORK_BASES
 
     def _action(self, node: Any, controller: _Controller) -> None:
         verbs: list[tuple[str, str | None, int]] = []

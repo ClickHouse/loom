@@ -104,7 +104,9 @@ LANES: tuple[Lane, ...] = (
         "a controller's attribute routes, and top-level statements bound from the file with "
         "minimal-API routes under a group",
         limits="a `using` names a namespace: no include edges; a partial class keeps one row "
-        "per file, so its members do not fold across files",
+        "per file, so its members do not fold across files; a controller with no `[Route]` "
+        "of its own whose base class is not `Controller` or `ControllerBase` records only "
+        "its absolute route templates, since the `[Route]` it may inherit is not read",
     ),
     Lane(
         "fbs/",

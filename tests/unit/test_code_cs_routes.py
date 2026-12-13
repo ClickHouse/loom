@@ -78,6 +78,54 @@ def test_accept_verbs_gives_one_facet_per_verb() -> None:
     ]
 
 
+def test_named_arguments_are_not_templates_or_verbs() -> None:
+    src = b"""[Route("[controller]")]
+public class WeatherForecastController : ControllerBase
+{
+    [HttpGet(Name = "GetWeatherForecast")]
+    public IEnumerable<WeatherForecast> Get() => null;
+}
+"""
+    assert _routes("WeatherForecastController.cs", src) == [("GET /weatherforecast", 4, 1.0)]
+    head = CONTROLLER.replace(
+        b'[AcceptVerbs("GET", "HEAD")]', b'[AcceptVerbs("GET", "HEAD", Route = "x")]'
+    )
+    assert [r for r in _routes("Api/InvoicesController.cs", head) if r[1] == 21] == [
+        ("GET /api/invoices/x", 21, 1.0),
+        ("HEAD /api/invoices/x", 21, 1.0),
+    ]
+
+
+def test_a_class_that_may_inherit_its_route_keeps_only_absolute_templates() -> None:
+    src = b"""[Route("api/[controller]")]
+public abstract class ApiBase : ControllerBase { }
+
+public class OrdersController : ApiBase
+{
+    [HttpGet("list")]
+    public IActionResult List() => Ok();
+
+    [HttpGet]
+    public IActionResult Index() => Ok();
+
+    [HttpGet("/orders/health")]
+    public IActionResult Health() => Ok();
+}
+
+public class PingController : Microsoft.AspNetCore.Mvc.Controller, IDisposable
+{
+    [HttpGet("ping")]
+    public IActionResult Ping() => Ok();
+}
+"""
+    # `ApiBase`'s `[Route]` is inherited, so `List` serves `GET /api/orders/list`, not
+    # `GET /list`; the base class is the base list's first entry
+    assert _routes("Api/OrdersController.cs", src) == [
+        ("GET /orders/health", 12, 1.0),
+        ("GET /ping", 18, 1.0),
+    ]
+
+
 def test_action_token_drops_async_and_is_lower_cased() -> None:
     got = _routes("Api/InvoicesController.cs", CONTROLLER)
     assert got[-1] == ("GET /api/invoices/listall/{page}", 24, 1.0)

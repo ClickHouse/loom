@@ -56,6 +56,29 @@ Route::controller(OrderController::class)->group(function () {
     ]
 
 
+def test_a_verb_on_a_router_chain() -> None:
+    src = b"""<?php
+Route::prefix('v1')->get('/x', H::class);
+Route::middleware('auth')->post('/y', H::class);
+"""
+    assert _routes("routes/web.php", src) == [("GET /v1/x", 2, 1.0), ("POST /y", 3, 1.0)]
+
+
+def test_group_with_a_string_prefix() -> None:
+    codeigniter = b"""<?php
+$routes->group('admin', static function ($routes) {
+    $routes->get('users', 'Admin\\Users::index');
+});
+"""
+    slim = b"""<?php
+$app->group('/api', function (RouteCollectorProxy $group) {
+    $group->get('/users', ListUsers::class);
+});
+"""
+    assert _routes("app/Config/Routes.php", codeigniter) == [("GET /admin/users", 3, 1.0)]
+    assert _routes("app/routes.php", slim) == [("GET /api/users", 3, 1.0)]
+
+
 def test_group_with_a_prefix_array() -> None:
     src = b"""<?php
 Route::group(['prefix' => 'admin', 'middleware' => 'auth'], function () {
@@ -77,8 +100,9 @@ def test_any_and_view() -> None:
     assert _routes("routes/web.php", src) == [("ANY /hook", 2, 1.0), ("GET /welcome", 3, 1.0)]
 
 
-def test_resource_expands_to_seven_routes() -> None:
+def test_resource_expands_to_eight_routes() -> None:
     src = b"<?php\nRoute::resource('photos', PhotoController::class);\n"
+    # Laravel registers a resource's update for both PUT and PATCH
     assert _routes("routes/web.php", src) == [
         ("GET /photos", 2, 0.9),
         ("GET /photos/create", 2, 0.9),
@@ -86,17 +110,19 @@ def test_resource_expands_to_seven_routes() -> None:
         ("GET /photos/{id}", 2, 0.9),
         ("GET /photos/{id}/edit", 2, 0.9),
         ("PUT /photos/{id}", 2, 0.9),
+        ("PATCH /photos/{id}", 2, 0.9),
         ("DELETE /photos/{id}", 2, 0.9),
     ]
 
 
-def test_api_resource_expands_to_five() -> None:
+def test_api_resource_expands_to_six() -> None:
     src = b"<?php\nRoute::apiResource('photos.comments', CommentController::class);\n"
     assert _routes("routes/web.php", src) == [
         ("GET /photos/{id}/comments", 2, 0.9),
         ("POST /photos/{id}/comments", 2, 0.9),
         ("GET /photos/{id}/comments/{id}", 2, 0.9),
         ("PUT /photos/{id}/comments/{id}", 2, 0.9),
+        ("PATCH /photos/{id}/comments/{id}", 2, 0.9),
         ("DELETE /photos/{id}/comments/{id}", 2, 0.9),
     ]
 
@@ -169,6 +195,46 @@ class BlogController
     ]
 
 
+def test_an_invokable_controller_serves_its_class_route() -> None:
+    src = b"""<?php
+#[Route('/hello', methods: ['GET'])]
+final class HelloController
+{
+    public function __construct() {}
+
+    /** Says hello. */
+    #[Cache(maxage: 60)]
+    public function __invoke(): Response {}
+}
+
+/**
+ * @Route("/legacy", methods={"POST"})
+ */
+class LegacyController
+{
+    public function __invoke() {}
+}
+
+#[Route('/orders')]
+class OrderController
+{
+    #[Route('/{id}', methods: ['GET'])]
+    public function __invoke(int $id) {}
+
+    public function helper() {}
+}
+"""
+    # on `__invoke`'s first line, inside its span; a routed `__invoke` keeps the prefix
+    pf = parse_php("src/Controller/HelloController.php", src)
+    assert _routes(pf.path, src) == [
+        ("GET /hello", 8, 1.0),
+        ("POST /legacy", 17, 0.9),
+        ("GET /orders/{id}", 23, 1.0),
+    ]
+    (invoke, *_rest) = [s for s in pf.symbols if s.name == "__invoke"]
+    assert invoke.start_line <= 8 <= invoke.end_line
+
+
 def test_a_path_that_is_not_a_literal_is_skipped() -> None:
     src = b"""<?php
 Route::get($path, Handler::class);
@@ -180,15 +246,22 @@ Route::get();
 #[Route(Routes::BASE)]
 class ItemController
 {
-    #[Route('/x', methods: [Request::METHOD_GET])]
-    public function x() {}
     #[Route('/y')]
     public function y() {}
 }
+#[Route('/tags')]
+class TagController
+{
+    #[Route('/x', methods: [Request::METHOD_GET])]
+    public function x() {}
+    #[Route('/z', methods: ['GET'])]
+    public function z() {}
+}
 Route::post('/shown', Handler::class);
 """
-    # a class prefix that is not a literal hides its methods' routes
-    assert _routes("routes/web.php", src) == [("POST /shown", 16, 1.0)]
+    # a class prefix that is not a literal hides its methods' routes, and a `methods:` that
+    # is not a literal yields no facet
+    assert _routes("routes/web.php", src) == [("GET /tags/z", 19, 1.0), ("POST /shown", 22, 1.0)]
 
 
 def test_truncated_routes_file_does_not_raise() -> None:

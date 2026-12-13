@@ -4,16 +4,19 @@
   (`ANY`), `view` (`GET`) and `match(['get', 'post'], '/x', …)`, on the line of the call;
   the same calls on `$router`, `$app`, `$route`, `$routes` or `$group` (Lumen), or on a
   chain that starts at one (`Route::middleware('auth')->get(…)`). `resource('photos', …)`
-  is the seven routes of a resource controller and `apiResource` the five without `create`
-  and `edit`, at 0.9: the controller may serve fewer. A `group` call's closure reads under
-  the `prefix('…')` calls of its chain and the `'prefix' => '…'` of its array argument, and
-  `routes/api.php` under `/api`, Laravel's default.
+  is the eight routes of a resource controller (its update as both `PUT` and `PATCH`) and
+  `apiResource` the six without `create` and `edit`, at 0.9: the controller may serve
+  fewer. A `group` call's closure reads under the `prefix('…')` calls of its chain and the
+  `'prefix' => '…'` of its array argument, or under its first argument when that is a
+  string (`$routes->group('admin', …)`, `$app->group('/api', …)`), and `routes/api.php`
+  under `/api`, Laravel's default.
 - **Symfony.** A class's `#[Route('/p')]` attributes prefix the `#[Route('/x', methods:
   ['GET'])]` attributes of its methods (`path:` names the path too, and no `methods` is
   `ANY`), each on the attribute's line. A `@Route("/x", methods={"GET"})` annotation in the
   doc comment above a method is read the same way at 0.9, on the method's first line, which
   is inside its span as an attribute's line is; one above a class gives its prefixes when it
-  has no attribute.
+  has no attribute. An invokable controller, a class with `__invoke` and no routed method,
+  serves its class's routes, recorded on `__invoke`'s first line.
 
 A path, prefix or verb that is not a string literal is skipped, and a group whose prefix is
 not one hides the routes inside it. Pure over the parse.
@@ -48,12 +51,14 @@ _RESOURCE: tuple[tuple[str, str], ...] = (
     ("GET", "/{id}"),
     ("GET", "/{id}/edit"),
     ("PUT", "/{id}"),
+    ("PATCH", "/{id}"),
     ("DELETE", "/{id}"),
 )
 _API_RESOURCE = tuple(r for r in _RESOURCE if not r[1].endswith(("/create", "/edit")))
 _ROUTE_CALLS = frozenset({*_VERBS, "match", "resource", "apiResource", "group"})
 _RECEIVERS = frozenset({"$router", "$app", "$route", "$routes", "$group"})
 _CALLS = frozenset({"scoped_call_expression", "member_call_expression"})
+_METHOD = "method_declaration"
 _API_ROUTES_RE = re.compile(r"(?:^|/)routes/api\.php$")
 # An annotation's arguments stop at its `)` and no later than the next annotation: an
 # unclosed one is not read on to the end of the comment from each.
@@ -64,6 +69,8 @@ _ANNOTATION_ARG_RE = re.compile(r'\b(\w+)\s*=|"([^"\n]*)"')
 # (whether a call is made on Laravel's router, the prefix its chain's `prefix('…')` calls
 # give it, None when one is not a literal)
 _Chain = tuple[bool, str | None]
+# a Symfony route: (path, None when it is not a literal; methods; line; confidence)
+_Route = tuple[str | None, list[str], int, float]
 
 
 class _PhpRoutes:
@@ -87,8 +94,8 @@ class _PhpRoutes:
             inner = prefix
             if t == "class_declaration":
                 owner = self._class_prefixes(node, doc)
-            elif t == "method_declaration" and owner is not None:
-                self._symfony(node, owner, doc)
+            elif t == _METHOD and owner is not None:
+                self._record(self._method_routes(node, doc), owner)
             elif t in _CALLS:
                 inner = self._laravel(node, prefix)
             args = node.child_by_field_name("arguments") if inner != prefix else None
@@ -98,7 +105,7 @@ class _PhpRoutes:
                     kids[i],
                     inner if args is not None and kids[i].id == args.id else prefix,
                     owner,
-                    kids[i - 1] if i and kids[i - 1].type == "comment" else None,
+                    _doc_before(kids, i),
                 )
                 for i in range(len(kids) - 1, -1, -1)
             )
@@ -106,6 +113,11 @@ class _PhpRoutes:
 
     def text(self, node: Any) -> str:
         return node_text(node, self.source)
+
+    def _name(self, node: Any) -> str:
+        """The name a call or declaration names, '' for none (`$object->$method()`)."""
+        name = node.child_by_field_name("name")
+        return self.text(name) if name is not None and name.type == "name" else ""
 
     def _arguments(self, args: Any) -> tuple[list[Any], dict[str, Any]]:
         """The positional argument values of a call or attribute, in order, and the named
@@ -144,8 +156,7 @@ class _PhpRoutes:
     def _laravel(self, node: Any, prefix: str | None) -> str | None:
         """Record the routes a router call registers under `prefix`, and return the prefix
         its arguments read under: a `group`'s own, else `prefix`."""
-        name = node.child_by_field_name("name")
-        call = self.text(name) if name is not None and name.type == "name" else ""
+        call = self._name(node)
         if call not in _ROUTE_CALLS:
             return prefix
         routed, chained = self._router(node)
@@ -201,8 +212,7 @@ class _PhpRoutes:
             node = obj
         for link in reversed(links):
             routed, prefix = value
-            name = link.child_by_field_name("name")
-            if routed and prefix is not None and name is not None and self.text(name) == "prefix":
+            if routed and prefix is not None and self._name(link) == "prefix":
                 positional, _ = self._arguments(link.child_by_field_name("arguments"))
                 segment = self._value(positional[0]) if positional else None
                 prefix = None if segment is None else route_join(prefix, segment)
@@ -210,8 +220,11 @@ class _PhpRoutes:
         return value
 
     def _group_prefix(self, node: Any) -> str | None:
-        """The `'prefix' => '…'` of a group's array argument: '' when it has none, None when
-        it is not a literal."""
+        """A group's own prefix: its first argument when that is a string (`$routes->group(
+        'admin', …)`, `$app->group('/api', …)`), else the `'prefix' => '…'` of its array
+        argument; '' when it has none, None when it is not a literal."""
+        if node.type in ("string", "encapsed_string"):
+            return self._value(node)
         if node.type != "array_creation_expression":
             return ""
         for element in node.named_children:
@@ -261,16 +274,40 @@ class _PhpRoutes:
                 yield path, methods or ["ANY"]
 
     def _class_prefixes(self, node: Any, doc: Any) -> list[str | None]:
-        prefixes = [self._attribute_route(a)[0] for a in self._route_attributes(node)]
-        return prefixes or [path for path, _ in self._annotations(doc)]
+        """A class's route prefixes, its attributes' or else its annotations'. An invokable
+        controller, whose methods carry no route, serves the class's routes from
+        `__invoke`, as Symfony's loader reads it: they are recorded on its first line."""
+        routes = [(*self._attribute_route(a), 1.0) for a in self._route_attributes(node)]
+        routes = routes or [(path, verbs, 0.9) for path, verbs in self._annotations(doc)]
+        invoke = self._invoke(node) if routes else None
+        if invoke is not None:
+            line = invoke.start_point[0] + 1
+            self._record([(path, verbs, line, conf) for path, verbs, conf in routes], [])
+        return [path for path, _, _ in routes]
 
-    def _symfony(self, node: Any, prefixes: list[str | None], doc: Any) -> None:
-        routes: list[tuple[str | None, list[str], int, float]] = []
+    def _invoke(self, node: Any) -> Any:
+        """A class's `__invoke` method when none of its methods carries a route, else None."""
+        body = node.child_by_field_name("body")
+        kids = body.named_children if body is not None else []
+        methods = [(k, _doc_before(kids, i)) for i, k in enumerate(kids) if k.type == _METHOD]
+        invoke = next((m for m, _ in methods if self._name(m) == "__invoke"), None)
+        if invoke is None or any(self._method_routes(m, doc) for m, doc in methods):
+            return None
+        return invoke
+
+    def _method_routes(self, node: Any, doc: Any) -> list[_Route]:
+        """A method's routes: its attributes' at 1.0 on their lines, then its annotations'
+        at 0.9 on its first line."""
+        routes: list[_Route] = []
         for attr in self._route_attributes(node):
             path, verbs = self._attribute_route(attr)
             routes.append((path, verbs, attr.start_point[0] + 1, 1.0))
         first = node.start_point[0] + 1
         routes += [(path, verbs, first, 0.9) for path, verbs in self._annotations(doc)]
+        return routes
+
+    def _record(self, routes: list[_Route], prefixes: list[str | None]) -> None:
+        """Each route with a literal path under each literal prefix, or alone with none."""
         for path, verbs, line, confidence in routes:
             if path is None:
                 continue
@@ -278,6 +315,11 @@ class _PhpRoutes:
                 if prefix is not None:
                     for verb in verbs:
                         self.out.add(verb, route_join(prefix, path), line, confidence)
+
+
+def _doc_before(kids: list[Any], i: int) -> Any:
+    """The comment right before the `i`th of `kids`, None when there is none."""
+    return kids[i - 1] if i and kids[i - 1].type == "comment" else None
 
 
 def route_facets(pf: ParsedFile) -> list[Facet]:

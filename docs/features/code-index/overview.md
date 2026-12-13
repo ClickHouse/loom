@@ -227,8 +227,9 @@ reads:
   and `[action]` filled in lower case, and minimal-API `MapGet` … `MapMethods` calls under
   their `MapGroup` prefixes.
 - PHP: Laravel registrations under their group prefixes (`routes/api.php` under `/api`),
-  a resource route as each of its actions, and Symfony route attributes and annotations
-  under their class prefix.
+  a resource route as each of its actions, its parameter written `{id}`
+  (`GET /photos/{id}`), and Symfony route attributes and annotations under their class
+  prefix.
 
 A parameter keeps its name without its constraint or optional mark (`{id:int}`, `{id?}` and
 `{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out.
