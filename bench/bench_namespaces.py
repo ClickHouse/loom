@@ -26,8 +26,11 @@ and erase them with one list-scoped, purging erasure per batch of 50 names
 (`ERASURE_BATCH`). Run the work inside `erase_on_exit` (async) or
 `erase_on_exit_sync` so the erasure also runs when the run fails or is
 interrupted; `keep=True` (`--keep-namespaces`) skips it for namespaces a later
-run reuses. Erasure needs an org-admin token; a refusal is logged with the
-`loom namespaces-gc` command that finishes the job.
+run reuses. A list-scoped erasure needs an org-admin token. A harness whose token
+is admin on its namespaces passes `scope="namespace"`: one erasure per name, which
+admin on that namespace may request, and which tombstones the rows instead of
+purging them. A refusal is logged with the `loom namespaces-gc` command that
+finishes the job.
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any
+from typing import Any, Literal
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +48,9 @@ BENCH_KIND = "bench"
 
 AsyncPost = Callable[[str, dict[str, Any]], Awaitable[Any]]
 SyncPost = Callable[[str, dict[str, Any]], Any]
+# `namespace_list`: one purging saga per batch of names, an org admin's request.
+# `namespace`: one saga per name, which admin on that namespace may request.
+ErasureScope = Literal["namespace_list", "namespace"]
 
 
 def register_body(
@@ -181,11 +187,19 @@ def erasure_bodies(
     purge: bool = True,
     batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
+    scope: ErasureScope = "namespace_list",
 ) -> list[dict[str, Any]]:
     """The `erasure.request` bodies that erase `namespaces`, `batch` per request.
     `purge=True` removes the rows from the parts, not only from the readable set.
     `external` is False: bench rows have no traces in external backends, and
-    with the server default an unreachable backend fails the whole erasure."""
+    with the server default an unreachable backend fails the whole erasure.
+    With `scope="namespace"` each name gets its own body; the server takes neither
+    `purge` nor `external` for that scope (it tombstones and runs the backends)."""
+    if scope == "namespace":
+        return [
+            {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": requester}
+            for ns in namespaces
+        ]
     step = max(1, int(batch))
     return [
         {
@@ -223,6 +237,8 @@ def _log_refusal(org: str, chunk: list[str], e: Exception) -> None:
 
 
 def _chunk_of(body: dict[str, Any]) -> list[str]:
+    if body["scope_type"] == "namespace":
+        return [body["scope_value"]]
     return list(json.loads(body["scope_value"])["namespaces"])
 
 
@@ -234,6 +250,7 @@ async def erase_bench_namespaces(
     purge: bool = True,
     batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
+    scope: ErasureScope = "namespace_list",
 ) -> int:
     """Erase this run's namespaces (or `namespaces`) through the harness's own
     async POST helper. Returns the number of namespaces submitted. A refusal is
@@ -241,7 +258,7 @@ async def erase_bench_namespaces(
     cleanup."""
     submitted = 0
     for body in erasure_bodies(
-        org, _names(org, namespaces), purge=purge, batch=batch, requester=requester
+        org, _names(org, namespaces), purge=purge, batch=batch, requester=requester, scope=scope
     ):
         chunk = _chunk_of(body)
         try:
@@ -285,7 +302,9 @@ def _minted_since(before: set[tuple[str, str]], org: str) -> list[str]:
 
 
 @contextlib.asynccontextmanager
-async def erase_on_exit(post: AsyncPost, *, org: str, keep: bool = False) -> AsyncIterator[None]:
+async def erase_on_exit(
+    post: AsyncPost, *, org: str, keep: bool = False, scope: ErasureScope = "namespace_list"
+) -> AsyncIterator[None]:
     """Erase the namespaces remembered inside the block when it exits: after
     success, after an error, and after Ctrl-C (`asyncio.run` cancels the main
     task, and the cleanup still runs before the interrupt propagates). `post`
@@ -295,7 +314,9 @@ async def erase_on_exit(post: AsyncPost, *, org: str, keep: bool = False) -> Asy
         yield
     finally:
         if not keep:
-            await erase_bench_namespaces(post, org=org, namespaces=_minted_since(before, org))
+            await erase_bench_namespaces(
+                post, org=org, namespaces=_minted_since(before, org), scope=scope
+            )
 
 
 @contextlib.contextmanager

@@ -91,6 +91,46 @@ def test_erasure_bodies_batch_the_names_into_list_scoped_purges() -> None:
     assert erasure_bodies("dev", []) == []
 
 
+def test_namespace_scope_erases_each_name_on_its_own() -> None:
+    # Admin on a namespace may erase it; the server takes neither purge nor external there.
+    assert erasure_bodies("dev", ["a", "b"], scope="namespace") == [
+        {
+            "org": "dev",
+            "scope_type": "namespace",
+            "scope_value": "a",
+            "requester": BENCH_OWNER_EMAIL,
+        },
+        {
+            "org": "dev",
+            "scope_type": "namespace",
+            "scope_value": "b",
+            "requester": BENCH_OWNER_EMAIL,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_erase_on_exit_with_namespace_scope_and_its_refusals() -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        calls.append(body)
+        if body["scope_value"] == "lme-refused":
+            raise RuntimeError("403 admin required")
+        return {}
+
+    async with erase_on_exit(_post, org="dev", scope="namespace"):
+        remember_bench_namespace("dev", "lme-a")
+        remember_bench_namespace("dev", "lme-refused")  # logged, the next one still goes
+        remember_bench_namespace("dev", "lme-b")
+    assert [(c["scope_type"], c["scope_value"]) for c in calls] == [
+        ("namespace", "lme-a"),
+        ("namespace", "lme-refused"),
+        ("namespace", "lme-b"),
+    ]
+    assert await erase_bench_namespaces(_post, org="dev", namespaces=["x"], scope="namespace") == 1
+
+
 def _names_sent(bodies: list[dict[str, Any]]) -> list[list[str]]:
     return [json.loads(b["scope_value"])["namespaces"] for b in bodies]
 
