@@ -728,7 +728,7 @@ main() {
 
   # Codex plugins take no install options: the URL is fixed in the plugin.
   codex_fixed_url() {
-    printf 'Codex: the Loom plugin from %s always uses %s; to reach %s, see https://github.com/%s/blob/main/docs/features/integrations/codex.md\n' "$REPOSITORY" "$default_url" "$server_url" "$REPOSITORY"
+    printf 'Codex: the Loom plugin from ClickHouse/loom always uses %s; to reach %s, see https://github.com/%s/blob/main/docs/features/integrations/codex.md\n' "$default_url" "$server_url" "$REPOSITORY"
   }
 
   # Agents on this machine, connected the way the README does it, with no token:

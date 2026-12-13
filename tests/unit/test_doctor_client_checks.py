@@ -847,11 +847,21 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:plugin"] == "WARN"
     (tmp_path / ".codex" / "plugins" / "cache" / "loom" / "loom" / "0.9.38").mkdir(parents=True)
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:plugin"] == "PASS"
-    (tmp_path / ".codex" / "config.toml").write_text("")
-    assert (
+    config = tmp_path / ".codex" / "config.toml"
+    config.write_text("")
+    # The plugin from ClickHouse/loom uses http://localhost:7777, so only there is it a fix.
+    assert _detail(dc.codex_checks(tmp_path, "http://localhost:7777"), "client:codex:mcp").endswith(
         "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`, or "
-        "configure"
-    ) in _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp")
+        "configure [mcp_servers.loom] for http://localhost:7777."
+    )
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    )
+    # A `loom` marketplace already added may be a deployment's own, with its URL.
+    config.write_text('[marketplaces.loom]\nsource = "example/loom"\n')
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: `codex plugin add loom@loom`, or configure [mcp_servers.loom] for https://loom.test."
+    )
 
 
 def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path: Path) -> None:
@@ -919,16 +929,24 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "WARN"
-    # The plugin is there and on, so only its URL is wrong: adding it again is no fix.
-    for config_text, base in (
-        (None, "https://loom.test"),
-        ('[plugins."loom@loom"]\nenabled = true\n', "https://elsewhere.test"),
-    ):
-        if config_text:
-            config.write_text(config_text)
-        assert _detail(dc.codex_checks(tmp_path, base), "client:codex:mcp").endswith(
-            "Fix: configure [mcp_servers.loom] for a different server."
-        )
+    # The entry points elsewhere, so the entry is the fix.
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    )
+    # An override and the plugin off: the plugin add would bring an entry Codex replaces.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = false\n'
+        '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
+    )
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    )
+    # The plugin is there and on, so only its fixed URL is wrong.
+    config.write_text('[plugins."loom@loom"]\nenabled = true\n')
+    checks = dc.codex_checks(tmp_path, "https://elsewhere.test")
+    assert _detail(checks, "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://elsewhere.test."
+    )
 
 
 def test_claude_code_registration_token_is_probed(tmp_path: Path) -> None:

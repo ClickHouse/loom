@@ -36,6 +36,7 @@ from typing import Any
 from server.cli._client import (
     AGENT_SOURCE,
     CONFIG_SOURCE,
+    DEFAULT_BASE_URL,
     agent_mode,
     jwt_claims,
     loom_config,
@@ -777,7 +778,9 @@ def codex_checks(
     # plugin add alone installs or turns on the plugin; a cached copy outlives
     # `codex plugin marketplace remove`, so it is no sign of one.
     marketplace_step = (
-        "" if codex_marketplace_added(text) else "codex plugin marketplace add ClickHouse/loom && "
+        ""
+        if _codex_names_loom(text, "marketplaces")
+        else "codex plugin marketplace add ClickHouse/loom && "
     )
     plugin = codex_plugin_enabled(text) and any(
         p.is_dir() for p in _codex_plugin_cache(home).glob("*")
@@ -834,15 +837,18 @@ def codex_checks(
             )
         )
     else:
-        # An installed, enabled plugin's URL is fixed in it: adding it again changes nothing.
-        add = "" if plugin else f"`{marketplace_step}codex plugin add loom@loom`, or "
+        # The plugin add helps only where the plugin it brings reaches base_url: an
+        # enabled one's URL is fixed in it, an [mcp_servers.loom] entry replaces the
+        # plugin's, and the one from ClickHouse/loom uses DEFAULT_BASE_URL.
+        reaches = not marketplace_step or _same_server(DEFAULT_BASE_URL, base_url)
+        offer = not plugin and not _codex_names_loom(text, "mcp_servers") and reaches
+        add = f"`{marketplace_step}codex plugin add loom@loom`, or " if offer else ""
         out.append(
             (
                 "client:codex:mcp",
                 WARN,
                 f"neither an enabled loom plugin MCP entry nor a [mcp_servers.*] entry "
-                f"points at {base_url}. Fix: {add}configure [mcp_servers.loom] for a different "
-                "server.",
+                f"points at {base_url}. Fix: {add}configure [mcp_servers.loom] for {base_url}.",
             )
         )
     out.append(
@@ -868,12 +874,13 @@ def codex_plugin_enabled(config_text: str) -> bool:
         return False
 
 
-def codex_marketplace_added(config_text: str) -> bool:
+def _codex_names_loom(config_text: str, table: str) -> bool:
+    """Whether config.toml's `table` (`marketplaces`, `mcp_servers`) has a `loom` entry."""
     try:
-        marketplaces = tomllib.loads(config_text).get("marketplaces", {})
+        entries = tomllib.loads(config_text).get(table, {})
     except tomllib.TOMLDecodeError:
         return False
-    return isinstance(marketplaces, dict) and "loom" in marketplaces
+    return isinstance(entries, dict) and "loom" in entries
 
 
 def codex_plugin_mcp_url(home: Path, config_text: str) -> str:
