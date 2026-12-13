@@ -121,17 +121,18 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         raise NotFoundError(f"namespace '{ns}' has no indexed commit; code.index_status says why")
     # What this request adds to a built reply: as_of and the notes recorded so far.
     reserve = bundle.request_reserve(reply_chars(degradations.on_response({"as_of": as_of})))
-    stamp = graph_stamp(state)
+    stamp, cap = graph_stamp(state), _read_cap()
     parts = {
         "prefix": prefix,
         "budget": budget.budget,
         "fill": budget.fill,
         "reserve": reserve,
         "stamp": stamp,
+        "read_cap": cap,  # which files a bundle reads, and so whether a count fits
     }
     if count:  # `fits` answers for this server's bundle, noted when it has no mirror
         parts["mirror"] = bool(git_dir)
-    reads = _Reads(repo, org, ns, prefix, budget, reserve, cfg=cfg, git_dir=git_dir)
+    reads = _Reads(repo, org, ns, prefix, budget, reserve, cfg=cfg, git_dir=git_dir, cap=cap)
 
     async def build() -> dict[str, Any]:
         async def attempt(_head: str) -> dict[str, Any]:
@@ -250,7 +251,8 @@ def _trace(
 
 class _Reads:
     """One namespace's bundle or count build on this server, whose mirror of the
-    repository is `git_dir` ('' without one)."""
+    repository is `git_dir` ('' without one), reading no file past `cap` bytes
+    (`_read_cap`)."""
 
     def __init__(
         self,
@@ -263,10 +265,11 @@ class _Reads:
         *,
         cfg: RepoConfig | None,
         git_dir: str,
+        cap: int,
     ) -> None:
         self.repo, self.org, self.ns, self.prefix = repo, org, ns, prefix
         self.budget, self.reserve = budget, reserve
-        self.cfg, self.git_dir = cfg, git_dir
+        self.cfg, self.git_dir, self.cap = cfg, git_dir, cap
         self.indexed: tuple[str, ...] = cfg.path_prefixes if cfg is not None else ()
 
     def skeleton(
@@ -358,7 +361,7 @@ class _Reads:
                 prefix=self.prefix,
                 base=bundle.base_dir(self.prefix),
                 indexed=self.indexed,
-                max_file_bytes=_read_cap(),
+                max_file_bytes=self.cap,
                 limit=bundle.CHILDREN_MAX,
             )
         if not children:
@@ -423,8 +426,7 @@ class _Reads:
             raise _empty_scope(self.prefix)
         if len(rows) > bundle.BUNDLE_MAX_FILES:
             return await self._over_max(totals["scope_files"])
-        cap = _read_cap()
-        files = [_file_plan(r, cap) for r in rows]
+        files = [_file_plan(r, self.cap) for r in rows]
         capped = await self._outlines(files)
         counted = await self._fan_in(files)
         await self._note_no_mirror()
@@ -444,7 +446,7 @@ class _Reads:
             raise self._too_small(*skeleton)
         await asyncio.to_thread(bundle.plan, files, b, skeleton[0], self._whole_reserve())
         with code_span("bundle.blobs"):
-            await self._sources(files, cap)
+            await self._sources(files)
         said = bundle.summary(
             scope, b, full=len(files), outline=0, bodies=0, left=0, unread=0, first="", child=""
         )
@@ -523,9 +525,9 @@ class _Reads:
         bundle.with_fan_in(files, sites)
         return (len(chosen), len(units)) if len(chosen) < len(units) else (0, 0)
 
-    async def _sources(self, files: list[FilePlan], cap: int) -> None:
+    async def _sources(self, files: list[FilePlan]) -> None:
         """The text of every file the plan carries whole or with bodies, whole files
-        first, up to SOURCE_BYTES_PER_REQUEST, none past `cap` bytes (the plan reads no
+        first, up to SOURCE_BYTES_PER_REQUEST, none past the read cap (the plan reads no
         such file); a file past the total, or whose blob is missing or not UTF-8, keeps
         its outline only (`bundle.fit`). A missing blob (a mirror behind the indexed head)
         keeps the bundle out of the cache; a blob id addresses its content, so one that is
@@ -546,7 +548,7 @@ class _Reads:
             blobs = await gitrepo.read_blobs(
                 self.git_dir,
                 [f.blob for f in wanted],
-                max_bytes_each=cap,
+                max_bytes_each=self.cap,
                 max_total=gitrepo.SOURCE_BYTES_PER_REQUEST,
             )
         except gitrepo.GitError as e:

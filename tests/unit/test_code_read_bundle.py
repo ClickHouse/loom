@@ -486,6 +486,51 @@ def test_over_budget_a_file_declared_without_its_text_takes_no_body(env: Env) ->
     assert "b0" in bodies  # the most-called hand-written unit
 
 
+def prose(size: int) -> str:
+    line = "Plain words in a paragraph of documentation.\n"
+    return (line * (size // len(line) + 1))[:size]
+
+
+def test_over_budget_files_without_declarations_go_whole_smallest_first(env: Env) -> None:
+    # Markdown has no outline to keep: the files that fit are carried whole, the smallest
+    # first, and the rest are left out for the budget.
+    for i in range(30):
+        env.world.add(f"docs/p{29 - i:02}.md", prose(1_000 + 300 * i), lang="markdown")
+    out = env.call(prefix="docs/")
+    assert out.bundle is not None
+    budget = bundle.budget_for(None, mcp=False)
+    assert_within(out, budget)
+    cost = {p: bundle.file_cost_estimate(p, f["size_bytes"]) for p, f in env.world.files.items()}
+    by_size = sorted(cost, key=lambda p: (cost[p], p))
+    carried = [f.path for f in out.bundle.files]
+    assert carried and {f.mode for f in out.bundle.files} == {"full"}
+    assert sorted(carried, key=by_size.index) == by_size[: len(carried)]
+    assert all(f.text == prose(env.world.files[f.path]["size_bytes"]) for f in out.bundle.files)
+    assert out.bundle.left_out_count == 30 - len(carried) > 0
+    assert {r.reason for r in out.bundle.left_out} == {"budget"}
+    assert sum(cost[p] for p in carried) > budget.effective // 2  # the budget is used
+
+
+def test_over_budget_an_empty_init_beside_code_is_whole(env: Env) -> None:
+    # The one body is too long for the budget, so the outline leaves room: the empty
+    # `__init__.py` and a module of no declarations are carried whole beside it.
+    lines = ["def big(x):", *(f"    y = '{'v' * 50}'  # {i}" for i in range(400)), "    return y"]
+    env.world.add("pkg/big.py", "\n".join(lines) + "\n", units=[("big", 1, len(lines))])
+    env.world.add("pkg/__init__.py", "", chunks=0)
+    env.world.add("pkg/top.py", "VALUE = 1\n", chunks=0, declarations=0)
+    out = env.call(prefix="pkg/", token_budget=2_500)
+    assert out.bundle is not None
+    assert_within(out, bundle.budget_for(2_500, mcp=False))
+    files = {f.path: f for f in out.bundle.files}
+    assert {p: f.mode for p, f in files.items()} == {
+        "pkg/__init__.py": "full",
+        "pkg/big.py": "outline",
+        "pkg/top.py": "full",
+    }
+    assert files["pkg/__init__.py"].text == "" and files["pkg/top.py"].text == "VALUE = 1\n"
+    assert "--- body" not in files["pkg/big.py"].text and out.bundle.left_out_count == 0
+
+
 def test_left_out_rows_give_path_tokens_and_reason(env: Env) -> None:
     for i in range(40):
         text, units = py_file([f"f{i}"], body=60, width=60)
@@ -521,7 +566,8 @@ def test_left_out_rows_give_path_tokens_and_reason(env: Env) -> None:
 
 def test_the_next_call_names_only_a_file_the_range_read_serves(env: Env) -> None:
     # An empty `__init__.py` has no chunks, so the range read does not serve it; a
-    # declared-only generated file has its declarations and no chunks either.
+    # declared-only generated file has its declarations and no chunks either. The bodies
+    # take the room here, so the `__init__.py` is left out, not carried whole.
     over_budget_world(env.world)
     env.world.add("pkg/__init__.py", "", chunks=0)
     text, units = py_file([f"g{i}" for i in range(12)], body=30, width=40)
@@ -922,7 +968,7 @@ def test_the_skeleton_costs_the_same_at_every_budget_of_a_transport(
         budget = bundle.budget_for(token_budget, mcp=mcp)
         repo: Any = FakeRepo(env.world)
         reads = read_bundle._Reads(
-            repo, "org", "ns", "src/", budget, 250, cfg=None, git_dir=GIT_DIR
+            repo, "org", "ns", "src/", budget, 250, cfg=None, git_dir=GIT_DIR, cap=1_000
         )
         block = reads._bundle_block("src/: a summary")
         counts = CountBlock(total_tokens=9_999, files=12, budget=budget.budget, fits=False)
@@ -1325,6 +1371,19 @@ def test_the_budget_shape_is_part_of_the_key(env: Env) -> None:
     env.call(prefix="", token_budget=8_000)
     env.call(mcp=True, prefix="")
     assert env.world.file_reads == 3
+
+
+def test_the_read_cap_is_part_of_the_key(monkeypatch: pytest.MonkeyPatch, env: Env) -> None:
+    # The cap sets which files a bundle reads, and so whether a count fits: a cap lowered
+    # since a bundle and a count were stored answers with neither.
+    text, units = py_file(["f"], body=60, width=40)
+    env.world.add("a.py", text, units=units)
+    before = env.call(prefix=""), env.call(prefix="", count_only=True)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
+    after = env.call(prefix=""), env.call(prefix="", count_only=True)
+    assert [b.bundle.files[0].mode for b, _ in (before, after) if b.bundle] == ["full", "outline"]
+    assert [c.counts.fits for _, c in (before, after) if c.counts] == [True, False]
+    assert env.world.file_reads == 2
 
 
 def test_only_a_request_that_waits_on_a_build_takes_its_latency_budget(env: Env) -> None:

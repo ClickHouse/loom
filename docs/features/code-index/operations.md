@@ -483,8 +483,10 @@ an `outline`, one `<start>-<end> <kind> <name><signature>` line per declaration,
 followed by the bodies of its most-called functions, each after a
 `--- body <start>-<end> <name> (fan-in <n>)` line. Fan-in is the number of live call
 sites the index records for the function. A file whose whole text costs no more than its
-outline and bodies is sent whole. Files that do not fit are listed in `left_out` with
-their estimated tokens, and `left_out_count` counts all of them. Each block carries its
+outline and bodies is sent whole, and so is a file without an outline (Markdown,
+configuration, an empty `__init__.py`) while it fits the room left, smallest first.
+Files that do not fit are listed in `left_out` with their estimated tokens, and
+`left_out_count` counts all of them. Each block carries its
 indexed `blob`, and `local_note` says that files that differ locally from `as_of` must
 be read locally. The summary line says what was left out and names the next calls: a
 `code.read` of the first outlined or left-out file by path that a range read serves (one
@@ -504,9 +506,10 @@ against o200k_base, and `tokenizer` says that other tokenizers count differently
 per child directory, most first (up to 200), and `fits`, whether every file whole fits
 the effective budget (`token_budget` × 0.85 over MCP, at most 12,000) by its size
 estimate. A bundle reads every indexed file whole, an empty one included, except a
-notebook and a generated file the index declares without its text (each its outline), a
-file larger than `code_ingest_max_file_bytes` and never one past 8 MB, and a row without
-a blob id; while the scope holds any of them, `fits` is false. A bundle then
+notebook, a generated file the index declares without its text, a file larger than
+`code_ingest_max_file_bytes` or 8 MB (whichever is smaller), and a row without a blob
+id: each of those comes back as its outline when it has declarations, else is left out
+as `unreadable`; while the scope holds any of them, `fits` is false. A bundle then
 reads each file whole when the server holds its source, though a file whose JSON-escaped
 text runs longer than the estimate (tabs, quotes, non-ASCII) can still come back as an
 outline. A budget without room for a bundle's own fields (its summary at its longest for

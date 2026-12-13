@@ -1057,7 +1057,10 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
 - **Plan.** When every readable file fits whole, every file is `full`. Otherwise files
   are ranked by the fan-in of their units: outlines are kept in that order, then unit
   bodies by fan-in, then a file whose whole text costs no more than its outline and
-  bodies becomes `full`, and the bodies that still fit are added. A unit is an outermost
+  bodies becomes `full`, and the bodies that still fit are added. Last, the readable
+  files without an outline (no declarations, as in Markdown, configuration or an empty
+  `__init__.py`, or past the outline rows' cap) become `full` while they fit the room
+  left, smallest first: such a file is whole or left out. A unit is an outermost
   function, method or fixture, so a nested body is never paid twice. Its fan-in is the
   live call sites of every symbol id of its definition, both tiers. The summary names as
   the next call only a file the range read serves: one with chunks (the range read's
@@ -1065,36 +1068,38 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   child directory it names has the most tokens left out for the budget; files left out
   as unreadable do not count.
 - **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
-  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so a
-  block's length is a sum of its lines' and no block is serialized while fitting. A
+  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
+  a block's length is a sum of its lines' and no block is serialized while fitting. A
   file block costs its escaped text at the file's rate plus its other fields. Until the
   reply fits its effective tokens and, over MCP, its 48,000 characters, the weakest body
-  goes, else the lowest-ranked whole file becomes an outline, else the last outline is
-  left out. Then the bodies that still fit are added at their exact cost. The rest of the
-  reply is costed with the numbers of the transport's largest budget: the longest summary
-  the scope can carry, the `degraded` notes the build recorded, what the request adds
-  (its as_of block and the notes recorded before the build, rounded up to 250
-  characters), and 50 tokens for the fields the transport adds (`namespace_resolved`, a
-  default-namespace note). A note recorded after the plan, from a failed source read,
-  comes out of the room kept for left-out rows. A budget without room for those fields
-  is refused, a scope of more than 2,000 files included, with the least and the largest
-  `token_budget` of the transport that have room: room in tokens grows with the budget,
-  and over MCP room in characters shrinks with it, since the left-out rows' room grows.
-  The fields cost the same at every budget of the transport, so a budget named is served
-  when it is sent. When no budget of the transport has room, the refusal says so and
-  names no budget. The serialized reply, its `degraded` notes included, is checked inside
-  the build, with what the request adds costed at its reserve, so a miss is never cached,
-  and again before it is sent; a miss is logged and answers 500, never an oversized
-  reply.
+  goes, else the lowest-ranked whole file becomes an outline (left out without one),
+  else the last outline is left out. Then the bodies that still fit are added at their
+  exact cost. The rest of the reply is costed with the numbers of the transport's
+  largest budget: the longest summary the scope can carry, the `degraded` notes the
+  build recorded, what the request adds (its as_of block and the notes recorded before
+  the build, rounded up to 250 characters), and 50 tokens for the fields the transport
+  adds (`namespace_resolved`, a default-namespace note). A note recorded after the plan,
+  from a failed source read, comes out of the room kept for left-out rows. A budget
+  without room for those fields is refused, a scope of more than 2,000 files included,
+  with the least and the largest `token_budget` of the transport that have room: room in
+  tokens grows with the budget, and over MCP room in characters shrinks with it, since
+  the left-out rows' room grows. The fields cost the same at every budget of the
+  transport, so a budget named is served when it is sent. When no budget of the
+  transport has room, the refusal says so and names no budget. The serialized reply, its
+  `degraded` notes included, is checked inside the build, with what the request adds
+  costed at its reserve, so a miss is never cached, and again before it is sent; a miss
+  is logged and answers 500, never an oversized reply.
 - **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
-  keyed by the prefix, budget, fill, the request's reserve and graph stamp, a count also
-  by whether the server holds a mirror, and built at a stable head. A request that ran
-  or waited on a build is traced as built. A bundle request that did is held to the
-  `prefix_bundle` latency budget; a count, and any hit, keeps `code.read`'s base budget.
-  A bundle without a mirror, with a blob the mirror does not hold or with a failed fan-in
-  read is served and not kept, and so is a count without a mirror, since the note it
-  costs names the mirror's state, which a clone changes. A blob that is not UTF-8 gives
-  its file an outline, and the bundle is kept, since the blob id addresses its content.
+  keyed by the prefix, budget, fill, the request's reserve, the per-file read cap and
+  graph stamp, a count also by whether the server holds a mirror, and built at a stable
+  head. The read cap sets which files a bundle reads whole, and so a count's `fits`. A
+  request that ran or waited on a build is traced as built. A bundle request that did is
+  held to the `prefix_bundle` latency budget; a count, and any hit, keeps `code.read`'s
+  base budget. A bundle without a mirror, with a blob the mirror does not hold or with a
+  failed fan-in read is served and not kept, and so is a count without a mirror, since
+  the note it costs names the mirror's state, which a clone changes. A blob that is not
+  UTF-8 gives its file an outline, and the bundle is kept, since the blob id addresses
+  its content.
 
 ## Query patterns
 

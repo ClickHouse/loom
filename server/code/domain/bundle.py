@@ -181,12 +181,12 @@ def file_cost_estimate(path: str, size_bytes: int) -> int:
 
 
 def reply_tokens(reply: dict[str, Any]) -> int:
-    """The token estimate of a serialized `code.read` reply: everything but the bundle's
-    files and left-out rows as compact JSON, the transport allowance, each file's
-    `block_tokens`, and the left-out rows as compact JSON."""
-    bundle = reply.get("bundle") or {}
-    files, left = bundle.get("files") or [], bundle.get("left_out") or []
-    skeleton = {**reply, "bundle": {**bundle, "files": [], "left_out": []}} if bundle else reply
+    """The token estimate of a serialized `code.read` reply that carries a bundle:
+    everything but the bundle's files and left-out rows as compact JSON, the transport
+    allowance, each file's `block_tokens`, and the left-out rows as compact JSON."""
+    bundle = reply["bundle"]
+    files, left = bundle["files"], bundle["left_out"]
+    skeleton = {**reply, "bundle": {**bundle, "files": [], "left_out": []}}
     return (
         estimate_json_tokens(skeleton)
         + TRANSPORT_ALLOWANCE
@@ -332,8 +332,10 @@ def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env:
     """Set each file's mode and bodies from estimates. Every readable file whole when
     they all fit (an unreadable one as its outline); else outlines by score, then bodies
     by fan-in, then a file whose whole text costs no more than its outline and bodies is
-    promoted to whole. `reserve_env` is the reply besides its files and left-out rows with
-    the `summary_bound`; `whole_env` the same with the summary of every file whole."""
+    promoted to whole, then the bodies that still fit, then the readable files without an
+    outline that still fit whole, smallest first. `reserve_env` is the reply besides its
+    files and left-out rows with the `summary_bound`; `whole_env` the same with the
+    summary of every file whole."""
     for f in files:
         f.reason = "budget" if f.readable or f.outline else "unreadable"
     need = sum(
@@ -371,8 +373,18 @@ def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env:
     )
     for u in more:
         by_path[u.path].bodies.append(u)
+        room -= cost[u]
     for f in kept:
         f.bodies.sort(key=lambda u: u.start_line)
+    # A file without an outline (no declarations, as Markdown, configuration or an empty
+    # `__init__.py` have, or past the outline rows' cap) is carried whole or not at all.
+    plain = {f.path: f for f in files if f.readable and not f.outline}
+    whole_cost = {p: file_cost_estimate(p, f.size_bytes) for p, f in plain.items()}
+    fitting, _ = fill_budget(
+        sorted(plain, key=lambda p: (whole_cost[p], p)), whole_cost.__getitem__, max(room, 0)
+    )
+    for p in fitting:
+        plain[p].mode = "full"
 
 
 @dataclass(frozen=True, kw_only=True)

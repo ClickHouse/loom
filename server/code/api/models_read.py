@@ -99,8 +99,8 @@ class BundleBlock(BaseModel):
     left_out: list[BundleLeftOut] = Field(default_factory=list)
     # Every left-out file, listed or not.
     left_out_count: int = 0
-    # The reply's estimated tokens, never over the effective budget: `budget` x `fill`,
-    # and over MCP at most 12000.
+    # An upper bound on the reply's estimated tokens, never over the effective budget:
+    # `budget` x `fill`, and over MCP at most 12000.
     total_tokens: int
     budget: int
     fill: float
