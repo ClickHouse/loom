@@ -35,9 +35,16 @@ def test_the_llm_and_embedding_retry_policies_follow_their_settings(
 
 @pytest.mark.asyncio
 async def test_an_identity_provider_call_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.auth import oidc
+    from server.auth import issuer_keys
 
     seen: list[Any] = []
+
+    class _Stream:
+        async def __aenter__(self) -> None:
+            raise _Stop
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
 
     class _Client:
         def __init__(self, *, timeout: float, follow_redirects: bool) -> None:
@@ -50,29 +57,16 @@ async def test_an_identity_provider_call_waits_its_setting(monkeypatch: pytest.M
         async def __aexit__(self, *exc: object) -> None:
             return None
 
-        async def post(self, *a: Any, **k: Any) -> Any:
-            raise _Stop
+        def stream(self, *a: Any, **k: Any) -> _Stream:
+            return _Stream()
 
-    async def _discover() -> dict[str, str]:
-        return {"token_endpoint": "https://idp.example/token"}
-
+    # Every call to an identity provider (discovery, keys, token, revocation, UserInfo)
+    # goes through this one request.
     monkeypatch.setattr(settings, "identity_provider_timeout_s", 2.5)
-    monkeypatch.setattr(oidc, "_discover", _discover)
-    monkeypatch.setattr(oidc.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(issuer_keys.httpx, "AsyncClient", _Client)
     with pytest.raises(_Stop):
-        await oidc._token_request({"grant_type": "authorization_code"})
-
-    class _Jwk:
-        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str], **_: Any) -> None:
-            seen.append(timeout)
-
-        def get_signing_key_from_jwt(self, token: str) -> Any:
-            return SimpleNamespace(key="k")
-
-    monkeypatch.setattr(oidc, "PyJWKClient", _Jwk)
-    monkeypatch.setattr(oidc, "_jwk_clients", {})
-    assert oidc.signing_key("https://idp.example/jwks", "token") == "k"
-    assert seen == [2.5, 2.5]
+        await issuer_keys.request("POST", "https://idp.example/token", tenant=False)
+    assert seen == [2.5]
 
 
 @pytest.mark.asyncio
@@ -266,30 +260,6 @@ async def test_a_classify_endpoint_call_waits_its_setting(
     )
     assert got == ""  # the caller's type stays
     assert [t.read for t in recording_client] == [2.5]
-
-
-@pytest.mark.asyncio
-async def test_an_end_user_issuers_jwks_fetch_waits_the_identity_provider_setting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.auth import end_user_keys
-
-    seen: list[Any] = []
-
-    class _Client:
-        def __init__(self, **kw: Any) -> None:
-            seen.append(kw["timeout"])
-
-        async def __aenter__(self) -> _Client:
-            raise _Stop
-
-        async def __aexit__(self, *a: Any) -> None:
-            return None
-
-    monkeypatch.setattr(settings, "identity_provider_timeout_s", 4.0)
-    monkeypatch.setattr(end_user_keys.httpx, "AsyncClient", _Client)
-    await end_user_keys._fetch("issuer", "https://issuer.example/jwks")  # a failed fetch is logged
-    assert seen == [4.0]
 
 
 @pytest.mark.asyncio

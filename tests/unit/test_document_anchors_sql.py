@@ -22,7 +22,7 @@ from server.code.domain.anchor_globs import buckets, compile_glob, matches
 from server.code.domain.index import repo_documents
 from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
-from server.knowledge.app import anchoring
+from server.knowledge.app import anchor_reconcile, anchoring
 from server.knowledge.domain import anchor_grammar
 from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning
 from server.knowledge.domain.anchor_plan import plan
@@ -87,7 +87,12 @@ class _TypedCH(KeptCH):
 
 @pytest.fixture
 def ch(tmp_path: Path) -> KeptCH:
-    return _TypedCH(tmp_path, ddl("document_parses"), ddl("document_anchors"), ddl("code_files"))
+    return _TypedCH(
+        tmp_path,
+        *(ddl(t) for t in ("document_parses", "document_anchors", "code_files")),
+        *(ddl(t) for t in ("document_open_marks", "document_marks", "document_mark_events")),
+        ddl("code_index_state"),
+    )
 
 
 def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRow:
@@ -250,15 +255,24 @@ async def test_the_read_bound_drops_tombstones_before_live_rows(
     assert [r["anchor_key"] for r in rows if r["tombstoned_at"] is None] == ["live"]
 
 
-async def test_warning_counts_are_of_live_records(ch: KeptCH) -> None:
+async def test_page_warning_counts_are_of_live_records(ch: KeptCH) -> None:
+    """Fails when a tombstoned record counts, or a page that does not read the counts
+    gets any."""
+    live = _record()
     gone = {**_record("doc://gone.md"), "tombstoned_at": AT, "version": 10**18}
-    await document_parses.insert([_record(), gone], ch=ch)  # type: ignore[arg-type,list-item]
-    counts = await document_parses.warning_counts(
-        "acme",
-        [("docs", "doc://guide.md"), ("docs", "doc://gone.md")],
-        ch=ch,  # type: ignore[arg-type]
-    )
-    assert counts == {("docs", "doc://guide.md"): 1}
+    await document_parses.insert([live, gone], ch=ch)  # type: ignore[arg-type,list-item]
+    heads = {
+        ("docs", uri): (live["content_sha256"], 7) for uri in ("doc://guide.md", "doc://gone.md")
+    }
+    for warnings, counts in ((True, {("docs", "doc://guide.md"): 1}), (False, {})):
+        page = await document_parses.page_parses(
+            "acme",
+            heads,
+            warnings=warnings,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        assert page.anchor_warnings == counts
+        assert page.properties == {("docs", "doc://guide.md"): live["properties"]}
 
 
 async def test_glob_hits_match_each_glob_against_the_paths_under_its_prefix(ch: KeptCH) -> None:
@@ -467,11 +481,19 @@ async def test_re_verify_keeps_what_a_namespace_wrote_since_the_census(ch: KeptC
     assert parses == [{"source_uri": "doc://since.md"}]
 
 
-async def test_re_verify_keeps_what_was_written_since_a_users_census(ch: KeptCH) -> None:
+async def test_re_verify_keeps_what_was_written_since_a_users_census(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A user erased by a build that missed these tables: each key holding a version of
     theirs from before the census loses every version from before it, another writer's
     older one included, and keeps what anyone wrote since; a key only someone else wrote
-    stays."""
+    stays. The documents touched are handed to the reconcile to parse again."""
+    focused: list[Any] = []
+
+    async def focus(org: str, *, documents: Any, live_only: bool = False) -> None:
+        focused.append((org, list(documents), live_only))
+
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
     cut = datetime(2026, 1, 5, 12, 0)
     before = version_ns(cut - timedelta(hours=1))
     after = version_ns(cut + timedelta(hours=1))
@@ -507,3 +529,4 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(ch: KeptCH)
     ]
     parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
     assert parses == [{"source_uri": "doc://since.md"}]
+    assert focused == [("acme", [("docs", "doc://erased.md"), ("docs", "doc://guide.md")], True)]

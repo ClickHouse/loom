@@ -13,6 +13,7 @@ from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import copy_freshness, document_reads, list_directory, source_access
 from server.knowledge.app.copy_freshness import Withheld
+from server.knowledge.store import document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DirectoryEntry
 from server.observability.budget_shape import current_budget_shape
@@ -29,6 +30,8 @@ def _row(namespace: str, uri: str) -> dict[str, Any]:
         "ingested_at": AT,
         "chunk_count": 2,
         "superseded_at": None,
+        "version": 1,
+        "content_sha256": f"h-{uri}",
     }
 
 
@@ -148,6 +151,29 @@ async def test_fields_projection_applies_to_folder_rows(store: dict[str, Any]) -
     out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
     assert out.model_dump(mode="json")["rows"] == [
         {"namespace": "team", "source_uri": "a.md", "title": "A.MD"}
+    ]
+
+
+async def test_folder_rows_carry_their_records_properties_whatever_fields_name(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a folder row leaves out the properties of its current parse record, or
+    the listing asks for a record by anything but the row's hash and version."""
+    store["entries"] = [DirectoryEntry("team", u, False, 1) for u in ("a.md", "b.md")]
+    store["rows"] = {("team", u): _row("team", u) for u in ("a.md", "b.md")}
+    asked: list[dict[tuple[str, str], tuple[str, int]]] = []
+
+    async def page_parses(org: str, heads: Any, *, warnings: bool) -> document_parses.PageParses:
+        asked.append(dict(heads))
+        return document_parses.PageParses(properties={("team", "a.md"): {"status": "draft"}})
+
+    monkeypatch.setattr(document_parses, "page_parses", page_parses)
+    out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
+    assert asked == [{("team", "a.md"): ("h-a.md", 1), ("team", "b.md"): ("h-b.md", 1)}]
+    titled = {"namespace": "team", "source_uri": "a.md", "title": "A.MD"}
+    assert out.model_dump(mode="json")["rows"] == [
+        {**titled, "properties": {"status": "draft"}},
+        {**titled, "source_uri": "b.md", "title": "B.MD"},
     ]
 
 

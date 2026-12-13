@@ -207,6 +207,9 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   // Sign-in fields
   const [signinIdent, setSigninIdent] = useState("");
   const [signinPassword, setSigninPassword] = useState("");
+  const [signinOrg, setSigninOrg] = useState("");
+  // An org host names its own org; elsewhere a sign-in names one, or the default org.
+  const onOrgHost = Boolean(window.__LOOM_HOST_ORG);
   // Sign-up fields
   const [name, setName] = useState("");
   const [signupEmail, setSignupEmail] = useState("");
@@ -231,7 +234,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
     setErr(null);
     setErrRequestId("");
     try {
-      const r = await loginWithPassword(ident, signinPassword);
+      const r = await loginWithPassword(ident, signinPassword, onOrgHost ? "" : signinOrg.trim());
       setToken(r.token);
       onLogin();
     } catch (e) {
@@ -319,6 +322,21 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
                   The email you signed up with, or the name you picked at sign-up.
                 </p>
               </div>
+              {!onOrgHost && (
+                <div>
+                  <TextField
+                    id="gate-signin-org"
+                    label="Org"
+                    aria-describedby="gate-signin-org-help"
+                    value={signinOrg}
+                    onChange={setSigninOrg}
+                    autoComplete="organization"
+                  />
+                  <p id="gate-signin-org-help" className="mt-1 text-xs text-text-muted">
+                    The org your account is in. Leave it empty for the default org.
+                  </p>
+                </div>
+              )}
               <PasswordField
                 id="gate-signin-password"
                 label="Password"

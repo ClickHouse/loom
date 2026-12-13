@@ -769,10 +769,10 @@ another org grants nothing there.
 ## Act for a service's end users
 
 A service in front of Loom, whose users have no Loom account, signs a short-lived RS256
-token per request for the user it serves. Register it in
-`LOOM_JWT_END_USER_ISSUERS_JSON`, under its issuer: the orgs it may sign for (exact names
-or `prefix*`, never `*`) and where its keys come from, a `jwks_url` (https, fetched at
-boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
+token per request for the user it serves. Register it in `LOOM_JWT_END_USER_ISSUERS_JSON`,
+under its issuer: the orgs it may sign for (exact names or `prefix*`, never `*`) and where
+its keys come from, a `jwks_url` (https, fetched at first use and again past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
 
 ```bash
 LOOM_JWT_END_USER_ISSUERS_JSON='{"chat-app": {"orgs": ["acme", "team-*"], "jwks_url": "https://chat.example.com/.well-known/jwks.json"}}'
@@ -816,8 +816,8 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $END_USER
   every collection the user reaches. A document's `agent`, `session_id` and
   `source_class` come back on each hit.
 - To cut off one user, revoke their tokens and grants and take them out of their groups,
-  or erase them (`erasure.request` with `scope_type: user_id`, and `purge: true` to take
-  the rows off disk). An end user's tokens are revoked by subject under their org,
+  or erase them (`erasure.request` with `scope_type: user_id`, which deletes their
+  rows). An end user's tokens are revoked by subject under their org,
   `loom revoke-token --subject <org>/user:<id>`, since `user:<id>` names one person per
   org. Collections, their tree and the read cost are in
   [Sharing knowledge](../architecture/sharing.md).

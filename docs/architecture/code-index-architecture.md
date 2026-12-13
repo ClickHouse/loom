@@ -1697,8 +1697,8 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
 ## The code hook
 
-The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
-or a search. It refuses a call only with the index's answer, and only for files unchanged
+The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs` (under OpenCode,
+`opencode/plugin.mjs`), before a read or a search. It refuses a call only with the index's answer, and only for files unchanged
 since the indexed commit: by default, a whole-file read of a file over 800 lines with the
 file's declarations, and a one-file grep for a symbol with its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
 with the declarations in its span, at most twice per file per session. Every other code read
@@ -1718,7 +1718,7 @@ The hook is one policy and a thin adapter per client:
   call and the directory. `reply` turns the verdict into the client's output. Its allow
   output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
   The Claude Code adapter also holds the helpers the other adapters import (`field`,
-  `toolInput`, `loomTool`, `hookOutput`, `answerToolOp`).
+  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`).
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event of the server's `CodeHookEvent` shape:
@@ -1727,20 +1727,23 @@ The hook is one policy and a thin adapter per client:
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
-The code hook bundle (below) also carries adapters for Cursor (Grok Build) and GitHub
-Copilot CLI. What each client's adapter reads and writes:
+The code hook bundle (below) also carries adapters for Cursor (Grok Build), GitHub Copilot
+CLI, Gemini CLI and OpenCode. Each client starts the hook and reads its verdict its own
+way:
 
-| Client              | Started                                                                                                                                  | Allow output | Refusal in                         |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------- |
-| Claude Code         | before `Read`, `Grep`, and a Bash command running `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`, `grep`, `rg` or `gh` | nothing      | `permissionDecisionReason`         |
-| Codex               | before every shell command, `loom_code_symbol` and `loom_code_callers`                                                                   | nothing      | `permissionDecisionReason`         |
-| Cursor (Grok Build) | before the tools its hook entry matches, as `PreToolUse cursor`; `SessionEnd cursor` at the session's end                                | `{}`         | `user_message` and `agent_message` |
-| GitHub Copilot CLI  | before the tools its hook entry matches, as `PreToolUse copilot`; `SessionEnd copilot` at the session's end                              | `{}`         | `permissionDecisionReason`         |
+| Client              | Started as                                                                                    | Refusal in                                                        | Allow output     | Shell segments    | Events posted by   |
+| ------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------- | ----------------- | ------------------ |
+| Claude Code         | `PreToolUse`, from the plugin's `hooks.json`                                                  | `permissionDecisionReason` of a `deny`                            | none             | `Bash:<program>`  | a detached flusher |
+| Codex               | `PreToolUse codex`, from the Codex plugin's `hooks.json`                                      | `permissionDecisionReason` of a `deny`                            | none             | `Bash:<program>`  | a detached flusher |
+| Cursor (Grok Build) | `PreToolUse cursor` before the tools its hook entry matches, `SessionEnd cursor` at its end   | `user_message` and `agent_message`                                | `{}`             | `Shell:<program>` | a detached flusher |
+| GitHub Copilot CLI  | `PreToolUse copilot` before the tools its hook entry matches, `SessionEnd copilot` at its end | `permissionDecisionReason`                                        | `{}`             | `Bash:<program>`  | a detached flusher |
+| Gemini CLI          | `PreToolUse gemini` at `BeforeTool`, `SessionEnd gemini` at its end                           | `{"decision":"deny","reason":...}`, the one JSON object on stdout | `{}`             | `Shell:<program>` | a detached flusher |
+| OpenCode            | `opencode/plugin.mjs` in OpenCode's process, at `execute.before`                              | the error the hook throws, the call's result                      | the hook returns | `Shell:<program>` | OpenCode's process |
 
 Which calls each client refuses or only observes:
 [Clients with a code hook](../features/code-index/agent-use.md#clients-with-a-code-hook).
 
-No Loom command installs the Cursor and Copilot CLI hook entries yet.
+No Loom command installs the Cursor, Copilot CLI, Gemini CLI and OpenCode hook entries yet.
 
 - A call the client may not show a refusal of (the adapter's `enforce: false`) is never
   refused: where the rules would refuse it, it runs as `observed`, `refusal_unverified`,
@@ -1760,51 +1763,101 @@ No Loom command installs the Cursor and Copilot CLI hook entries yet.
   no permission, where `{"permission":"allow"}` would grant one past the user's own
   rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
-- Copilot's payload names no call, so the call's id is a digest of the session, the time,
-  the tool and its arguments.
-- A shell segment's tool is `Bash:<program>`, or `Shell:<program>` under Cursor, after
-  the client's shell tool.
+- A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
+  no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
+  program, not the model.
+- The payloads of Copilot CLI and Gemini CLI name no call, so the call's id is a digest
+  of the session, the time, the tool and its arguments.
 - Only the Loom plugins (Claude Code, Codex) answer a GitHub issue search from the
   tracker.
+
+Gemini CLI's `SessionEnd` posts the session's spool while the code plane runs and the
+session is on the record, as the capture hook's does under the plugins. Gemini CLI 0.73.0
+gives the model a denied call's reason, whole, as the call's error after
+`Tool execution blocked: `, and OpenCode 2.5.1 gives it the thrown error's message as the
+call's result (`tests/fixtures/hook-clients/<client>/refusal.json`, recorded).
+
+OpenCode loads the plugin in its own process, so a failure there must not end OpenCode or
+hold a call: the hook throws only a refusal, and a policy that fails to load registers no
+hook. As the entry does, it judges and records no call of a session off the record. It
+never starts OpenCode's binary, which is `process.execPath` there: the spool posts in
+OpenCode's process (below), and an agent signed in by its workload token
+(`LOOM_CLIENT_ID`) exchanges it for a Loom token in that process, one exchange at a time,
+which no call waits for: a call uses the token saved when it starts, so an agent's first
+call, with none saved yet, runs unjudged. OpenCode's process lasts as long as OpenCode, so
+the hook reads `~/.loom/config.json` there at every call, where a hook's process reads it
+once: a token, URL or scope saved while OpenCode runs serves the next call. Calls are
+judged one at a time, each
+once the judge before it has finished (`lib/loom-client.mjs` keeps the call a request
+belongs to in module state), and none waits past the entry's deadline: a call the policy
+has not judged by then runs. The policy's own deadline is 150 ms earlier: a call whose turn
+comes after it runs unjudged, and an answer the policy has only after it, which a stall of
+OpenCode's event loop can cause, lets the call run and is recorded as `index_timeout`. It
+is not kept, since the call may already have run, and the denial budget it spent is given
+back, since the model saw no refusal. Git runs synchronously and holds OpenCode's
+event loop while it runs. OpenCode runs a subagent in a child session, and the
+subagent's calls reach the same hook under the child's session id, so each is judged, and
+its budgets counted, under that session. OpenCode serves an MCP server's tools through
+Code Mode unless the server's entry sets `codemode: false`: the model calls a Loom tool as
+`tools.loom.<tool>` in its `execute` tool, the call reaches the hook as `loom_<tool>`
+marked `codemode`, and a refusal names the tool by that path (wrong for a server added
+under another key or listed directly). OpenCode 2.5.1 serves no built-in tool to a Code
+Mode program; a read, grep or shell call marked `codemode` would be only observed, as
+`observed` with `refusal_unverified`, and ask the index nothing, since a refusal would
+reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
+and `tests/fixtures/hook-payloads/gemini/` were recorded from the clients' own sessions.
 
 ### Hook events
 
 An event names the tool, the path and lines, the search pattern (redacted, then cut to
 256 characters), the tokens the call let into the context and the answer's, the answer's
 op, tool and trace, the indexed and base commits, and what it follows. The tokens are the
-file's bytes divided by four, or the share of them a ranged read's span covers, cut to
-what the client shows of one call: each adapter's `READ_CAPS` (Claude Code: a `Read` to
-25,000 tokens, a whole `Read` of a file over 256 KB, which Claude Code refuses, to 100,
-and a `Bash` output to 30,000 characters; Codex, Cursor and Copilot CLI document no
-cap).
+file's bytes divided by four, or the share of them a ranged read's span covers (for a file
+over 4 MiB, whose lines the hook does not count, so that its end is unknown: every line
+the span asks for, a `tail -n N`'s included, at the mean line length of the file's first
+64 KiB, and at most the whole file), cut to what the client shows of one call: each
+adapter's `READ_CAPS` (Claude Code: a `Read` to 25,000 tokens, a whole `Read` of a file
+over 256 KB, which Claude Code refuses, to 100, and a `Bash` output to 30,000
+characters; Codex, Cursor and Copilot CLI document no cap; Gemini CLI: a `read_file` to
+its first 2,000 lines; OpenCode: a `read`, and a shell command's output, which it cuts to
+its first and last lines, to 2,000 lines and 50 KiB, as recorded in
+`tests/fixtures/hook-clients/opencode/shell-output.json`).
 
 A call after an answer of the same session follows it, in this order:
 
-| Row | Call                                                                                                             | Event                                                 |
-| --- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| 1   | the identical call again                                                                                         | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
-| 2   | a whole read of the answered file, or a grep for the answered symbol                                             | `ran_locally`, `repeat_allowed`, `worked_around`      |
-| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)                             | its own decision, follow `followed`                   |
-| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)                                   | its own decision, `followed` with that answer's trace |
-| 5   | a grep after a Loom code tool's answer that abstained or returned no path                                        | its own decision, `fell_back` with that trace         |
-| 6   | under Codex, Cursor or Copilot CLI, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
+| Row | Call                                                                                                                                   | Event                                                 |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | the identical call again                                                                                                               | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
+| 2   | a whole read of the answered file, or a grep for the answered symbol                                                                   | `ran_locally`, `repeat_allowed`, `worked_around`      |
+| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)                                                   | its own decision, follow `followed`                   |
+| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)                                                         | its own decision, `followed` with that answer's trace |
+| 5   | a grep after a Loom code tool's answer that abstained or returned no path                                                              | its own decision, `fell_back` with that trace         |
+| 6   | under Codex, Cursor, Copilot CLI, Gemini CLI or OpenCode, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
 
 A call of a file that may differ from the indexed commit follows nothing. The MCP calls of
-Codex, Cursor and Copilot CLI carry no session, so the server cannot tie them to the
-hook's answer: row 6 is the hook's own record, from a hook entry that matches those two
+Codex, Cursor, Copilot CLI, Gemini CLI and OpenCode carry no session, so the server cannot
+tie them to the hook's answer: row 6 is the hook's own record of a call of those two
 tools.
 
 The spool is one owner-only JSON-lines file per server, token (hashed), repository and
 session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second extension
 keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
-included, while its lines wait for a server that may not take them yet. A spool is flushed at 20 lines, a minute after its last post, at
-Stop and SessionEnd (the capture hook; under Cursor and Copilot CLI, the code hook
-started at the session's end) unless the session is off the record, and once it has
-been idle ten minutes (any judged call or SessionStart, at most once per ten minutes).
-A flush renames the spool to a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
+included, while its lines wait for a server that may not take them yet. A spool is flushed
+at 20 lines, a minute after its last post, at Stop and SessionEnd (the capture hook; under
+Cursor, Copilot CLI and Gemini CLI, the code hook started at the session's end) unless
+the session is off the record, and once it has been idle ten minutes (any judged call or
+SessionStart, at most once per ten minutes). A flush renames the spool to a claim, so of
+two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
 detached with the hook's environment and client, so the hook waits on no request and the
-flusher posts to the server the hook resolved. A line leaves the spool only once the
-server stored or refused it:
+flusher posts to the server the hook resolved. Under OpenCode, whose `process.execPath`
+starts OpenCode, not Node, the plugin posts the claims in OpenCode's process instead
+(`startInlineFlush`), one flush at a time, only while the code plane runs, naming no
+call, as the detached flusher does, and never awaited by a judged call: the spools it
+wrote are flushed when due each minute, and all of them when OpenCode disposes the plugin
+or its process runs out of work, each time in one flush. Every post of those flushes waits
+at most 2 s (`INLINE_POST_TIMEOUT_MS`), and OpenCode's exit waits for that flush and for
+any flush still running, so it waits at most 2 s per flush post. A line leaves the spool
+only once the server stored or refused it:
 
 | Answer of `code.hook_events` | The chunk                                                                                          |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -1823,13 +1876,17 @@ lines together, dropping the oldest files, so a server that never answers costs 
 files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
-`integrations/code-hook/`, the closure of the entry's and the flusher's imports with
-Cursor's session-capture script (`integrations/cursor/cursor-session-hook.sh`) and a
-`code-hook.json` that carries the plugin's version, and the wheel ships it.
+`integrations/code-hook/`, the closure of the entry's, the flusher's, the OpenCode
+module's and the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
+starts rather than imports) imports with Cursor's session-capture script
+(`integrations/cursor/cursor-session-hook.sh`) and a `code-hook.json` that carries the
+plugin's version, and the wheel ships it.
 
 The host decides which calls start the hook. Codex starts it before every read, search and
-shell command. Claude Code starts it before `Read` and `Grep`, and before a shell command
-one of whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
+shell command, Gemini CLI before every `read_file`, `grep_search` and `run_shell_command`
+and before a call of the Loom tool an answer named, and OpenCode before every tool call.
+Claude Code starts it before `Read` and `Grep`, and before a shell command one of whose
+parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
 `grep`, `rg` or `gh`: the plugin's `hooks/hooks.json` holds one handler per program, each
 the same command under a one-word `if` (`Bash(cat *)`), and any other shell command starts
 no process. The words stay single because a rule that names more than the program, such
@@ -1847,11 +1904,15 @@ part of a command of several parts, which is never refused. Two consequences fol
   each call is judged, answered and recorded once. Any other failure judges, since judging
   twice is safe. The 24-hour state sweep removes old claims.
 - Under Claude Code a shell command with no read, search or issue search in it ends before
-  the policy loads, with no git call or request. Codex's shell commands still go through
-  the policy, which renews a repository lookup ten minutes old.
+  the policy loads, with no git call or request, and so does one with no read or search
+  under Gemini CLI. OpenCode's plugin, whose policy is already loaded, lets such a command
+  run unjudged. Gemini CLI's and OpenCode's own reads and searches renew the repository
+  lookup.
+  Codex's shell commands still go through the policy, which renews a repository lookup ten
+  minutes old.
 
 Each handler has a 5 s timeout, after which the host runs the call. The entry ends within
-4 s. A repository lookup the cache cannot answer gives `code.repos` 2 s, or
+4 s, and the OpenCode plugin gives each call the same 4 s. A repository lookup the cache cannot answer gives `code.repos` 2 s, or
 `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower; its later requests get half a second
 each at least, and a lookup another process holds is waited for first, so a lookup can hold
 the call about 3 s. One that does not answer is cached as unresolved for a minute with the

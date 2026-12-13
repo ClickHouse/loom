@@ -560,11 +560,13 @@ only the rows with a vector the search-document target.
 A pooled connection's release sends nothing to the server unless a transaction was left
 open, which it rolls back. Loom's own statements leave no pooled session state past their
 transaction: a session-level `SET`, advisory lock or `LISTEN`, or a `WITH HOLD` cursor, runs
-on a connection of its own. `tests/unit/test_pg_pooled_session_state.py` counts these
-statements in each file; it does not see a `SET` built elsewhere and passed by name, and a
-temporary table without `ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver
-turns `jit` off for its type lookups and restores it after them, so a lookup cut off between
-the two outside a transaction leaves `jit` off for that session.
+on a connection outside the pool. The one such connection Loom reuses is a source write's
+lock session, after `pg_advisory_unlock_all` ended its locks; each hold sets its timeouts
+again. `tests/unit/test_pg_pooled_session_state.py` counts these statements in each file; it
+does not see a `SET` built elsewhere and passed by name, and a temporary table without
+`ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver turns `jit` off for its
+type lookups and restores the session's value after them; every Loom session starts with
+`jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
 Postgres work is its statements. A request's `Server-Timing` `pg` metric and its ledger
@@ -1029,6 +1031,17 @@ defaults for a pass that took no time. Over a backlog spread over many namespace
 cell's is after an outage, a pass publishes a namespace at a time and stops starting them a
 lease into it, so the time one namespace's publish takes sets the rate
 ([delivery drain rate](../benchmarks/results.md#delivery-drain-rate)).
+
+A memory row reaches ClickHouse after its commit and carries the time it was written. The
+`graph_relink` worker's later sweeps read the rows written since the sweep before began, so
+a sweep begins no later than the commit of the oldest memory row Postgres still owes
+ClickHouse (`pg_memory.oldest_owed_row_commit`). A row published after a sweep passed its
+namespace is then read by the next one. A parked delivery counts too, since a retry sends
+it, and holds every sweep's start back until it is retried or deleted (`parked_deliveries`
+counts them); one parked because its payload was cleared never sends and does not count.
+Deliveries of a suspended, deleting or deleted org do not count either: no claim takes them,
+and the sweep passes that org's namespaces. Under the ClickHouse authority a write is in
+ClickHouse when it answers, and a sweep begins at its own start.
 
 ### Only durable revisions are published
 
@@ -1694,10 +1707,8 @@ takes the version its writer read (`over`, 0 for none):
    that refusal as `outcome: conflict`, naming the head it reads again, instead of 409.
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
-   the head's alone, and under the ClickHouse authority an add and a bulk add without
-   `replace` keep them, both served), then deletes the delivery under its token. A
-   writer stopped after the
-   commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
+   the head's alone), then deletes the delivery under its token. A writer stopped after
+   the commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
    the delivery once its lease ran out and publishes it from the stored row, parking it
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
@@ -1723,9 +1734,9 @@ answers: it differs from the head only by a stamp made in place, such as an olde
 build's erasure tombstone or an erased original. The source's next commit inserts or
 replaces the head over that row: a commit is refused only by a head newer than what its
 writer read, and of two concurrent first commits the second is refused. A head that owes
-ClickHouse nothing while ClickHouse holds no row at its version (a purge can leave older
-writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse Cloud
-and a single server; a replicated cluster sends every Loom process to one replica,
+ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
+older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
+Cloud and a single server; a replicated cluster sends every Loom process to one replica,
 [ClickHouse](clickhouse.md)), was purged by such a build; the read deletes it instead of
 serving it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in
@@ -1871,6 +1882,50 @@ fails closed, 503 `POSTGRES_UNAVAILABLE`, rather than serve what it cannot check
 `memory.stack` then leaves its knowledge section out. What counts chunks without serving
 them reads every chunk ClickHouse reads as live: `knowledge.inspect`, `knowledge.list`'s
 `chunk_count`, `knowledge.dedup_list` and an upsert's `duplicate_chunk_count`.
+
+Under the ClickHouse authority no head says which version is served, and the same
+function decides from the candidates alone: for each `(namespace, source_uri)` it serves
+the passages of the highest `doc_version` among the candidates and leaves the older ones
+out (`behind_newest` in `server/knowledge/domain/serving.py`). Every write that stores a
+new version at an address retires the older versions' chunks once its document row is
+stored, so two live versions are the state of a write in flight, of a write of a build one
+release behind, or of an insert whose outcome was not confirmed. A candidate is left out
+only when a newer one of its address stays, so no address leaves a page by this rule. A
+search of a namespace with assigned sources also checks the wider pools its legs ranked,
+which rank the checked copies: the page and the pools are judged apart
+(`keep_served_apart`), so a newer version that ranks in a pool and not on the page takes
+no address off the page. A full page that left one out is fetched once more, twice as
+deep, `stale_dropped` counts what was left out, and fusion keys a chunk by its version
+under this authority too. The rule reads nothing: a search whose ranked addresses each
+hold one live version leaves nothing out and sends the statements it sends without the
+rule. An address that still holds an earlier version's live chunks, as an add of a build
+one release behind leaves it, costs a full page that ranks both one more fetch until a
+write of the address retires them; `knowledge.inspect` lists such addresses as
+`mixed_live_versions`. `knowledge.outline`, the chunks `knowledge.synthesize` reads and
+`memory.stack`'s knowledge section take the same check. A search serves the newest
+version among the passages it ranked, so a query that only the older version matches
+returns the older one until its retirement lands. Under the ClickHouse authority the
+rule compares the versions among the hits, not the published one: chunks left by a write
+that failed before its document row, and whose cleanup also failed, are served in place
+of the published version until the address is written again.
+
+Two searches are outside the rule under the ClickHouse authority. A search ordered by
+date keeps one hit a document itself, the row dated latest, and a later page takes any
+live version at or before its position as the document's answer: a version left out for
+one written later and dated earlier would leave the document on no page. A search with
+`known_as_of` serves every ingestion live at the time asked, each version's passages as
+hits of their own in every mode, as `knowledge.get` with `known_as_of` returns the
+passages of every ingestion live then; under the Postgres authority the newest
+ingestion at that time stands for the document in both.
+
+The statements do not decide it. A newest-version term in the ranking and row-read
+statements costs every search, covers the lexical leg alone, and returns no passage of
+an address whose ranking ran before the new version's postings and whose row read ran
+after them. Building the page a second time when a row read comes back short adds
+statements and leaves the window open for a faster row read. A document row cannot
+decide it either: `loom.documents` holds one row an address, a rewrite that stores no
+chunks takes a new `version`, and the row does not record the version its chunks were
+stored at.
 
 ## Ingestion jobs
 

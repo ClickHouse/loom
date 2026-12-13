@@ -16,6 +16,7 @@ import types
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from server.core.yaml_shape import (
@@ -32,6 +33,7 @@ LOOM_KEYS: tuple[str, ...] = ("loom-repo", "loom-auto-anchors", "loom-check")
 PROPERTIES_MAX = 32  # not a setting: a property filter reads a bounded map
 PROPERTY_KEY_CHARS_MAX = 64  # not a setting: a property filter reads a bounded map
 PROPERTY_VALUE_CHARS_MAX = 256  # not a setting: a property filter reads a bounded map
+PROPERTY_FILTERS_MAX = 4  # not a setting: the pairs one list matches, each a map lookup
 TOO_LARGE = f"the frontmatter is over {FRONTMATTER_BYTES_MAX:,} bytes"
 
 
@@ -56,8 +58,9 @@ NO_FRONTMATTER = Frontmatter(found=False, body_offset=0)
 
 
 def property_text(value: Any) -> str | None:
-    """A scalar's served text: a str as is, a bool `true`/`false`, a number without an
-    exponent, a date or a time in ISO 8601; None for a list, a mapping or null."""
+    """A scalar's served text: a str as is, a bool `true`/`false`, a number as its
+    shortest repr without an exponent, a date or a datetime in ISO 8601; None for a
+    list, a mapping or null."""
     if isinstance(value, str):
         return value
     if isinstance(value, bool):  # before int: a bool is an int
@@ -65,9 +68,10 @@ def property_text(value: Any) -> str | None:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        if math.isnan(value) or math.isinf(value):
+        if not math.isfinite(value):
             return str(value)
-        return format(value, "f").rstrip("0").rstrip(".")
+        # From the shortest repr, not format(value, "f"), which rounds to six decimals.
+        return format(Decimal(repr(value)).normalize(), "f")
     if isinstance(value, date):  # a datetime is a date
         return value.isoformat()
     return None

@@ -32,11 +32,14 @@ import {
   bulkDeleteKnowledge,
   downloadKnowledge,
   getKnowledge,
+  liveOf,
+  liveRevision,
   fetchKnowledgePreview,
   PREVIEW_TEXT_BYTES,
   textDownloadName,
   type KnowledgeEntry,
   type KnowledgeDocument,
+  type LiveRevision,
   type InlinePreview,
   type CollectionEntry,
 } from "../api";
@@ -52,6 +55,8 @@ import { toast, toastError, toastWithId } from "../components/Toast";
 import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
 import { confirmAction } from "../components/ConfirmDialog";
+import { WriteConflictDialog } from "../components/WriteConflictNotice";
+import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -177,6 +182,11 @@ async function findDocument(
     cursor = r.next_cursor ?? undefined;
   } while (cursor && !signal.aborted);
   return null;
+}
+
+/** What an open of a document no longer in the namespace says. */
+function sayGone(uri: string): void {
+  toast(`${uri} is no longer in this library`, "info");
 }
 
 /** What the browser tab names: the collection shown, else the namespace shown (`shelf`), else
@@ -489,7 +499,11 @@ export function Documents() {
   // The preview's Tables dialog: the typed datasets its file became.
   const [tablesFor, setTablesFor] = useState<KnowledgeEntry | null>(null);
   const [showText, setShowText] = useState(false);
-  const [replaceEntry, setReplaceEntry] = useState<KnowledgeEntry | null>(null);
+  // The document a Replace writes over, with the revision the preview loaded (unset: the
+  // dialog reads it as it opens).
+  const [replacing, setReplacing] = useState<{ entry: KnowledgeEntry; live?: LiveRevision } | null>(null);
+  // A delete the document's revision refused: what is live now, over the page.
+  const [deleteConflict, setDeleteConflict] = useState<{ entry: KnowledgeEntry; conflict: WriteConflict } | null>(null);
   // The documents being moved, their source and an optional destination picked by a drop.
   // Showing another place closes the dialog.
   const [moving, setMoving] = useState<{
@@ -858,6 +872,12 @@ export function Documents() {
   }, [rows]);
   const onDelete = async (r: KnowledgeEntry) => {
     const source_uri = r.source_uri;
+    const place = placeOf(r);
+    // The revision the delete is guarded by, read while the person confirms.
+    const reading = liveRevision(place, source_uri).then(
+      (live) => ({ live }),
+      (error: unknown) => ({ error }),
+    );
     if (
       !(await confirmAction({
         title: "Delete this document?",
@@ -868,9 +888,27 @@ export function Documents() {
       }))
     )
       return;
-    const place = placeOf(r);
+    const read = await reading;
+    if ("error" in read) {
+      toastError("Delete failed", read.error, { read: true });
+      return;
+    }
+    const { live } = read;
+    // Changed since the list was read: the person chose to delete a document they never saw.
+    const changed = live && changedSinceListed(r, live);
+    if (changed) {
+      setDeleteConflict({ entry: r, conflict: changed });
+      return;
+    }
     try {
-      await deleteKnowledge(place, source_uri);
+      // With nothing live the delete retires what is left at the address, as an unguarded one
+      // does, and a document added since stays.
+      const answer = await deleteKnowledge(place, source_uri, live ? overRevision(live.revision) : CREATE_ONLY);
+      const conflict = conflictOf(source_uri, answer);
+      if (conflict) {
+        setDeleteConflict({ entry: r, conflict });
+        return;
+      }
       toast(`Deleted ${source_uri}`, "ok", undoNotice(place, source_uri));
     } catch (e) {
       if (!isPublicationPending(e)) {
@@ -1001,14 +1039,18 @@ export function Documents() {
     }
   };
   // A document by its address and place (the place shown unless given): from the rows
-  // loaded, else read on its own (a link or a passage past the first page), under one abort
-  // so a newer open wins; `onMissing` when the namespace does not hold it.
+  // loaded, else read on its own (a link or a passage past the first page).
   const openByUri = (uri: string, onMissing: () => void, ns = identity.namespace) => {
     const target = rows?.find((r) => r.source_uri === uri && placeOf(r).namespace === ns);
     if (target) {
       void onOpen(target);
       return;
     }
+    openRead(uri, onMissing, ns);
+  };
+  // A document with its row read on its own, as it is now, under one abort so a newer open
+  // wins; `onMissing` when the namespace `ns` does not hold it.
+  const openRead = (uri: string, onMissing: () => void, ns: string) => {
     linkRead.current?.abort();
     const ac = new AbortController();
     linkRead.current = ac;
@@ -1023,12 +1065,28 @@ export function Documents() {
         if (!ac.signal.aborted) toastError("Open failed", e, { read: true });
       });
   };
+  // A conflict's Reload: the dialog closes, the list is read again and the document opens
+  // with its row as it is now, so its actions start from what is live; one no longer live
+  // only leaves the list.
+  const reloadDocument = (entry: KnowledgeEntry, live: boolean) => {
+    setReplacing(null);
+    setEditEntry(null);
+    setDeleteConflict(null);
+    reloadAfterWrite();
+    if (live) openRead(entry.source_uri, () => sayGone(entry.source_uri), placeOf(entry).namespace);
+  };
+  // A Replace from the preview writes over the revision the preview loaded: the document as
+  // it is now, not as read at a time or at a revision picked in its list.
+  const replaceFromPreview = (entry: KnowledgeEntry) => {
+    const live = previewDoc?.found && !previewDoc.history_coverage ? liveOf(previewDoc) : undefined;
+    closePreview();
+    setReplacing({ entry, live });
+  };
   const onMove = (r: KnowledgeEntry, action?: "add-to-collection") =>
     openMove(placeOf(r).namespace, [r.source_uri], { action });
   // Stable, so the passage list is not built again on each render of the page.
   const openPassage = useCallback(
-    (uri: string, ns?: string) =>
-      handlers.current.openByUri(uri, () => toast(`${uri} is no longer in this library`, "info"), ns),
+    (uri: string, ns?: string) => handlers.current.openByUri(uri, () => sayGone(uri), ns),
     [],
   );
 
@@ -1075,7 +1133,8 @@ export function Documents() {
     // A batch that has started keeps sending where it began; a dialog with nothing sent closes.
     if (!batchStarted.current) setAddOpen(false);
     setAddingSource(false);
-    setReplaceEntry(null);
+    setReplacing(null);
+    setDeleteConflict(null);
     setEditEntry(null);
     setStewardOf(null);
     setTablesFor(null);
@@ -1172,7 +1231,14 @@ export function Documents() {
   const previewLink = displayLink(previewEntry?.source_link);
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
   const dialogOpen =
-    !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
+    !!previewEntry ||
+    addOpen ||
+    addingSource ||
+    !!replacing ||
+    !!editEntry ||
+    !!moving ||
+    !!stewardOf ||
+    !!deleteConflict;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -1377,7 +1443,7 @@ export function Documents() {
     () => ({
       open: (r) => void handlers.current.onOpen(r),
       download: (r) => void handlers.current.onDownload(r),
-      replace: setReplaceEntry,
+      replace: (r) => setReplacing({ entry: r }),
       edit: setEditEntry,
       steward: setStewardOf,
       remove: (r) => void handlers.current.onDelete(r),
@@ -1963,22 +2029,25 @@ export function Documents() {
         </div>
       )}
 
-      {!!replaceEntry && (
+      {replacing && (
         <AddDocumentDialog
           open
           onOpenChange={(v) => {
-            if (!v) setReplaceEntry(null);
+            if (!v) setReplacing(null);
           }}
-          identity={placeOf(replaceEntry)}
+          identity={placeOf(replacing.entry)}
           onAdded={reloadAfterWrite}
           replaceMode={{
-            sourceUri: replaceEntry.source_uri,
-            title: replaceEntry.title,
-            description: replaceEntry.description,
-            tags: replaceEntry.tags,
-            sourceLink: replaceEntry.source_link,
-            sourceModifiedAt: replaceEntry.source_modified_at,
+            sourceUri: replacing.entry.source_uri,
+            listedAt: replacing.entry.ingested_at,
+            live: replacing.live,
+            title: replacing.entry.title,
+            description: replacing.entry.description,
+            tags: replacing.entry.tags,
+            sourceLink: replacing.entry.source_link,
+            sourceModifiedAt: replacing.entry.source_modified_at,
           }}
+          onReload={(live) => reloadDocument(replacing.entry, live)}
         />
       )}
       <EditDocumentMetadataDialog
@@ -1989,7 +2058,17 @@ export function Documents() {
         identity={editEntry ? placeOf(editEntry) : { org: identity.org, namespace: identity.namespace }}
         entry={editEntry}
         onSaved={reloadAfterWrite}
+        onReload={(live) => editEntry && reloadDocument(editEntry, live)}
       />
+      {deleteConflict && (
+        <WriteConflictDialog
+          title="Not deleted"
+          act="delete"
+          conflict={deleteConflict.conflict}
+          onReload={() => reloadDocument(deleteConflict.entry, !!deleteConflict.conflict.current)}
+          onClose={() => setDeleteConflict(null)}
+        />
+      )}
       {stewardOf && (
         <Suspense fallback={null}>
           <StewardshipDialog
@@ -2207,11 +2286,7 @@ export function Documents() {
                   type="secondary"
                   htmlType="button"
                   iconLeft="refresh"
-                  onClick={() => {
-                    const r = previewEntry;
-                    closePreview();
-                    setReplaceEntry(r);
-                  }}
+                  onClick={() => replaceFromPreview(previewEntry)}
                 >
                   Edit content
                 </Button>
@@ -2315,10 +2390,7 @@ export function Documents() {
                     htmlType="button"
                     iconLeft="refresh"
                     className="mt-4"
-                    onClick={() => {
-                      closePreview();
-                      setReplaceEntry(previewEntry);
-                    }}
+                    onClick={() => replaceFromPreview(previewEntry)}
                   >
                     Re-upload
                   </Button>

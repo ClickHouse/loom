@@ -53,6 +53,7 @@ def world(monkeypatch):
             "namespace": namespace,
             "source_uri": stored,
             "version": 10,
+            "content_sha256": "",
             "revision": 0,
             "title": title or stored,
             "description": "Description",

@@ -569,7 +569,10 @@ def test_a_memory_key_equal_to_an_address_reads_only_its_own_kind(
     """Fails when a read of result sets names no kind, or the other one: a memory key
     whose text is a document's address would then read the document's sets."""
     kind = "AND target_kind = {kind:String}"
-    assert kind in store._SETS and kind in store._COUNTS
+    # the Postgres authority's tail reads included
+    assert all(
+        kind in read(tail) for read in (store._sets, store._counts) for tail in (False, True)
+    )
     # every statement of the table is one of the two
     assert all(kind in call.sql for call in _reads(ch, lambda: _results()))
 
@@ -705,8 +708,8 @@ async def test_for_documents_reads_the_address_selection(monkeypatch: pytest.Mon
         ]
         return [row for row in stored if row["memory_key"] in keys]
 
-    monkeypatch.setattr(suite_checks.suites_repo, "selections", _selections)
-    monkeypatch.setattr(suite_checks.suite_results, "newest_counts", _counts)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
     leave = policies + "leave"
     asked = [
         (ADDRESS, SHA),

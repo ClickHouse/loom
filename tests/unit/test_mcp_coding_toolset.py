@@ -962,7 +962,7 @@ def test_coding_connections_teach_code_routing_without_plugin_hooks() -> None:
     for name, purpose in (
         ("loom_code_search", "for behavior or an issue"),
         ("loom_code_grep", "for exact text or an error"),
-        ("loom_code_read", "to read known line ranges together"),
+        ("loom_code_read", "for line ranges or a directory bundle"),
         ("loom_code_callers", "for callers"),
         ("loom_code_impact", "for change effects"),
         ("loom_code_context_pack", "for a task briefing"),

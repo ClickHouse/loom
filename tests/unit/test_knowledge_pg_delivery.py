@@ -217,3 +217,33 @@ def test_a_claim_is_leased_for_the_delivery_workers_lease(monkeypatch: pytest.Mo
     monkeypatch.setattr(settings, "pg_request_lease_seconds", 5)
     claims, deadline = asyncio.run(pg_documents.claim_due(10, refused=[]))
     assert claims == [] and leases == [30.0] and deadline > time.monotonic() + 20
+
+
+def test_delivered_documents_are_focused_and_a_focus_failure_fails_none(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document the delivery published ran none of its write's effects: the anchor
+    reconcile is asked to parse it, once per org, naming only what was delivered."""
+    from server.knowledge.app import anchor_reconcile
+
+    focused: list[tuple[str, list[tuple[str, str]]]] = []
+
+    async def focus(org: str, *, documents: Any, live_only: bool = False) -> None:
+        focused.append((org, list(documents)))
+
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
+    store["due"] += [
+        _delivery("a", targets=pg_documents.DOCUMENT_ROW),
+        _delivery("bad", targets=pg_documents.DOCUMENT_ROW),
+        _delivery("c", targets=pg_documents.DOCUMENT_ROW),
+    ]
+    assert asyncio.run(pg_delivery.publish_due(10)) == (3, 2, 1)
+    assert focused == [("o", [("n", "a"), ("n", "c")])]
+
+    async def down(org: str, *, documents: Any, live_only: bool = False) -> None:
+        raise BackendUnavailableError("ClickHouse unreachable")
+
+    monkeypatch.setattr(anchor_reconcile, "focus", down)
+    store["completed"].clear()
+    assert asyncio.run(pg_delivery.publish_due(10)) == (3, 2, 1)
+    assert [u for u, _, _ in store["completed"]] == ["a", "c"]

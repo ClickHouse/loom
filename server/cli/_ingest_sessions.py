@@ -295,8 +295,26 @@ class Tally:
     written: int = 0
     duplicate: int = 0
     deleted: int = 0
+    # Stored turns, new or duplicate, with no search vector because their embed failed.
+    # Not counted: a system, tool or high-sensitivity turn, which is never embedded.
+    unembedded: int = 0
     logging_off: bool = False
     rc: int = 0
+
+
+def unembedded_line(tally: Tally, *, use_import: bool) -> str:
+    """The line naming the stored turns whose embed failed, "" for none: found by words,
+    not by meaning. A re-sent conversation.import embeds such a turn while the
+    namespace's retention keeps it; a re-sent conversation.append never does."""
+    if not tally.unembedded:
+        return ""
+    rerun = (
+        "run the same command again, within the namespace's retention, to embed them"
+        if use_import
+        else "a re-run does not embed them"
+    )
+    n = tally.unembedded
+    return f"{n} turn(s) not searchable by meaning (embed failed), only by words: {rerun}"
 
 
 def import_turns(
@@ -357,6 +375,8 @@ def import_turns(
             tally.duplicate += 1
         else:
             tally.written += 1
+        if resp.get("stored") is not False and resp.get("not_indexed") == "embed_failed":
+            tally.unembedded += 1
         if tally.sent % _THROTTLE_EVERY == 0:
             time.sleep(0.5)
 
@@ -421,14 +441,17 @@ def interrupted(target: ImportTarget, tally: Tally) -> int:
     return 130
 
 
-def finish_import(target: ImportTarget, tally: Tally, done: str) -> int:
+def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: bool) -> int:
     """The end of a file or export import: its error, the recording-off stop, or `done`,
-    then the undo line when anything was written."""
+    then the turns whose embed failed (`unembedded_line`, `use_import` saying the turns
+    went through conversation.import) and the undo line when anything was written."""
     if tally.logging_off:
         print(recording_off_line(target.org, target.namespace, None, None))
         print(f"stopped after {tally.written} turn(s)")
     elif not tally.rc:
         print(done)
+    if unembedded := unembedded_line(tally, use_import=use_import):
+        print(unembedded)
     if tally.written:
         print(undo_line(target.batch, target.namespace))
     return tally.rc
@@ -497,7 +520,7 @@ def ingest_jsonl_file(
     except KeyboardInterrupt:
         return interrupted(target, tally)
     done = f"✓ ingested {tally.written} turns into thread {thread_id} on {target.namespace}"
-    return finish_import(target, tally, done + kept_note)
+    return finish_import(target, tally, done + kept_note, use_import=True)
 
 
 # ---- the sessions on this machine -----------------------------------------------------
@@ -777,11 +800,16 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
             imported.append(info)
             line = f"{head}: {new} new, {total.duplicate - before.duplicate} already stored, "
             line += f"{total.deleted - before.deleted} skipped"
-            print(line + (f", {p.off} kept off the record" if p.off else ""))
+            line += f", {p.off} kept off the record" if p.off else ""
+            if unembedded := total.unembedded - before.unembedded:
+                line += f", {unembedded} not searchable by meaning (embed failed)"
+            print(line)
     except KeyboardInterrupt:
         run.status.clear()
         return interrupted(t, total)
     print(f"✓ imported {stored} session(s) ({total.written} new turns) into {t.namespace}")
+    if unembedded_note := unembedded_line(total, use_import=True):
+        print(unembedded_note)
     if total.written:
         print(undo_line(t.batch, t.namespace))
     _old_sessions_hint(imported)

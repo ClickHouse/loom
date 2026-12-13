@@ -14,8 +14,8 @@ between the pass's two reads; a retirement row deleted while its chunks are
 readable; retirement rows a stopped pass left that no later pass removes; a delete
 that reaches a version stored under another embedding model; a delete sent while a
 mutation of the table is unfinished; more than 16 lists of versions deleted in one
-pass; a window under an hour accepted, or a statement sent with the window at 0; and
-a pass that starts its walk over instead of at its cursor.
+pass; a window under an hour accepted, or a chunk statement sent with the window at 0;
+and a pass that starts its walk over instead of at its cursor.
 """
 
 from __future__ import annotations
@@ -202,7 +202,8 @@ def test_the_pass_counts_what_it_read_purged_and_kept(
 ) -> None:
     result = purged[1]
     # Read: the eight versions retired before the cutoff. Purged: window 1, gone 1 and
-    # 2, models 1. Kept: asserted 1, kept 1 and 2, norow 1.
+    # 2, models 1. Kept: asserted 1, kept 1 and 2, norow 1. Tombstones: no document
+    # derived row is old enough.
     assert result.outcome() == {
         "read": 8,
         "purged": 4,
@@ -211,6 +212,7 @@ def test_the_pass_counts_what_it_read_purged_and_kept(
         "deletes": 3,
         "stopped": "",
         "swept": True,
+        "tombstones": 0,
     }
 
 
@@ -369,6 +371,8 @@ class _Table:
             after = [k for k in self.retired if k > tuple(params["after"])]
             names = ("org", "namespace", "embedding_model", "source_uri", "doc_version")
             return [dict(zip(names, k, strict=True)) for k in after[: params["batch"]]]
+        if sql.startswith("SELECT DISTINCT org FROM loom.documents"):
+            return []  # no org has a document-derived row to purge
         assert "FROM loom.documents FINAL" in sql
         return [{"source_uri": uri} for uri in params["uris"]]
 
@@ -458,7 +462,8 @@ def test_zero_keeps_forever_and_under_an_hour_is_refused(
     for refused in (1, 3599, -1):
         with pytest.raises(ValidationError):
             coerce(Settings, SETTING, refused)
-    # At 0 the pass sends no statement and leaves the walk at its start.
+    # At 0 the pass sends no statement on the chunk tables and leaves the walk at its
+    # start.
     table = _Table(_keys(3))
     monkeypatch.setattr(settings, SETTING, 0)
     ctx = pass_context.begin(worker.WORKER, resume_cursor=worker.cursor_text(_keys(3)[1]))
@@ -466,7 +471,7 @@ def test_zero_keeps_forever_and_under_an_hour_is_refused(
         outcome = asyncio.run(_supervised(table))
     finally:
         pass_context.clear()
-    assert table.calls == []
+    assert table.sent("chunk") == []
     assert outcome["purged"] == 0 and outcome["swept"] is True
     assert worker.parse_cursor(ctx.cursor) == START
 

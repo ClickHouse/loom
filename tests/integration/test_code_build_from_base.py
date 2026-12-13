@@ -864,7 +864,7 @@ async def test_a_file_the_heal_cannot_index_leaves_none_of_the_bases_payload(
     keeps its error row; the rest of the copy is built on. The row it keeps is not a file a
     second edge pass can bind: selected there, it would be re-extracted, fail the same way
     and be owed again by every pass that runs."""
-    from server.code.app.index import dependents, ingest, seed
+    from server.code.app.index import dependents, ingest_chunks, seed
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.core.ch import get_client
 
@@ -881,7 +881,7 @@ async def test_a_file_the_heal_cannot_index_leaves_none_of_the_bases_payload(
     assert await _rows(ch, "code_chunks", base, "path", "AND path = 'src/changed.py'")
     assert await _rows(ch, "code_symbols", base, "path", "AND path = 'src/changed.py'")
 
-    real = ingest._chunks_for
+    real = ingest_chunks._chunks_for
 
     def _chunks_for(*args: Any, **kwargs: Any) -> Any:
         if "src/changed.py" in args:
@@ -904,7 +904,7 @@ async def test_a_file_the_heal_cannot_index_leaves_none_of_the_bases_payload(
             passed.extend(paths)
         return await reextract(repo_, org, ns, paths, **kwargs)
 
-    monkeypatch.setattr(ingest, "_chunks_for", _chunks_for)
+    monkeypatch.setattr(ingest_chunks, "_chunks_for", _chunks_for)
     monkeypatch.setattr(seed, "_edges_phase", edges_phase_spy)
     monkeypatch.setattr(dependents, "reextract_paths", reextract_spy)
     await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
@@ -942,7 +942,7 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
     the error row makes the reconcile read it as current. The rows say what is owed, so
     the resume settles it before its first batch — chunks, symbols and a manifest row
     that keeps the error over the target's blob."""
-    from server.code.app.index import ingest, seed
+    from server.code.app.index import ingest, ingest_chunks, seed
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.core.ch import get_client
 
@@ -953,7 +953,7 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
     feat_sha = _commit(work, _BRANCH, gone=("src/old.py",))
     await _build_full(repo, base, main_sha)
 
-    real_chunks, real_tombstone = ingest._chunks_for, ingest.tombstone_file
+    real_chunks, real_tombstone = ingest_chunks._chunks_for, ingest.tombstone_file
     stopped: list[str] = []
 
     def _chunks_for(*args: Any, **kwargs: Any) -> Any:
@@ -967,7 +967,7 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
             raise _StoppedAfterTheErrorRow("the call died before the retire")
         return await real_tombstone(*args, **kwargs)
 
-    monkeypatch.setattr(ingest, "_chunks_for", _chunks_for)
+    monkeypatch.setattr(ingest_chunks, "_chunks_for", _chunks_for)
     monkeypatch.setattr(ingest, "tombstone_file", _tombstone_once)
     await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
     with git_text_source(seeded.git_dir, feat_sha):

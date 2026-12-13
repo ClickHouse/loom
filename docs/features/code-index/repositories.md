@@ -268,6 +268,31 @@ restricted repository's documents are as restricted as its code. `code.search` s
 returns the same files' sections for someone reading code; no search op reads both
 stores, so no file answers twice.
 
+### Sections whose code changed
+
+A document's anchors (`paths:` and `covers:` in its frontmatter, or a
+`<!-- loom:covers … -->` marker in a section) name the code each section describes. The
+`code_doc_anchors` worker follows them as the trunk moves: once the index reaches a new
+head, it compares each anchored definition and file with the commit it was last checked
+at and marks the sections whose code moved, changed or went away. A change to
+whitespace, comments or a docstring only marks nothing. A later edit of the section's
+text clears its mark.
+
+The worker waits for this pass: it follows a head only once the pass has brought over
+the Markdown files of the same fetch, so a commit that changes code and the document
+describing it marks nothing. A pass that has not caught up within ten minutes no longer
+holds it back. With the option off the worker follows at once.
+
+`loom workers status` lists each repository under the worker with its last pass: the
+commit checked, how far it trails the indexed head, the marks raised and cleared, how
+many anchors were measured from the head because a history rewrite removed the commit
+their section was written against, and an error or the reason it was skipped. A repository
+whose anchors trail the index longer than a pass may take is counted in the
+`document_anchors_behind` health problem. The worker is on by default
+(`LOOM_CODE_DOC_ANCHORS_ENABLED`); the
+[configuration reference](../../reference/configuration.md) lists its settings, and
+[living documents](../../architecture/living-documents.md#the-anchor-worker) how it works.
+
 ### On the repository's card
 
 The dashboard's **Repositories** page shows the option on an opened repository, under
