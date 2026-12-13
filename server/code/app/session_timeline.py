@@ -7,8 +7,8 @@ A session's rows are shown where the caller may see them: everyone's on a namesp
 maintains, its own elsewhere. Every statement that returns rows carries that predicate,
 so a session the caller sees no row of answers as missing (`no_such_session`), as does a
 run whose namespace it cannot read, never a 403 that confirms either exists. The whole
-timeline is cached for 30 s per caller, reach, session and window, so a later page reads
-no table."""
+timeline is cached for 30 s per caller, reach, session and window, so a page read within
+them reads no table."""
 
 from __future__ import annotations
 

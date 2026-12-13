@@ -138,7 +138,7 @@ An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repos
 
 ## One session's timeline
 
-[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`; `-`, which marks a call that named no session, is refused with a 422), or a run whose session it is (`run_id`): a run is read from an hour before it began to an hour after it ended. `since_hours` (1 to 4,320, default 720) sets how far back the timeline reaches, and `client` narrows it to one client.
+[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`; `-`, which marks a call that named no session, is refused with a 422), or a run whose session it is (`run_id`). `since_hours` (1 to 4,320, default 720) sets how far back the timeline reaches, and `client` narrows it to one client. A run is read from an hour before it began to an hour after it ended, but no further back than `since_hours`: a run that ended more than an hour before then answers `no_such_session`.
 
 You see a session's steps on a namespace you maintain (admin on it) and your own steps elsewhere, as in the session list. A session you see no step of answers as a missing one, with `empty_reason` `no_such_session` (`trace_log_off` when the deployment records no code calls), never a refusal; for a run, `session_id` is then `''`, so the answer does not name the run's session.
 
@@ -155,7 +155,7 @@ A step holds what it did and when:
 
 Within one second the code calls come before the local steps, since a code call's time has no milliseconds. `unattributed` lists, beside the steps and never among them, up to 200 code calls the session's person made in the session's time span that named no session: a client that sends no session id leaves its calls there. `compare_with` names a second session: `compare` lists the paths and symbols only one of the two touched, up to 200 of each, and `only_here` marks each step that touched a path or symbol the other session did not. A compared session you see no step of gives no `compare`.
 
-A page holds `limit` steps (1 to 500, default 200), and `next_cursor` continues it as in the session list: every page reads the window page 1 read, so a step written after page 1 does not move a step from one page to another. A session of more than 5,000 steps shows its first 5,000 and sets `truncated`. The whole timeline is cached for 30 seconds, so a later page reads no table.
+A page holds `limit` steps (1 to 500, default 200), and `next_cursor` continues it as in the session list. Each replica caches the whole timeline for 30 seconds, so a page it serves within them is cut from the timeline page 1 read and reads no table. A page rebuilt later reads the same window, but it also holds the steps stored since page 1 with a time inside that window (a code hook posts its events in batches), so it can repeat or skip a step at its edge. A session of more than 5,000 steps shows its first 5,000 and sets `truncated`.
 
 ## Compare repositories from the terminal
 

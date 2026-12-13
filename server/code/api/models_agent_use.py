@@ -196,10 +196,10 @@ class CodeSessionTimelineInput(BaseModel):
     )
     run_id: str = Field(
         default="",
-        max_length=200,
+        max_length=128,
         description=(
             "A run whose session to show, read from an hour before the run began to an hour "
-            "after it ended; give exactly one of session_id and run_id."
+            "after it ended, within since_hours; give exactly one of session_id and run_id."
         ),
     )
     client: str = Field(default="", description="Show one client id's steps only.")
@@ -242,13 +242,19 @@ class CodeSessionTimelineOutput(BaseModel):
     client: str = Field(description="The client of the session's last step.")
     actor: str = Field(description="Who ran the session: the principal of its last step.")
     own: bool = Field(default=False, description="The session is the caller's own.")
-    first_ts: datetime | None = Field(description="The session's first step; null when none.")
-    last_ts: datetime | None = Field(description="The session's last step; null when none.")
+    first_ts: datetime | None = Field(
+        description="When the first step on any page was taken; null when none."
+    )
+    last_ts: datetime | None = Field(
+        description="When the last step on any page was taken; null when none."
+    )
     steps: list[TimelineStep] = Field(description="This page of the session's steps, in order.")
     next_cursor: str = Field(
         default="", description="Pass as cursor for the next page; '' at the end."
     )
-    total_steps: int = Field(description="The session's steps on every page.")
+    total_steps: int = Field(
+        description="How many steps the session has across every page, at most 5,000."
+    )
     truncated: bool = Field(description="The session has more than its first 5,000 steps.")
     unattributed: list[TimelineStep] = Field(
         description=(

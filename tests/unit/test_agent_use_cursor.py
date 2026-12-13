@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.code.domain import agent_use_cursor as cur
+from server.code.domain.session_timeline import STEP_CAP
 from server.core import cursor_envelope
 from server.core.errors import (
     CursorFiltersChangedError,
@@ -173,7 +174,7 @@ def test_an_offset_cursor_sent_with_other_filters_is_refused(changed: dict[str, 
 
 @pytest.mark.parametrize(
     "edit",
-    [{"o": -1}, {"o": "200"}, {"o": True}, {"o": 1.5}, {"o": None}],
+    [{"o": -1}, {"o": STEP_CAP + 1}, {"o": "200"}, {"o": True}, {"o": 1.5}, {"o": None}],
 )
 def test_an_offset_cursor_that_names_no_step_is_refused(edit: dict[str, Any]) -> None:
     fields = _fields(cur.encode_offset(STEP, TIMELINE_FILTERS))

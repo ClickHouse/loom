@@ -534,7 +534,9 @@ def test_a_degraded_answer_is_not_cached(wired: Any, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(app, "code_reach", unverified)
     ask(session_id="s1")
-    assert len(app._TIMELINE_CACHE._items) == 0
+    reads = len(repo.asked)
+    ask(session_id="s1")
+    assert len(repo.asked) == 2 * reads  # the second request reads every statement again
 
 
 @pytest.mark.parametrize(

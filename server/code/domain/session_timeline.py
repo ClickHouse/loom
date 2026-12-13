@@ -6,8 +6,9 @@ merges, classifies and compares them.
 A trace's `ts` holds whole seconds and a hook event's milliseconds, so the merge compares
 both at the second: within one second the code calls come first, by trace id, then the
 events by event id, whose first 12 hex digits are the event's milliseconds. The order is
-the same each time the rows are read, so an offset into it pages a rebuilt timeline at
-the same steps."""
+the same for the same rows, so an offset into it pages a timeline rebuilt over the same
+rows at the same steps; a hook event stored since, with a time inside the window, shifts
+every step after it."""
 
 from __future__ import annotations
 

@@ -573,17 +573,22 @@ def _call_row(r: dict[str, Any]) -> CodeCallRow:
     )
 
 
-def _window(org: str, window: Window, clients: tuple[str, ...]) -> dict[str, Any]:
-    """The bounds of a statement: events by their milliseconds, traces by their second
-    (the same whole-minute instants)."""
+def _bounds(org: str, window: Window) -> dict[str, Any]:
+    """The bounds of a statement: events by their milliseconds, traces by their second, at
+    the same instants (whole minutes for the report and the session list, whole seconds
+    for a timeline)."""
     return {
         "org": org,
-        "clients": list(clients),
         "since": window.since,
         "until": window.until,
         "since_s": window.since,
         "until_s": window.until,
     }
+
+
+def _window(org: str, window: Window, clients: tuple[str, ...]) -> dict[str, Any]:
+    """The bounds of a report or session-list statement and the clients it counts."""
+    return {**_bounds(org, window), "clients": list(clients)}
 
 
 def _params(q: ReportQuery) -> dict[str, Any]:
@@ -602,7 +607,7 @@ def _params(q: ReportQuery) -> dict[str, Any]:
 
 def _session_params(q: SessionQuery) -> dict[str, Any]:
     return {
-        **_window(q.org, q.window, ()),
+        **_bounds(q.org, q.window),
         "sid": q.session_id,
         "ns": list(q.namespaces),
         "admin_ns": list(q.admin_ns),
@@ -802,7 +807,7 @@ class AgentUseMixin(CodeRepoBase):
     ) -> list[str]:
         """The namespaces session `sid` has a hook event or a code call on in the window:
         among `readable` when given, else org-wide; at most MAX_SCOPE_NAMESPACES."""
-        params = {**_window(org, window, ()), "sid": sid}
+        params = {**_bounds(org, window), "sid": sid}
         sql = _SESSION_NS_SQL
         if readable is not None:
             params["readable"] = readable

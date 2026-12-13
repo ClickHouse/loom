@@ -1871,7 +1871,7 @@ One coding-agent session's code calls and code hook decisions in order, across e
 | --- | --- | --- | --- |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `session_id` | `str` | `''` | The session to show; give exactly one of session_id and run_id. |
-| `run_id` | `str` | `''` | A run whose session to show, read from an hour before the run began to an hour after it ended; give exactly one of session_id and run_id. |
+| `run_id` | `str` | `''` | A run whose session to show, read from an hour before the run began to an hour after it ended, within since_hours; give exactly one of session_id and run_id. |
 | `client` | `str` | `''` | Show one client id's steps only. |
 | `since_hours` | `int` | `720` | Hours back from now the timeline covers. |
 | `compare_with` | `str` | `''` | A second session id; the paths and symbols only one session touched are marked. |
@@ -1884,11 +1884,11 @@ One coding-agent session's code calls and code hook decisions in order, across e
 | `client` | `str` | The client of the session's last step. |
 | `actor` | `str` | Who ran the session: the principal of its last step. |
 | `own` | `bool` | The session is the caller's own. |
-| `first_ts` | `datetime \| None` | The session's first step; null when none. |
-| `last_ts` | `datetime \| None` | The session's last step; null when none. |
+| `first_ts` | `datetime \| None` | When the first step on any page was taken; null when none. |
+| `last_ts` | `datetime \| None` | When the last step on any page was taken; null when none. |
 | `steps` | `list[TimelineStep]` | This page of the session's steps, in order. |
 | `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
-| `total_steps` | `int` | The session's steps on every page. |
+| `total_steps` | `int` | How many steps the session has across every page, at most 5,000. |
 | `truncated` | `bool` | The session has more than its first 5,000 steps. |
 | `unattributed` | `list[TimelineStep]` | Up to 200 code calls of the session's person in its time span that named no session; never merged into steps. |
 | `compare` | `CompareBlock \| None` | What only one of the two sessions touched; null without compare_with or when you see no step of that session. |

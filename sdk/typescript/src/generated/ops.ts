@@ -2371,7 +2371,7 @@ export interface CodeSessionTimelineInput {
   org?: string;
   /** The session to show; give exactly one of session_id and run_id. */
   session_id?: string;
-  /** A run whose session to show, read from an hour before the run began to an hour after it ended; give exactly one of session_id and run_id. */
+  /** A run whose session to show, read from an hour before the run began to an hour after it ended, within since_hours; give exactly one of session_id and run_id. */
   run_id?: string;
   /** Show one client id's steps only. */
   client?: string;
@@ -2465,15 +2465,15 @@ export interface CodeSessionTimelineOutput {
   actor: string;
   /** The session is the caller's own. */
   own?: boolean;
-  /** The session's first step; null when none. */
+  /** When the first step on any page was taken; null when none. */
   first_ts: string | null;
-  /** The session's last step; null when none. */
+  /** When the last step on any page was taken; null when none. */
   last_ts: string | null;
   /** This page of the session's steps, in order. */
   steps: TimelineStep[];
   /** Pass as cursor for the next page; '' at the end. */
   next_cursor?: string;
-  /** The session's steps on every page. */
+  /** How many steps the session has across every page, at most 5,000. */
   total_steps: number;
   /** The session has more than its first 5,000 steps. */
   truncated: boolean;

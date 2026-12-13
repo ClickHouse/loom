@@ -248,7 +248,12 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   their id, whose first 12 hex digits are the event's milliseconds, and keeps the first
   5,000 steps. The whole answer is cached for 30 seconds per caller, reach, session and
   window, unless a read degraded, and its cursor is an offset into it bound to the
-  filters and to page 1's window, so a rebuilt timeline pages at the same steps.
+  filters and to page 1's window. The order is the same for the same rows, so a timeline
+  rebuilt over the same rows pages at the same steps. The window bounds rows by `ts`,
+  though, and a code hook posts its events in batches, so a timeline rebuilt after the
+  cache entry expired can hold events stored since page 1 and repeat or skip a step at a
+  page edge. Bounding by `ingested_at` would not fix it: copies of a re-posted event
+  differ in `ingested_at`, and `FINAL` keeps the last one.
 
 ## Erasure
 
