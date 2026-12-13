@@ -122,6 +122,10 @@ _ALL_PARTS = frozenset(
 )
 _ALL_METHODS = frozenset({"__all__.extend", "__all__.append", "__all__.insert"})
 _STAR = re.compile(rb"\bimport\s*\*")
+# Calls that may bind a module's names by computed ones (`_rebinds_globals`): `exec`, and
+# those that return the dict of its globals, when the code writes it.
+_REBINDERS = re.compile(rb"\b(exec|globals|vars|locals)\s*\(")
+_DICT_WRITES = frozenset({"update", "setdefault", "__setitem__"})  # methods that set keys
 
 
 def _is(parent: Any, field: str, node: Any) -> bool:
@@ -201,7 +205,10 @@ def _runs_in(
 
 def scope_info(node: Any, source: bytes) -> ScopeInfo:
     """What a scope node says about its scope: its kind, a class's name and bases (a
-    `*bases` splat as written), a function's name, method receiver and fixture mark."""
+    `*bases` splat as written), a function's name, method receiver and fixture mark, and
+    whether the module's code binds names no token shows (`_rebinds_globals`)."""
+    if node.type == "module":
+        return ScopeInfo("module", dynamic=_rebinds_globals(node, source))
     if node.type == "class_definition":
         supers = node.child_by_field_name("superclasses")
         bases = tuple(
@@ -219,6 +226,39 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
         )
     # a def's or class's `type_parameters`, the one scope node SCOPE_KINDS does not hold
     return ScopeInfo("annotation" if node.type == "type_parameter" else SCOPE_KINDS[node.type])
+
+
+def _rebinds_globals(module: Any, source: bytes) -> bool:
+    """Whether the module's code may bind any of its names by a computed name: it calls
+    `exec`, or writes the dict of its globals (`_written`), which `globals()` returns,
+    and `vars()` and `locals()` too in the module's own body."""
+    for m in _REBINDERS.finditer(source):
+        name = module.descendant_for_byte_range(m.start(1), m.end(1))
+        call = name.parent if name is not None and name.type == "identifier" else None
+        if call is None or call.type != "call" or not _is(call, "function", name):
+            continue  # in a string or a comment, or an attribute (`job.exec(...)`)
+        if m[1] == b"exec":
+            return True
+        args = call.child_by_field_name("arguments")
+        at_module = m[1] == b"globals" or enclosing(call) is None
+        if not args.named_child_count and at_module and _written(call, source):
+            return True
+    return False
+
+
+def _written(value: Any, source: bytes) -> bool:
+    """Whether the dict `value` evaluates to is written in place: a call of a method that
+    sets keys (`.update(...)`), or an assignment to a subscript of it."""
+    use, holder = value.parent, value.parent.parent
+    if use.type == "attribute" and _is(use, "object", value):
+        method = node_text(use.child_by_field_name("attribute"), source)
+        return method in _DICT_WRITES and holder.type == "call" and _is(holder, "function", use)
+    return (
+        use.type == "subscript"
+        and _is(use, "value", value)
+        and holder.type in ("assignment", "augmented_assignment")
+        and _is(holder, "left", use)
+    )
 
 
 def _decorators(fn: Any) -> list[Any]:

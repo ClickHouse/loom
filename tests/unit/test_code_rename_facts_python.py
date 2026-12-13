@@ -6,7 +6,13 @@ from __future__ import annotations
 import pytest
 
 from server.code.domain.declaration import parser_for
-from server.code.domain.rename.facts import ROOT_UNREAD, FileFacts, failed_facts, file_facts
+from server.code.domain.rename.facts import (
+    ROOT_FREE,
+    ROOT_UNREAD,
+    FileFacts,
+    failed_facts,
+    file_facts,
+)
 from server.code.domain.rename.limits import MAX_RECEIVER_ROOTS
 
 pytest.importorskip("tree_sitter_python")
@@ -409,7 +415,7 @@ def test_members_record_their_receiver_and_its_root_binding() -> None:
     ff = _facts(
         "import pkg.models as pm\nx = Owner()\n"
         "def f(y: Optional[Owner], z: Owner | None, w: None | Owner):\n"
-        "    pm.Foo(); x.Foo; y.Foo; self.Foo; C().Foo; z.Foo; w.Foo\n",
+        "    pm.Foo(); x.Foo; y.Foo; self.Foo; C().Foo; z.Foo; w.Foo; (x or y).Foo\n",
         "Foo",
     )
     roots = {v.name: v for v in ff.variables}
@@ -421,10 +427,11 @@ def test_members_record_their_receiver_and_its_root_binding() -> None:
         ("pm", roots["pm"].id, True, ""),
         ("x", roots["x"].id, False, ""),
         ("y", roots["y"].id, False, ""),
-        ("self", -1, False, ""),
-        ("C()", -1, False, "C"),  # `C` is bound nowhere; the receiver calls it
+        ("self", ROOT_FREE, False, ""),  # `f` is no method
+        ("C()", ROOT_FREE, False, "C"),  # `C` is bound nowhere; the receiver calls it
         ("z", roots["z"].id, False, ""),
         ("w", roots["w"].id, False, ""),
+        ("(x or y)", -1, False, ""),  # no name to look up
     ]
 
 
@@ -450,7 +457,7 @@ def test_a_receiver_root_past_the_cap_is_marked_unread() -> None:
     ff = _facts(f"import pkg.models as pm\n{roots}pm.Foo\n", "Foo")
     assert ff.occs[-1].receiver == "pm"
     assert ff.occs[-1].receiver_var == ROOT_UNREAD
-    assert {o.receiver_var for o in ff.occs[:-1]} == {-1}  # free roots
+    assert {o.receiver_var for o in ff.occs[:-1]} == {ROOT_FREE}
 
 
 def test_the_root_of_a_receivers_type_is_looked_up_for_its_bindings() -> None:
@@ -535,6 +542,24 @@ def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:
     )
     marked = {s.owner: s.fixture for s in ff.scopes if s.owner}
     assert marked == {"a": True, "b": True, "c": False, "d": False, "e": False}
+
+
+@pytest.mark.parametrize(
+    ("source", "dynamic"),
+    [
+        ("exec(code)\n", True),
+        ("def load():\n    exec(code)\n", True),  # `global` or a dict may name the module's
+        ("globals().update(plugins)\n", True),
+        ("def load():\n    globals().setdefault('Foo', impl)\n", True),
+        ("globals()[name] = impl\n", True),
+        ("vars().update(plugins)\n", True),
+        ("def load():\n    vars().update(plugins)\n", False),  # the function's own names
+        ("x = globals()['Foo']\nvars(obj).update(plugins)\n", False),
+        ("job.exec(code)\n# exec(code)\ns = 'globals().update(x)'\n", False),
+    ],
+)
+def test_a_module_that_binds_names_by_computed_ones_is_dynamic(source: str, dynamic: bool) -> None:
+    assert _facts(source, "Foo").scopes[0].dynamic is dynamic
 
 
 def test_star_specs_fixture_names_and_line_text() -> None:

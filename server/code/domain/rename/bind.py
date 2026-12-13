@@ -29,6 +29,7 @@ from server.code.domain.rename.facts import (
     DYNAMIC_IMPORTS,
     RECEIVER_WORDS,
     RESOLVED,
+    ROOT_FREE,
     ROOT_UNREAD,
     FileFacts,
     Occ,
@@ -46,7 +47,7 @@ from server.code.domain.rename.index_facts import CALL_EDGE_KINDS, Def, IndexFac
 from server.code.domain.rename.modules import (
     ModuleSet,
     Resolver,
-    foreign_star,
+    binds_unseen,
     imported_only,
     indexed_modules,
     names_module,
@@ -122,6 +123,7 @@ EDIT, SITE, MENTION, OTHER = "edit", "site", "mention", "other"
 Verdict = tuple[str, str]
 _OTHER: Verdict = (OTHER, "")
 _MENTION: Verdict = (MENTION, "")
+_FIRST = (EDIT, SITE, OTHER)  # of two readings of one occurrence, the one that counts
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,19 +173,20 @@ def _target_scope(ff: FileFacts, scope: int) -> TargetScope:
 def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
     """The target's declaration tokens in its definition files: binding tokens of the
     old name whose enclosing classes and functions are its qualified name's, and whose
-    own kind fits the index's. A Python instance attribute is declared by `self.x = ...`
-    on its row's line. Any other binding of the same variable (`Foo = wrap(Foo)`, a
-    try/except fallback import) declares nothing, and `certain` leaves the variable to
-    the agent; nor does a type parameter, which the index does not hold. None when no
-    token is found (`definition_not_placed`)."""
+    own kind fits the kind of a target row in their file (a stub folded into the target
+    may declare a class that its module assigns). A Python instance attribute is declared
+    by `self.x = ...` on its row's line. Any other binding of the same variable
+    (`Foo = wrap(Foo)`, a try/except fallback import) declares nothing, and `certain`
+    leaves the variable to the agent; nor does a type parameter, which the index does
+    not hold. None when no token is found (`definition_not_placed`)."""
     head = ix.target[0]
     owners = head.qualified_name.split("::")[1:-1]
-    fits = DECL_KINDS.get(head.kind, frozenset())
     decls, variables, scopes = set(), set(), set()
     for d in ix.target:
         ff = facts.get(d.path)
         if ff is None or ff.status != "ok":
             continue
+        fits = DECL_KINDS.get(d.kind, frozenset())
         for v in ff.variables:
             if v.name != head.name or ff.scopes[v.scope].kind == "annotation":
                 continue
@@ -259,7 +262,8 @@ class _File:
     # a module target: the module-scope variables of the old name a star import that may
     # supply the target competes with (`_rivals`)
     rivals: frozenset[int]
-    foreign_star: bool  # a module target: a star import here names a module outside the set
+    # a module target: what facts do not read may bind any name here (`binds_unseen`)
+    binds_unseen: bool
 
     def module_var(self, name: str) -> Variable | None:
         found = self.by_scope.get((0, name), ())
@@ -329,7 +333,7 @@ def bind(
             unbound=unbound.get(path, frozenset()),
             by_scope=by_scope,
             rivals=_rivals(plan, path, ff, by_scope, mine) if module else frozenset(),
-            foreign_star=module and foreign_star(path, ff, resolve, modules.paths),
+            binds_unseen=module and binds_unseen(path, ff, resolve, modules.paths),
         )
         _bind_file(f, states.get(path, ""), sites)
     sites.unresolved.extend(_family_sites(ix, mixed))
@@ -368,9 +372,9 @@ def _owner_vars(
 ) -> set[tuple[str, int]]:
     """(path, variable id) of a member target's owner class in its definition files, when
     its class statements alone bind it: `Owner = wrap(Owner)` beside them may leave
-    another object, and so may a star import from outside the owner's module set, at
-    module scope, where the set traces the file only without one (`ModuleSet.defs`). The
-    module set marks an import of the owner on the same terms."""
+    another object, and so may what facts do not read, at module scope, where the set
+    traces the file only when nothing may (`ModuleSet.defs`). The module set marks an
+    import of the owner, or takes one as an alias, on the same terms."""
     out = set()
     for path, mine in _by_path(place.owner_decls).items():
         ff = facts[path]
@@ -496,14 +500,22 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
 def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     """None when every binding that can reach `o`, an edit by its classifier, is proven
     the target's; else the site the agent decides. Every edit passes here: a static name
-    and scope (`_flagged`), no other binding of its variable (`_binding_doubt`), no
-    strong edge into another definition alone (`_cross_checked`), a proven receiver
-    (`_receiver_doubt`) and a string through the definition's own module
-    (`_string_doubt`). The module set proves imports, re-exports and module receivers:
-    it holds a file only when what the file exports under the name is the target's."""
+    and scope (`_flagged`); a binding at all, since a free read is what a star import
+    supplies, and facts see neither the `__all__` nor the `globals()` of the module it
+    names (`star_import`); a string annotation at module scope, where a type checker
+    and `typing.get_type_hints` read one binding (`annotation_string`); no other binding
+    of its variable (`_binding_doubt`); no strong edge into another definition alone
+    (`_cross_checked`); a proven receiver (`_receiver_doubt`); and a string through the
+    definition's own module (`_string_doubt`). The module set proves imports,
+    re-exports and module receivers: it holds a file only when what the file exports
+    under the name is the target's."""
     p = f.plan
     if (flagged := _flagged(f, o)) is not None:
         return flagged
+    if o.role in RESOLVED and o.var < 0 and f.ff.star_specs:
+        return SITE, "star_import"
+    if o.role == "string_annotation" and o.scope != 0:
+        return SITE, "annotation_string"
     v = _renamed(f, o)
     if v is not None and (doubt := _binding_doubt(f, v)) is not None:
         return doubt
@@ -517,8 +529,9 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
 
 
 def _flagged(f: _File, o: Occ) -> Verdict | None:
-    """An edit through a name both a type and a value declare, or through a scope a
-    `with` or a direct `eval` makes dynamic."""
+    """An edit through a name both a type and a value declare, or through a scope whose
+    names computed ones may bind (`Scope.dynamic`: a JavaScript `with` or direct `eval`,
+    a Python module's `exec` or write to the dict of its globals)."""
     ff = f.ff
     var = ff.variables[o.var] if o.var >= 0 else None
     if var is not None:
@@ -565,42 +578,50 @@ def _binding_doubt(f: _File, v: Variable) -> Verdict | None:
     `nonlocal` assignment, a parameter, another def or class, a walrus, a match capture),
     and for a parameter that requests a fixture, any binding besides it
     (`rebound_name`); at module scope, a star import beside it of a module outside the
-    set, which may bind the name after it (`star_import`). The module set marks an
-    import variable only when every binding of it is an import of the target."""
+    set, which may bind the name after it (`star_import`; `binds_unseen`). The module
+    set marks an import variable only when every binding of it is an import of the
+    target."""
     p = f.plan
     if (f.path, v.id) in p.place.variables and not f.decls.issuperset(v.decls):
         return SITE, "rebound_name"
     if p.place.kind == "fixture" and "param" in v.kinds and len(v.decls) > 1:
         return SITE, "rebound_name"
-    if v.scope == 0 and v.id in f.targets and f.foreign_star:
+    if v.scope == 0 and v.id in f.targets and f.binds_unseen:
         return SITE, "star_import"
     return None
 
 
 def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
-    """A member edit's receiver, proven: its root bound in the occurrence's own def or
-    lambda, or outside every function, since a closure reads the binding of a function
-    around it late (a method's `self` from a nested def or lambda); `super()` in a
-    method's own body; every variable its class is read through bound by imports alone
-    when it is imported (`models = load()` beside `from pkg import models`)
-    (`dynamic_dispatch`). For a member target, a receiver that may be an instance of a
-    subclass (`self`, `cls`, `super()`, a typed variable, an edge) reaches the target
-    only when every family subclass's bases are family classes the facts read
-    (`dynamic_dispatch`); through `self`, `cls` or `super()`, only when the family
-    defines the member nowhere else (`override_family`). A receiver that names the
-    owner class itself reads the owner's method order."""
+    """A member edit's receiver, proven: its root's bindings read, and bound in the
+    occurrence's own def or lambda, or outside every function, since a closure reads the
+    binding of a function around it late (a method's `self` from a nested def or
+    lambda); `super()` in a method's own body (`dynamic_dispatch`); its root, and the
+    root of the class a typed root names, bound, since a star import may supply either
+    when nothing in the file binds it (`star_import`), and each proven (`_root_doubt`).
+    For a member target, a receiver that may be an instance of a subclass (`self`,
+    `cls`, `super()`, a typed variable, an edge) reaches the target only when every
+    family subclass's bases are family classes the facts read (`dynamic_dispatch`);
+    through `self`, `cls` or `super()`, only when the family defines the member nowhere
+    else (`override_family`). A receiver that names the owner class itself reads the
+    owner's method order."""
     p, ff = f.plan, f.ff
     fn = function_of(ff, o.scope)
     sup = "super" in (o.call_name, o.receiver)
     root = ff.variables[o.receiver_var] if o.receiver_var >= 0 else None
+    if o.receiver_var == ROOT_UNREAD:
+        return SITE, "dynamic_dispatch"
     if root is not None and ff.scopes[root.scope].kind == "function":
         if fn is None or root.scope != fn.id:
             return SITE, "dynamic_dispatch"
     if sup and (fn is None or not fn.receiver):
         return SITE, "dynamic_dispatch"
-    for v in (root, _type_root(f, o, root)):
-        if v is not None and v.imports and not imported_only(v):
-            return SITE, "dynamic_dispatch"
+    cls, typed = _class_name(o, root), _type_root(f, o, root)
+    free_root = o.receiver_var == ROOT_FREE and not sup  # `super` names the method's class
+    if ff.star_specs and (free_root or (cls and typed is None)):
+        return SITE, "star_import"
+    for v, dotted in ((root, o.call_name or o.receiver), (typed, cls)):
+        if v is not None and (doubt := _root_doubt(f, v, dotted)) is not None:
+            return doubt
     if p.place.scope != "member" or (
         root is not None and _names_owner(f, root, o.call_name or o.receiver)
     ):
@@ -612,19 +633,62 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     return None
 
 
+def _root_doubt(f: _File, v: Variable, dotted: str) -> Verdict | None:
+    """A variable a member edit's receiver class is read through, as `dotted`, with a
+    binding that may not be what the classifier read: an import and another binding
+    (`models = load()` beside `from pkg import models`) (`dynamic_dispatch`); at module
+    scope, a star import, which may bind it after its own bindings, unless the module
+    set proves every binding of it: a target variable, or the owner class under its own
+    name. Any star import counts, since facts read what a module binds only under the
+    searched names (`star_import`). For a member target, the owner named by a binding
+    the module set did not prove (`_owner_doubt`)."""
+    p = f.plan
+    if v.imports and not imported_only(v):
+        return SITE, "dynamic_dispatch"
+    proven = v.id in f.targets or (v.id in f.owner_vars and v.name == p.place.owner)
+    if v.scope == 0 and f.ff.star_specs and not proven:
+        return SITE, "star_import"
+    return _owner_doubt(f, v, dotted) if p.place.scope == "member" else None
+
+
+def _owner_doubt(f: _File, v: Variable, dotted: str) -> Verdict | None:
+    """For a member target: `dotted`, read through `v`, names the owner class by a
+    binding the module set did not prove, which the index's edges do not overrule. An
+    import of the owner's name the set left unbound (`unbound_import`); the owner's
+    class statement or an import of its name, under any local name, that is not
+    `_File.owner_vars` (`Owner = wrap(Owner)`, an import beside a star import), or
+    `mod.Owner` through an import of a module outside the set (`dynamic_dispatch`)."""
+    p = f.plan
+    if v.id in f.unbound:
+        return SITE, "unbound_import"
+    if dotted == v.name:
+        names = any((f.path, d) in p.place.owner_decls for d in v.decls) or any(
+            imp.imported == p.place.owner for imp in v.imports
+        )
+    else:
+        head, _, last = dotted.rpartition(".")
+        names = last == p.place.owner and bool(receiver_specs(v, head))
+    return (SITE, "dynamic_dispatch") if names and not _names_owner(f, v, dotted) else None
+
+
 def _string_doubt(f: _File, o: Occ) -> Verdict | None:
     """A dotted string names the target only through the module of one of its
-    definition files the set traces (`ModuleSet.defs`), under a root the importer's
-    ladder never skips, and when no indexed module is the path through the name: an
-    import, and so `pkgutil.resolve_name` and `mock.patch`, finds a submodule before an
-    attribute of its name (`"myproj.app"` beside `myproj/__init__.py`'s `from .app
-    import app`). A barrel or an importer of the set names it as a lookup by name."""
+    definition files the set traces (`ModuleSet.defs`) other than a stub, which nothing
+    imports at run time, under a root the importer's ladder never skips, and when no
+    indexed module is the path through the name: an import, and so
+    `pkgutil.resolve_name` and `mock.patch`, finds a submodule before an attribute of its
+    name (`"myproj.app"` beside `myproj/__init__.py`'s `from .app import app`). A barrel
+    or an importer of the set names it as a lookup by name."""
     p = f.plan
     module, segment = o.spec, o.name
     if p.place.scope == "member":  # `pkg.models.Owner.old` names the owner's module
         module, _, segment = o.spec.rpartition(".")
     roots = p.ix.roots.get(f.path, ())
-    exact = any(names_rooted_module(f.path, m, module, roots) for m in p.modules.defs)
+    exact = any(
+        names_rooted_module(f.path, m, module, roots)
+        for m in p.modules.defs
+        if not m.endswith(".pyi")
+    )
     if exact and not indexed_modules(f.path, f"{module}.{segment}", roots, p.ix.indexed):
         return None
     return SITE, "name_in_string"
@@ -647,12 +711,11 @@ def _by_mention(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _bound(f: _File, i: int, o: Occ) -> Verdict:
-    """A declaration or a read of a variable, or a free read: only a star import may
-    supply that one, and facts see neither the `__all__` nor the `globals()` of the
-    module it names, so it is left to the agent under any star import."""
+    """A declaration or a read of a variable, or a free read, which only a star import
+    may supply: under one it may be the target, which `certain` leaves to the agent."""
     p = f.plan
     if o.var < 0:
-        return (SITE, "star_import") if f.ff.star_specs and o.role in RESOLVED else _OTHER
+        return (EDIT, p.new) if f.ff.star_specs and o.role in RESOLVED else _OTHER
     v = f.ff.variables[o.var]
     if p.place.kind == "fixture" and v.id not in f.targets and "param" in v.kinds:
         return _fixture_request(f, v)
@@ -763,16 +826,15 @@ def _string_module(f: _File, dotted: str) -> Verdict:
 
 
 def _annotation(f: _File, i: int, o: Occ) -> Verdict:
-    """A string annotation at module scope reads the module's binding of the name, as a
-    type checker and `typing.get_type_hints` both do; the exact name of the target is
-    renamed inside its quotes, and within a larger annotation, or bound nowhere, left to
-    the agent. Off module scope the two read different scopes (a type checker the
-    enclosing functions and class, `get_type_hints` the module), so it is left to the
-    agent too."""
-    v = f.module_var(o.name) if o.scope == 0 else None
-    if v is None:
+    """A string annotation is read late, by a type checker from its own scope and by
+    `typing.get_type_hints` from the module's: the exact name of the target, bound by
+    either, is renamed inside its quotes, which `certain` allows only at module scope,
+    where the two read one binding. Within a larger annotation, or bound by neither, it
+    is left to the agent."""
+    seen = [v for v in (_visible(f, o.scope, o.name), f.module_var(o.name)) if v is not None]
+    if not seen:
         return SITE, "annotation_string"
-    got = _read(f, v)
+    got = min((_read(f, v) for v in seen), key=lambda verdict: _FIRST.index(verdict[0]))
     return (SITE, "annotation_string") if got[0] == EDIT and o.spec != o.name else got
 
 
@@ -966,15 +1028,26 @@ def _typed(f: _File, o: Occ) -> Verdict | None:
     return _OTHER if cls is not None and _other_class(f, cls, v.value_type) else None
 
 
+def _class_name(o: Occ, v: Variable | None) -> str:
+    """The class, as written, that `v`, `o`'s receiver itself, is typed by (`Owner` of
+    `x = Owner()`, `mod.Owner` of `x: mod.Owner`); '' for none or a builtin."""
+    if v is None or o.receiver != v.name or v.value_type in BUILTIN_TYPES:
+        return ""
+    return v.value_type
+
+
 def _type_root(f: _File, o: Occ, v: Variable | None) -> Variable | None:
     """The variable the root of a typed receiver's class names (`Owner` of `x = Owner()`,
-    `mod` of `x: mod.Owner`), when `o`'s receiver is `v` itself. It is read late from
-    `v`'s scope: a binding anywhere in a scope the read sees counts."""
-    if v is None or o.receiver != v.name or not v.value_type or v.value_type in BUILTIN_TYPES:
-        return None
-    root = v.value_type.partition(".")[0]
-    for s in lookup_chain(f.ff.scopes, v.scope):
-        if found := f.by_scope.get((s.id, root)):
+    `mod` of `x: mod.Owner`), read from `v`'s scope."""
+    cls = _class_name(o, v)
+    return _visible(f, v.scope, cls.partition(".")[0]) if cls and v is not None else None
+
+
+def _visible(f: _File, scope: int, name: str) -> Variable | None:
+    """The variable `name` read late from `scope` finds: a binding anywhere in a scope
+    the read sees counts."""
+    for s in lookup_chain(f.ff.scopes, scope):
+        if found := f.by_scope.get((s.id, name)):
             return found[0]
     return None
 

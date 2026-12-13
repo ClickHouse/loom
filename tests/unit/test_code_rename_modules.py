@@ -164,7 +164,6 @@ def test_the_module_set_grows_through_init_star_imports_and_re_exports() -> None
     got = _set("Foo", {"pkg/models.py"}, facts, includes)
     assert got.paths == {
         "pkg/models.py",
-        "pkg/models.pyi",
         "pkg/__init__.py",
         "pkg/api.py",
         "app/a.py",
@@ -217,8 +216,10 @@ def test_a_definition_file_that_may_bind_the_name_again_is_lost(models: str) -> 
     # the class statement alone declares the target
     decls = {("pkg/models.py", next(i for i, o in enumerate(facts["pkg/models.py"].occs)))}
     got = module_set("Foo", decls, facts, resolver(includes, {}, _live(facts, includes)))
-    # and so is the importer, which re-exports what it reads
-    assert not got.paths and not got.defs and got.lost == {"pkg/models.py", "app/a.py"}
+    # and so is the importer, which re-exports what it reads, and the stub twin, which
+    # declares nothing of its own
+    assert not got.paths and not got.defs
+    assert got.lost == {"pkg/models.py", "pkg/models.pyi", "app/a.py"}
     assert got.unbound_vars == {_var(facts, "app/a.py", 1)} and got.follow == ()
 
 
@@ -232,6 +233,52 @@ def test_an_alias_import_is_another_name_for_the_target_and_re_exports_nothing()
     got = _set("Foo", {"pkg/models.py"}, facts, includes)
     assert got.aliases == {_var(facts, "app/a.py", 1)} and not got.import_vars
     assert "app/a.py" not in got.paths
+
+
+def test_an_alias_beside_a_star_import_of_another_module_is_unproven() -> None:
+    # the star import may bind `Bar` after the import does
+    files = {
+        "pkg/models.py": "class Foo: pass\n",
+        "app/a.py": "from pkg.models import Foo as Bar\nfrom other import *\n",
+        "app/b.py": "from other import *\ndef f():\n    from pkg.models import Foo as Bar\n",
+    }
+    facts = _facts(files, "Foo", "Bar")
+    includes = {p: frozenset({"pkg/models.py"}) for p in ("app/a.py", "app/b.py")}
+    got = _set("Foo", {"pkg/models.py"}, facts, includes)
+    assert got.aliases == {_var(facts, "app/b.py", 3)}
+
+
+@pytest.mark.parametrize("rebinds", ["globals().update(PLUGINS)\n", "exec(SOURCE)\n"])
+def test_a_module_that_rebinds_its_globals_is_lost(rebinds: str) -> None:
+    # `pkg.models.Foo` may be what the computed binding leaves
+    files = {
+        "pkg/models.py": f"class Foo: pass\n{rebinds}",
+        "app/a.py": "from pkg.models import Foo\n",
+    }
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"pkg/models.py"}, facts, {"app/a.py": frozenset({"pkg/models.py"})})
+    assert not got.paths and "pkg/models.py" in got.lost
+    assert got.unbound_vars == {_var(facts, "app/a.py", 1)}
+
+
+def test_a_stub_twin_is_traced_only_through_declarations_of_its_own() -> None:
+    # pkg/models.py hands out a native module's names, which no fact reads
+    files = {
+        "pkg/models.pyi": "class Foo: ...\n",
+        "pkg/models.py": "from pkg._native import *\n",
+        "app/a.py": "from pkg.models import Foo\n",
+    }
+    includes = {"app/a.py": frozenset({"pkg/models.py"})}
+    facts = _facts(files, "Foo")
+    stub = _set("Foo", {"pkg/models.pyi"}, facts, includes)
+    assert stub.defs == {"pkg/models.pyi"} and "pkg/models.py" in stub.lost
+    assert stub.unbound_vars == {_var(facts, "app/a.py", 1)} and not stub.import_vars
+    # folded into the target, each file is traced on its own terms
+    files["pkg/models.py"] = "from pkg._native import Foo\n"
+    facts = _facts(files, "Foo")
+    both = _set("Foo", {"pkg/models.pyi", "pkg/models.py"}, facts, includes)
+    assert both.defs == {"pkg/models.pyi", "pkg/models.py"} and not both.lost
+    assert both.import_vars == {_var(facts, "app/a.py", 1)}
 
 
 def test_a_name_imported_from_two_modules_is_the_target_only_when_both_are() -> None:
@@ -275,7 +322,7 @@ def test_an_import_through_a_file_whose_own_import_is_unbound_is_unbound() -> No
     }
     facts = _facts(files, "dumps")
     got = _set("dumps", {"pkg/json.py"}, facts, includes)
-    assert got.paths == {"pkg/json.py", "pkg/json.pyi"} and not got.import_vars
+    assert got.paths == {"pkg/json.py"} and not got.import_vars
     assert got.unbound_vars == {
         _var(facts, p, line)
         for p, line in [
@@ -379,7 +426,7 @@ def test_a_star_import_beside_the_files_own_binding_of_the_name_is_unbound() -> 
     }
     facts = _facts(files, "Foo")
     got = _set("Foo", {"pkg/models.py"}, facts, includes)
-    assert got.paths == {"pkg/models.py", "pkg/models.pyi"} and not got.import_vars
+    assert got.paths == {"pkg/models.py"} and not got.import_vars
     assert not got.star_paths
     assert got.unbound_vars == {_var(facts, "app/a.py", 1)}
     assert got.unbound_sites == {_site(facts, "app/b.py", 2), _site(facts, "app/b.py", 3)}

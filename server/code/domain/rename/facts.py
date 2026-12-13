@@ -48,6 +48,7 @@ DYNAMIC_IMPORTS = frozenset({"importlib.import_module", "import_module", "__impo
 ATTRIBUTE_LISTS = frozenset({"__slots__", "__match_args__"})
 LINE_TEXT_BYTES = 160
 ROOT_UNREAD = -2  # Occ.receiver_var of a root past MAX_RECEIVER_ROOTS: bindings not read
+ROOT_FREE = -3  # Occ.receiver_var of a root no binding reaches: a builtin, or a star import's
 # A name, or a dotted path of names, as written: `Foo`, `pkg.models.Foo`.
 DOTTED_NAME = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
 # Builtin classes a receiver's type may name: no file's binding of the name is looked up.
@@ -68,7 +69,9 @@ class Scope:
     owner_decl: int  # Occ index of the owner's name token; -1 when it is no searched name
     receiver: str  # a method's first parameter ('self', 'cls'); '' otherwise
     arrow: bool  # JS arrow function: `this` passes through
-    dynamic: bool  # JS: a `with` statement or a direct `eval(` call inside
+    # names bound by computed ones: JS `with` or a direct `eval(` inside; a Python module
+    # whose code calls `exec` or writes the dict of its globals
+    dynamic: bool
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
 
@@ -109,7 +112,7 @@ class Occ:
     scope: int  # the scope its lookup starts in
     var: int  # Variable id it binds or resolves to; -1 when free or no name use
     receiver: str  # member: the object as written; kwarg: the callee
-    receiver_var: int  # Variable id of the receiver's root name; -1 none or free; ROOT_UNREAD
+    receiver_var: int  # Variable id of the receiver's root name; -1 none; ROOT_FREE; ROOT_UNREAD
     call: bool  # the callee of a call
     # strings: the callee of the closest call, the subscripted value, or the attribute of
     # ATTRIBUTE_LISTS a class body lists it in; member: the callee when the receiver is a
@@ -163,7 +166,7 @@ class ScopeInfo(NamedTuple):
     owner: Any = None  # a class's or function's name node; None for any other scope
     receiver: str = ""  # a method's first parameter
     arrow: bool = False  # JS arrow function
-    dynamic: bool = False  # JS: a `with` statement or a direct `eval(` call inside
+    dynamic: bool = False  # as `Scope.dynamic`
     bases: tuple[str, ...] = ()  # a class's bases as written
     fixture: bool = False  # Python: a function a pytest fixture decorator marks
 
@@ -493,8 +496,10 @@ def _occ(
     root = r.root if r.role == "member" else ""
     if root in unread:
         receiver_var = ROOT_UNREAD
+    elif root:
+        receiver_var = v if (v := resolve(root, r.scope, at)) >= 0 else ROOT_FREE
     else:
-        receiver_var = resolve(root, r.scope, at) if root else -1
+        receiver_var = -1
     return Occ(
         line=line,
         col=col,

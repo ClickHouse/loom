@@ -117,7 +117,8 @@ NEXT_STEP: dict[str, str] = {
     " check it.",
     "rebound_name": "The name is bound here other than by the target's declaration, or as"
     " both a type and a value; rename it in your editor.",
-    "dynamic_scope": "`with` or direct `eval` makes this scope dynamic; rename it in your editor.",
+    "dynamic_scope": "`with`, a direct `eval`, `exec` or a write to `globals()` may bind names"
+    " here; rename it in your editor.",
     "structural_member": "An object literal may implement the type; rename the key if it does.",
     "keyword_argument": "A keyword argument may set this field;"
     " rename it if the call builds the owner.",
