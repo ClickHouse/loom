@@ -256,16 +256,17 @@ async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:
 
 
 async def _changed_paths(
-    checkout: Path, base: str, head: str, *, deleted_only: bool = False
+    repo_dir: Path, base: str, head: str, *, deleted_only: bool = False
 ) -> list[str]:
-    """Paths changed in `base..head` (with `deleted_only`, those it deletes). A base the
-    checkout cannot resolve is `BaseUnknown` (the next run indexes in full); any other
-    git failure raises, so an empty answer never advances the watermark past a window."""
+    """Paths changed in `base..head` (with `deleted_only`, those it deletes), read in the
+    repository at `repo_dir`, the bare clone or a checkout. A base it cannot resolve is
+    `BaseUnknown` (the next run indexes in full); any other git failure raises, so an
+    empty answer never advances the watermark past a window."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
         "-C",
-        str(checkout),
+        str(repo_dir),
         "diff",
         "--name-only",
         "-z",
@@ -280,8 +281,8 @@ async def _changed_paths(
     )
     out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_fetch_timeout_s)
     if proc.returncode != 0:
-        if not await _has_commit(checkout, base):
-            raise BaseUnknown(f"base commit {base[:12]} not in {checkout}")
+        if not await _has_commit(repo_dir, base):
+            raise BaseUnknown(f"base commit {base[:12]} not in {repo_dir}")
         raise RuntimeError(f"git diff {base[:12]}..{head[:12]} exit {proc.returncode}")
     return nul_fields(out.decode("utf-8", "replace"))
 

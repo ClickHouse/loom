@@ -643,7 +643,11 @@ async def _native_build_meets_a_fast_tier_write(
     return repo, cfg
 
 
-_RESULTS = {"go": "CodeScipGoDeltaResult", "typescript": "CodeScipTsDeltaResult"}
+_RESULTS = {
+    "go": "CodeScipGoDeltaResult",
+    "typescript": "CodeScipTsDeltaResult",
+    "python": "CodeScipPyDeltaResult",
+}
 
 
 @pytest.mark.asyncio
@@ -812,7 +816,7 @@ async def test_a_late_go_batch_of_an_older_commit_leaves_its_later_row_stale(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("before", [True, False], ids=["before-the-stamp", "after"])
-@pytest.mark.parametrize("tier", ["go", "typescript"])
+@pytest.mark.parametrize("tier", ["go", "typescript", "python"])
 async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, before: bool
 ) -> None:
@@ -821,10 +825,11 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
     of it. A row written before the pass's stamp reads current by its age, so the move
     reads it against `a` and marks it; one written after reads stale by its age and gets
     no mark, which would outlive the next build."""
+    from server.code.workers import scip_py_delta as py_worker
     from server.code.workers import scip_ts_delta as ts_worker
 
-    worker = go_worker if tier == "go" else ts_worker
-    path = GO_A if tier == "go" else TS
+    worker = {"go": go_worker, "typescript": ts_worker, "python": py_worker}[tier]
+    path = {"go": GO_A, "typescript": TS, "python": PY}[tier]
     git_dir, c, blobs = _history(tmp_path, [path, "README.md"], ahead=False, changes=("b",))
     org, ns = unique_org(f"scip-{tier}-lag"), f"code-{tier}-lag"
     cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer=tier)
@@ -833,7 +838,9 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
     await apply_delta(repo, org, ns, ScipDelta(commit=c["base"], files=[_go_file(path)]), tier=tier)
     await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=c["base"])
     await repo.set_state(org, ns, "git_head", c["a"])
-    _fast_tier_writes(ch_client, org, ns, [path], _ago(30 if before else 5), c["b"], blobs["b"])
+    # the Python worker stamps its move as it writes it, the others at their pass's start
+    after = -1 if tier == "python" else 5
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(30 if before else after), c["b"], blobs["b"])
     monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
     monkeypatch.setattr(worker, "git", AsyncMock())
     if tier == "go":
@@ -841,10 +848,12 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
         monkeypatch.setattr(worker, "_changed_paths", AsyncMock(return_value=[]))
     else:
         monkeypatch.setattr(worker, "_run_harness", AsyncMock())  # writes no delta
+    if tier == "typescript":
         monkeypatch.setattr(worker, "prepare_dependencies", AsyncMock())
         monkeypatch.setattr(worker, "_lockfile_changed", AsyncMock(return_value=False))
     with monkeypatch.context() as clock:
-        clock.setattr(worker, "target_stamp", lambda: _ago(10))
+        if tier != "python":
+            clock.setattr(worker, "target_stamp", lambda: _ago(10))
         await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
     assert await repo.get_state(org, ns, worker.WATERMARK) == c["a"]
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}

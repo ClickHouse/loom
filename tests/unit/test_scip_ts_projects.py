@@ -635,6 +635,26 @@ def test_a_commit_that_only_retargets_a_link_an_extends_passes_changes_a_config(
     assert select_projects_for_delta(projects, changed) == []
 
 
+def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
+    tmp_path: Path,
+) -> None:
+    """Git reports the deleted link by its own name, which the target no longer holds: the
+    first name on the extends path the target lacks counts as a config."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./shared/real.json"}))
+    _write(tmp_path, "config/real.json", "{}")
+    (tmp_path / "shared").symlink_to("config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    (tmp_path / "shared").unlink()
+    _git(tmp_path, "commit", "-qam", "drop the link")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == ["shared"]
+    projects = ["packages/a", "packages/b"]
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
 def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: Path) -> None:
     """1 answers "no config changed", so a check that cannot answer says otherwise."""
     changed = tmp_path / "changed.txt"

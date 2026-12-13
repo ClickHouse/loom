@@ -317,8 +317,10 @@ async def test_another_tiers_batch_marks_nothing(
     monkeypatch: pytest.MonkeyPatch, producer: str
 ) -> None:
     """Those producers upload one batch for the tree, and a C++ or Python upload is a
-    window: a file the fast tier wrote late is in no window, and a mark would outlive the
-    change the tier already applied."""
+    window: a file the fast tier wrote late is in no window, so no file is marked for its
+    age. The batch still ties the rows newer than its watermark to its commit before the
+    watermark moves (`mark_uncovered`), stamped before that read; here every such row is
+    the batch's own."""
     repo = _Uploads([ScipDelta(commit=C)], producer, rows={"a/x.go"})
     assert not (await _run(monkeypatch, repo)).errors
     key = scip_apply.watermark_key_for(producer)

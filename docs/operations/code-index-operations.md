@@ -1687,8 +1687,8 @@ watermark moves past it, and each pass tries it again until a clone that holds t
 retires it. So does the window of a native watermark whose base the clone lacks: the
 pass keeps the commit in the key before it clears the watermark for a full run. Clear
 the key (`state_key = 'scip_commit_go_deleted_since'`, the delete below) to give up a
-window no clone can read; its deleted files then keep their compiler rows until a full
-run of the tier. A delta refused from a retried module's base holds that module's run
+window no clone can read; its deleted files then keep their compiler rows, which no Go
+run retires and which read stale, as the fast tier's rows of them are gone. A delta refused from a retried module's base holds that module's run
 only: the window's modules still run and the watermark moves on. Each
 refused run is held at its target; a pass with several holds runs the rest. A held
 module is still owed, and the unreachable modules of its pass stay owed with it, running
@@ -1743,7 +1743,11 @@ Go-rows fence before it reads its target, and a batch before its reads (below), 
 Go row stamped before then is there to read. The check reads the entry's mirror on the
 host that runs the build or the apply. Where that host has no mirror, or one without the
 build's commit, the rows read by their age alone (`no mirror here holds` in the log at
-info, or a warning with git's error when the mirror cannot be read).
+info, or a warning with git's error when the mirror cannot be read). Only a Go row is
+stamped as it is inserted, inside its fence. The fast tier stamps a TypeScript, Python or
+C++ row when it builds it and inserts a round's rows when the round ends, so such a row
+built before a move's stamp and inserted after its read reads by its age without being
+tied, until the next apply of the file checks it.
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier

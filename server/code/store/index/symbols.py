@@ -616,7 +616,7 @@ class SymbolsMixin(CodeRepoBase):
         file, or holds no row for it, or a compiler tier marked it (a `SCIP_STALE_PREFIX`
         row, under any tier): its last delta for the file skipped its document, the Go
         watermark moved past a change to the file without applying it, or a build found the
-        row indexed past the build's commit with other bytes (`scip_delta.uncovered_rows`).
+        row indexed past the build's commit with other bytes (`scip_delta.uncovered_of`).
         The fast tier writes a file row when the file's bytes change, so a row newer than
         that time is content the compiler tier's build may not have seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a marked file holds the rows
@@ -749,7 +749,7 @@ class SymbolsMixin(CodeRepoBase):
 
     async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
         """Path -> commit of each `tier` mark a build wrote for a row it did not compile
-        (`REVISION_MARK` and the build's commit, `scip_delta.uncovered_rows`)."""
+        (`REVISION_MARK` and the build's commit, `scip_delta.uncovered_of`)."""
         rows = await self._ch.query_all(
             """
             SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,

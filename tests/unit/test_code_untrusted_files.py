@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
 
@@ -564,7 +564,7 @@ async def test_the_clang_tier_with_no_delta_advances_the_watermark(monkeypatch, 
     res, apply, repo = await _run(scip_delta, _entry("clang"), state)
     assert not res.errors, res.errors
     apply.assert_not_awaited()
-    repo.set_state.assert_any_await("org", "code-clang", "scip_commit", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-clang", "scip_commit", "b" * 40, updated_at=ANY)
 
 
 def _clang_host(monkeypatch, tmp_path: Path) -> None:

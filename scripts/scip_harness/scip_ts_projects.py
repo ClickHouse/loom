@@ -562,8 +562,9 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
     """The `root`-relative names git can report a change of the config at `path` under
     (`path` lexical, under `checkout`): its own, each symlink its resolution passes (a
     directory's on the way, its own, one a link names), and the file it resolves to. A
-    commit that only retargets a link changes the link's name alone. Names outside the
-    checkout add nothing."""
+    commit that only retargets a link changes the link's name alone; one that deletes a
+    link or a directory on the way changes the name of the first one the target lacks.
+    Names outside the checkout add nothing."""
     try:
         todo = [root / Path(os.path.abspath(path)).relative_to(os.path.abspath(checkout))]
     except ValueError:
@@ -577,7 +578,12 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
             continue
         names.add(current.relative_to(root).as_posix())
         for link in [*reversed(current.parents), current]:
-            if link.is_relative_to(root) and link != root and link.is_symlink():
+            if not link.is_relative_to(root) or link == root:
+                continue
+            if not link.is_symlink() and not link.exists():
+                names.add(link.relative_to(root).as_posix())  # deleted, or never there
+                break
+            if link.is_symlink():
                 names.add(link.relative_to(root).as_posix())
                 target = Path(os.path.normpath(link.parent / os.readlink(link)))
                 todo.append(target / current.relative_to(link))

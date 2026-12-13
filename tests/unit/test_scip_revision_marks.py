@@ -158,10 +158,11 @@ async def test_a_failed_mirror_read_ties_no_row(history: dict[str, Any]) -> None
 async def test_a_mark_ends_once_the_row_holds_the_bytes_of_the_build_it_stood_against(
     history: dict[str, Any], entry: None
 ) -> None:
-    """`a.go`'s change past `a` was reverted (its row, at `b` here, holds `a`'s bytes): the
-    compiler rows of `a` describe it, so its mark ends. `b.go`'s row still holds other
-    bytes, a mark of a skipped document is no row's to end, and a mark whose commit the
-    mirror lacks stays."""
+    """`a.go`'s row, at `b` here, holds the bytes of `base`, the commit its mark stood
+    against (the change was reverted): the compiler rows of `base` describe it, so its mark
+    ends. `b.go`'s mark names a commit the mirror lacks, so it stays, and a mark of a
+    skipped document is no row's to end. Then a row that holds other bytes than its mark's
+    commit keeps its mark."""
     c, blobs = history["commits"], history["blobs"]
     marks = {
         "a.go": f"revision:{c['base']}",

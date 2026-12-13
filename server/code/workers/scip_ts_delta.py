@@ -62,8 +62,6 @@ from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from server.code.domain.index.repos import RepoConfig
     from server.code.store.index import CodeRepo
 
@@ -110,15 +108,6 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
     return checkout, bare, None
 
 
-async def _move_watermark(repo: CodeRepo, cfg: RepoConfig, target: str, stamp: datetime) -> None:
-    """Move the watermark to `target`, stamped `stamp`, after marking the files whose
-    fast-tier row the move reads as current and that hold bytes the target lacks
-    (`move_watermark`): a fast tier whose mirror is ahead of this one wrote them."""
-    from server.code.app.index.scip_delta import move_watermark
-
-    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp)
-
-
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResult) -> None:
     stamp = target_stamp()  # before the target: a file row written while it builds is stale
     target = await compiler_target(repo, cfg)
@@ -163,6 +152,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
     env = await asyncio.to_thread(_harness_env, Path("unused"), (), paths, cfg)
     await prepare_dependencies(checkout, cfg.scip_ts_projects, env, force=lockfile_changed)
 
+    from server.code.app.index.scip_delta import apply_delta, move_watermark
+
     with tempfile.TemporaryDirectory(prefix="scip_ts_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"
         await _run_harness(
@@ -181,10 +172,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no TypeScript file changed
             logger.info("code_scip_ts_delta: %s no TypeScript changes in window", cfg.namespace)
-            await _move_watermark(repo, cfg, target, stamp)
+            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp)
             return
-        from server.code.app.index.scip_delta import apply_delta
-
         if not scip_commit:
             # A full run sees the whole tree, so a document with
             # live compiler rows that the new index does not emit is gone
@@ -195,7 +184,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await _move_watermark(repo, cfg, target, stamp)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp)
     result.deltas_applied += 1
     logger.info(
         "code_scip_ts_delta: %s %s..%s applied %s",

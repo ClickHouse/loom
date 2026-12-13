@@ -2109,9 +2109,9 @@ async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_wat
 async def test_a_deletion_window_is_read_in_the_bare_clone(
     tmp_path: Path,
 ) -> None:
-    """The bare clone holds every commit it fetched, so a window from a base the checkout
-    (which holds the target's history only) lacks is read there, from the entry's
-    `git_dir`; a window from one the clone lacks too stays owed."""
+    """A deletion window is read in the entry's bare clone (`git_dir`), which holds every
+    commit it fetched, not in the checkout, which holds the target's history only; a
+    window from a base the clone lacks stays owed."""
 
     def git(*args: str) -> str:
         out = subprocess.run(
@@ -2154,8 +2154,14 @@ async def test_a_window_base_the_checkout_lacks_stays_owed_for_the_full_run(
     monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["a/x.go"]))
+    cfg = _Cfg(git_branch="")
+
+    async def window(repo_dir: Path, base: str, head: str, **kw: Any) -> list[str]:
+        assert repo_dir == Path(cfg.git_dir)  # the bare clone, not the checkout
+        return ["a/x.go"]
+
+    monkeypatch.setattr(w, "_changed_paths", window)
     monkeypatch.setattr(w, "_run_harness", AsyncMock(side_effect=w.BaseUnknown("not in checkout")))
     with pytest.raises(w.BaseUnknown):
-        await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+        await w._run_repo(repo, cfg, w.CodeScipGoDeltaResult())
     assert json.loads(state[w.DELETED_SINCE]) == [_B] and state[w.WATERMARK] == _B

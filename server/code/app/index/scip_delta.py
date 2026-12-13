@@ -545,7 +545,7 @@ async def _mark_stale(
 ) -> None:
     """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
     file marked at `commit`, as is each file this delta applied whose fast-tier row holds
-    bytes the build did not compile (`uncovered_rows`), and the mark of each other file in
+    bytes the build did not compile (`uncovered_of`), and the mark of each other file in
     `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps
     it), as is the mark of a file the commit holds no file at (one the previous build
     deleted, which no apply of this build names again). `marked` is the tier's marks read
