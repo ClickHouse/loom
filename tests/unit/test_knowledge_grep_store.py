@@ -23,6 +23,7 @@ from server.knowledge.domain.list_order import PathBound
 from server.knowledge.store import document_grep
 from server.knowledge.store.document_grep import GrepKey, GrepRow
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clock_fake import ManualClock
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -261,8 +262,9 @@ def test_a_page_returns_no_line_of_a_withheld_copy(
 ) -> None:
     """`run_grep` over the real statements, a batch of one document and then the rest:
     the page reads what is withheld once and returns the matching lines of the documents
-    on each side of a matching copy, and the copy's line only when nothing is withheld. A
-    batch whose key or size statement does not take the page's exclusion fails here."""
+    on each side of a matching copy; its key statements return the copy's address, and
+    the page the copy's line, only when nothing is withheld. A batch whose key or size
+    statement does not take the page's exclusion fails here."""
     ch = _ch(
         tmp_path,
         _doc("a.md", "needle a"),
@@ -278,6 +280,18 @@ def test_a_page_returns_no_line_of_a_withheld_copy(
     monkeypatch.setattr(document_grep, "_default_client", lambda: ch)
     monkeypatch.setattr(copy_freshness, "withheld", read_withheld)
     monkeypatch.setattr(grep, "GREP_FIRST_KEYS", 1)
+    # A statement is a process launch here: on the wall clock a loaded host spends the
+    # page's deadline. One `time` module: grep and grep_match read this clock.
+    monkeypatch.setattr(grep.time, "monotonic", ManualClock(t=50.0).monotonic)
+    read: list[str] = []
+    real_keys = document_grep.grep_keys
+
+    async def grep_keys(*args: Any, **kw: Any) -> list[GrepKey]:
+        keys = await real_keys(*args, **kw)
+        read.extend(key.source_uri for key in keys)
+        return keys
+
+    monkeypatch.setattr(document_grep, "grep_keys", grep_keys)
     request = grep.GrepRequest(
         org="o",
         namespaces=("team",),
@@ -291,6 +305,8 @@ def test_a_page_returns_no_line_of_a_withheld_copy(
     page = asyncio.run(grep.run_grep(request))
     assert [line.source_uri for line in page.lines] == found
     assert (page.scanned_documents, page.truncated) == (len(found), False)
+    # A key the page reads can become its cursor, which carries the address.
+    assert read == found
     assert asked == [("o", "team")]
 
 
