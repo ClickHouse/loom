@@ -215,12 +215,16 @@ def erasure_bodies(
     ]
 
 
-def gc_command(org: str, namespaces: list[str]) -> str:
-    """The operator command that erases namespaces a refused erasure left behind.
-    `--include-registered` because every bench namespace is registered."""
-    shown = " ".join(f"--namespace {ns}" for ns in namespaces[:5])
-    more = " …" if len(namespaces) > 5 else ""
-    return f"loom namespaces-gc --org {org} --include-registered --erase {shown}{more}"
+def gc_command(org: str, namespaces: list[str], *, shown: int = 5) -> str:
+    """The operator command that erases and purges `namespaces`, the first `shown` of them
+    named. `--include-registered` because every bench namespace is registered, and
+    `--idle-hours 0` because a named namespace is the operator's to erase however recent
+    its last write: the default 24 would skip a run's namespaces for a day."""
+    names = " ".join(f"--namespace {ns}" for ns in namespaces[:shown])
+    more = " …" if len(namespaces) > shown else ""
+    return (
+        f"loom namespaces-gc --org {org} --include-registered --idle-hours 0 --erase {names}{more}"
+    )
 
 
 def _names(org: str, namespaces: list[str] | None) -> list[str]:
@@ -267,7 +271,14 @@ async def erase_bench_namespaces(
         except Exception as e:  # noqa: BLE001 — cleanup, never the measurement
             _log_refusal(org, chunk, e)
     if submitted:
-        log.info("erased %d bench namespace(s) in %s (purge=%s)", submitted, org, purge)
+        # A one-namespace erasure tombstones: the server takes no purge for that scope.
+        log.info(
+            "erased %d bench namespace(s) in %s (scope=%s, purge=%s)",
+            submitted,
+            org,
+            scope,
+            purge and scope == "namespace_list",
+        )
     return submitted
 
 

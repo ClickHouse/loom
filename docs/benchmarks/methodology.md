@@ -605,7 +605,9 @@ with an erasure of its own (scope `namespace`), which admin on that namespace ma
 and which tombstones the rows instead of purging them. On a refusal the harness logs the
 `loom namespaces-gc` command. The `namespace_gc` worker purges idle `kind = bench` namespaces after
 `LOOM_NAMESPACE_GC_IDLE_HOURS`, and minted names start with a prefix in
-`LOOM_NAMESPACE_BENCH_PREFIXES`, so aborted runs are found too.
+`LOOM_NAMESPACE_BENCH_PREFIXES`, so aborted runs are found too. The worker reads live rows
+only, so it does not reach the namespaces `bench/raw_sessions.py` tombstones: that run
+prints the `loom namespaces-gc` command that purges them by name.
 
 ### HTTP policy
 

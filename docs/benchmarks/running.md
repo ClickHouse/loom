@@ -1061,10 +1061,13 @@ export LOOM_API_KEY=$(loom mint-token --subject bench-raw-vs-extracted --org dev
 
 The run erases each namespace it wrote with an `erasure.request` of its own (scope
 `namespace`), which admin on that namespace may request: that is why the token carries
-`--roles admin`. An erasure of one namespace tombstones its rows instead of purging them;
-the idle bench-namespace collector, or `loom namespaces-gc --erase`, removes the bytes.
-The preflight erases its probe namespace the same way before any paid call, and a token
-that cannot is refused with the mint command above.
+`--roles admin`. An erasure of one namespace tombstones its rows instead of purging them.
+Neither the idle collector nor a prefix `loom namespaces-gc` scan sees a tombstoned
+namespace, so the bytes stay until you purge the run's namespaces by name:
+`loom namespaces-gc --org <org> --include-registered --idle-hours 0 --erase --namespace <ns> …`.
+The run's last line prints that command with every namespace it erased. The preflight
+erases its probe namespace the same way before any paid call, and a token that cannot is
+refused with the mint command above.
 
 **The data.** LongMemEval-S reads `bench/datasets/longmemeval_s_cleaned.json`
 ([datasets](#third-party-datasets)). BEAM reads its chats from `<OUT>/beam-data`, so a
@@ -1075,9 +1078,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/beam.py --data-dir /tmp/loom_raw_vs_extra
   --fetch "100K:$(seq -s, 1 20);500K:$(seq -s, 1 35)" --dry
 ```
 
-**Load on the server.** The harness waits up to 600 seconds for a Loom call
-(`LOOM_CALL_TIMEOUT_S` in `bench/raw_sessions.py`): an extraction makes more than one model
-call on the server, and a call the harness gave up on still runs and is still paid for. An
+**Load on the server.** The harness waits up to 600 seconds for an extraction, import,
+erasure or other call of its own (`LOOM_CALL_TIMEOUT_S` in `bench/raw_sessions.py`); the
+agent loops' tool calls keep 60 seconds. An extraction makes more than one model call on
+the server, and a call the harness gave up on still runs and is still paid for. An
 extraction is sent once; a 5xx comes back after the server paid for the model, so the item
 breaks instead of paying twice. The extraction and import calls of all items together stay
 at half the server's ClickHouse connection pool (`LOOM_CH_POOL_MAXSIZE` in the env file,

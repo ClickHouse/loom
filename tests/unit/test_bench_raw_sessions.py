@@ -21,6 +21,7 @@ import math
 import re
 import shlex
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -237,6 +238,12 @@ def test_charge_then_erase_per_item(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert len(_positions(world, "erasure.request", probe)) == 1
     assert _positions(world, "erasure.request", probe)[0] < calibrate
     assert world.erased == [probe, first, second]
+    # A one-namespace erasure tombstones, so the last line names every namespace to purge.
+    purge = printed.rstrip().splitlines()[-1]
+    org = record["plan"]["org"]
+    assert purge == raw_sessions.purge_line(org, [probe, first, second])
+    assert f"--org {org} --include-registered --idle-hours 0 --erase" in purge
+    assert all(f"--namespace {ns}" in purge for ns in (probe, first, second))
 
 
 class SlowServer(FakeWorld):
@@ -314,6 +321,27 @@ def test_ingest_calls_in_flight_stay_under_the_bound(
     assert _paid(world, adapter, items, args) == 0
     assert bound in capsys.readouterr().out.splitlines()
     assert world.most_ingest_in_flight == 2
+
+
+def test_extraction_seconds_leave_out_the_wait_for_an_ingest_slot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One slot for the whole run: timed from the slot, the extractions' clocks never
+    # overlap and sum to less than the run's wall time; timed from before the slot, each
+    # also counts the calls queued ahead of it.
+    monkeypatch.setattr(raw_sessions, "server_pool_size", lambda: 2)
+    world = FakeWorld(yields=True)
+    adapter = FakeAdapter(world)
+    items = [make_item(f"q{i}") for i in range(4)]
+    plan_path = _plan(tmp_path, adapter, items, latency_tail=0, full_context=False)
+    args = _args(tmp_path, plan=str(plan_path), concurrency=4)
+    start = time.perf_counter()
+    assert _paid(world, adapter, items, args) == 0
+    wall = time.perf_counter() - start
+    done = raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")
+    assert sum(i["ingest"]["extraction_calls"] for i in done) == 8
+    assert sum(i["ingest"]["extraction_s"] for i in done) < wall
+    capsys.readouterr()
 
 
 def test_store_fingerprint_counts_every_session(
