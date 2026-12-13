@@ -260,3 +260,69 @@ describe("MemoryInspector out-of-date events", () => {
     expect(toast).not.toHaveBeenCalledWith("Marked still true; the out-of-date label is cleared.", "ok");
   });
 });
+
+// A memory past the recheck time its writer set offers Still true and Edit. A verified
+// memory there is confirmed with an attestation that never revokes: Verify would take the
+// attestation away first.
+const DUE: MemoryDetail = {
+  ...MARKED,
+  events: [],
+  verification: "human",
+  verified_by: "human:bob@example.com",
+  verified_at: "2026-11-01T08:00:00Z",
+  recheck_at: "2026-12-09 15:00:00",
+  recheck_after_seconds: 604800,
+  recheck_due: true,
+};
+
+describe("MemoryInspector recheck due", () => {
+  const due = () => screen.getByRole("region", { name: "Due for a recheck" });
+
+  it("says when the time passed, offers Still true and Edit, and nothing while it is not due", async () => {
+    await openDrawer(DUE);
+    expect(
+      within(due()).getByText(
+        "Due for a recheck since 2026-12-09: check it at its source, then mark it still true or edit it.",
+      ),
+    ).toBeVisible();
+    for (const name of ["Still true", "Edit"])
+      expect(within(due()).getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByRole("region", { name: "Out of date" })).toBeNull();
+    expect(await axeViolations(due())).toEqual([]);
+    cleanup();
+
+    await openDrawer({ ...DUE, recheck_due: false });
+    expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
+  });
+
+  it("confirms a verified memory with revoke false and the shown hash, then reads it again", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await openDrawer(DUE);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, recheck_at: "2026-12-17 08:00:00", recheck_due: false });
+    await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Mark as still true, signed as you?",
+      message: "This signs the memory as checked by you now.",
+      confirmLabel: "Still true",
+    });
+    await waitFor(() =>
+      expect(api.verifyMemory).toHaveBeenCalledWith(row, "release/blocker", { revoke: false, ifMatchSha256: "abc" }),
+    );
+    expect(api.verifyMemory).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Marked still true; it is no longer due for a recheck.", "ok"),
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+  });
+
+  it("shows a viewer Still true and Edit unavailable with the role they need", async () => {
+    await openDrawer(DUE, bob, "viewer");
+    for (const name of ["Still true", "Edit"]) {
+      const button = within(due()).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(W);
+      await userEvent.click(button);
+    }
+    expect(api.verifyMemory).not.toHaveBeenCalled();
+  });
+});

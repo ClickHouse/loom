@@ -862,6 +862,35 @@ describe("Assistant: the worklist card", () => {
     expect(row).toHaveTextContent("vendor/rate_limit");
   });
 
+  // Fails when a due row opens nothing, the Review queue, or a copy of the key under another
+  // writer: the drawer it opens offers Still true (MemoryInspector.events.test.tsx).
+  it("a due row opens the drawer under the writer's identity", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("recheck_due", 1, { settle_op: "memory.verify", settle_role: "writer" })],
+      items: [
+        ...WORKLIST.items,
+        item({
+          kind: "recheck_due",
+          memory_id: "r1",
+          memory_key: "vendor/rate_limit",
+          agent: "billing-bot",
+          verified_by: "human:ada",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Due for a recheck");
+    await userEvent.click(within(row).getByRole("button", { name: "Open memory vendor/rate_limit" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "vendor/rate_limit",
+      inspectedAgent: "billing-bot",
+      inspectedOwner: { user_id: "-", session_id: "-" },
+    });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("opens a review at its item on the Stewardship tab", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });

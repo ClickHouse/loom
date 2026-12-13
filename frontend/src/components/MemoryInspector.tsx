@@ -102,8 +102,11 @@ import {
   NO_PERSON_HERE,
   outOfDateLines,
   PERSON_ONLY,
+  RECHECK_DONE,
+  recheckLine,
   STILL_TRUE_DONE,
   STILL_TRUE_TITLE,
+  type StillTrueFor,
   stillTrueMessage,
 } from "../lib/outOfDate";
 import { hasWriterClaim } from "../lib/role";
@@ -838,15 +841,16 @@ export function MemoryInspector({
     toastError(title, e);
   };
 
-  // Still true signs the text the drawer shows as checked after the event that made it out
-  // of date. It always attests, never revokes: Verify toggles, and on a verified memory it
-  // would take the attestation away. A fresh attestation is dated after the event, so the
-  // mark goes, and the row is read again to show that.
-  const onStillTrue = async () => {
+  // Still true signs the text the drawer shows as checked, after the event that made it out
+  // of date or once its recheck time passed. It always attests, never revokes: Verify
+  // toggles, and on a verified memory it would take the attestation away. A fresh
+  // attestation is dated after the event and confirms the recheck time, so the mark goes,
+  // and the row is read again to show that.
+  const onStillTrue = async (what: StillTrueFor) => {
     if (!detail || stillTrueReason) return;
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
-      message: stillTrueMessage(detail.actor ?? "", attester),
+      message: stillTrueMessage(detail.actor ?? "", attester, what),
       confirmLabel: "Still true",
     });
     if (!ok) return;
@@ -861,7 +865,7 @@ export function MemoryInspector({
         return;
       }
       setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
-      toast(STILL_TRUE_DONE, "ok");
+      toast(what === "event" ? STILL_TRUE_DONE : RECHECK_DONE, "ok");
       await reread();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
@@ -1475,7 +1479,7 @@ export function MemoryInspector({
                 <CodeLinks links={detail.code ?? []} />
                 <OutOfDateEvents detail={detail}>
                   <Unavailable reason={stillTrueReason}>
-                    <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
+                    <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue("event")}>
                       Still true
                     </Button>
                   </Unavailable>
@@ -1495,6 +1499,20 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
+                <RecheckDue detail={detail}>
+                  <Unavailable reason={stillTrueReason}>
+                    <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue("recheck")}>
+                      Still true
+                    </Button>
+                  </Unavailable>
+                  {!editing && !renaming && !valueLocked && (
+                    <Unavailable reason={setReason}>
+                      <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
+                        Edit
+                      </Button>
+                    </Unavailable>
+                  )}
+                </RecheckDue>
                 {renaming && (
                   <RenameForm
                     identity={identity}
@@ -2679,6 +2697,22 @@ function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children:
           ))}
           {verifiedBefore && <p className="text-xs text-text-muted">{verifiedBefore}</p>}
         </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>
+    </section>
+  );
+}
+
+/** A memory past the recheck time its writer set, with what settles it: Still true, which
+ *  attests and never revokes, so a verified memory need not lose its attestation first. */
+function RecheckDue({ detail, children }: { detail: MemoryDetail; children: React.ReactNode }) {
+  const line = recheckLine(detail);
+  if (!line) return null;
+  return (
+    <section aria-label="Due for a recheck" className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="flex items-start gap-2">
+        <Icon name="clock" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
+        <p className="text-sm font-medium text-warn">{line}</p>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>
     </section>
