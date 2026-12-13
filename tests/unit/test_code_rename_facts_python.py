@@ -544,7 +544,7 @@ def test_star_specs_fixture_names_and_line_text() -> None:
         f'@pytest.fixture(name="client")\ndef Foo(): pass\nFoo  # {long}\n',
         "Foo",
     )
-    assert (ff.star_specs, ff.star_lines) == ((".models", "typing"), (1, 3))
+    assert ff.star_specs == (".models", "typing")
     assert ff.variables[0].fixture_name == "client"
     assert ff.line_text[0] == (5, "def Foo(): pass")
     assert ff.line_text[1][1].endswith("…") and len(ff.line_text[1][1].encode()) <= 163

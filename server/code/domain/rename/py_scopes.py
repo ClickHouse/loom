@@ -734,19 +734,18 @@ def _all_entry(string: Any, source: bytes) -> bool:
     return exported and enclosing(holder) is None
 
 
-def star_imports(root: Any, source: bytes) -> tuple[tuple[str, int], ...]:
-    """(module as written, line) of each module-level `from m import *` statement."""
+def star_imports(root: Any, source: bytes) -> tuple[str, ...]:
+    """The module, as written, of each module-level `from m import *` statement."""
     if not _STAR.search(source):
         return ()
-    out: list[tuple[str, int]] = []
+    out: list[str] = []
     todo = list(reversed(root.named_children))
     while todo:
         node = todo.pop()
         if node.type == "import_from_statement" and any(
             c.type == "wildcard_import" for c in node.named_children
         ):
-            spec = node_text(node.child_by_field_name("module_name"), source)
-            out.append((spec, node.start_point[0] + 1))
+            out.append(node_text(node.child_by_field_name("module_name"), source))
         elif node.type in _COMPOUND:
             todo.extend(reversed(node.named_children))
     return tuple(out)

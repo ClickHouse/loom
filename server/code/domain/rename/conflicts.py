@@ -1,7 +1,9 @@
 """Shadowing: where the new name would change what a name means once the plan's edits
-apply. It reads the files that keep edits, the files a star import puts in the module
-set, and the modules their other star imports name, with the new name's own
-occurrences and bindings already in their facts. Pure."""
+apply. It reads the files that keep edits and the files a star import puts in the module
+set, with the new name's own occurrences and bindings already in their facts. A star
+import from outside the module set never shadows an edit: `bind.certain` keeps every
+module-scope binding it may rebind out of the diff, and the module set holds no file
+with one. Pure."""
 
 from __future__ import annotations
 
@@ -12,14 +14,14 @@ from server.code.domain.rename.facts import (
     RESOLVED,
     FileFacts,
     Variable,
+    chain,
     class_of,
     lookup_chain,
-    method_of,
     variables_by_scope,
 )
 from server.code.domain.rename.index_facts import IndexFacts
 from server.code.domain.rename.limits import MAX_CONFLICTS
-from server.code.domain.rename.modules import ModuleSet, Resolver, may_export
+from server.code.domain.rename.modules import ModuleSet
 
 Bindings = Mapping[tuple[int, str], tuple[Variable, ...]]
 
@@ -31,20 +33,16 @@ def shadowing(
     place: Placement,
     new: str,
     modules: ModuleSet,
-    resolve: Resolver,
 ) -> list[tuple[str, int]]:
     """(path, line) of every conflict, sorted, at most MAX_CONFLICTS: the new name
     already bound where the target binds (declared), bound between an edited reference
     and the target (capture), or read through the target's scope today (reverse
-    capture: a rename to `len` would take over `len(...)`); the same in a file a star
-    import supplies the target to; in such a file, and in one where the plan renames a
-    module-scope variable, a star import that may supply the new name from a module
-    outside the set, since a later star import rebinds it; and for a member target, a
-    member of that name in the owner's class family or in another base of one of its
-    subclasses. `modules` is the module set `bind` read, and `resolve` the resolver it
-    was built with."""
+    capture: a rename to `len` would take over `len(...)`); in a file a star import puts
+    in the module set, a binding or a free read of the new name, which the star import
+    would then supply; and for a member target, a member of that name in the owner's
+    class family or in another base of one of its subclasses. `modules` is the module
+    set `bind` read."""
     out: set[tuple[str, int]] = set()
-    module_level: set[str] = set()  # files where a module-scope variable is renamed
     for path, targets in sites.targets.items():
         ff = facts[path]
         bound = variables_by_scope(ff)
@@ -53,17 +51,9 @@ def shadowing(
             out.update((path, line) for line in _declared(ff, bound, v, new))
             out.update((path, line) for line in _captured(ff, bound, v, new))
             out.update((path, line) for line in _reverse(ff, v, new))
-            if v.scope == 0:
-                module_level.add(path)
-    for path, reads in sites.star_reads.items():
-        out.update((path, line) for line in _star_captured(facts[path], reads, new))
-    star_files = set(sites.star_reads)
     if place.scope == "module":
-        star_files |= modules.star_paths
-    for path in star_files:
-        out.update((path, line) for line in _star_taken(facts[path], new))
-    for path in star_files | module_level:
-        out.update((path, line) for line in _star_rivals(path, facts, new, modules, resolve))
+        for path in modules.star_paths:
+            out.update((path, line) for line in _star_taken(facts[path], new))
     if place.scope == "member":
         out.update(_members(facts, ix, place, new))
     return sorted(out)[:MAX_CONFLICTS]
@@ -104,17 +94,6 @@ def _reverse(ff: FileFacts, v: Variable, new: str) -> list[int]:
     return out
 
 
-def _star_captured(ff: FileFacts, reads: tuple[int, ...], new: str) -> list[int]:
-    """A renamed read a star import supplies that meets a binding of the new name on its
-    way to the module, which would answer it first."""
-    bound = variables_by_scope(ff)
-    return [
-        r.line
-        for r in (ff.occs[i] for i in reads)
-        if any((s.id, new) in bound for s in lookup_chain(ff.scopes, r.scope))
-    ]
-
-
 def _star_taken(ff: FileFacts, new: str) -> list[int]:
     """In a file a star import will supply the new name to: a module-scope binding of the
     new name, which then decides what the file exports under it, and a free read of the
@@ -122,21 +101,6 @@ def _star_taken(ff: FileFacts, new: str) -> list[int]:
     out = [ff.occs[v.decls[0]].line for v in ff.variables if v.scope == 0 and v.name == new]
     out += [q.line for q in ff.occs if q.name == new and q.role in RESOLVED and q.var < 0]
     return out
-
-
-def _star_rivals(
-    path: str, facts: Mapping[str, FileFacts], new: str, modules: ModuleSet, resolve: Resolver
-) -> list[int]:
-    """The lines of the star imports in `path` that may supply the new name from a module
-    outside the set (`may_export`): which binding of the name the file reads and exports
-    then depends on the statements' order, since a later star import rebinds it."""
-    ff = facts[path]
-    return [
-        line
-        for spec, line in zip(ff.star_specs, ff.star_lines, strict=True)
-        if (r := resolve(path, spec, ff.grammar)).path not in modules.paths
-        and may_export(new, r, facts)
-    ]
 
 
 def _members(
@@ -168,8 +132,14 @@ def _members(
         )
     for path, ff in facts.items():
         for o in ff.occs:
-            method = method_of(ff, o) if o.name == new and o.role == "member" else None
-            cls = class_of(ff, method) if method is not None else None
+            # `self.new` in a method, or in a def or lambda nested in it, whose receiver
+            # may be the method's
+            method = (
+                next((s for s in chain(ff.scopes, o.scope) if s.receiver), None)
+                if o.name == new and o.role == "member"
+                else None
+            )
+            cls = class_of(ff, method) if method and method.receiver == o.receiver else None
             if cls is not None and (
                 (path, cls.id) in place.owner_scopes
                 or (path, cls.line, cls.owner) in lines

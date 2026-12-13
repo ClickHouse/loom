@@ -47,9 +47,10 @@ def _conflicts(
     found = place(ix, facts)
     assert found is not None
     resolve = resolver(ix.includes, ix.roots, ix.indexed)
-    modules = module_set(owner or target.name, {"m.py"}, facts, resolve)
+    decls = found.owner_decls if owner else found.decls
+    modules = module_set(owner or target.name, decls, facts, resolve)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
-    return shadowing(sites, facts, ix, found, new, modules, resolve)
+    return shadowing(sites, facts, ix, found, new, modules)
 
 
 @pytest.mark.parametrize(
@@ -79,9 +80,9 @@ def test_a_module_targets_conflicts(source: str, new: str, lines: list[int]) -> 
     [
         # the alias already names the target; renaming it keeps the alias
         ("from m import Foo as Bar\nBar()\n", "Bar", []),
-        # a read a star import supplies meets the file's own binding of the new name,
-        # which also competes with the star import for what the file exports
-        ("from m import *\nBar = 1\nx = Foo()\n", "Bar", [2, 3]),
+        # the file's own binding of the new name competes with the star import for what
+        # the file exports
+        ("from m import *\nBar = 1\nx = Foo()\n", "Bar", [2]),
         # the star import would supply the new name to a read of a builtin, whether or
         # not the file reads the target
         ("from m import *\nx = Foo()\nlen([])\n", "len", [3]),
@@ -108,37 +109,6 @@ def test_a_barrel_that_binds_the_new_name_beside_a_star_import_of_the_target() -
     }
     found = _conflicts("class Foo: pass\n", "Bar", others=others, includes=includes)
     assert found == [("pkg/__init__.py", 2)]
-
-
-@pytest.mark.parametrize(
-    ("files", "conflict"),
-    [
-        # a barrel: `from pkg import Foo` would become `from pkg import Bar`, which binds
-        # other's Bar, since the later star import wins
-        (
-            {
-                "pkg/__init__.py": "from m import *\nfrom other import *\n",
-                "app/a.py": "from pkg import Foo\n",
-            },
-            ("pkg/__init__.py", 2),
-        ),
-        # a read a star import supplies, an import of the target and the definition itself,
-        # each of which the later star import would rebind
-        ({"use.py": "from m import *\nfrom other import *\nx = Foo()\n"}, ("use.py", 2)),
-        ({"use.py": "from m import Foo\nfrom other import *\nFoo()\n"}, ("use.py", 2)),
-        ({"m.py": "class Foo: pass\nfrom other import *\n"}, ("m.py", 2)),
-    ],
-)
-@pytest.mark.parametrize("other", ["class Bar: pass\n", "class Baz: pass\n"])
-def test_another_star_import_that_may_supply_the_new_name_is_a_conflict(
-    files: dict[str, str], conflict: tuple[str, int], other: str
-) -> None:
-    includes = {p: frozenset({"m.py", "other.py"}) for p in files}
-    includes["app/a.py"] = frozenset({"pkg/__init__.py"})
-    found = _conflicts(
-        "class Foo: pass\n", "Bar", others={**files, "other.py": other}, includes=includes
-    )
-    assert found == ([conflict] if "Bar" in other else [])
 
 
 FIXTURE = Def("m::db", "db", "fixture", "m.py", 2, 3, ("t",))

@@ -87,7 +87,7 @@ class Variable:
     id: int
     name: str
     scope: int  # the scope it binds in, after `global` and `nonlocal`
-    kinds: tuple[VarKind, ...]  # every way it is bound in that scope
+    kinds: tuple[VarKind, ...]  # the kind of each binding token in `decls`, in order
     decls: tuple[int, ...]  # Occ indexes of its binding tokens
     # Each import that binds it, in source order: a try/except fallback binds one name
     # from two modules.
@@ -136,7 +136,6 @@ class FileFacts:
     variables: tuple[Variable, ...]
     occs: tuple[Occ, ...]  # sorted by (line, col)
     star_specs: tuple[str, ...]  # module-scope star imports, as written
-    star_lines: tuple[int, ...]  # the line of each of `star_specs`
     # (line, stripped text up to LINE_TEXT_BYTES) per occurrence line, sorted: a tuple,
     # since one FileFacts is shared across requests
     line_text: tuple[tuple[int, str], ...]
@@ -196,7 +195,7 @@ class Language(Protocol):
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
     def bound_at(self, node: Any, kind: VarKind) -> int: ...
     def literal(self, node: Any, name: str, source: bytes, start: int) -> TextMatch: ...
-    def star_imports(self, root: Any, source: bytes) -> tuple[tuple[str, int], ...]: ...
+    def star_imports(self, root: Any, source: bytes) -> tuple[str, ...]: ...
     def resolve(
         self,
         name: str,
@@ -242,7 +241,7 @@ def failed_facts(
     path: str, blob: str, grammar: str, names: tuple[str, ...], status: Status
 ) -> FileFacts:
     """The facts of a file that could not be read: its status and nothing else."""
-    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), (), ())
+    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), ())
 
 
 def file_facts(
@@ -386,7 +385,6 @@ class _Walk:
 
         newlines = [m.start() for m in re.finditer(b"\n", self.source)]
         occs = tuple(_occ(r, i, var_at, resolve, newlines, unread) for i, r in enumerate(raws))
-        stars = self.lang.star_imports(self.root, self.source)
         return FileFacts(
             path=path,
             blob=blob,
@@ -397,8 +395,7 @@ class _Walk:
             scopes=scopes,
             variables=variables,
             occs=occs,
-            star_specs=tuple(spec for spec, _ in stars),
-            star_lines=tuple(line for _, line in stars),
+            star_specs=self.lang.star_imports(self.root, self.source),
             line_text=_line_text(self.source, newlines, sorted({o.line for o in occs})),
         )
 
@@ -465,7 +462,7 @@ def _variable(
         id=i,
         name=key[1],
         scope=key[0],
-        kinds=tuple(dict.fromkeys(kind for _, kind, _ in found)),
+        kinds=tuple(kind for _, kind, _ in found),
         decls=tuple(idx),
         imports=tuple(
             Import(kind, b.module_spec, b.imported, j) for j, kind, b in found if b.module_spec
@@ -558,11 +555,12 @@ def class_of(ff: FileFacts, method: Scope) -> Scope:
 
 
 def method_of(ff: FileFacts, o: Occ) -> Scope | None:
-    """The method whose receiver `o`'s receiver is (`self.x` in a method taking `self`).
-    A Python receiver is a name, which must resolve to the method's own parameter and be
-    bound nowhere else in the method: it passes through the scopes nested in the method
-    that do not bind it themselves (`def cb(self)`, `lambda self:` and `for self in` do).
-    JS `this` passes through arrow functions only."""
+    """The method whose receiver `o`'s receiver is (`self.x` in a method taking `self`),
+    read in the method's own body: a nested def or lambda between runs later, and its
+    receiver may be another object, while a comprehension passes through. A Python
+    receiver is a name, which must resolve to the method's own parameter and be bound
+    nowhere else in the method (`for self in`, `self = other`). JS `this` passes through
+    arrow functions only."""
     for s in chain(ff.scopes, o.scope):
         if s.receiver:
             if s.receiver != o.receiver:
@@ -571,9 +569,15 @@ def method_of(ff: FileFacts, o: Occ) -> Scope | None:
                 return s
             v = ff.variables[o.receiver_var] if o.receiver_var >= 0 else None
             return s if v is not None and v.scope == s.id and v.kinds == ("param",) else None
-        if o.receiver == "this" and s.kind == "function" and not s.arrow:
+        if s.kind == "function" and not (s.arrow and o.receiver == "this"):
             return None
     return None
+
+
+def function_of(ff: FileFacts, scope: int) -> Scope | None:
+    """The innermost def or lambda around `scope`, `scope` included; None at module or
+    class level."""
+    return next((s for s in chain(ff.scopes, scope) if s.kind == "function"), None)
 
 
 def variables_by_scope(ff: FileFacts) -> dict[tuple[int, str], tuple[Variable, ...]]:

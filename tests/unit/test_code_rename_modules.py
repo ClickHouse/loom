@@ -120,10 +120,16 @@ def _set(
     includes: dict[str, frozenset[str]],
     followed: Set[str] = frozenset(),
 ) -> ModuleSet:
-    """The module set of `name`, with every file read or named by an include indexed."""
-    return module_set(
-        name, def_paths, facts, resolver(includes, {}, _live(facts, includes)), followed
-    )
+    """The module set of `name` declared by its module-scope binding tokens in
+    `def_paths`, with every file read or named by an include indexed."""
+    decls = {
+        (path, i)
+        for path in def_paths
+        for v in facts[path].variables
+        if v.scope == 0 and v.name == name
+        for i in v.decls
+    }
+    return module_set(name, decls, facts, resolver(includes, {}, _live(facts, includes)), followed)
 
 
 def _var(facts: dict[str, FileFacts], path: str, line: int) -> tuple[str, int]:
@@ -197,12 +203,23 @@ def test_a_re_exporter_without_the_name_is_followed_then_joins_the_set() -> None
     assert third.follow == () and third.import_vars == {_var(facts, "app/a.py", 1)}
 
 
-def test_the_star_imports_of_every_file_of_the_set_are_followed() -> None:
-    # what they export under the new name decides whether the rename shadows it
-    files = {"pkg/models.py": "from .base import *\nclass Foo: pass\n"}
-    includes = {"pkg/models.py": frozenset({"pkg/base.py"})}
-    got = _set("Foo", {"pkg/models.py"}, _facts(files, "Foo"), includes)
-    assert got.follow == ("pkg/base.py",)
+@pytest.mark.parametrize(
+    "models", ["class Foo: pass\nfrom .base import *\n", "class Foo: pass\nFoo = wrap(Foo)\n"]
+)
+def test_a_definition_file_that_may_bind_the_name_again_is_lost(models: str) -> None:
+    # its importers may read what the star import or the assignment leaves
+    files = {"pkg/models.py": models, "app/a.py": "from pkg.models import Foo\n"}
+    includes = {
+        "pkg/models.py": frozenset({"pkg/base.py"}),
+        "app/a.py": frozenset({"pkg/models.py"}),
+    }
+    facts = _facts(files, "Foo")
+    # the class statement alone declares the target
+    decls = {("pkg/models.py", next(i for i, o in enumerate(facts["pkg/models.py"].occs)))}
+    got = module_set("Foo", decls, facts, resolver(includes, {}, _live(facts, includes)))
+    # and so is the importer, which re-exports what it reads
+    assert not got.paths and not got.defs and got.lost == {"pkg/models.py", "app/a.py"}
+    assert got.unbound_vars == {_var(facts, "app/a.py", 1)} and got.follow == ()
 
 
 def test_an_alias_import_is_another_name_for_the_target_and_re_exports_nothing() -> None:
@@ -388,8 +405,11 @@ def test_the_module_set_grows_through_a_re_export_chain_of_any_depth() -> None:
 
 
 @pytest.mark.parametrize("own", ["from .a import *\n", "from .a import Foo\n"])
-def test_a_barrel_re_exports_the_target_once_its_other_star_imports_are_read(own: str) -> None:
-    # until pkg.b is read, it may bind another Foo, which its later star import exports
+def test_a_barrel_with_another_star_import_is_lost_and_its_module_is_not_followed(
+    own: str,
+) -> None:
+    # pkg.b may bind another Foo, which its later star import exports, whatever reading
+    # it shows: facts see neither its `__all__` nor what it sets through `globals()`
     files = {
         "pkg/a.py": "class Foo: pass\n",
         "pkg/__init__.py": f"{own}from .b import *\n",
@@ -400,10 +420,9 @@ def test_a_barrel_re_exports_the_target_once_its_other_star_imports_are_read(own
         "app/use.py": frozenset({"pkg/__init__.py"}),
     }
     facts = _facts(files, "Foo")
-    first = _set("Foo", {"pkg/a.py"}, facts, includes)
-    assert first.follow == ("pkg/b.py",) and "pkg/__init__.py" not in first.paths
-    assert _var(facts, "app/use.py", 1) in first.unbound_vars
-    facts |= _facts({"pkg/b.py": "def helper(): pass\n"}, "Foo")
-    second = _set("Foo", {"pkg/a.py"}, facts, includes, {"pkg/b.py"})
-    assert "pkg/__init__.py" in second.paths and second.follow == ()
-    assert _var(facts, "app/use.py", 1) in second.import_vars and not second.unbound_vars
+    for got in (
+        _set("Foo", {"pkg/a.py"}, facts, includes),
+        _set("Foo", {"pkg/a.py"}, facts | _facts({"pkg/b.py": "x = 1\n"}, "Foo"), includes),
+    ):
+        assert got.follow == () and "pkg/__init__.py" in got.lost - got.paths
+        assert _var(facts, "app/use.py", 1) in got.unbound_vars and not got.import_vars

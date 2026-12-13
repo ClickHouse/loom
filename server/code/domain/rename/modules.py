@@ -6,8 +6,12 @@ package (`pkg.models` after `import pkg`) is its indexed submodule. An include w
 module only ends with an absolute specifier, under no root the ladder knows, leaves it
 unbound, since another module of the name may be meant. A binding is the target's when
 that file defines or re-exports the name: the module set, grown to a fixpoint through
-re-exports and star imports. `from pkg import Foo` names the target through `pkg` only:
-when `pkg/Foo.py` is a submodule, it binds that module. Pure.
+re-exports and star imports. The set holds a file only when what it exports under the
+name is proven: a star import of a module outside the set may bind any name, since facts
+see neither its `__all__` nor what it sets through `globals()` (`foreign_star`), and a
+binding beside an import or a declaration may leave another object. `from pkg import
+Foo` names the target through `pkg` only: when `pkg/Foo.py` is a submodule, it binds
+that module. Pure.
 
 Python is resolved here; TypeScript and JavaScript add their ladder to `_RESOLVERS`.
 """
@@ -48,6 +52,9 @@ _Resolve = Callable[[str, FileFacts, Iterable[str]], list[Resolved]]
 @dataclass(frozen=True, slots=True)
 class ModuleSet:
     paths: frozenset[str]  # the files that define or re-export the name
+    # the definition files of `paths`, with their stub twins: a dotted string names the
+    # target only through one of them
+    defs: frozenset[str]
     star_paths: frozenset[str]  # the files of `paths` with a star import of one of them
     import_vars: frozenset[tuple[str, int]]  # (path, variable id): imports of the target
     # (path, variable id): `from m import X as Y` of the target, which binds another name
@@ -55,14 +62,16 @@ class ModuleSet:
     reexports: frozenset[tuple[str, int]]  # (path, occ index): `export {X} from` of the target
     # (path, variable id): imports of the name whose module is unbound (`Resolved`), is
     # not read yet (in `follow`), was not read or parsed, or is lost (it exports the name
-    # from what cannot be traced); or whose imports disagree (a try/except fallback from
-    # another module)
+    # from what cannot be traced); whose imports disagree (a try/except fallback from
+    # another module); or that are bound other than by imports, or sit at module scope
+    # beside a star import of a module outside the set
     unbound_vars: frozenset[tuple[str, int]]
     # (path, occ index): an aliased import or a module's member of the name whose module
     # is not read yet, was not read or parsed, or is lost
     unbound_sites: frozenset[tuple[str, int]]
     # the files outside `paths` that may export the target under its name in a way the
-    # set cannot trace, so a dotted string naming one is left to the agent (`_pending`)
+    # set cannot trace, so a dotted string naming one is left to the agent: a definition
+    # file the set cannot trace (`_traced`), and the files `_pending` loses
     lost: frozenset[str]
     # indexed files to parse for the name and call again with: until they are read, the
     # imports through them are unbound
@@ -229,16 +238,23 @@ def imported_only(v: Variable) -> bool:
     return len(v.decls) == len(v.imports)
 
 
+def foreign_star(path: str, ff: FileFacts, resolve: Resolver, paths: Set[str]) -> bool:
+    """Whether a module-scope star import in `path` names a module outside `paths`: it
+    may bind any name, after the file's own binding of it, since facts see neither its
+    `__all__` nor what it sets through `globals()`."""
+    return any(resolve(path, s, ff.grammar).path not in paths for s in ff.star_specs)
+
+
 def _stub_twin(path: str) -> str:
     if path.endswith(".pyi"):
         return path[:-1]
     return f"{path}i" if path.endswith(".py") else ""
 
 
-def may_export(name: str, r: Resolved, facts: Mapping[str, FileFacts]) -> bool:
-    """Whether the module a star import names may export a binding of `name` to it: one
-    that is no repository file, was not read or did not parse, binds the name at module
-    scope, or has star imports of its own."""
+def _may_export(name: str, r: Resolved, facts: Mapping[str, FileFacts]) -> bool:
+    """Whether the module an import names may hand out a binding of `name` other than
+    through its `__getattr__`: one that is no repository file, was not read or did not
+    parse, binds the name at module scope, or has star imports."""
     ff = facts.get(r.path) if r.kind == "path" else None
     return (
         ff is None
@@ -261,20 +277,24 @@ class _Growth:
 
 def module_set(
     name: str,
-    def_paths: Set[str],
+    decls: Set[tuple[str, int]],
     facts: Mapping[str, FileFacts],
     resolve: Resolver,
     followed: Set[str] = frozenset(),
 ) -> ModuleSet:
-    """The files that define or re-export `name` (from `def_paths` and their stub twins),
-    and the import variables, in any scope, whose every import names one of them. Imports
+    """The files that define or re-export `name`, and the import variables, in any scope,
+    whose every binding is an import of it from one of them. `decls` holds the (path, occ
+    index) of the name's declaration tokens: a module target's own (`Placement.decls`),
+    or its owner class's for a member target (`Placement.owner_decls`); their files start
+    the set with their stub twins when the set can trace them (`_traced`). Imports
     resolve with `resolve`, the plan's one `resolver`. `facts` holds the parsed
     candidates and the files followed so far (`followed`, read or not); an import whose
     file is not in `facts` asks for it in `follow`, up to MAX_FOLLOW files a plan, and is
     unbound until it is read, or past that cap. Rounds run until one adds no file: the
     sets only grow, so there are at most as many rounds as files. The caller's rounds of
     reading `follow` and calling again are bounded apart (MODULE_ROUNDS)."""
-    g = _Growth({p for d in def_paths for p in (d, _stub_twin(d)) if p})
+    defs, untraced = _traced(name, decls, facts, resolve)
+    g = _Growth(set(defs))
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
 
     def resolved(path: str, ff: FileFacts, specs: Iterable[str]) -> list[Resolved]:
@@ -284,12 +304,13 @@ def module_set(
     while grown:
         size = len(g.paths)
         for path, ff in parsed:
-            _grow(name, path, ff, facts, resolved, g)
+            _grow(name, path, ff, resolve, g)
         grown = len(g.paths) > size
     reads = _Follow(facts, followed)
-    unbound, sites, lost = _pending(name, parsed, resolved, g, reads)
+    unbound, sites, lost = _pending(name, parsed, resolved, g, reads, untraced)
     return ModuleSet(
         paths=frozenset(g.paths),
+        defs=frozenset(defs),
         star_paths=frozenset(g.stars & g.paths),
         import_vars=frozenset(g.marked),
         aliases=frozenset(g.aliases),
@@ -301,41 +322,57 @@ def module_set(
     )
 
 
-def _grow(
-    name: str,
-    path: str,
-    ff: FileFacts,
-    facts: Mapping[str, FileFacts],
-    resolved: _Resolve,
-    g: _Growth,
-) -> None:
+def _traced(
+    name: str, decls: Set[tuple[str, int]], facts: Mapping[str, FileFacts], resolve: Resolver
+) -> tuple[set[str], set[str]]:
+    """(the definition files the set starts from, with their stub twins; the definition
+    files it loses). A definition file is lost when its importers may read another
+    object under the name: its module-scope binding of the name has a token beside the
+    declarations (`Foo = wrap(Foo)`, a try/except fallback import, `del Foo`, a
+    `global Foo` assignment in a function), it has none, or a star import names a module
+    outside the definition files (`foreign_star`)."""
+    tokens: dict[str, set[int]] = {}
+    for path, i in decls:
+        tokens.setdefault(path, set()).add(i)
+    starts = {p for d in tokens for p in (d, _stub_twin(d)) if p}
+    defs: set[str] = set()
+    lost: set[str] = set()
+    for path, mine in tokens.items():
+        ff = facts[path]
+        own = [v for v in ff.variables if v.scope == 0 and v.name == name]
+        alone = bool(own) and all(mine.issuperset(v.decls) for v in own)
+        (defs if alone and not foreign_star(path, ff, resolve, starts) else lost).add(path)
+    # a twin that declares the name itself is traced on its own terms
+    defs.update(t for d in list(defs) if (t := _stub_twin(d)) and t not in tokens)
+    return defs, lost
+
+
+def _grow(name: str, path: str, ff: FileFacts, resolve: Resolver, g: _Growth) -> None:
     """One round over one file: mark its imports of the target, by name or under an
     alias, and add it to `g.paths` when it re-exports the target (a Python module-level
     import of the name always does). Every import of a variable must reach the set, and
-    a variable is marked only when every binding of it is an import: a class or an
-    assignment that binds it too (`class Foo(Foo)`, `Foo = wrap(Foo)`) may leave another
-    object. A file whose star import reaches the set goes to `g.stars`, and to `g.paths`
-    unless it binds the name itself. Which binding of the name a module ends with
-    depends on its statements' order, so a module-level import of the target is marked,
-    and a star import of it re-exported, only when none of the file's other star imports
-    may export another binding of the name (`may_export`). An unmarked import is left to
-    `_pending`, and its file is lost to its importers."""
-    found = resolved(path, ff, ff.star_specs)
-    others = [r for r in found if r.path not in g.paths]
-    alone = not any(may_export(name, r, facts) for r in others)
+    a variable is marked, or taken as an alias, only when every binding of it is an
+    import: a class or an assignment that binds it too (`class Foo(Foo)`,
+    `Foo = wrap(Foo)`) may leave another object. A file whose star import reaches the
+    set goes to `g.stars`, and to `g.paths` unless it binds the name itself. Which
+    binding of the name a module ends with depends on its statements' order, so a
+    module-level import of the target is marked, and a star import of it re-exported,
+    only when the file has no star import of a module outside the set (`foreign_star`).
+    An unmarked import is left to `_pending`, and its file is lost to its importers."""
+    alone = not foreign_star(path, ff, resolve, g.paths)
 
     def into(spec: str) -> bool:
-        return resolved(path, ff, [spec])[0].path in g.paths
+        return resolve(path, spec, ff.grammar).path in g.paths
 
     for v in ff.variables:
         key = (path, v.id)
         if key in g.marked or key in g.aliases or not _imports_name(v, name):
             continue
-        if not all(into(imp.module_spec) for imp in v.imports):
+        if not imported_only(v) or not all(into(imp.module_spec) for imp in v.imports):
             continue
         if v.name != name:
             g.aliases.add(key)
-        elif (v.scope != 0 or alone) and imported_only(v):
+        elif v.scope != 0 or alone:
             g.marked.add(key)
             if _reexports(ff, v):
                 g.paths.add(path)
@@ -343,7 +380,7 @@ def _grow(
         if o.role == "reexport_spec" and o.name == name and into(o.spec):
             g.reexports.add((path, i))
             g.paths.add(path)
-    if len(others) < len(found):
+    if any(map(into, ff.star_specs)):
         g.stars.add(path)
         own = any(
             v.scope == 0 and v.name == name and (path, v.id) not in g.marked for v in ff.variables
@@ -391,6 +428,7 @@ def _pending(
     resolved: _Resolve,
     g: _Growth,
     reads: _Follow,
+    untraced: set[str],
 ) -> tuple[set[tuple[str, int]], set[tuple[str, int]], set[str]]:
     """(unbound import variables, unbound sites, lost files), asking `reads` for the
     files they need. An import of the name whose module resolves to a file not parsed
@@ -400,18 +438,16 @@ def _pending(
     follow cap, to a lost file, or to a file that may hand out the name only from a
     module `__getattr__` (`_getattr_only`) is unbound too, and so is a variable that
     only some of its imports bind to the target, or that `_grow` left unmarked: beside a
-    star import, or bound other than by imports. A file outside the set is lost when
-    what it exports under the name cannot be traced: a star import of it reaches the
+    star import of a module outside the set, or bound other than by imports. A file
+    outside the set is lost when what it exports under the name cannot be traced: it is
+    a definition file the set cannot trace (`untraced`), a star import of it reaches the
     set, its own module-level import of the name is unbound, or a star import of it
     names a lost file or one the import cannot be traced through. The modules a file
-    outside the set star-imports are followed: a chain of barrels re-exports through
-    files without the name, and a star import of the set stands only once `may_export`
-    has read the modules the file's other star imports name. So are those of every file
-    of the set: `bind` reads a free read of the name there through them, and shadowing
-    what they may export under the new name. `parsed` holds the files of `reads.facts`
+    outside the set and not lost star-imports are followed: a chain of barrels
+    re-exports through files without the name. `parsed` holds the files of `reads.facts`
     that parsed, by path."""
     unbound: set[tuple[str, int]] = set()
-    lost = g.stars - g.paths
+    lost = (g.stars - g.paths) | untraced
     read: list[_Read] = []
     for path, ff in parsed:
         for v in ff.variables:
@@ -434,10 +470,10 @@ def _pending(
     # each file outside the set with what its star imports name, when it is not lost
     stars: list[tuple[str, list[Resolved]]] = []
     for path, ff in parsed:
+        if path in g.paths or path in lost or not ff.star_specs:
+            continue
         found = resolved(path, ff, ff.star_specs)
         reads.ask(found)
-        if path in g.paths or not found:
-            continue
         if not reads.all_read(found) or any(r.kind == "unbound" for r in found):
             lost.add(path)
         else:
@@ -461,7 +497,7 @@ def _getattr_only(
     module's `__getattr__` (PEP 562), which may return the target, or fails."""
     return any(
         r.kind == "path"
-        and not may_export(name, r, facts)
+        and not _may_export(name, r, facts)
         and resolved(path, ff, [join_spec(spec, name)])[0].kind != "path"
         for spec, r in zip(specs, found, strict=True)
     )

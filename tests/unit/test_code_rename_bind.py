@@ -76,9 +76,9 @@ def _run(
     ix = replace(ix, indexed=ix.indexed.union(files, ix.includes, *ix.includes.values()))
     found = place(ix, facts)
     assert found is not None
-    defined = {ix.family.owner.path} if owner and ix.family else {d.path for d in ix.target}
     resolve = resolver(ix.includes, ix.roots, ix.indexed)
-    modules = module_set(owner or head.name, defined, facts, resolve)
+    decls = found.owner_decls if owner else found.decls
+    modules = module_set(owner or head.name, decls, facts, resolve)
     sites = bind(found, ix, facts, facts.keys(), states or {}, modules, resolve, "Bar")
     return _labels(sites), found
 
@@ -93,8 +93,7 @@ def _bind(
     found = place(ix, facts)
     assert found is not None
     resolve = resolver(ix.includes, ix.roots, ix.indexed)
-    defined = {d.path for d in ix.target}
-    modules = module_set(ix.target[0].name, defined, facts, resolve, followed)
+    modules = module_set(ix.target[0].name, found.decls, facts, resolve, followed)
     keys = facts.keys() if candidates is None else candidates
     return bind(found, ix, facts, keys, {}, modules, resolve, "Bar")
 
@@ -129,13 +128,12 @@ def _use(source: str) -> dict[int, str]:
         ("import importlib\nimportlib.import_module(x).Foo\n", {2: "dynamic_dispatch"}),
         ('__import__("pkg.models").models.Foo\n', {1: "dynamic_dispatch"}),
         ("x.Foo\nFoo = 1\nFoo\n", {}),  # another variable, and a member of another object
-        ("from pkg.models import *\nFoo()\n", {2: "edit"}),
         ("from pkg.models import *\nfrom other import *\nFoo()\n", {3: "star_import"}),
         # a class body runs with its statement, before the module binds its own Foo, which
         # competes with the star import
         (
             "from pkg.models import *\nclass C:\n    kind = Foo\nFoo = 1\n",
-            {3: "edit", 4: "star_import"},
+            {3: "star_import", 4: "star_import"},
         ),
         # the star import supplies Foo when it runs, or when it runs last
         (
@@ -163,21 +161,6 @@ def _use(source: str) -> dict[int, str]:
             {1: "edit", 2: "annotation_string+edit"},
         ),
         ('def f(x: "Foo"): pass\nFoo = 1\n', {}),  # the module's own Foo is another
-        # a string annotation reads the name from the scopes around it: a class body's or
-        # a function's own Foo is another, a function's import of the target is the target
-        (
-            "from pkg.models import Foo\nclass Form:\n    class Foo: ...\n"
-            '    def build(self) -> "Foo": ...\n',
-            {1: "edit"},
-        ),
-        (
-            'from pkg.models import Foo\ndef f():\n    Foo = make()\n    x: "Foo" = Foo\n',
-            {1: "edit"},
-        ),
-        (
-            'def f():\n    from pkg.models import Foo\n    x: "Foo" = Foo()\n',
-            {2: "edit", 3: "edit"},
-        ),
         # a type parameter, which the annotations of its def or class read
         ("from pkg.models import Foo\ndef f[Foo](x: Foo) -> Foo: ...\n", {1: "edit"}),
         ("from pkg.models import Foo\nclass C[Foo](list[Foo]): ...\n", {1: "edit"}),
@@ -366,63 +349,6 @@ def test_a_star_import_of_a_module_that_may_bind_another_foo_is_left_to_check(
     assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "star_import"}
 
 
-def test_a_second_star_import_is_followed_before_a_free_read_is_renamed() -> None:
-    use = "from pkg.models import *\nfrom pkg.helpers import *\nFoo()\n"
-    facts = _parse({"pkg/models.py": MODELS, "app/use.py": use}, ("Foo", "Bar"))
-    includes = {"app/use.py": frozenset({FOO.path, "pkg/helpers.py"})}
-    ix = _ix(FOO, includes=includes, indexed=frozenset({"pkg/helpers.py", *facts}))
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
-    # until pkg.helpers is read, it may export another Foo
-    assert module_set("Foo", {FOO.path}, facts, resolve).follow == ("pkg/helpers.py",)
-    labels = _labels(_bind(ix, facts))
-    assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "star_import"}
-    facts |= _parse({"pkg/helpers.py": "def helper(): pass\n"}, ("Foo", "Bar"))
-    assert module_set("Foo", {FOO.path}, facts, resolve, {"pkg/helpers.py"}).follow == ()
-    labels = _labels(_bind(ix, facts, {"pkg/helpers.py"}))
-    assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "edit"}
-
-
-CONFIG = Def("pkg.a::Config", "Config", "class", "pkg/a.py", 1, 1, ("t",))
-
-
-@pytest.mark.parametrize("own", ["from .a import *\n", "from .a import Config\n"])
-@pytest.mark.parametrize(
-    ("other", "lost"), [("class Config: pass\n", True), ("def helper(): pass\n", False)]
-)
-def test_a_barrel_re_exports_the_target_only_when_no_other_star_import_may_bind_it(
-    own: str, other: str, lost: bool
-) -> None:
-    # `pkg.Config` is b's when b binds one: its star import runs last
-    files = {
-        "pkg/a.py": "class Config: pass\n",
-        "pkg/b.py": other,
-        "pkg/__init__.py": f"{own}from .b import *\n",
-        "app/use.py": "from pkg import Config\nConfig()\n",
-    }
-    includes = {
-        "pkg/__init__.py": frozenset({"pkg/a.py", "pkg/b.py"}),
-        "app/use.py": frozenset({"pkg/__init__.py"}),
-    }
-    same = (CONFIG, replace(CONFIG, qualified_name="pkg.b::Config", path="pkg/b.py", ids=("o",)))
-    labels, _ = _run(files, _ix(CONFIG, same_name=same if lost else (CONFIG,), includes=includes))
-    use = "unbound_import" if lost else "edit"
-    expected = {("pkg/a.py", 1): "edit", ("app/use.py", 1): use, ("app/use.py", 2): use}
-    if "import Config" in own:
-        expected["pkg/__init__.py", 1] = use
-    assert labels == expected
-
-
-def test_a_free_read_of_a_builtins_name_is_left_to_check_under_a_star_import() -> None:
-    # `__all__` keeps the star import from supplying `open`: the read is the builtin's
-    target = Def("pkg.io::open", "open", "function", "pkg/io.py", 2, 2, ("t",))
-    files = {
-        "pkg/io.py": '__all__ = ["Reader"]\ndef open(path): pass\n',
-        "app/use.py": 'from pkg.io import *\nopen("x")\n',
-    }
-    labels, _ = _run(files, _ix(target, includes={"app/use.py": frozenset({"pkg/io.py"})}))
-    assert labels == {("pkg/io.py", 2): "edit", ("app/use.py", 2): "star_import"}
-
-
 def test_a_dotted_string_names_a_module_under_a_src_root() -> None:
     target = replace(FOO, qualified_name="src.pkg.models::Foo", path="src/pkg/models.py")
     files = {
@@ -537,8 +463,9 @@ def test_an_import_of_a_files_fallback_import_is_left_to_check() -> None:
     }
 
 
-def test_a_fallback_import_beside_the_definition_keeps_the_file_for_the_agent() -> None:
-    # renaming the def alone would leave the module binding the old name from the import
+def test_a_fallback_import_beside_the_definition_leaves_the_target_to_the_agent() -> None:
+    # `pkg.json.dumps` may be `_speedups.dumps`: renaming the def alone would leave the
+    # module binding the old name from the import, and its importers reading either
     files = {
         "pkg/json.py": "try:\n    from ._speedups import dumps\nexcept ImportError:\n"
         "    def dumps(obj): ...\ndumps(1)\n",
@@ -548,10 +475,8 @@ def test_a_fallback_import_beside_the_definition_keeps_the_file_for_the_agent() 
     labels, found = _run(files, ix)
     assert len(found.decls) == 1 and len(found.variables) == 1
     assert labels == {
-        ("pkg/json.py", 2): "unbound_import",
-        ("pkg/json.py", 4): "file_not_edited",
-        ("pkg/json.py", 5): "file_not_edited",
-        ("app/use.py", 1): "edit",
+        **{("pkg/json.py", n): "rebound_name" for n in (2, 4, 5)},
+        ("app/use.py", 1): "unbound_import",
     }
 
 
@@ -617,8 +542,8 @@ def test_a_module_that_star_imports_the_target_and_binds_the_name_is_left_to_che
     labels, _ = _run(files, _ix(FOO, includes=includes))
     assert labels == {
         ("pkg/models.py", 1): "edit",
-        # the base, which the star import supplies, and the class it competes with
-        ("pkg/compat.py", 2): "edit+star_import",
+        # the base, which only the star import supplies, and the class it competes with
+        ("pkg/compat.py", 2): "star_import",
         ("app/use.py", 1): "unbound_import",
         ("app/use.py", 2): "unbound_import",
     }
@@ -848,7 +773,9 @@ def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
     )
     ix = _ix(FOO, includes=BARREL)
     resolve = resolver(ix.includes, ix.roots, ix.indexed)
-    assert module_set("Foo", {FOO.path}, facts, resolve).follow == ("pkg/__init__.py",)
+    found = place(ix, facts)
+    assert found is not None
+    assert module_set("Foo", found.decls, facts, resolve).follow == ("pkg/__init__.py",)
     assert _labels(_bind(ix, facts)) == {
         ("pkg/models.py", 1): "edit",
         ("app/use.py", 1): "unbound_import",
@@ -1064,7 +991,7 @@ def test_a_member_targets_uses(use: str, expected: dict[int, str]) -> None:
 
 def test_a_receiver_a_nested_scope_or_the_method_rebinds_is_not_the_methods() -> None:
     # a nested def's or lambda's parameter, a comprehension's target and a rebinding in
-    # the method may be any object; a closure without its own `self` reads the method's
+    # the method may be any object, and a closure reads the method's `self` late
     run = (
         "    def run(self, items):\n"
         "        def cb(self):\n"
@@ -1077,10 +1004,9 @@ def test_a_receiver_a_nested_scope_or_the_method_rebinds_is_not_the_methods() ->
         "        return self.save()\n"
     )
     labels = _member("", files={"pkg/models.py": MEMBER_MODELS + run})
-    assert {line: labels[("pkg/models.py", line)] for line in (16, 17, 18, 19, 22)} == {
-        **dict.fromkeys((16, 17, 18, 22), "dynamic_dispatch"),
-        19: "edit",
-    }
+    assert {line: labels[("pkg/models.py", line)] for line in (16, 17, 18, 19, 22)} == (
+        dict.fromkeys((16, 17, 18, 19, 22), "dynamic_dispatch")
+    )
 
 
 def test_a_member_on_another_class_that_defines_the_name_is_not_the_target() -> None:
@@ -1238,11 +1164,11 @@ def test_a_subclass_with_another_base_leaves_the_familys_receivers_to_check(
     labels = _member("", family=family, files={"pkg/models.py": models})
     expected = {
         ("pkg/models.py", 2): "edit",
-        ("pkg/models.py", 4): "override_family",
+        ("pkg/models.py", 4): "dynamic_dispatch",
         ("pkg/models.py", 7): "override_family",
     }
     if calls:
-        expected["pkg/models.py", 9] = "override_family"
+        expected["pkg/models.py", 9] = "dynamic_dispatch"
     assert labels == expected
 
 
@@ -1278,7 +1204,7 @@ def test_a_subclass_with_another_base_beyond_the_parse_leaves_the_familys_receiv
     labels = _member("", family=family, files={"pkg/models.py": MIXED_MODELS})
     assert labels == {
         ("pkg/models.py", 2): "edit",
-        ("pkg/models.py", 4): "override_family",
+        ("pkg/models.py", 4): "dynamic_dispatch",
         site: "override_family",
     }
 
@@ -1415,13 +1341,239 @@ def test_no_declaration_in_the_definition_file_is_no_placement() -> None:
     assert place(_ix(FOO), facts) is None
 
 
+# The certainty gate: one test per disqualifier, each a site and never an edit.
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "Foo = wrap(Foo)\n",
+        "from pkg.compat import Foo\n",
+        "for Foo in plugins:\n    pass\n",
+        "with make() as Foo:\n    pass\n",
+        "try:\n    pass\nexcept Exception as Foo:\n    pass\n",
+        "del Foo\n",
+        "def install():\n    global Foo\n    Foo = impl\n",
+        "def Foo():\n    pass\n",
+        "(Foo := make())\n",
+        "match x:\n    case Foo:\n        pass\n",
+    ],
+)
+def test_any_other_binding_of_the_targets_variable_leaves_it_to_the_agent(rebind: str) -> None:
+    # `pkg.models.Foo` may be what the other binding leaves, which its importers read
+    files = {
+        "pkg/models.py": f"{MODELS}{rebind}",
+        "app/use.py": "from pkg.models import Foo\nFoo()\n",
+    }
+    labels, found = _run(files, _ix(FOO, includes=USES_MODELS))
+    assert found.decls == {("pkg/models.py", 0)}
+    assert {v for (path, _), v in labels.items() if path == "pkg/models.py"} == {"rebound_name"}
+    assert {k: v for k, v in labels.items() if k[0] == "app/use.py"} == {
+        ("app/use.py", 1): "unbound_import",
+        ("app/use.py", 2): "unbound_import",
+    }
+
+
+def test_a_fixture_request_its_function_binds_again_is_left_to_check() -> None:
+    files = {
+        "tests/conftest.py": CONFTEST,
+        "tests/test_a.py": "def test_a(db):\n    db = db.clone()\n    assert db\n",
+    }
+    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
+    labels, _ = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 1): (hit,)}))
+    assert {k[1]: v for k, v in labels.items() if k[0] == "tests/test_a.py"} == dict.fromkeys(
+        (1, 2, 3), "rebound_name"
+    )
+
+
+@pytest.mark.parametrize("helpers", ["globals().update(PLUGINS)\n", "def helper(): pass\n"])
+def test_a_free_read_only_a_star_import_supplies_is_left_to_check(helpers: str) -> None:
+    # facts see neither `__all__` nor `globals()`: `Foo` may be what PLUGINS holds, and
+    # with one star import, `__all__` may leave it to a builtin
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/helpers.py": helpers,
+        "app/one.py": "from pkg.models import *\nFoo()\n",
+        "app/two.py": "from pkg.models import *\nfrom pkg.helpers import *\nFoo()\n",
+    }
+    includes = {p: frozenset({FOO.path, "pkg/helpers.py"}) for p in ("app/one.py", "app/two.py")}
+    labels, _ = _run(files, _ix(FOO, includes=includes))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("app/one.py", 2): "star_import",
+        ("app/two.py", 3): "star_import",
+    }
+
+
+def test_a_star_import_beside_the_definition_leaves_the_target_to_the_agent() -> None:
+    # the star import runs last: `pkg.models.Foo` is compat's class, which a star import
+    # of pkg.models may supply beside another binding of the name
+    files = {
+        "pkg/models.py": f"{MODELS}from pkg.compat import *\n",
+        "pkg/compat.py": "class Foo: pass\n",
+        "app/use.py": "from pkg.models import Foo\nFoo()\nimport pkg.models\npkg.models.Foo()\n"
+        'patch("pkg.models.Foo")\n',
+        "app/star.py": "try:\n    from pkg.models import *\nexcept ImportError:\n    Foo = None\n",
+    }
+    includes = {
+        "pkg/models.py": frozenset({"pkg/compat.py"}),
+        "app/use.py": frozenset({"pkg/models.py"}),
+        "app/star.py": frozenset({"pkg/models.py"}),
+    }
+    labels, _ = _run(files, _ix(FOO, includes=includes))
+    assert labels == {
+        ("pkg/models.py", 1): "star_import",
+        **{("app/use.py", n): "unbound_import" for n in (1, 2, 4)},
+        ("app/use.py", 5): "name_in_string",
+        ("app/star.py", 4): "star_import",
+    }
+
+
+def test_a_star_import_beside_the_owner_leaves_its_class_to_the_agent() -> None:
+    # `Owner` may be compat's after the star import, here and for importers; its methods'
+    # `self` is the class statement's
+    models = f"{MEMBER_MODELS}from pkg.compat import *\nOwner.save(x)\n"
+    use = "from pkg.models import Owner\nOwner.save(x)\n"
+    labels = _member(use, files={"pkg/models.py": models, "pkg/compat.py": "class Owner: pass\n"})
+    assert labels[("pkg/models.py", 3)] == "edit"
+    assert labels[("pkg/models.py", 15)] == "dynamic_dispatch"
+    assert labels[("app/use.py", 2)] == "dynamic_dispatch"
+
+
+CONFIG = Def("pkg.a::Config", "Config", "class", "pkg/a.py", 1, 1, ("t",))
+
+
+@pytest.mark.parametrize("own", ["from .a import *\n", "from .a import Config\n"])
+@pytest.mark.parametrize(
+    "other", ["class Config: pass\n", "def helper(): pass\n", "globals().update(PLUGINS)\n"]
+)
+def test_a_barrel_with_a_second_star_import_re_exports_nothing(own: str, other: str) -> None:
+    # `pkg.Config` is b's when b binds one, which facts cannot see through `globals()`
+    files = {
+        "pkg/a.py": "class Config: pass\n",
+        "pkg/b.py": other,
+        "pkg/__init__.py": f"{own}from .b import *\n",
+        "app/use.py": "from pkg import Config\nConfig()\n",
+    }
+    includes = {
+        "pkg/__init__.py": frozenset({"pkg/a.py", "pkg/b.py"}),
+        "app/use.py": frozenset({"pkg/__init__.py"}),
+    }
+    labels, _ = _run(files, _ix(CONFIG, includes=includes))
+    expected = {
+        ("pkg/a.py", 1): "edit",
+        ("app/use.py", 1): "unbound_import",
+        ("app/use.py", 2): "unbound_import",
+    }
+    if "import Config" in own:
+        expected["pkg/__init__.py", 1] = "unbound_import"
+    assert labels == expected
+
+
+def test_a_dotted_string_names_the_target_only_through_its_definitions_module() -> None:
+    # a barrel and an importer of the target hand it out, and may bind it again
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/__init__.py": "from .models import Foo\n",
+        "app/views.py": "from pkg.models import Foo\n",
+        "tests/t.py": 'patch("pkg.models.Foo")\npatch("pkg.Foo")\npatch("app.views.Foo")\n',
+    }
+    includes = {"pkg/__init__.py": frozenset({FOO.path}), "app/views.py": frozenset({FOO.path})}
+    labels, _ = _run(files, _ix(FOO, includes=includes))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("pkg/__init__.py", 1): "edit",
+        ("app/views.py", 1): "edit",
+        ("tests/t.py", 1): "edit",
+        ("tests/t.py", 2): "name_in_string",
+        ("tests/t.py", 3): "name_in_string",
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # `get_type_hints` reads the module's `Foo`, a type checker the class's or the
+        # function's
+        (
+            "from pkg.models import Foo\nclass Form:\n    class Foo: ...\n"
+            '    def build(self) -> "Foo": ...\n',
+            {1: "edit", 4: "annotation_string"},
+        ),
+        (
+            'from pkg.models import Foo\ndef f():\n    Foo = make()\n    x: "Foo" = Foo\n',
+            {1: "edit", 4: "annotation_string"},
+        ),
+        (
+            "from other import Foo\ndef make():\n    from pkg.models import Foo\n"
+            '    def handler(x: "Foo"): ...\n',
+            {3: "edit", 4: "annotation_string"},
+        ),
+        (
+            'from pkg.models import Foo\nclass Form:\n    def build(self) -> "Foo": ...\n',
+            {1: "edit", 3: "annotation_string"},
+        ),
+    ],
+)
+def test_a_string_annotation_off_module_scope_is_left_to_check(
+    source: str, expected: dict[int, str]
+) -> None:
+    assert _use(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("use", "line"),
+    [
+        # a closure reads the binding of the function around it late
+        (
+            "from pkg.models import Owner\ndef outer():\n    x = Owner()\n"
+            "    def inner():\n        return x.save()\n",
+            5,
+        ),
+        (
+            "from pkg.models import Owner\ndef outer():\n    x = Owner()\n"
+            "    return lambda: x.save()\n",
+            4,
+        ),
+        ("def outer():\n    import pkg.models as m\n    return lambda: m.Owner.save(1)\n", 3),
+    ],
+)
+def test_a_receiver_bound_in_a_function_around_its_closure_is_left_to_check(
+    use: str, line: int
+) -> None:
+    labels = _member(use)
+    assert labels[("app/use.py", line)] == "dynamic_dispatch"
+
+
+def test_super_in_a_def_nested_in_a_method_is_left_to_check() -> None:
+    nested = "    def later(self):\n        def cb():\n            return super().save()\n"
+    labels = _member("", files={"pkg/models.py": MEMBER_MODELS + nested})
+    assert labels[("pkg/models.py", 16)] == "dynamic_dispatch"
+
+
+def test_an_instance_receiver_in_a_family_with_another_base_is_left_to_check() -> None:
+    # a typed `x` may be a Leaf, whose method order puts Mixin's `save` first, while the
+    # owner class itself reads its own
+    use = (
+        "from pkg.models import Owner\ndef f(x: Owner):\n    x.save()\nOwner.save(x)\n"
+        "Owner().save()\n"
+    )
+    family = Family(OWNER, (MID, LEAF), (), (), (), ())
+    labels = _member(use, family=family, files={"pkg/models.py": MIXED_MODELS})
+    assert {k[1]: v for k, v in labels.items() if k[0] == "app/use.py"} == {
+        3: "dynamic_dispatch",
+        4: "edit",
+        5: "edit",
+    }
+
+
 # Hand-built facts for the roles only the JavaScript walker writes.
 
 _SCOPE = Scope(0, "module", -1, 0, 0, 1, "", -1, "", False, False, (), False)
 _VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False, "")
 _OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "", 0)
 TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
-NO_MODULES = ModuleSet(*(frozenset(),) * 8, ())
+NO_MODULES = ModuleSet(*(frozenset(),) * 9, ())
 
 
 def _js_sites(
@@ -1444,7 +1596,6 @@ def _js_sites(
         scopes,
         variables,
         tuple(occs),
-        (),
         (),
         (),
     )
