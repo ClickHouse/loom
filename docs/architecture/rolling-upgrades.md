@@ -2399,7 +2399,8 @@ full stop covers it.
      most 900 seconds a minute apart, and the next sweep starts
      `graph_relink_interval_s` after one ends (3600 by default). A sweep after the
      first reads the key links seen since the sweep before it began, and, for the
-     links that take a row's text, the rows whose head was written since then. The gauge
+     links that take a row's text, the rows whose head was written since then, and
+     every key link and row of an org whose registry row changed since then. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
      found unlinked plus the row links it keyed, and reads 0 once a pass finds
      neither. The worker's place is its

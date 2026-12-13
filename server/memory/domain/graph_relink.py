@@ -38,12 +38,11 @@ class Cursor:
     """Where the pass stands: the sweeps over every namespace it has finished, and in
     the sweep under way the namespace it is in, the leg of that namespace and the last
     key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
-    `began` is when the sweep under way began, and `since` where its window starts:
-    when the sweep before it began, or, when that one passed a namespace of a suspended
-    org, the earlier of that and where that one's window started (ISO, UTC; empty for
-    none). `keyed` counts the sweeps finished since a sweep keys the row links: a read
-    finds a link's row by that key. `passed_suspended` says the sweep under way passed
-    a suspended org's namespace."""
+    `began` is when the sweep under way began and `since` when the one before it did
+    (ISO, UTC; empty for none). `keyed` counts the sweeps finished since a sweep keys
+    the row links: a read finds a link's row by that key. `orgs_began` and `orgs_since`
+    are the least org registry `change_seq` the same two sweeps judged orgs by
+    (`org_registry.work_seq`; 0 off a cell)."""
 
     sweeps: int = 0
     org: str = ""
@@ -53,7 +52,8 @@ class Cursor:
     began: str = ""
     since: str = ""
     keyed: int = 0
-    passed_suspended: bool = False
+    orgs_began: int = 0
+    orgs_since: int = 0
 
     def passed(self, org: str, namespace: str) -> bool:
         """Whether a sweep that keys links has gone past the namespace."""
@@ -73,13 +73,12 @@ class Cursor:
             return None
 
     def text(self) -> str:
-        """The cursor as the status row stores it: eight elements, `keyed` the eighth,
-        so the build before reads the first seven as its own, and a ninth, true, when
-        the sweep passed a suspended org's namespace. What is too long to store is left
-        blank, the last key first, then the leg, then the namespace: the next pass reads
-        from the start of what is left."""
+        """The cursor as the status row stores it: ten elements, `keyed` the eighth so
+        the build before reads the first seven as its own, then the two registry seqs.
+        What is too long to store is left blank, the last key first, then the leg, then
+        the namespace: the next pass reads from the start of what is left."""
         when = [self.sweeps, self.began, self.since]
-        last = [self.keyed, True] if self.passed_suspended else [self.keyed]
+        last = [self.keyed, self.orgs_began, self.orgs_since]
         for where in (
             [self.org, self.namespace, self.leg, list(self.after)],
             [self.org, self.namespace, self.leg, []],
@@ -112,7 +111,6 @@ class Cursor:
         leg = parts[5] if parts[5] in LEGS else LEGS[0]
         after = parts[6] if isinstance(parts[6], list) else []
         keyed = max(parts[7], 0)
-        passed_suspended = parts[8:9] == [True]
         return cls(
             sweeps,
             parts[3],
@@ -122,8 +120,15 @@ class Cursor:
             began,
             since,
             keyed,
-            passed_suspended,
+            _seq(parts, 8),
+            _seq(parts, 9),
         )
+
+
+def _seq(parts: list[object], at: int) -> int:
+    """The registry seq at `parts[at]`; 0, which every org's row is past, for none."""
+    seq = parts[at] if len(parts) > at else 0
+    return seq if isinstance(seq, int) and seq > 0 else 0
 
 
 def furthest(texts: Sequence[str]) -> str:

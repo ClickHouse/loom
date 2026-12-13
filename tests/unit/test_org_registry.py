@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -89,7 +90,9 @@ class _Orgs:
             return 1 if args[0] in self.held else None
         raise AssertionError(sql)
 
-    async def fetch(self, sql: str, after: Any, limit: int) -> list[dict[str, Any]]:
+    async def fetch(self, sql: str, after: Any, limit: int = 0) -> list[dict[str, Any]]:
+        if sql == org_registry._CHANGED:
+            return [{"org": o} for o, r in sorted(self.rows.items()) if r["change_seq"] > after]
         if sql == org_registry._LOAD:
             live = sorted(o for o, r in self.rows.items() if r["state"] != "deleted" and o > after)
             page = [dict(self.rows[o]) for o in live[:limit]]
@@ -198,6 +201,29 @@ async def test_the_first_read_loads_the_map_and_acknowledges_the_cursor(orgs: _O
     assert await cell.refresh()
     assert orgs.seqs_acknowledged() == [3, 4, 4]
     assert len({participant for participant, _seq in orgs.acks}) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pass_judges_orgs_at_its_maps_seq_and_reads_the_rows_changed_past_it(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the seq a pass judges orgs by is not its map's, or the orgs whose row
+    # changed are read from another seq: an org suspended while a relink sweep passed
+    # it, then active again, would not be read whole.
+    monkeypatch.setattr(pg, "fetch", orgs.fetch)
+    orgs.write("acme", "active")
+    orgs.write("paused", "suspended")
+    assert await cell.refresh()
+    seq = org_registry.work_seq()
+    assert seq == 2
+    orgs.write("paused", "active")
+    assert await org_registry.changed_since(seq, datetime(2031, 5, 1)) == ["paused"]
+    assert org_registry.work_seq() == seq  # the map has not read the change yet
+    assert await cell.refresh()
+    assert org_registry.work_seq() == 3
+    # A process that holds no map judges by no seq: every row is past it.
+    monkeypatch.setattr(org_registry, "_holds", False)
+    assert org_registry.work_seq() == 0
 
 
 @pytest.mark.asyncio

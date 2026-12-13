@@ -157,7 +157,8 @@ def test_an_insert_never_cuts_a_rows_links() -> None:
         Cursor(3, since="2031-05-01T10:00:00", keyed=2),
         Cursor(4, "acme", "team", plan.TRIPLE_LINK_KEYS, (ROW_ID,), keyed=1),
         Cursor(0, "acme", "team", plan.PAIR_LINK_KEYS, (ROW_ID,)),
-        Cursor(5, "acme", "team", plan.CARRIED, since="2031-05-01T08:00:00", passed_suspended=True),
+        Cursor(5, "acme", "team", plan.CARRIED, since="2031-05-01T08:00:00", orgs_since=7),
+        Cursor(6, began="2031-05-01T10:00:00", keyed=1, orgs_began=9, orgs_since=7),
     ],
 )
 def test_a_cursor_is_read_back_as_it_was_stored(cursor: Cursor) -> None:
@@ -227,12 +228,11 @@ def test_the_stored_cursor_keeps_the_form_of_the_build_before_in_its_first_seven
         plan.KEPT,
         ["bot", "u1", "s1", "k"],
     ]
-    assert parts[7:] == [1]
-    # Every stored form has the eight, the ones cut to fit too, and a ninth only once
-    # the sweep passed a suspended org's namespace.
+    assert parts[7:] == [1, 0, 0]
+    # Every stored form has the ten, the ones cut to fit too.
     for long in (Cursor(1, "acme", "team", plan.KEPT, ("x" * 600,)), Cursor(1, "o" * 600)):
-        assert len(json.loads(long.text())) == 8
-        assert json.loads(replace(long, passed_suspended=True).text())[7:] == [0, True]
+        assert len(json.loads(long.text())) == 10
+        assert json.loads(replace(long, orgs_began=9, orgs_since=7).text())[7:] == [0, 9, 7]
 
 
 @pytest.mark.parametrize("leg", [plan.TRIPLE_LINK_KEYS, plan.PAIR_LINK_KEYS])
@@ -457,12 +457,13 @@ def test_the_worker_is_always_on_at_its_interval(monkeypatch: pytest.MonkeyPatch
 class _Store:
     """The relink pass's reads over one namespace: `unlinked` triples its key links name
     and no row link does, `unkeyed` triple links without their row's key of which the
-    fill leaves `left`, nothing else to link, and `stored`, the cursor the worker's
-    status row holds."""
+    fill leaves `left`, nothing else to link, no org whose registry row changed, and
+    `stored`, the cursor the worker's status row holds."""
 
     def __init__(
         self, monkeypatch: pytest.MonkeyPatch, unlinked: list[Candidate], *, stored: str = ""
     ) -> None:
+        from server.core import org_registry
         from server.memory.app import graph_relink, triple_follow, triple_projections
         from server.memory.store import graph_relink as store
 
@@ -483,6 +484,7 @@ class _Store:
         monkeypatch.setattr(triple_follow, "kept_links", self.none)
         monkeypatch.setattr(graph_relink, "_triples_held_by_key", self.held)
         monkeypatch.setattr(triple_projections, "link_rows", self.link_rows)
+        monkeypatch.setattr(org_registry, "changed_since", self.none)
 
     async def read_resume_cursors(self, worker: str, **_: Any) -> list[str]:
         assert worker == plan.WORKER
@@ -772,9 +774,8 @@ async def test_a_pass_the_shut_gate_turns_away_asks_postgres_nothing(
     assert progress.cursor == Cursor()
 
 
-# When a sweep began, when the one before it did, and the commit of a row Postgres
-# owes from before that.
-_BEGAN, _BEFORE, _OWED = "2031-05-01T10:00:00", "2031-05-01T08:00:00", "2031-05-01T07:00:00"
+# When a sweep began, when the one before it did, and when the one after it did.
+_BEGAN, _BEFORE, _LATER = "2031-05-01T10:00:00", "2031-05-01T08:00:00", "2031-05-01T11:00:00"
 
 
 # A read of `loom.memory` under FINAL, and what picks its rows when it does so by the
@@ -824,40 +825,66 @@ async def test_a_later_sweep_reads_the_key_links_seen_since_and_a_page_its_own_h
     assert all(_BY_SORT_KEY.match(sql, end) for sql, end in finals)
 
 
-@pytest.mark.parametrize(
-    ("retired", "began", "since"),
-    [(False, _BEGAN, _BEFORE), (False, _OWED, _OWED), (True, _BEGAN, _BEGAN)],
-)
-async def test_a_sweep_that_passed_a_suspended_org_keeps_the_next_window_where_its_own_starts(
-    monkeypatch: pytest.MonkeyPatch, retired: bool, began: str, since: str
+async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole_once_back(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when a sweep that passed a suspended org's namespace starts the next window
-    # at its own start: what the org wrote after the sweep before read its namespace
-    # would be read by no sweep once the org is active again. A sweep that began before
-    # its window (at a row Postgres owes) keeps that start. A deleting org is never
-    # active again and holds nothing back. The pass that passed it is cut first: the
-    # next one must still know.
+    # Fails when a sweep that passed a suspended org holds the next window back for
+    # every org, or when the sweep after the org's registry row changed reads it from
+    # that window: what it wrote before it was suspended would then be read by no
+    # sweep. The first pass is cut after the suspended org; the sweep's seq is the
+    # least its passes judged orgs by.
     from server.core import org_registry
     from server.memory.app import graph_relink
     from server.memory.store import graph_relink as store
+    from server.memory.store.graph_relink import Page
 
-    async def refused() -> list[str]:
-        return ["paused"]
+    refusals, seqs = [["paused"], ["paused"], []], [9, 7, 12]
+    asked: list[tuple[int, datetime | None]] = []
+    reads: list[tuple[str, datetime | None]] = []
+
+    async def work_refused() -> list[str]:
+        return refusals.pop(0)
+
+    async def changed_since(seq: int, at: datetime) -> list[str]:
+        asked.append((seq, at))
+        return ["paused"] if seq == 7 else []
 
     async def namespaces_from(ch: Any, *, org: str, namespace: str, limit: int) -> list:
         names = [("acme", "team"), ("paused", "team"), ("zeta", "team")]
         return [n for n in names if n >= (org, namespace)][:limit]
 
+    async def unlinked_page(ch: Any, tables: Any, *, org: str, since: Any, **_: Any) -> Page:
+        reads.append((org, since))
+        return Page(False, (), [])
+
+    async def sweep_start(refused: list[str]) -> str:
+        return _LATER
+
     _Store(monkeypatch, [])
     monkeypatch.setattr(store, "namespaces_from", namespaces_from)
-    monkeypatch.setattr(org_registry, "work_refused", refused)
-    monkeypatch.setattr(org_registry, "retired", lambda org: retired and org == "paused")
-    cursor = Cursor(1, began=began, since=_BEFORE, keyed=1)
+    monkeypatch.setattr(store, "unlinked_page", unlinked_page)
+    monkeypatch.setattr(graph_relink, "_sweep_start", sweep_start)
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(org_registry, "work_seq", lambda: seqs.pop(0))
+    monkeypatch.setattr(org_registry, "changed_since", changed_since)
+    window = Cursor(since=_BEFORE).written_since()
 
     # A page per leg in the first namespace, then the cut in the third.
+    cursor = Cursor(1, began=_BEGAN, since=_BEFORE, keyed=1, orgs_began=9, orgs_since=3)
     cut = await graph_relink.relink(object(), cursor, pages=len(plan.LEGS))
-
-    assert (cut.swept, cut.cursor.org, cut.cursor.passed_suspended) == (False, "zeta", not retired)
+    assert (cut.swept, cut.cursor.org) == (False, "zeta")
     done = await graph_relink.relink(object(), Cursor.parse(cut.cursor.text()))
-    assert done.swept
-    assert done.cursor == Cursor(2, since=since, keyed=2)
+
+    assert done.swept and done.cursor == Cursor(2, since=_BEGAN, keyed=2, orgs_since=7)
+    assert asked == [(3, window), (3, window)]
+    assert reads == [("acme", window)] * 2 + [("zeta", window)] * 2
+
+    # Active again, its row changed past the seq the sweep before judged it by.
+    asked.clear()
+    reads.clear()
+    back = await graph_relink.relink(object(), done.cursor)
+
+    assert back.swept and back.cursor == Cursor(3, since=_LATER, keyed=3, orgs_since=12)
+    window = Cursor(since=_BEGAN).written_since()
+    assert asked == [(7, window)]
+    assert reads == [("acme", window)] * 2 + [("paused", None)] * 2 + [("zeta", window)] * 2

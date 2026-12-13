@@ -1055,10 +1055,10 @@ namespace is then read by the next one. A parked delivery counts too, since a re
 it, and holds every sweep's start back until it is retried or deleted (`parked_deliveries`
 counts them); one parked because its payload was cleared never sends and does not count.
 Deliveries of a suspended, deleting or deleted org do not count either, since no claim takes
-them. A sweep passes that org's namespaces. When it passed a suspended org's, the next
-sweep's window starts where its own did, so the rows that org wrote since a sweep last read
-its namespaces are read once it is active again. Under the ClickHouse authority a write is
-in ClickHouse when it answers, and a sweep begins at its own start.
+them, and a sweep passes that org's namespaces. Making the org active again changes its
+registry row, and the first sweep that begins after that reads every row of its namespaces
+(`org_registry.changed_since`). Under the ClickHouse authority a write is in ClickHouse when
+it answers, and a sweep begins at its own start.
 
 ### Only durable revisions are published
 

@@ -1498,7 +1498,10 @@ suspended is refused ([with no router](#with-no-router)).
   `server/workers/registry.py`. Deletion work is not checked: a sweep by age, a delete or
   an erasure its writer asked for runs for a suspended org too. Workers that walk a cursor
   step past a refused org's rows rather than hold the cursor for it, and hold the cursor
-  when their gate is shut.
+  when their gate is shut. A worker that reads only what was written since its last sweep
+  (`graph_relink`) reads every row of an org whose registry row changed since then
+  (`org_registry.changed_since`): what the org wrote before a suspension is older than that
+  once it is active again.
 - **Calls too.** A call admitted before a stop may still run. Its writes start only before
   its write deadline, 600 s after the check that admitted it, and land within the insert
   bound; its reads go on, and an erasure it runs stops before the deadline and is left to

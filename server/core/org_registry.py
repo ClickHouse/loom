@@ -21,6 +21,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import ch_params, org_names, pg
@@ -68,7 +69,11 @@ _ROW = (
     "(SELECT state FROM loom.orgs WHERE org = $1 AND state <> 'deleted') AS state"
 )
 _REFUSED = "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' ORDER BY org"
+_CHANGED = "SELECT org FROM loom.orgs WHERE change_seq > $1"
 _LOCAL_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
+_LOCAL_CHANGED = (
+    "SELECT DISTINCT org FROM loom.org_directory WHERE updated_at >= {at:DateTime64(3)}"
+)
 _SWEEP_READERS = (
     f"DELETE FROM loom.cell_readers WHERE read_at < now() - interval '{READER_ROW_DAYS} day'"
 )
@@ -370,6 +375,30 @@ def takes_work(org: str, refused: Collection[str] | None) -> bool:
     if answer.missing:
         _warn_missing(org)
     return answer.admits
+
+
+def work_seq() -> int:
+    """The `change_seq` of the rows a pass here judges orgs by (`takes_work`): on a cell,
+    that of this process's map, which only grows; 0 elsewhere, which every row is past."""
+    return _cursor if settings.cell and _holds else 0
+
+
+async def changed_since(seq: int, at: datetime) -> list[str]:
+    """The orgs whose row may have changed since a pass judged orgs at `seq` (`work_seq`)
+    and at `at`: on a cell, the rows written past `seq`; with no router, the directory rows
+    written since `at` less the stale bound of the copy a pass judges by (`local_states`);
+    none elsewhere, where no org is refused."""
+    if settings.cell:
+        return [r["org"] for r in await pg.fetch(_CHANGED, seq)]
+    if not gates_locally():
+        return []
+    from server.core.ch import get_client, sequential_reads
+
+    stale = timedelta(seconds=settings.jwt_revocation_max_stale_seconds)
+    # A change made on another replica a moment ago is read here.
+    with sequential_reads():
+        rows = await get_client().query_all(_LOCAL_CHANGED, params={"at": at - stale})
+    return [str(r["org"]) for r in rows]
 
 
 def taken[T](

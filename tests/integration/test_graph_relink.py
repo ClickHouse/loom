@@ -849,39 +849,50 @@ async def test_a_row_published_after_a_sweep_passed_it_is_linked_by_the_next(
     assert (every.found, every.keyed, inserts.rows) == (0, 0, {})
 
 
-async def test_a_key_link_seen_before_a_sweep_passed_a_suspended_org_is_read_once_it_is_back(
+async def test_an_org_active_again_is_read_whole_and_holds_no_window_back(
     ch, org, monkeypatch
 ) -> None:
-    # A key link seen after the first sweep began, then a sweep while the org is
-    # suspended, which passes its namespace, then one once it is active again. Fails
-    # when the sweep that passed it starts the next window at its own start: no sweep
-    # reads that key link then, and the row it names keeps no link at its value.
+    # A key link seen after the first sweep began, then a sweep while the deployment's
+    # own directory holds the org suspended, which passes its namespace, then one once
+    # it is active again. Fails when that last sweep reads the org from its window: no
+    # sweep reads that key link then, and the row it names keeps no link at its value.
+    # The sweep that passed the org still moves the window.
     from server.core import org_registry
     from server.memory.app import graph_relink
+    from server.settings import settings
 
     now = naive_utc_now()
     starts = iter([now - timedelta(hours=2), now, now])
-    refusals = iter([[], [org], []])
 
     async def sweep_start(refused: list[str]) -> str:
         return next(starts).replace(microsecond=0).isoformat()
 
-    async def work_refused() -> list[str]:
-        return next(refusals)
+    async def directory(state: str, version: int) -> None:
+        at = naive_utc_now()
+        row = {"org": org, "state": state, "version": version, "created_at": at}
+        await ch.insert("loom.org_directory", [row | {"updated_at": at}])
+        org_registry.note_local_change()
 
     monkeypatch.setattr(graph_relink, "_sweep_start", sweep_start)
-    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     _sweep_only_ours(monkeypatch, org)
-    await _legacy_stated(ch, org, "I like jazz", JAZZ, "first")
-    first = await graph_relink.relink(ch, Cursor())
-    await _legacy_stated(
-        ch, org, "I like soul", ("user", "like", "soul"), "late", now - timedelta(hours=1)
-    )
-
-    passed = await graph_relink.relink(ch, first.cursor)
-    back = await graph_relink.relink(ch, passed.cursor)
+    org_registry._reset_for_tests()
+    try:
+        await _legacy_stated(ch, org, "I like jazz", JAZZ, "first")
+        first = await graph_relink.relink(ch, Cursor())
+        await _legacy_stated(
+            ch, org, "I like soul", ("user", "like", "soul"), "late", now - timedelta(hours=1)
+        )
+        await directory("suspended", 1)
+        passed = await graph_relink.relink(ch, first.cursor)
+        await directory("active", 2)
+        back = await graph_relink.relink(ch, passed.cursor)
+    finally:
+        org_registry._reset_for_tests()
 
     assert (first.found, passed.found, back.found) == (1, 0, 1)
+    assert passed.cursor.since == now.replace(microsecond=0).isoformat()
     inserts = _Inserts(ch)
     every = await graph_relink.relink_namespace(inserts, Cursor(3, org, NS))
     assert (every.found, every.keyed, inserts.rows) == (0, 0, {})
