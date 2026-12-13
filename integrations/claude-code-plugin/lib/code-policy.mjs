@@ -76,7 +76,7 @@ import {
   symbolAnswer,
   symbolInPattern,
 } from "./code-shunt.mjs";
-import { NO_FULL_ANSWER_REASONS, PATH_MAX, PATTERN_MAX } from "./code-contract.mjs";
+import { LOCAL_DIFF_CAP, NO_FULL_ANSWER_REASONS, PATH_MAX, PATTERN_MAX } from "./code-contract.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { lookupDue, readCache } from "./repo-due.mjs";
 import { resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
@@ -223,9 +223,6 @@ export function writeCapCounts(sessionId, counts) {
 // committed part depends on commits alone and is cached; the working-tree part
 // is asked per file on every call, so no cached answer lags an edit.
 
-/** More files than this between the base and HEAD and asOf: nothing in the
- *  checkout is answered (base_diff_capped). */
-export const LOCAL_DIFF_CAP = 20_000;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The server does not hold a commit, or is older than this plugin: a push, a
@@ -539,7 +536,7 @@ async function readFollow(job, { rel, abs, span, ranged, lineCount }, clean = fa
   const wide = !ranged || (span.start === 1 && span.end >= lineCount) || lines > job.maxLines;
   const mine = job.answers.filter((r) => r.path === rel);
   let link = {};
-  const around = wide ? mine.findLast(() => true) : null;
+  const around = wide ? mine.at(-1) : null;
   const inside = ranged && span.start ? mine.findLast((r) => insideAnswer(r, span)) : null;
   const mcp = job.mcpAnswers().findLast((r) => Array.isArray(r.paths) && r.paths.some((p) => samePath(p, rel, abs)));
   if (around) link = followsAnswer(around, "worked_around");
@@ -602,16 +599,19 @@ function hookEvent(fields) {
 }
 
 /**
- * A call of the Loom tool a hook answer named (`call.tool_call.op`), from a
- * client whose MCP calls carry no session: the newest answer of the session
- * that named that op, and that no such call followed yet, gets one
- * observed/tool_follow event in the answer's repository. No git, no request,
- * never refused.
+ * A call of a Loom tool a hook answer named (`call.tool_call.op`, one of the
+ * row's `tools`), from a client whose MCP calls carry no session: the newest
+ * answer of the session that named that op, and that no such call followed
+ * yet, gets one observed/tool_follow event in the answer's repository. No
+ * git, no request, never refused.
  */
 function judgeToolCall(call) {
   const sessionId = sessionKey(call);
   const answers = recentAnswers(sessionId, Date.now());
-  const row = answers.findLast((r) => r.tool === call.tool_call?.op && !r.toolFollowed && r.namespace && r.e);
+  const op = call.tool_call?.op;
+  const row = answers.findLast(
+    (r) => Array.isArray(r.tools) && r.tools.includes(op) && !r.toolFollowed && r.namespace && r.e,
+  );
   if (!row) return ALLOW;
   row.toolFollowed = true;
   keepAnswers(sessionId, answers);
@@ -683,10 +683,10 @@ export async function judge(call, ctx) {
   const answer = items.find((item) => item.text);
   const rewrite = items.find((item) => item.input);
   if (answer) {
-    const { kind, path: rel, sym, spans, lineCount, tool } = answer.answer;
+    const { kind, path: rel, sym, spans, lineCount, tools } = answer.answer;
     const row = { k: key, e: answer.event.event_id, ts: answer.event.ts_ms, kind, path: rel, sym, spans, lineCount };
     // Read again: an answer another hook of the session kept during the lookup stays.
-    keepAnswers(sessionId, [...recentAnswers(sessionId, Date.now()), { ...row, tool, asOf: repo.asOf, ...scope }]);
+    keepAnswers(sessionId, [...recentAnswers(sessionId, Date.now()), { ...row, tools, asOf: repo.asOf, ...scope }]);
   }
   appendEvents(scope, call, events);
   sweepIdleSpools();
@@ -697,9 +697,9 @@ export async function judge(call, ctx) {
 
 /** One judged read or search: its event, and for an answer its refusal `text`
  *  and what the answer stash keeps of it (`answer`: kind, path, sym, spans,
- *  lineCount, and the op that answered, the op it names and the answer's
- *  trace). A verdict carries its decision (ran_locally when it names none),
- *  its reason and its follow-up fields. */
+ *  lineCount, the op that answered, the ops it names with the one to call
+ *  first leading, and the answer's trace). A verdict carries its decision
+ *  (ran_locally when it names none), its reason and its follow-up fields. */
 function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { start: 0, end: 0 }, pattern = "" }) {
   const { text = "", answer = null } = verdict;
   const { asOf } = job.repo;
@@ -715,7 +715,7 @@ function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { star
     tokens,
     answer_tokens: text ? Math.ceil(text.length / 4) : 0,
     answer_op: answer?.op || "",
-    answer_tool: answer?.tool || "",
+    answer_tool: answer?.tools[0] || "",
     as_of_commit: SHA_RE.test(asOf) ? asOf : "",
     base_commit: job.state?.mode === "server" && SHA_RE.test(job.state.base) ? job.state.base : "",
     follows_event: verdict.follows_event || "",
@@ -939,7 +939,7 @@ async function readShapedItem(job, opts) {
   return ran({
     text,
     ...follow,
-    answer: { kind: "read", path: rel, sym: "", spans, lineCount, op: "code.outline", tool: "code.symbol", trace },
+    answer: { kind: "read", path: rel, sym: "", spans, lineCount, op: "code.outline", tools: ["code.symbol"], trace },
   });
 }
 
@@ -1024,7 +1024,7 @@ async function grepVerdict(job, ctx, { compound, word }) {
       spans: [[start, Math.max(start, Number(definition.end_line) || 0)]],
       lineCount: 0,
       op: "code.symbol",
-      tool: "code.symbol",
+      tools: ["code.symbol", "code.callers"],
       trace: String(result.trace_run_id || "").slice(0, 64),
     },
   };

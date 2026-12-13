@@ -1,10 +1,11 @@
 """The code hook's closed sets and limits (`lib/code-contract.mjs` in the Claude Code
 plugin) are the server's: the clients (`server/code/domain/clients.py`), the decisions,
-reasons, follow-ups, tool grammar, answer ops and field lengths of `code.hook_events`
+reasons, follow-ups, tool grammar, answer ops and field bounds of `code.hook_events`
 (`server/code/domain/hook_events.py`), and the cap of `code.changed_paths`. The server
-drops an event whose values it does not hold, so a drift loses events without an error. Also: the hook entry has an adapter
-for every client whose plugin ships the hook, and `index_unanswered`, which only the
-code.outcome rows of an older plugin carry, is gone from the plugin. CH-free."""
+drops an event whose values it does not hold, so a drift loses events without an error.
+Also: the hook entry has an adapter for every client whose plugin ships the hook, and
+`index_unanswered`, which only the code.outcome rows of an older plugin carry, is gone
+from the plugin. CH-free."""
 
 from __future__ import annotations
 
@@ -34,15 +35,16 @@ def _regex(name: str) -> str:
 
 
 def _number(name: str) -> int:
-    """The value of `export const <name> = <digits>;`."""
-    found = re.search(rf"export const {name} = (\d+);", _CONTRACT)
+    """The value of `export const <name> = <digits>;`, which may group them with `_`."""
+    found = re.search(rf"export const {name} = (\d[\d_]*);", _CONTRACT)
     assert found, f"code-contract.mjs has no {name}"
     return int(found.group(1))
 
 
-def _max_length(field: str) -> int:
+def _bound(field: str, kind: str) -> int:
+    """`kind` (`max_length`, `le`) of `CodeHookEvent.<field>`."""
     meta = hook_events.CodeHookEvent.model_fields[field].metadata
-    return next(m.max_length for m in meta if hasattr(m, "max_length"))
+    return next(getattr(m, kind) for m in meta if hasattr(m, kind))
 
 
 def test_the_clients_are_the_server_s_in_order() -> None:
@@ -72,8 +74,9 @@ def test_the_id_rule_takes_what_the_server_takes() -> None:
 
 
 def test_the_limits_are_the_server_s() -> None:
-    assert _number("PATH_MAX") == _max_length("path")
-    assert _number("PATTERN_MAX") == _max_length("pattern")
+    assert _number("PATH_MAX") == _bound("path", "max_length")
+    assert _number("PATTERN_MAX") == _bound("pattern", "max_length")
+    assert _number("TOKENS_MAX") == _bound("tokens", "le")
     assert _number("CHANGED_PATHS_CAP") == CHANGED_PATHS_CAP
 
 
@@ -97,7 +100,9 @@ def test_each_hook_client_s_tools_are_the_server_s() -> None:
 def test_the_answer_ops_are_the_server_s_and_every_answer_names_one() -> None:
     assert _list("ANSWER_TOOLS") == list(hook_events.ANSWER_OPS)
     policy = (_PLUGIN / "lib" / "code-policy.mjs").read_text()
-    named = set(re.findall(r'\b(?:op|tool): "(code\.[a-z_]+)"', policy))
+    named = set(re.findall(r'\bop: "(code\.[a-z_]+)"', policy))
+    for tools in re.findall(r"\btools: \[([^\]]*)\]", policy):
+        named |= set(re.findall(r'"(code\.[a-z_]+)"', tools))
     assert named, "code-policy.mjs names no answer op"
     assert named <= set(hook_events.ANSWER_OPS), named - set(hook_events.ANSWER_OPS)
 

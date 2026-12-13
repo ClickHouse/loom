@@ -28,7 +28,7 @@ import {
 import { tokenId } from "../lib/code-events.mjs";
 import { hostEnv } from "./host-env.mjs";
 
-const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.jsonl$/;
+const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/;
 /** The events the spools in `tmp` hold, in the order each was written. */
 function spooled(tmp) {
   return fs
@@ -805,7 +805,7 @@ test("a symbol grep the index answers with several definitions runs, and so does
 // The spool of the seeded repository (o/code-x), the server at `url`,
 // runHook's token and a session.
 const spoolPath = (tmp, url, session = "e2e", namespace = "code-x") =>
-  tmpStatePath("code-events", `${url}|${tokenId("t")}|o/${namespace}|${session}`, { ext: ".jsonl", tmp });
+  tmpStatePath("code-events", `${url}|${tokenId("t")}|o/${namespace}|${session}`, { ext: ".events.jsonl", tmp });
 const reading = { LOOM_SHUNT_READ_CAP: "200" };
 const rangedRead = (dir, limit = 500) => ({
   ...readOf(dir, "src/a.cpp"),

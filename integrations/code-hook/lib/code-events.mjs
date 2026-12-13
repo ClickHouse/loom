@@ -4,17 +4,20 @@
 // accept it.
 //
 // Files, all owner-only through lib/tmp-state.mjs and named by hashes:
-//   loom-code-events-<h>.jsonl         the spool of one server, token (hashed),
-//                                      repository and session
-//   loom-code-events-claim-<h>.jsonl   lines a flusher took to post
-//   loom-code-events-retry-<h>.jsonl   one chunk the server may have stored:
-//                                      posted again unchanged; the newest
-//                                      RETRY_FILES_KEPT are kept
-//   loom-code-events-job-<ms>-<pid>.json   a detached flusher's claims
+//   loom-code-events-<h>.events.jsonl         the spool of one server, token
+//                                             (hashed), repository and session
+//   loom-code-events-claim-<h>.events.jsonl   lines a flusher took to post
+//   loom-code-events-retry-<h16>.jsonl        one chunk the server may have
+//                                             stored: posted again unchanged
+//   loom-code-events-job-<ms>-<pid>.json      a detached flusher's claims
 //   loom-code-events-{posted,n1,sweep}-<h>.json   the last post of a spool, the
-//                                      last 404 of a server, the last idle sweep
+//                                             last 404 of a server, the last
+//                                             idle sweep
 // The day-old sweep of lib/tmp-state.mjs leaves them all alone: this module
-// drops lines older than MAX_AGE_MS itself, by their ts_ms.
+// drops lines older than MAX_AGE_MS itself, by their ts_ms. The two
+// extensions of a spool and a claim, and a retry file's 16 hex digits, keep
+// them out of an older plugin's day-old sweep too, which takes any
+// `loom-<kind>-<12 hex>` name with one extension.
 //
 // A spool is flushed when it holds FLUSH_LINES lines, FLUSH_EVERY_MS after its
 // last post, at the session's end (flushSession), and when it has been idle
@@ -29,7 +32,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ID_RE } from "./code-contract.mjs";
+import { ID_RE, TOKENS_MAX } from "./code-contract.mjs";
 import { readSpan } from "./code-shunt.mjs";
 import { spawnDetached } from "./flush-job.mjs";
 import { hookClient } from "./hook-client.mjs";
@@ -48,12 +51,10 @@ const FLUSHER = fileURLToPath(new URL("../hooks/loom-code-events-flush.mjs", imp
 const MINUTE_MS = 60 * 1000;
 export const FLUSH_LINES = 20;
 export const FLUSH_EVERY_MS = MINUTE_MS;
-// Past it the oldest lines are dropped. With RETRY_FILES_KEPT, a server that
+// Past it a spool drops its oldest lines, and a user's retry files, which
+// hold at most this many lines together, their oldest files: a server that
 // never answers costs bounded files.
 export const SPOOL_MAX_LINES = 2000;
-// A user's retry files past this many are dropped, the oldest first: as many
-// lines as one spool holds.
-export const RETRY_FILES_KEPT = 10;
 export const MAX_AGE_MS = 7 * 24 * 60 * MINUTE_MS;
 export const IDLE_MS = 10 * MINUTE_MS;
 const SWEEP_EVERY_MS = 10 * MINUTE_MS;
@@ -68,8 +69,10 @@ const POST_TIMEOUT_MS = 10_000;
 // The fields every line of one post shares, in the order of the group key.
 const GROUP = ["srv", "tid", "org", "namespace", "session_id", "client", "hook_version"];
 
-const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.jsonl$/;
-const CLAIM_RE = /^loom-code-events-claim-[0-9a-f]{12}\.jsonl$/;
+// The extension of a spool and of a claim.
+const LINES_EXT = ".events.jsonl";
+const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/;
+const CLAIM_RE = /^loom-code-events-claim-[0-9a-f]{12}\.events\.jsonl$/;
 const RETRY_RE = /^loom-code-events-retry-[0-9a-f]{16}\.jsonl$/;
 // Markers and job files, dropped by their mtime.
 const AGED_RE = /^loom-code-events-(?:(?:posted|n1|sweep)-[0-9a-f]{12}|job-\d+-\d+)\.json$/;
@@ -91,6 +94,7 @@ export function tokenId(token) {
  * client shows for one call (`cap`, the adapter's READ_CAPS entry for the
  * tool): `tokens`, `inlineChars` (4 characters a token), and for a whole read
  * of a file over `refuseBytes`, which the client refuses, `refusedTokens`.
+ * Never over TOKENS_MAX, past which the server drops the event.
  */
 export function estimateTokensRead({ bytes, lineCount, offset, limit, cap = {} }) {
   const b = Number(bytes);
@@ -102,13 +106,18 @@ export function estimateTokensRead({ bytes, lineCount, offset, limit, cap = {} }
     const { start, end } = readSpan({ lineCount, offset, limit });
     tokens = start ? Math.floor((b * (end - start + 1)) / Number(lineCount) / 4) : 0;
   }
-  return Math.min(tokens, cap.tokens ?? Infinity, cap.inlineChars ? Math.floor(cap.inlineChars / 4) : Infinity);
+  return Math.min(
+    tokens,
+    TOKENS_MAX,
+    cap.tokens ?? Infinity,
+    cap.inlineChars ? Math.floor(cap.inlineChars / 4) : Infinity,
+  );
 }
 
 /** The spool of the scope a line's `head` names. */
 function spoolPath(head, tmp) {
   const key = `${head.srv}|${head.tid}|${head.org}/${head.namespace}|${head.session_id}`;
-  return tmpStatePath("code-events", key, { ext: ".jsonl", tmp });
+  return tmpStatePath("code-events", key, { ext: LINES_EXT, tmp });
 }
 
 /** The lines of `file`, [] when it is missing or not ours. */
@@ -156,7 +165,7 @@ function ownFiles(tmp, ...res) {
  *  claim's path, "" when another process took it first. */
 function claim(file, tmp) {
   const to = tmpStatePath("code-events-claim", `${file}|${process.pid}|${randomBytes(8).toString("hex")}`, {
-    ext: ".jsonl",
+    ext: LINES_EXT,
     tmp,
   });
   try {
@@ -216,7 +225,8 @@ export function appendEvents(scope, call, events, { tmp = os.tmpdir(), now = Dat
     };
     const spool = spoolPath(head, tmp);
     writePrivateFile(spool, events.map((ev) => `${JSON.stringify({ ...head, ev })}\n`).join(""), { append: true });
-    if (fileLines(spool).length > SPOOL_MAX_LINES) {
+    let lines = fileLines(spool).length;
+    if (lines > SPOOL_MAX_LINES) {
       const taken = claim(spool, tmp);
       if (taken) {
         reappend(
@@ -227,20 +237,25 @@ export function appendEvents(scope, call, events, { tmp = os.tmpdir(), now = Dat
           tmp,
         );
         removeFile(taken);
+        lines = SPOOL_MAX_LINES;
       }
     }
-    maybeFlush(spool, { srv: head.srv, tmp, now, spawn });
+    maybeFlush(spool, { srv: head.srv, tmp, now, spawn, lines });
   } catch {
     /* an unresolvable server or an unwritable tmp: the events are lost, never the verdict */
   }
 }
 
 /** Flush `spool` when it is due: FLUSH_LINES lines, or a line and no post in
- *  FLUSH_EVERY_MS. Nothing while its server answers 404. True when a flusher
- *  started. */
-export function maybeFlush(spool, { srv = resolveServerUrl(), tmp = os.tmpdir(), now = Date.now(), spawn } = {}) {
+ *  FLUSH_EVERY_MS. Nothing while its server answers 404. `lines` is the
+ *  spool's count when the caller has it; the file is read without one. True
+ *  when a flusher started. */
+export function maybeFlush(
+  spool,
+  { srv = resolveServerUrl(), tmp = os.tmpdir(), now = Date.now(), spawn, lines } = {},
+) {
   if (oldServer(srv, tmp, now)) return false;
-  const lines = fileLines(spool).length;
+  lines ??= fileLines(spool).length;
   const marker = tmpStatePath("code-events-posted", spool, { tmp });
   const last = readJsonFile(marker, null);
   if (!lines || (lines < FLUSH_LINES && last && now - Number(last.ts) < FLUSH_EVERY_MS)) return false;
@@ -297,13 +312,12 @@ export function sweepIdleSpools({ idleMs = IDLE_MS, tmp = os.tmpdir(), now = Dat
 }
 
 /**
- * Post one chunk of lines that share `head`, and settle them by the answer:
- * stored (2xx) or never storable (another 4xx) → "done"; 404 (a server
- * without the op) → back to the spool, and the server is left alone for an
- * hour; 401 or 403 → back to the spool, posted again by the identity that
- * judged them; 408, 429 or 5xx → "retry", and no answer → "unanswered": the
- * server may have stored them, and the caller keeps them unchanged in a
- * retry file.
+ * Post one chunk of lines that share `head`, and settle them by the answer;
+ * true when it did. Stored (2xx) or never storable (another 4xx): done. 404
+ * (a server without the op): back to the spool, and the server is left alone
+ * for an hour. 401 or 403: back to the spool, posted again by the identity
+ * that judged them. No answer, 408, 429 or 5xx: false, the server may have
+ * stored them, and the caller keeps them unchanged in a retry file.
  */
 async function postChunk(head, lines, { tmp, now, post }) {
   const body = {
@@ -315,16 +329,15 @@ async function postChunk(head, lines, { tmp, now, post }) {
     events: lines.map((l) => l.line.ev),
   };
   const { status } = await post("code.hook_events", body, { timeoutMs: POST_TIMEOUT_MS });
-  if (status === 0) return "unanswered";
-  if (status === 408 || status === 429 || status >= 500) return "retry";
+  if (status === 0 || status === 408 || status === 429 || status >= 500) return false;
   if (status === 404) writeJsonFile(oldServerPath(head.srv, tmp), { ts: now });
   if (status === 404 || status === 401 || status === 403) reappend(head, lines, tmp);
-  return "done";
+  return true;
 }
 
 /** A retry file of `lines` (the chunk's own bytes, so a post of it again
- *  sends what the server may have stored), and of the others the newest
- *  RETRY_FILES_KEPT - 1. */
+ *  sends what the server may have stored); then the user's retry files hold
+ *  at most SPOOL_MAX_LINES lines: past that the oldest files go. */
 function keepForRetry(lines, tmp) {
   const text = lines.map((l) => `${l.raw}\n`).join("");
   const name = `loom-code-events-retry-${createHash("sha256").update(text).digest("hex").slice(0, 16)}.jsonl`;
@@ -335,7 +348,11 @@ function keepForRetry(lines, tmp) {
   }
   const others = ownFiles(tmp, RETRY_RE).filter((f) => f.name !== name);
   others.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
-  for (const { file } of others.slice(RETRY_FILES_KEPT - 1)) removeFile(file);
+  let kept = lines.length;
+  for (const { file } of others) {
+    kept += fileLines(file).length;
+    if (kept > SPOOL_MAX_LINES) removeFile(file);
+  }
 }
 
 /** Give a claimed retry file back its name, and so its place among the
@@ -355,8 +372,8 @@ const ownedBy = (head, current) => head.srv === current.srv && head.tid === curr
 /**
  * Post this user's retry files of the `current` identity, oldest first, each
  * as the one chunk it holds and taken by a rename, so of two flushers only
- * one posts it; one that fails again keeps its name. Stops at the first post
- * the server leaves unanswered: false then.
+ * one posts it. Stops at the first that fails again, which keeps its name:
+ * false then.
  */
 async function postRetries(current, opts) {
   const retries = ownFiles(opts.tmp, RETRY_RE).sort((a, b) => a.st.mtimeMs - b.st.mtimeMs);
@@ -365,10 +382,16 @@ async function postRetries(current, opts) {
     if (!taken) continue;
     const lines = fileLines(taken).map(parsed).filter(Boolean);
     const head = lines[0]?.line;
-    const settled = head && ownedBy(head, current) ? await postChunk(head, lines, opts) : "";
-    if (settled === "done") removeFile(taken);
-    else putBack(taken, file);
-    if (settled === "unanswered") return false;
+    // Another identity's chunk waits for it.
+    if (!head || !ownedBy(head, current)) {
+      putBack(taken, file);
+      continue;
+    }
+    if (!(await postChunk(head, lines, opts))) {
+      putBack(taken, file);
+      return false;
+    }
+    removeFile(taken);
   }
   return true;
 }
@@ -390,10 +413,11 @@ function claimGroups(file, now) {
  * The flusher's body: post this user's retry files (postRetries), then every
  * line of `claims` (paths of claim files in `tmp`) in chunks of CHUNK_EVENTS
  * per scope. A line older than MAX_AGE_MS is dropped; one of another server
- * or token goes back to its spool. Once a post is left unanswered nothing
- * more is posted, each post being one more wait for the timeout: the claims'
- * lines go back to their spools. A claim is removed once each of its chunks
- * is settled. `post` is for tests.
+ * or token goes back to its spool. Once a post fails (no answer, 408, 429 or
+ * 5xx) nothing more is posted to the failing server: the claims' other lines
+ * go back to their spools, which SPOOL_MAX_LINES bounds, so an outage leaves
+ * at most one new retry file per flush. A claim is removed once each of its
+ * chunks is settled. `post` is for tests.
  */
 export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), post = postBoundedResult } = {}) {
   const token = resolveToken();
@@ -416,9 +440,8 @@ export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), 
           reappend(head, chunk, tmp);
           continue;
         }
-        const settled = await postChunk(head, chunk, opts);
-        if (settled !== "done") keepForRetry(chunk, tmp);
-        answering = settled !== "unanswered";
+        answering = await postChunk(head, chunk, opts);
+        if (!answering) keepForRetry(chunk, tmp);
       }
     }
     removeFile(file);

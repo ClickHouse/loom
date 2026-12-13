@@ -7,12 +7,15 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { answerScope, buildObservation, fallbackReason, withoutMiddle } from "../hooks/loom-capture.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 import { codeStashPath, shouldObserve } from "../lib/after-tool.mjs";
 import { eventId, tokenId } from "../lib/code-events.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+
+// Imported, the hook must not run: its main would read stdin and end this process.
+process.env.LOOM_HOOK_NO_MAIN = "1";
+const { answerScope, buildObservation, fallbackReason, withoutMiddle } = await import("../hooks/loom-capture.mjs");
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -465,7 +468,7 @@ const until = async (cond) => {
   return cond();
 };
 
-test("Stop and SessionEnd post the session's code hook events, off the record too, and no other session's", async () => {
+test("Stop and SessionEnd post the session's code hook events, and no other session's; off the record they post nothing", async () => {
   for (const event of ["Stop", "SessionEnd"]) {
     await capturing(async ({ url, seen, tmp, capture }) => {
       const spool = (session_id) => {
@@ -478,15 +481,21 @@ test("Stop and SessionEnd post the session's code hook events, off the record to
           session_id,
           client: "claude-code",
         };
-        const file = tmpStatePath("code-events", `${url}|${head.tid}|o/code-x|${session_id}`, { ext: ".jsonl", tmp });
+        const file = tmpStatePath("code-events", `${url}|${head.tid}|o/code-x|${session_id}`, {
+          ext: ".events.jsonl",
+          tmp,
+        });
         const line = { ...head, hook_version: "1.0.0", ev: { event_id: eventId(), ts_ms: Date.now(), tool: "Read" } };
         fs.writeFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
         return file;
       };
       const mine = spool("s1");
       const other = spool("s2");
-      await capture(event, { session_id: "s1", loom_off_record: true });
       const posted = () => seen.filter((s) => s.op === "code.hook_events");
+      // Off the record the spool is not claimed: the idle sweep of a session on the record posts it.
+      await capture(event, { session_id: "s1", loom_off_record: true });
+      assert.deepEqual([fs.existsSync(mine), fs.existsSync(other), posted()], [true, true, []], event);
+      await capture(event, { session_id: "s1" });
       assert.ok(await until(() => posted().length === 1), event);
       assert.deepEqual(
         posted().map((p) => [p.body.session_id, p.body.events.length]),

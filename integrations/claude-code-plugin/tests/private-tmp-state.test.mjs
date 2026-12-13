@@ -108,7 +108,7 @@ test("SessionStart sweeps this user's state files untouched for a day", { skip: 
   const oldStash = path.join(dir, "loom-recalled-old.json");
   // An older plugin's decision log is swept like any state file.
   const shuntLog = path.join(dir, "loom-shunt-log-0123456789ab.log");
-  const spool = path.join(dir, "loom-code-events-0123456789ab.jsonl");
+  const spool = path.join(dir, "loom-code-events-0123456789ab.events.jsonl");
   const other = path.join(dir, "loom-notes.txt");
   const link = path.join(dir, "loom-code-trace-link.json");
   // The code hook's claim on one tool call (loom-code-shunt.mjs claimCall).

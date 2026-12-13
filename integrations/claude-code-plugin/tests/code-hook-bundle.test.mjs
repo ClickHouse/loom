@@ -133,7 +133,7 @@ test("a copy of the bundle judges a Codex shell read, keeps its event and posts 
       JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason,
       /^Answered from the Loom code index at /,
     );
-    const spool = fs.readdirSync(tmp).filter((n) => /^loom-code-events-[0-9a-f]{12}\.jsonl$/.test(n));
+    const spool = fs.readdirSync(tmp).filter((n) => /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/.test(n));
     assert.equal(spool.length, 1);
     const line = JSON.parse(fs.readFileSync(path.join(tmp, spool[0]), "utf8"));
     const { version } = JSON.parse(fs.readFileSync(path.join(root, "code-hook.json"), "utf8"));

@@ -144,7 +144,7 @@ async function inSession(answers, env, fn, entry = {}) {
   const log = () =>
     fs
       .readdirSync(tmp)
-      .filter((n) => /^loom-code-events-[0-9a-f]{12}\.jsonl$/.test(n))
+      .filter((n) => /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/.test(n))
       .flatMap((n) => fs.readFileSync(path.join(tmp, n), "utf8").split("\n").filter(Boolean))
       .map((line) => JSON.parse(line).ev)
       .sort((a, b) => a.ts_ms - b.ts_ms);
@@ -922,8 +922,8 @@ test("a read of a path an MCP answer returned follows it; a grep after an empty 
   });
 });
 
-test("a call of the Loom tool an answer named is recorded once, in the answer's repository, and never refused", async () => {
-  await inSession(OUTLINE, {}, async ({ dir, log }) => {
+test("a call of a Loom tool an answer named is recorded once, in the answer's repository, and never refused", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, log }) => {
     const tool = (op) => ({
       ...base(dir),
       client: "codex",
@@ -934,6 +934,7 @@ test("a call of the Loom tool an answer named is recorded once, in the answer's 
     // No answer to follow: nothing recorded.
     assert.deepEqual(await judge(tool("code.symbol"), ample()), { action: "allow", events: [] });
     const answer = await judge(readCall(dir, "src/a.cpp"), ample());
+    // A read's answer names code.symbol, not code.callers.
     assert.deepEqual(await judge(tool("code.callers"), ample()), { action: "allow", events: [] });
     const v = await judge(tool("code.symbol"), ample());
     assert.equal(v.action, "allow");
@@ -946,6 +947,16 @@ test("a call of the Loom tool an answer named is recorded once, in the answer's 
     // The same answer is followed by a tool call once.
     assert.deepEqual((await judge(tool("code.symbol"), ample())).events, []);
     assert.equal(log().filter((e) => e.reason === "tool_follow").length, 1);
+    // A symbol answer names code.symbol for the callers' lead and code.callers for all of them.
+    const symbol = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" }), ample());
+    assert.deepEqual([symbol.action, symbol.events[0].answer_tool], ["deny", "code.symbol"]);
+    const callers = await judge(tool("code.callers"), ample());
+    assert.deepEqual(
+      callers.events.map((e) => [e.tool, e.decision, e.reason, e.follow, e.follows_event]),
+      [["loom_code_callers", "observed", "tool_follow", "followed", symbol.events[0].event_id]],
+    );
+    assertContract(callers);
+    assert.equal(log().filter((e) => e.reason === "tool_follow").length, 2);
   });
 });
 

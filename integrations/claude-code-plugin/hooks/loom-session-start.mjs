@@ -656,22 +656,21 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
     prewarmLocalChanges(root, entry),
   ]);
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  const notices = [codeRecordingNotice(entry), local && codeBaseNotice(root, local.state, { localCap: local.cap })];
+  const notices = [codeRecordingNotice(entry), codeBaseNotice(root, local)];
   return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 
 /** The checkout's local changes against the indexed commit, computed now so
  *  the session's first judged call finds them cached (lib/code-policy.mjs
- *  localChanges), with the cap past which nothing is answered: {state, cap}.
- *  null where the code hook is off, and on a failure: the first judged call
- *  computes them then. */
+ *  localChanges): their state. null where the code hook is off, and on a
+ *  failure: the first judged call computes them then. */
 async function prewarmLocalChanges(root, entry) {
   if (!root || !entry.namespace) return null;
   try {
     const policy = await import("../lib/code-policy.mjs");
     const deadline = Date.now() + 2500;
     if (!policy.shuntOn() || policy.repositoryOff(root, deadline)) return null;
-    return { state: await policy.localChanges(root, entry, { deadline }), cap: policy.LOCAL_DIFF_CAP };
+    return await policy.localChanges(root, entry, { deadline });
   } catch {
     return null;
   }

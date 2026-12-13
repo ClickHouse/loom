@@ -1514,7 +1514,9 @@ calls carry no session, so the server cannot tie them to the hook's answer: row 
 hook's own record, from a `PreToolUse` group that matches those two tools.
 
 The spool is one owner-only JSON-lines file per server, token (hashed), repository and
-session in `$TMPDIR`. A spool is flushed at 20 lines, a minute after its last post, at
+session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second extension
+keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
+included, while its lines wait for a server that may not take them yet. A spool is flushed at 20 lines, a minute after its last post, at
 Stop and SessionEnd (the capture hook), and once it has been idle ten minutes (any
 judged call or SessionStart, at most once per ten minutes). A flush renames the spool to
 a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
@@ -1532,9 +1534,10 @@ server stored or refused it:
 Lines are posted in chunks of 200 per scope, and a line older than seven days is dropped.
 Posting a chunk again unchanged lets the server drop what it already stored. A flush
 takes each retry file by a rename, as it takes a spool, oldest first, and once a post
-gets no answer it posts nothing more: the rest of its claims go back to their spools. A
-spool keeps its newest 2,000 lines and a user the newest ten retry files, so a server
-that never answers costs bounded files.
+fails (no answer, 408, 429 or 5xx) it posts nothing more: the rest of its claims go back
+to their spools, so an outage costs one post and at most one new retry file per flush. A
+spool keeps its newest 2,000 lines, and a user's retry files at most 2,000 lines together,
+dropping the oldest files, so a server that never answers costs bounded files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
 `integrations/code-hook/`, the closure of the entry's and the flusher's imports with a

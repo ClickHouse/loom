@@ -15,7 +15,6 @@ import {
   FLUSH_LINES,
   IDLE_MS,
   MAX_AGE_MS,
-  RETRY_FILES_KEPT,
   SPOOL_MAX_LINES,
   appendEvents,
   estimateTokensRead,
@@ -27,13 +26,14 @@ import {
 } from "../lib/code-events.mjs";
 import { READ_CAPS as CLAUDE_CAPS } from "../lib/adapters/claude-code.mjs";
 import { READ_CAPS as CODEX_CAPS } from "../lib/adapters/codex.mjs";
+import { TOKENS_MAX } from "../lib/code-contract.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 const URL_ = "http://127.0.0.1:9";
 const SCOPE = { org: "o", namespace: "code-x" };
 const CALL = { session_id: "s1", client: "claude-code" };
-const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.jsonl$/;
+const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/;
 const RETRY_RE = /^loom-code-events-retry-[0-9a-f]{16}\.jsonl$/;
 
 /** `fn({tmp, jobs, spawn})` in a fresh TMPDIR, with the hook's settings reset
@@ -63,14 +63,16 @@ async function inTmp(fn, env = {}) {
 
 const event = (ts_ms = Date.now(), fields = {}) => ({ event_id: eventId(ts_ms), ts_ms, tool: "Read", ...fields });
 const named = (tmp, re) => fs.readdirSync(tmp).filter((n) => re.test(n));
-const spoolLines = (tmp) =>
-  named(tmp, SPOOL_RE).flatMap((n) =>
+/** The lines of the files in `tmp` named as `re` says, parsed. */
+const linesOf = (tmp, re) =>
+  named(tmp, re).flatMap((n) =>
     fs
       .readFileSync(path.join(tmp, n), "utf8")
       .split("\n")
       .filter(Boolean)
       .map((l) => JSON.parse(l)),
   );
+const spoolLines = (tmp) => linesOf(tmp, SPOOL_RE);
 /** A stand-in for postBoundedResult answering `status`, keeping each body. */
 function server(status = 200) {
   const posts = [];
@@ -84,7 +86,7 @@ function server(status = 200) {
 /** The spool of `scope` and `call` under runHook's server and token. */
 const spoolOf = (tmp, scope = SCOPE, call = CALL) =>
   tmpStatePath("code-events", `${URL_}|${tokenId("t")}|${scope.org}/${scope.namespace}|${call.session_id}`, {
-    ext: ".jsonl",
+    ext: ".events.jsonl",
     tmp,
   });
 /** As if the spool of `scope` and `call` was posted at `ts`: it is not due
@@ -107,8 +109,9 @@ test("tokens a read puts into the context: a 300 KB file under each client's cap
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 1, limit: 3000, cap: CLAUDE_CAPS.Read }), 25000);
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 1, limit: 300, cap: CLAUDE_CAPS.Read }), 7680);
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: CLAUDE_CAPS.Bash }), 7500);
-  // Codex documents no cap: bytes/4.
+  // Codex documents no cap: bytes/4, up to the most the server takes.
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: CODEX_CAPS.shell }), 76800);
+  assert.equal(estimateTokensRead({ bytes: 4 * TOKENS_MAX + 4, lineCount: 1, cap: CODEX_CAPS.shell }), TOKENS_MAX);
   assert.equal(estimateTokensRead({ bytes: 0, lineCount: 0 }), 0);
 });
 
@@ -307,23 +310,25 @@ test("a flush posts the retry files first, each as the chunk it holds; one that 
   });
 });
 
-/** A retry file in `tmp` of one line of SCOPE and CALL, written `ageMs` ago:
- *  its event. */
-function retryFile(tmp, ageMs) {
-  const ev = event();
-  const line = { v: 1, srv: URL_, tid: tokenId("t"), ...SCOPE, ...CALL, hook_version: "1.0.0", ev };
-  const file = path.join(tmp, `loom-code-events-retry-${ev.event_id.slice(4)}.jsonl`);
-  fs.writeFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+/** A retry file in `tmp` of `lines` lines of SCOPE and CALL that token id
+ *  `tid` judged, written `ageMs` ago: its events. */
+function retryFile(tmp, ageMs, { lines = 1, tid = tokenId("t") } = {}) {
+  const events = Array.from({ length: lines }, () => event());
+  const text = events.map(
+    (ev) => `${JSON.stringify({ v: 1, srv: URL_, tid, ...SCOPE, ...CALL, hook_version: "1.0.0", ev })}\n`,
+  );
+  const file = path.join(tmp, `loom-code-events-retry-${events[0].event_id.slice(4)}.jsonl`);
+  fs.writeFileSync(file, text.join(""), { mode: 0o600 });
   const at = (Date.now() - ageMs) / 1000;
   fs.utimesSync(file, at, at);
-  return ev;
+  return events;
 }
 
 const postedIds = (posts) => posts.flatMap((p) => p.events.map((e) => e.event_id));
 
 test("of two flushers at once, each spool line and each retry file is posted by one", async () => {
   await inTmp(async ({ tmp, jobs, spawn }) => {
-    const retried = retryFile(tmp, 1000);
+    const [retried] = retryFile(tmp, 1000);
     const now = Date.now();
     const lines = ["s1", "s2"].map((session_id) => {
       const ev = event(now);
@@ -346,36 +351,57 @@ test("of two flushers at once, each spool line and each retry file is posted by 
   });
 });
 
-test("a flush stops at the first post the server leaves unanswered, oldest retry first; its claims go back to their spools", async () => {
+test("a flush stops at the first post that fails, oldest retry first; its claims go back to their spools", async () => {
+  for (const status of [0, 503]) {
+    await inTmp(async ({ tmp, jobs, spawn }) => {
+      const [oldest] = retryFile(tmp, 2000);
+      retryFile(tmp, 1000);
+      const claims = claimed(tmp, jobs, spawn, [event()]);
+      const { posts, post } = server(status);
+      await postClaims(claims, { tmp, post });
+      assert.deepEqual(postedIds(posts), [oldest.event_id], `${status}: one post to the failing server`);
+      assert.equal(named(tmp, RETRY_RE).length, 2, `${status}: the retry files stay`);
+      assert.equal(fs.existsSync(claims[0]), false);
+      assert.equal(spoolLines(tmp).length, 1, `${status}: the claim's line is back in its spool, never posted`);
+    });
+  }
+});
+
+test("an outage leaves one retry file however many flushes it sees, and every line waits in it or a spool", async () => {
   await inTmp(async ({ tmp, jobs, spawn }) => {
-    const oldest = retryFile(tmp, 2000);
-    retryFile(tmp, 1000);
-    const claims = claimed(tmp, jobs, spawn, [event()]);
-    const { posts, post } = server(0);
-    await postClaims(claims, { tmp, post });
-    assert.deepEqual(postedIds(posts), [oldest.event_id], "one wait for the timeout");
-    assert.equal(named(tmp, RETRY_RE).length, 2, "the retry files stay");
-    assert.equal(fs.existsSync(claims[0]), false);
-    assert.equal(spoolLines(tmp).length, 1, "the claim's line is back in its spool, never posted");
+    const { posts, post } = server(503);
+    const sent = [];
+    for (let i = 0; i < 3; i++) {
+      // Two chunks each: the first flush posts one and keeps it to retry, the next ones post only that.
+      const events = Array.from({ length: CHUNK_EVENTS + 50 }, () => event());
+      sent.push(...events);
+      await postClaims(claimed(tmp, jobs, spawn, events), { tmp, post });
+    }
+    assert.equal(posts.length, 3, "one post per flush");
+    assert.equal(named(tmp, RETRY_RE).length, 1);
+    assert.deepEqual(
+      [...linesOf(tmp, RETRY_RE), ...spoolLines(tmp)].map((l) => l.ev.event_id).sort(),
+      sent.map((e) => e.event_id).sort(),
+    );
   });
 });
 
-test("a user keeps the newest ten retry files", async () => {
+test("a user's retry files hold at most 2,000 lines: past that the oldest files go", async () => {
   await inTmp(async ({ tmp, jobs, spawn }) => {
-    const kept = Array.from({ length: RETRY_FILES_KEPT + 1 }, (_, i) => retryFile(tmp, (20 - i) * 1000));
-    const claims = claimed(tmp, jobs, spawn, [event()]);
-    await postClaims(claims, { tmp, post: server(503).post });
-    const left = named(tmp, RETRY_RE).flatMap((n) =>
-      fs
-        .readFileSync(path.join(tmp, n), "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l).ev.event_id),
+    // Eleven chunks of 200 lines another token judged: this flush leaves them for it.
+    const files = Array.from({ length: 11 }, (_, i) =>
+      retryFile(tmp, (20 - i) * 1000, { lines: CHUNK_EVENTS, tid: tokenId("other") }),
     );
-    assert.equal(left.length, RETRY_FILES_KEPT);
-    // The two oldest went; the chunk that just failed is kept.
-    for (const ev of kept.slice(0, 2)) assert.ok(!left.includes(ev.event_id));
-    for (const ev of kept.slice(2)) assert.ok(left.includes(ev.event_id));
+    const failed = event();
+    const { posts, post } = server(503);
+    await postClaims(claimed(tmp, jobs, spawn, [failed]), { tmp, post });
+    assert.deepEqual(postedIds(posts), [failed.event_id]);
+    const left = linesOf(tmp, RETRY_RE).map((l) => l.ev.event_id);
+    // The chunk that just failed and the nine newest files: 1,801 lines. The two oldest went.
+    assert.equal(left.length, 1 + 9 * CHUNK_EVENTS);
+    assert.ok(left.includes(failed.event_id));
+    for (const evs of files.slice(0, 2)) assert.ok(!left.includes(evs[0].event_id));
+    for (const evs of files.slice(2)) assert.ok(evs.every((ev) => left.includes(ev.event_id)));
   });
 });
 
@@ -418,7 +444,7 @@ test("a flusher reads only claims of its own tmp", async () => {
     const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-events-other-")));
     try {
       const line = JSON.stringify({ v: 1, srv: URL_, tid: tokenId("t"), org: "o", namespace: "code-x", ev: event() });
-      const outside = path.join(elsewhere, "loom-code-events-claim-0123456789ab.jsonl");
+      const outside = path.join(elsewhere, "loom-code-events-claim-0123456789ab.events.jsonl");
       const misnamed = path.join(tmp, "victim.jsonl");
       for (const f of [outside, misnamed]) fs.writeFileSync(f, `${line}\n`, { mode: 0o600 });
       const { posts, post } = server(200);

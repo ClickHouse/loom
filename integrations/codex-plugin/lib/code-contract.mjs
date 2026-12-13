@@ -1,10 +1,10 @@
 // The code hook's closed sets and limits. Constants only, with no imports, so
 // an adapter reads them without loading the policy. lib/code-policy.mjs
-// re-exports them. Each equals the server's (server/code/domain/clients.py,
-// server/code/domain/hook_events.py and server/code/api/models_hooks.py),
-// which drops an event whose decision, reason or follow it does not hold, or
-// whose path or pattern is longer than it takes;
-// tests/unit/test_code_hook_contract.py checks that they agree.
+// re-exports them. Each but LOCAL_DIFF_CAP, the hook's own, equals the
+// server's (server/code/domain/clients.py, server/code/domain/hook_events.py
+// and server/code/api/models_hooks.py), which drops an event whose decision,
+// reason or follow it does not hold, or whose path, pattern or tokens exceed
+// what it takes; tests/unit/test_code_hook_contract.py checks that they agree.
 
 /** Every client a code call can come from. */
 export const CLIENT_IDS = Object.freeze([
@@ -93,9 +93,14 @@ export const ANSWER_TOOLS = Object.freeze([
 /** A session, call or prompt id the server stores. */
 export const ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
-/** The longest path and search pattern an event may carry. */
+/** The longest path and search pattern an event may carry, and its most tokens. */
 export const PATH_MAX = 1024;
 export const PATTERN_MAX = 256;
+export const TOKENS_MAX = 50_000_000;
 
 /** The most paths code.changed_paths lists; a longer diff answers `capped`. */
 export const CHANGED_PATHS_CAP = 5000;
+
+/** More files than this between the base and HEAD and asOf: nothing in the
+ *  checkout is answered (base_diff_capped). */
+export const LOCAL_DIFF_CAP = 20_000;

@@ -421,6 +421,12 @@ async function main() {
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   if (resolvedEvent === "SessionEnd") removeFile(codeStashPath(payload.session_id));
+  // Off the record: no observation, no crystallize, no stash, no count, and
+  // no post of the code hook's events, which wait for the idle sweep.
+  if (offView(payload).off) {
+    scheduleExit(0);
+    return;
+  }
   if ((resolvedEvent === "Stop" || resolvedEvent === "SessionEnd") && planeEnabled("code")) {
     try {
       // The code hook's events of the session go now, not at the next sweep.
@@ -428,11 +434,6 @@ async function main() {
     } catch {
       /* the spool stays for the idle sweep */
     }
-  }
-  // Off the record: no observation, no crystallize, no stash, no count.
-  if (offView(payload).off) {
-    scheduleExit(0);
-    return;
   }
   // Which store a call saved to, for the run's close. Codex starts this script
   // itself after a tool call; under Claude Code loom-record counts the call.

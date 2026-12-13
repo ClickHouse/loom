@@ -2315,8 +2315,8 @@ test("session start begins the store-write counts of a new session, a fork its h
 const RECORDING_TEXT =
   "Loom records this session's code lookups and the paths and line ranges of the local reads and searches " +
   "its code hook checks, never file contents. The maintainers of x/y can see them. LOOM_SHUNT_REPORT=off " +
-  "stops tying them to this session and stops recording local reads; LOOM_CODE_SHUNT=off only stops the hook " +
-  "from answering.";
+  "stops recording local reads and stops tying the agent's code tool calls to this session; LOOM_CODE_SHUNT=off " +
+  "only stops the hook from answering.";
 
 test("the code hook's recording notice names the repository once per namespace, and not with recording off", () => {
   const entry = { org: "o", namespace: "code-x", repo: "x/y" };
@@ -2348,7 +2348,7 @@ test("the base notice says why the code hook answers nothing in a checkout, and 
   const asOf = "b".repeat(40);
   const unknown = (cause) => ({ mode: "unknown", cause, base: head, head, asOf });
   const lead = "The Loom code hook answers nothing in this checkout: ";
-  const notice = codeBaseNotice("/w/x", unknown("base_unknown"), { localCap: 20_000 });
+  const notice = codeBaseNotice("/w/x", unknown("base_unknown"));
   assert.equal(
     notice.text,
     `${lead}the server does not hold its base commit aaaaaaa. Push or pull, then the index can answer.`,
@@ -2358,27 +2358,27 @@ test("the base notice says why the code hook answers nothing in a checkout, and 
   assert.equal(notice.once, undefined, "repeats at most once a day");
   assert.deepEqual(notice.state, { cause: "base_unknown" });
   assert.equal(
-    codeBaseNotice("/w/x", unknown("old_server"), { localCap: 20_000 }).text,
+    codeBaseNotice("/w/x", unknown("old_server")).text,
     `${lead}the Loom server is older than this plugin; the code hook starts answering once the server is upgraded.`,
   );
   // Each cap is the one that cause hit: git's here, or the 5,000 paths code.changed_paths lists.
   const capped = { mode: "capped", cause: "local_diff", head, asOf };
   assert.equal(
-    codeBaseNotice("/w/x", capped, { localCap: 20_000 }).text,
+    codeBaseNotice("/w/x", capped).text,
     `${lead}more than 20,000 files differ between this checkout and the indexed commit bbbbbbb.`,
   );
   assert.equal(
-    codeBaseNotice("/w/x", { ...capped, cause: "capped" }, { localCap: 20_000 }).text,
+    codeBaseNotice("/w/x", { ...capped, cause: "capped" }).text,
     `${lead}more than 5,000 files differ between this checkout and the indexed commit bbbbbbb.`,
   );
   // A passing failure, or a checkout the index answers for, says nothing.
   for (const state of [unknown("no_mirror"), unknown("unreachable"), unknown("no_time"), { mode: "local" }]) {
-    assert.equal(codeBaseNotice("/w/x", state, { localCap: 20_000 }), null, JSON.stringify(state));
+    assert.equal(codeBaseNotice("/w/x", state), null, JSON.stringify(state));
   }
-  assert.equal(codeBaseNotice("/w/x", { ...capped, cause: "git_failed" }, { localCap: 20_000 }), null);
-  assert.equal(codeBaseNotice("", unknown("base_unknown"), { localCap: 1 }), null);
+  assert.equal(codeBaseNotice("/w/x", { ...capped, cause: "git_failed" }), null);
+  assert.equal(codeBaseNotice("", unknown("base_unknown")), null);
   // One key per checkout.
-  assert.notEqual(notice.key, codeBaseNotice("/w/y", unknown("base_unknown"), { localCap: 1 }).key);
+  assert.notEqual(notice.key, codeBaseNotice("/w/y", unknown("base_unknown")).key);
 });
 
 test("a session start in an indexed checkout computes its local changes ahead of the first judged call, and posts a spool left idle", async (t) => {
@@ -2394,7 +2394,7 @@ test("a session start in an indexed checkout computes its local changes ahead of
   t.after(loom.close);
   // Another session's spool, last written before the idle time.
   const tid = tokenId(TOKEN);
-  const spool = tmpStatePath("code-events", `${loom.url}|${tid}|o/code-x|old`, { ext: ".jsonl", tmp: home });
+  const spool = tmpStatePath("code-events", `${loom.url}|${tid}|o/code-x|old`, { ext: ".events.jsonl", tmp: home });
   const line = { v: 1, srv: loom.url, tid, org: "o", namespace: "code-x", session_id: "old", client: "claude-code" };
   const ev = { event_id: eventId(), ts_ms: Date.now(), tool: "Read" };
   fs.writeFileSync(spool, `${JSON.stringify({ ...line, hook_version: "1.0.0", ev })}\n`, { mode: 0o600 });
