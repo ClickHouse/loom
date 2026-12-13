@@ -359,7 +359,26 @@ test("the last check is the session's last recognised run, passed or failed", ()
     "ERROR: pip's dependency resolver does not take this into account\n12 passed in 3.40s\n",
   ]);
   assert.equal(lastCheck(noisy), "pytest -q — 12 passed in 3.40s");
-  // The parts that set the run up stay with it.
+  const expected = runs([
+    "pip install -e . -q && pytest -q",
+    "ERROR: pip's dependency resolver does not take this into account\n12 passed, 1 xfailed in 3.40s\n",
+  ]);
+  assert.equal(lastCheck(expected), "pytest -q — 12 passed, 1 xfailed in 3.40s");
+  // The parts that set the run up stay with it, joined by lines, by `&&` at a line's end, or in a subshell.
+  const joined = runs(["cd services/api && \\\nsource .venv/bin/activate &&\npytest -q", "2 passed in 0.19s\n"]);
+  assert.equal(lastCheck(joined), "cd services/api && source .venv/bin/activate && pytest -q — 2 passed in 0.19s");
+  assert.equal(
+    lastCheck(runs(["(cd services/api && pytest -q)", "2 passed in 0.19s\n"])),
+    "(cd services/api && pytest -q) — 2 passed in 0.19s",
+  );
+  // A checker started through a wrapper or a path is the check: the result is not put under a later runner alone.
+  const wrapped = runs(["uv run ruff check . && uv run pytest -q", "Found 3 errors.\n", true]);
+  assert.equal(lastCheck(wrapped), "uv run ruff check . && uv run pytest -q — Found 3 errors.");
+  const pathed = runs([
+    `${patch}\n.venv/bin/python -m mypy mypy/build.py`,
+    "Success: no issues found in 1 source file\n",
+  ]);
+  assert.equal(lastCheck(pathed), ".venv/bin/python -m mypy mypy/build.py — Success: no issues found in 1 source file");
   const setUp = runs(["cd services/api\nsource .venv/bin/activate\npytest -q", "2 passed in 0.19s\n"]);
   assert.equal(lastCheck(setUp), "cd services/api source .venv/bin/activate pytest -q — 2 passed in 0.19s");
   // A run of no tests is a result, in unittest's capitals too.

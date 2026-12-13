@@ -2616,9 +2616,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   characters, passed or failed, every such line when a command ran several
   checks, unittest's `Ran N tests` line with the `OK` or `FAILED (...)`
   under it; the command from its first part (a line, or what follows `;`,
-  `&&` or `||`) that starts a test runner, mypy or ruff, with the `cd`,
-  `export` and `source` parts right before it, so an edit that leads the
-  command is left out, cut at 220 characters, the summary at 160,
+  `&&` or `||`) that starts a test runner, or mypy or ruff (bare, by a path,
+  or through `uv run`, `poetry run` or `python -m`), with the `cd`, `export`
+  and `source` parts right before it, so an edit that leads the command is
+  left out, cut at 220 characters, the summary at 160,
   then, when the summary reports a failure or an error, at most three lines
   of the output that name what failed (pytest's `FAILED` and `ERROR` lines,
   unittest's `FAIL:` and `ERROR:`, mypy's `path:line: error:` lines, else

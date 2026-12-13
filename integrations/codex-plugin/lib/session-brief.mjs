@@ -16,7 +16,7 @@
 // revises the brief (session.brief_save). The hook sends only the events
 // after its cursor, so each save carries one window of the session.
 
-import { contentText, envSwitch, extractFiles, git, redactHead, resolveToken } from "./loom-client.mjs";
+import { contentText, envSwitch, extractFiles, git, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { startsRunner } from "./test-gate.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
@@ -90,10 +90,12 @@ const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*\))?$/g
 // headers and mypy's error lines, else pytest's `E` lines.
 const FAILING = /^(?:FAILED|ERROR) [^\s(]|^(?:FAIL|ERROR): \S|^\S+:\d+(?::\d+)?: error: /;
 const REASON = /^E {2,}\S/;
-// The checkers whose summary lines CHECK_SUMMARY reads and that are no test runner.
-const CHECKER = /^\s*(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w.-])/;
+// The checkers whose summary lines CHECK_SUMMARY reads and that are no test
+// runner, at a part's start: bare, by a path or through `uv run`, `poetry run`
+// or `python -m`. A file path such as `mypy/build.py` is none.
+const CHECKER = /^\s*\(?\s*(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
 const PART_END = /\n|;|&&|\|\|/g;
-const SETS_UP = /^\s*(?:cd|export|source|\.)\s/;
+const SETS_UP = /^\s*\(?\s*(?:cd|export|source|\.)\s/;
 const NOTE_MAX = 400; // the server cuts a brief note at this length
 
 // A session that edits and tests in one command leads it with the edit: the
@@ -101,22 +103,24 @@ const NOTE_MAX = 400; // the server cuts a brief note at this length
 // with the `cd`, `export` and `source` parts right before it.
 // ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or not; a quoted script that starts a part with a runner's name begins the check early, and the text is cut at 220 characters either way.
 function runnerPart(command) {
-  const starts = [0, ...[...command.matchAll(PART_END)].map((m) => m.index + m[0].length)];
-  const part = (i) => command.slice(starts[i]).split(PART_END, 1)[0];
+  const text = command.replace(/\\\n/g, " "); // a backslash at a line's end joins the next line
+  const starts = [0, ...[...text.matchAll(PART_END)].map((m) => m.index + m[0].length)];
+  const part = (i) => text.slice(starts[i]).split(PART_END, 1)[0];
   let at = starts.findIndex((_, i) => startsRunner(part(i)) || CHECKER.test(part(i)));
   if (at < 0) return command;
-  while (at > 0 && SETS_UP.test(part(at - 1))) at -= 1;
-  return command.slice(starts[at]).trim();
+  // `cd pkg &&` at a line's end leaves an empty part before the run.
+  while (at > 0 && (!part(at - 1).trim() || SETS_UP.test(part(at - 1)))) at -= 1;
+  return text.slice(starts[at]).trim();
 }
 
 function recordVerification(call, text, ts, ref, out) {
   if (!call.command) return;
   // Every summary line of the output's end, unittest's results after the
   // others: a command that runs two checks must not report the second's pass
-  // over the first's failure. Redacted whole, so a secret that spans lines
-  // is matched before the split.
+  // over the first's failure. Redacted before the cut and the split, so a
+  // secret that spans lines or the cut is matched whole.
   token ??= resolveToken();
-  const tail = redactHead(text.slice(-4000), 4000, token);
+  const tail = redactTail(text, 4000, token).slice(-4000);
   const lines = tail.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
   const summary = [...lines.filter((line) => CHECK_SUMMARY.test(line)), ...(tail.match(UNITTEST) || [])].join("; ");
   if (!summary) return;
@@ -124,7 +128,7 @@ function recordVerification(call, text, ts, ref, out) {
   // A count of failures sends the next session to run the tests again; their
   // names and messages do not. A run that passed gets none: its output's
   // `ERROR:` lines are another tool's.
-  if (/failed|error/i.test(summary)) {
+  if (/\b(?:failed|errors?)\b/i.test(summary)) {
     const named = lines.filter((line) => FAILING.test(line));
     for (const line of (named.length ? named : lines.filter((line) => REASON.test(line))).slice(0, 3)) {
       const longer = `${note}; ${clip(line, 120)}`;
