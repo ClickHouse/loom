@@ -1,6 +1,7 @@
 """How the CLI's HTTP clients of a running server find it and authenticate
 (the base URL, the token, the token's unverified claims), and how they
-report a failed call."""
+report a failed call; and the TOML table lookup the installer and the client
+doctor share."""
 
 from __future__ import annotations
 

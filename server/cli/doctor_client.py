@@ -777,13 +777,15 @@ def codex_checks(
     try:
         config = tomllib.loads(_read(cfg))
     except tomllib.TOMLDecodeError as e:
-        # Codex refuses to start on it, so nothing else here holds.
+        # tomllib reads TOML 1.0 and Codex reads 1.1 too, so a file only this parser
+        # refuses can still work: the checks are skipped, not failed.
         return [
             (
                 "client:codex:config",
-                FAIL,
-                f"~/.codex/config.toml does not parse ({e}), and Codex does not start "
-                "with it. Fix: correct that line.",
+                WARN,
+                f"~/.codex/config.toml does not parse as TOML 1.0 ({e}), so the Codex "
+                "checks are skipped. Fix: if `codex mcp list` fails on it too, correct "
+                "that line.",
             )
         ]
     # With the `loom` marketplace added (a deployment's own included), the
@@ -798,22 +800,19 @@ def codex_checks(
     plugin_url = codex_plugin_mcp_url(home, config)
     # Codex starts each [mcp_servers.*] entry not marked `enabled = false` on its own,
     # so any of them that reaches this server serves it, with its own bearer variable.
-    entry = next(
-        (
-            e
-            for e in toml_table(config, "mcp_servers").values()
-            if isinstance(e, dict)
-            and e.get("enabled") is not False
-            and _same_server(str(e.get("url") or ""), base_url)
-        ),
-        None,
-    )
+    here = [
+        (name, e)
+        for name, e in toml_table(config, "mcp_servers").items()
+        if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
+    ]
+    name, entry = next(((n, e) for n, e in here if e.get("enabled") is not False), ("", None))
+    off = next((n for n, e in here if e.get("enabled") is False), "")
     if entry is not None:
         out.append(
             (
                 "client:codex:mcp",
                 PASS,
-                f"[mcp_servers] in ~/.codex/config.toml points at {base_url}",
+                f"[mcp_servers.{name}] in ~/.codex/config.toml points at {base_url}",
             )
         )
         # Codex reads the bearer from the variable the entry NAMES, in the
@@ -846,6 +845,15 @@ def codex_checks(
                         "(`loom mint-token --save` prints one)",
                     )
                 )
+    elif off:
+        out.append(
+            (
+                "client:codex:mcp",
+                WARN,
+                f"[mcp_servers.{off}] in ~/.codex/config.toml points at {base_url} but is "
+                "marked `enabled = false`, so Codex does not start it. Fix: remove that line.",
+            )
+        )
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -884,14 +892,6 @@ def codex_checks(
         )
     )
     return out
-
-
-def _codex_config(text: str) -> dict[str, Any]:
-    """config.toml as a dict, or {} when it does not parse."""
-    try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return {}
 
 
 def _codex_has_loom(config: dict[str, Any], table: str) -> bool:
@@ -1426,7 +1426,10 @@ def node_checks(home: Path, env: dict[str, str], project: Path | None = None) ->
     cached = [p for p in _codex_plugin_cache(home).glob("*") if p.is_dir()]
     launched = [p for p in cached if (p / "bin" / "loom-node").is_file()]
     codex = max(launched or cached, key=lambda p: _plugin_version(p.name), default=None)
-    enabled = codex_plugin_enabled(_codex_config(_read(home / ".codex" / "config.toml")))
+    try:
+        enabled = codex_plugin_enabled(tomllib.loads(_read(home / ".codex" / "config.toml")))
+    except tomllib.TOMLDecodeError:  # codex_checks reports it
+        enabled = False
     # On Windows, Codex runs hooks and the helper through cmd.exe, not the launcher.
     if codex is not None and enabled and not WINDOWS:
         out.append(_codex_node_check(env, codex))

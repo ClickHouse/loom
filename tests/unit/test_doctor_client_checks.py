@@ -937,11 +937,12 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     assert _detail(checks, "client:codex:plugin").endswith(
         "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
     )
-    # Codex does not start on a config that does not parse, so that is the one line.
+    # A config tomllib cannot read is one warning: Codex reads TOML 1.1 too, so the
+    # file may still work, and nothing else here can be judged.
     config.write_text('[mcp_servers.loom]\nurl = "https://loom.test/mcp"\n[marketplaces.loom\n')
     broken = dc.codex_checks(tmp_path, "https://loom.test")
-    assert _grades(broken) == {"client:codex:config": "FAIL"}
-    assert "does not parse" in _detail(broken, "client:codex:config")
+    assert _grades(broken) == {"client:codex:config": "WARN"}
+    assert "checks are skipped" in _detail(broken, "client:codex:config")
     # With the marketplace added, the plugin add alone turns the plugin on.
     for header in ("[marketplaces.loom]", '  [marketplaces."loom"]'):
         config.write_text(
@@ -1083,6 +1084,10 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
     )
     off = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
     assert _grades(off)["client:codex:mcp"] == "WARN"
+    assert _detail(off, "client:codex:mcp").endswith(
+        "[mcp_servers.loom] in ~/.codex/config.toml points at https://loom.test but is "
+        "marked `enabled = false`, so Codex does not start it. Fix: remove that line."
+    )
     assert "client:codex:mcp-token" not in _grades(off)
     # Another server's entry first: the one that reaches this server is read,
     # with its own bearer variable.
@@ -1093,6 +1098,7 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
     )
     both = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
     assert _grades(both)["client:codex:mcp"] == "PASS"
+    assert _detail(both, "client:codex:mcp").startswith("[mcp_servers.loom] ")
     assert "$LOOM_API_KEY" in _detail(both, "client:codex:mcp-token")
 
 
