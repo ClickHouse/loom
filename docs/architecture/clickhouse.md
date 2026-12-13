@@ -974,7 +974,7 @@ index and two for the [postings](#postings):
 | `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
 | `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                               |
 | `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                              |
-| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | no path of this build; the postings fill reads it                                                        |
+| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -1856,11 +1856,30 @@ while a mutation of the table is unfinished. This is how the postings leave of c
 that the retired-version purge, a retention or a build without the table deleted.
 
 A `terms_reset` row newer than the one the `terms` row names asks for the namespace's
-postings again. The pass that reads it writes `filling` and nothing else. A pass at
+postings again. `loom lexical-postings-reset --org <org> --namespace <ns>` writes that
+row and deletes nothing; it refuses a namespace that holds no chunk and no postings,
+whose row would stay after the namespace's erasure. The pass that reads it writes
+`filling` and nothing else. A pass at
 least 60 s later deletes the namespace's postings as a namespace erasure does and
 sweeps from the start. A process stopped between the delete and the sweep finds the
 same row and deletes again, and so does the pass after a delete that a chunk written
 during it kept from removing every row.
+
+**Reading the state.** One statement (`postings` in
+`server/knowledge/store/chunk_terms.py`) answers, for a namespace or for every namespace
+of an org, the `terms` row's state (`none` with no row), the time and the two counts of
+its last check, the time of a reset the worker has not deleted for yet, and two counts:
+the chunks that hold a chunk row, of the versions not retired, and the chunks search
+ranks, which are the live chunks with a vector under the serving model outside an
+access list's namespace. It reads the key columns of the chunk rows and the filter
+columns of `chunks`, and no text. `knowledge.inspect` returns it as `postings` and
+reports `lexical_ranks_from_text` when the state is not `complete` and the namespace
+holds more than 100,000 rankable chunks; `loom lexical-postings-status --org <org>`
+prints a line a namespace, the largest first, under the 120 s limit of the sweep's
+reads. The two counts differ while a fill runs. They stay apart by the chunks with no
+text, which hold no postings, and by the postings of chunks search no longer ranks:
+those of another embedding model, and those of a superseded version until it is
+retired.
 
 A part of `chunks` written before `doc_len` computes the length at each read. When an
 active part stores no `doc_len` and the table has no unfinished mutation, a pass sends

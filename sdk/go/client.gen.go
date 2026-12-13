@@ -3449,6 +3449,9 @@ type PolicySetInput = wire.PolicySetInput
 // PolicySetOutput is the response from policy.set.
 type PolicySetOutput = wire.PolicySetOutput
 
+// PostingsState is a model used by Loom operations.
+type PostingsState = wire.PostingsState
+
 // Precision is a model used by Loom operations.
 type Precision = wire.Precision
 

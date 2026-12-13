@@ -4296,6 +4296,11 @@ fn knowledge_inspect() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["postings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.inspect:postings"
+    );
+    assert_eq!(
         encoded["listed"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.inspect:listed"

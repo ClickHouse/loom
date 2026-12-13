@@ -5441,6 +5441,16 @@ export interface ChunkModelCount {
   embedded: number;
 }
 
+export interface PostingsState {
+  state?: "none" | "filling" | "complete";
+  chunk_rows?: number;
+  rankable_chunks?: number;
+  checked_at?: string | null;
+  filled_by_last_check?: number;
+  orphans_found_by_last_check?: number;
+  reset_requested_at?: string | null;
+}
+
 export interface DecisionTotals {
   definition: string;
   refs?: string[];
@@ -5637,6 +5647,7 @@ export interface KnowledgeInspectOutput {
   computed_at: string; // date-time
   documents: DocumentTotals;
   chunks: ChunkTotals;
+  postings?: PostingsState | null;
   decisions: DecisionTotals;
   listed?: InspectDocument[];
   listed_complete?: boolean;

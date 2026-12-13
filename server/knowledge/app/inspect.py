@@ -68,6 +68,7 @@ from server.knowledge.api.models_inspect import (
     KnowledgeInspectInput,
     KnowledgeInspectOutput,
     MemoryFindingRef,
+    PostingsState,
     SourceJobs,
 )
 from server.knowledge.app import (
@@ -78,7 +79,9 @@ from server.knowledge.app import (
     source_titles,
 )
 from server.knowledge.app.ingest_run import JOB_LEASE_S
+from server.knowledge.domain.chunk_terms import COMPLETE
 from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
 from server.knowledge.store import past_time as past_store
@@ -218,6 +221,41 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         ],
     ),
 }
+
+# The finding on a namespace whose postings are not complete, and the rankable chunks
+# above which it is reported: below it, a ranking from chunk text reads under 200 MB a
+# search.
+TEXT_RANKING = "lexical_ranks_from_text"
+# not a setting: the rule's built-in threshold, which `rule_version` versions.
+TEXT_RANKING_CHUNKS = 100_000
+_TEXT_RANKING_CONTRACT = RuleContract(
+    "system_state",
+    1,
+    exceptions="A namespace of 100,000 rankable chunks or fewer is not reported.",
+    uncertainty="A namespace whose documents were written in the last minutes waits for "
+    "the worker's next check.",
+)
+_TEXT_RANKING_DETAIL = (
+    "Lexical search ranks this namespace from chunk text: each search reads the text of "
+    "every rankable chunk. The namespace holds more than 100,000 of them, and its "
+    "postings, the stored term counts of each chunk, are not complete."
+)
+_TEXT_RANKING_REMEDY = (
+    "Wait for the worker that fills the postings: it writes the ones that are missing and "
+    "checks the namespace, and this report's postings section says how far it is. The "
+    "status command lists the state of every namespace of the org. If a namespace's "
+    "postings stay incomplete across checks, the reset command has the worker delete "
+    "them and write them again; it touches no chunk."
+)
+_TEXT_RANKING_REFS = [
+    "knowledge.search",
+    "postings.state",
+    "postings.chunk_rows",
+    "postings.rankable_chunks",
+    "knowledge_chunk_terms",
+    "loom lexical-postings-status --org <org>",
+    "loom lexical-postings-reset --org <org> --namespace <namespace>",
+]
 
 
 # Where the remedies below send a caller for one job, and how a failed source is ingested
@@ -672,6 +710,56 @@ class _Inspect:
             out.searchable = sum(m.embedded for m in out.by_model if m.model == model)
         return out
 
+    async def postings(self, model: str) -> tuple[PostingsState | None, DocumentFinding | None]:
+        """The state of the namespace's postings with its counts, and the finding on a
+        namespace above `TEXT_RANKING_CHUNKS` rankable chunks whose postings are not
+        complete. A namespace that holds neither a chunk nor a state row reads `none`
+        with zero counts."""
+        i = self.inp
+        rows = await self.guarded(
+            "postings",
+            lambda: chunk_terms_store.postings(i.org, i.namespace, model=model),
+            None,
+        )
+        if rows is None:
+            self.rules.skip(TEXT_RANKING, "the postings read failed")
+            return None, None
+        self.rules.ran(TEXT_RANKING)
+        if not rows:
+            return PostingsState(), None
+        row = rows[0]
+        checked, reset = row["checked_at"], row["reset_requested_at"]
+        out = PostingsState(
+            state=row["state"],
+            chunk_rows=int(row["chunk_rows"]),
+            rankable_chunks=int(row["rankable_chunks"]),
+            checked_at=as_aware_utc(checked) if checked else None,
+            filled_by_last_check=int(row["filled_by_last_check"]),
+            orphans_found_by_last_check=int(row["orphans_found_by_last_check"]),
+            reset_requested_at=as_aware_utc(reset) if reset else None,
+        )
+        if out.state == COMPLETE or out.rankable_chunks <= TEXT_RANKING_CHUNKS:
+            return out, None
+        contract = _TEXT_RANKING_CONTRACT
+        return out, DocumentFinding(
+            code=TEXT_RANKING,
+            kind=contract.kind,
+            rule_version=contract.version,
+            source_op=SOURCE_OP,
+            severity="info",
+            count=out.rankable_chunks,
+            population=out.rankable_chunks,
+            share=1.0,
+            sample_limit=i.sample_limit,
+            # It names no document: the count is of chunks.
+            samples_complete=False,
+            detail=_TEXT_RANKING_DETAIL,
+            remedy=_TEXT_RANKING_REMEDY,
+            refs=_TEXT_RANKING_REFS,
+            exceptions=contract.exceptions,
+            uncertainty=contract.uncertainty,
+        )
+
     async def findings(self, model: str) -> list[DocumentFinding]:
         i = self.inp
         health = await self.guarded(
@@ -1097,6 +1185,7 @@ def _document_chunks(c: dict[str, Any] | None) -> DocumentChunks:
 _NAMESPACE_SECTIONS = (
     "documents",
     "chunks",
+    "postings",
     "decisions",
     "findings",
     "ingestions",
@@ -1181,14 +1270,19 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
     model = await run.guarded("embedder", _embedder_model, "")
     await run.unpublished()
     documents = await run.documents()
+    postings: PostingsState | None = None
     if model:
         chunks = await run.chunks(model)
         findings = await run.findings(model)
+        postings, text_ranking = await run.postings(model)
+        if text_ranking is not None:
+            findings.append(text_ranking)
     else:
         # Without the server's model, nothing says which chunks search reads.
         chunks, findings = ChunkTotals(), []
-        for code in _CHECKS:
+        for code in (*_CHECKS, TEXT_RANKING):
             run.rules.skip(code, "the embedder could not be built")
+        run.skipped.append("postings: not read without the server's embedding model")
     await run.unprojected_jobs()
     ingestions, ingest_findings = await run.ingestions()
     extraction, incomplete = await run.extraction()
@@ -1213,6 +1307,7 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
         computed_at=computed_at,
         documents=documents,
         chunks=chunks,
+        postings=postings,
         decisions=decisions,
         listed=listed,
         listed_complete=run.documents_whole

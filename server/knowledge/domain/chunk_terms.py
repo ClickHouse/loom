@@ -18,7 +18,8 @@ lacks its chunk row. A sweep that wrote nothing is a clean check, and the namesp
   the `terms_reset` the fill is of, the sweep's cursor and what it wrote so far, the
   start of the last fill statement, the last clean check's time and counts, and the
   version ids one read found without a chunk, with the time of that read.
-- `terms_reset`: a request to delete the namespace's postings and write them again.
+- `terms_reset`, written by `loom lexical-postings-reset` alone: a request to delete the
+  namespace's postings and write them again.
 
 No `terms` row means not complete.
 
@@ -59,11 +60,13 @@ VERSION_ID_SQL = version_id_sql()
 # The chunk's words as the ranked lexical statement splits them.
 _WORDS = "arrayConcat(splitByNonAlpha(lowerUTF8(context)), splitByNonAlpha(lowerUTF8(content)))"
 
+# A namespace that is not an access list's.
+NOT_ACCESS_LIST_SQL = "NOT match(namespace, '^acl-[0-9a-f]{24}$')"
 # The chunks the view writes postings of: those with text and a vector, that no erasure
 # stamped, outside an access list's namespace.
 VIEW_FILTER_SQL = (
     "content != '' AND embedding_dim > 0 AND doc_superseded_at IS NULL\n"
-    "        AND NOT match(namespace, '^acl-[0-9a-f]{24}$')"
+    f"        AND {NOT_ACCESS_LIST_SQL}"
 )
 
 
@@ -135,6 +138,8 @@ TERMS: Final = "terms"
 TERMS_RESET: Final = "terms_reset"
 FILLING: Final = "filling"
 COMPLETE: Final = "complete"
+# What a report says of a namespace that holds no `terms` row.
+UNCHECKED: Final = "none"
 # Where a `filling` namespace is, in its `detail`: waiting to delete its postings after a
 # reset, or sweeping its chunks.
 PHASE_RESET: Final = "reset"

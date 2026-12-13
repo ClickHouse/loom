@@ -131,6 +131,34 @@ class ChunkTotals(BaseModel):
     by_model: list[ChunkModelCount] = Field(default_factory=list)
 
 
+# complete: a check found the postings of every chunk stored; filling: the postings fill
+# is writing them, or its last check wrote some; none: no check of the namespace has ended.
+PostingsStateName = Literal["none", "filling", "complete"]
+
+
+class PostingsState(BaseModel):
+    """The namespace's postings: each chunk's stored term counts, and how far the worker
+    that completes and checks them is."""
+
+    state: PostingsStateName = "none"
+    # Chunks whose postings are stored, of versions that are not retired.
+    chunk_rows: int = 0
+    # Live chunks under the server's embedding model that carry a vector: the chunks
+    # lexical search ranks.
+    rankable_chunks: int = 0
+    # When the last check of the namespace's chunks against its postings ended; null
+    # before the first.
+    checked_at: datetime | None = None
+    # Chunks whose postings that check had to write.
+    filled_by_last_check: int = 0
+    # Document versions that check found with postings and no chunk, at most 500; a later
+    # read that still finds them removes their postings.
+    orphans_found_by_last_check: int = 0
+    # When a reset was asked for whose delete of the postings is still to come; null with
+    # none. The worker deletes the namespace's postings and writes them again.
+    reset_requested_at: datetime | None = None
+
+
 class DocumentChunks(BaseModel):
     """One document's live chunks."""
 
@@ -328,12 +356,13 @@ class DocumentFinding(FindingContract):
     """A finding on the namespace's documents and chunks.
 
     `kind` is `system_state` for the server's own state (chunks missing, unembedded, or
-    under another model) and `usage_heuristic` for a pattern in how the documents were
-    written."""
+    under another model, postings not complete) and `usage_heuristic` for a pattern in
+    how the documents were written."""
 
     code: str
     severity: InspectSeverity
-    # Live documents that match.
+    # Live documents that match; for `lexical_ranks_from_text`, the namespace's rankable
+    # chunks, which is its population too.
     count: int
     # count / population (live documents).
     share: float = Field(ge=0.0, le=1.0)
@@ -450,6 +479,9 @@ class KnowledgeInspectOutput(BaseModel):
     # Postgres authority it serves the current version's alone, a document written before
     # heads excepted).
     chunks: ChunkTotals
+    # The state of the namespace's postings and the counts behind it; null when the read
+    # failed or was not made (`skipped` says which).
+    postings: PostingsState | None = None
     # Decision rows citing a document of the namespace, by stage.
     decisions: DecisionTotals
     # The newest live documents, at most `sample_limit`, newest first.
@@ -459,7 +491,8 @@ class KnowledgeInspectOutput(BaseModel):
     # listed rows were checked against it.
     listed_complete: bool = False
     # One per check that ran over the documents and chunks; a clean check is an `info`
-    # finding with count 0.
+    # finding with count 0. `lexical_ranks_from_text` is listed only when it holds: an
+    # `info` finding whose count is the namespace's rankable chunks.
     findings: list[DocumentFinding] = Field(default_factory=list)
     # Which document checks ran and which were skipped.
     coverage: ReportCoverage

@@ -2793,6 +2793,38 @@ embeds a chunk's stored context and text, and an older chunk's empty context wou
 the context its vector was written with (and a titled document with no text, which has
 nothing else to embed, fails the rebuild until it is rechunked).
 
+**The lexical index of a namespace.** Beside its chunks Loom stores each chunk's
+postings, the count of each of its words
+([postings](../architecture/clickhouse.md#postings)). A worker writes the postings that
+are missing and records whether a namespace's are `complete` or still `filling`; a
+namespace it has not looked at yet is `none`. The lexical leg ranks from chunk text in
+every state, so the state changes no result. It is shown in three places:
+
+- `knowledge.inspect` returns it as
+  [`postings`](#inspecting-a-namespaces-documents), with the finding
+  `lexical_ranks_from_text` on a namespace above 100,000 rankable chunks whose state is
+  not `complete`.
+- `loom lexical-postings-status --org O` prints one line a namespace, the largest
+  first; `--namespace N` prints one.
+- The dashboard's document inspection shows one line, such as
+  `Lexical index: complete, checked 12m ago` or
+  `Lexical index: filling, 41% of 1,200,000 chunks`.
+
+```bash
+loom lexical-postings-status --org acme
+loom lexical-postings-reset --org acme --namespace handbook
+```
+
+`loom lexical-postings-reset --org O --namespace N` asks the worker to delete the
+namespace's postings and write them again, for a namespace whose postings stay
+`filling` across checks. The command writes the request and deletes nothing, and is
+refused without `--namespace`. The worker marks the namespace `filling`, deletes its
+postings a minute or more later and writes them again from the stored chunks, 20,000
+chunks a statement. A reset changes no chunk, vector or document, and search answers
+throughout. It costs one read of the text of every chunk of the namespace and one
+write of its postings. `loom lexical-stats-rebuild` is another command: it recomputes
+the document frequencies the ranking uses and writes no postings.
+
 ## Reading a document
 
 Search finds a passage; three other reads cover the rest of the work with a long text:
@@ -3128,6 +3160,18 @@ default 20) bounds the listed documents and every finding's samples.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.
+- **`postings`**: the state of the namespace's
+  [lexical index](#searching) (`none`, `filling` or `complete`), `chunk_rows` (the
+  chunks that hold postings, of the versions not retired), `rankable_chunks` (the live
+  chunks with a vector under the server's model), `checked_at` with
+  `filled_by_last_check` and `orphans_found_by_last_check` (what the worker's last
+  check wrote, and the versions it found with postings and no chunk), and
+  `reset_requested_at` while a requested reset waits for its delete. A namespace with
+  no chunk reads `none` with zero counts. Above 100,000 rankable chunks, a state other
+  than `complete` adds the finding `lexical_ranks_from_text` (`system_state`, `info`)
+  to `findings`, its count the rankable chunks: each lexical search of the namespace
+  reads the text of every one. It is listed only when it matches. The block is null,
+  and the check skipped, when its read failed or the server has no embedding model.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another

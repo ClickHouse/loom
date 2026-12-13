@@ -7,10 +7,19 @@ No wire op writes those last two states, so their rows go in through ClickHouse.
 decided rows cite the guide's sections, one pinned and one tagged source-changed, and a
 proposed one cites it too. The report counts each, cites namespace.audit, and writes
 nothing.
+
+A second namespace follows its postings through `loom lexical-postings-reset`: the
+report's postings section says `none` before the worker's first check, `complete` after
+it, names the reset once the command asked for it, and reads `complete` again with every
+chunk's postings once the worker deleted and refilled them. The worker's passes run in
+this process, since the server under test runs none.
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -22,7 +31,17 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._resources import memory_rows, unique_org  # noqa: E402
+from server.core.ch import CHClient  # noqa: E402
+from server.knowledge.domain import chunk_terms as terms  # noqa: E402
+from server.knowledge.store import chunk_terms as terms_store  # noqa: E402
+from server.knowledge.workers import chunk_terms as terms_worker  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    memory_rows,
+    past_rate_limit,
+    unique_org,
+)
+from tests.integration.test_chunk_terms_ch import ch  # noqa: E402, F401 — the fixture
+from tests.integration.test_chunk_terms_worker_ch import NO_OLDER_BUILD, _Later  # noqa: E402
 
 ORG = unique_org("kinspect")
 
@@ -281,3 +300,159 @@ async def test_a_narrowed_token_reads_documents_but_no_audit_and_a_foreign_one_i
             "/v1/knowledge.inspect", json=body, headers={"Authorization": f"Bearer {foreign}"}
         )
         assert r.status_code == 403, r.text[:300]
+
+
+# How long a worker pass may hold for another test's unfinished mutation of the postings.
+_HELD_SECONDS = 120.0
+
+
+async def _postings_pass(
+    ch: CHClient,  # noqa: F811
+    org: str,
+    namespace: str,
+    model: str,
+    *,
+    later_s: int = 0,
+) -> str:
+    """What one pass of the postings worker does for the namespace `later_s` seconds
+    from now. A pass that holds for an unfinished mutation of the postings table (a
+    delete another test sent) is taken again until the deadline."""
+    client = _Later(ch, later_s)
+    deadline = asyncio.get_running_loop().time() + _HELD_SECONDS
+    while True:
+        state = await terms_store.state(org, namespace, model=model, ch=client)
+        run = terms_worker.Pass(model=model, below_age_ms=NO_OLDER_BUILD)
+        did = await terms_worker.advance(state, run, ch=client)
+        if did != "held" or not await terms_store.unfinished_mutations(ch=client):
+            return did
+        assert asyncio.get_running_loop().time() < deadline, "the postings table kept mutating"
+        await asyncio.sleep(0.25)
+
+
+def _loom(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """`loom …` as an operator runs it against the store under test, with no sign-in."""
+    return subprocess.run(
+        [sys.executable, "-m", "server.cli", *args],
+        env={**os.environ, "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        timeout=240,
+        check=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_postings_block_follows_a_reset_and_a_refill(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_target_required: None,
+    ch: CHClient,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """Fails when the section reports another state than the worker wrote, counts
+    other chunks than the namespace's searchable ones, shows a reset before the command
+    asked for one or after the worker deleted for it, when the command deletes a posting
+    itself, and when a viewer of another namespace reads the section."""
+    org, ns = unique_org("kpostings"), f"kp-{uuid.uuid4().hex[:6]}"
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer")
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="viewer")
+    base = {"org": org, "namespace": ns}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+
+        async def post(op: str, body: dict[str, Any], token: str) -> httpx.Response:
+            return await past_rate_limit(
+                lambda: c.post(
+                    f"/v1/{op}",
+                    json={**base, **body},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            )
+
+        async def report() -> dict[str, Any]:
+            r = await post("knowledge.inspect", {"sample_limit": 0}, viewer)
+            assert r.status_code == 200, r.text[:400]
+            out = r.json()
+            assert not [line for line in out["skipped"] if line.startswith("postings")]
+            assert "lexical_ranks_from_text" in out["coverage"]["rules_run"]
+            # A namespace of three documents is far below the finding's threshold.
+            assert "lexical_ranks_from_text" not in {f["code"] for f in out["findings"]}
+            return out
+
+        # A namespace with no document: `none`, zero counts.
+        empty = (await report())["postings"]
+        unchecked = {
+            "state": "none",
+            "chunk_rows": 0,
+            "rankable_chunks": 0,
+            "checked_at": None,
+            "filled_by_last_check": 0,
+            "orphans_found_by_last_check": 0,
+            "reset_requested_at": None,
+        }
+        assert empty == unchecked
+
+        for name in ("guide", "notes", "plan"):
+            r = await post(
+                "knowledge.add",
+                {"source_uri": f"docs/{name}.md", "content": f"The {name} says what ships."},
+                writer,
+            )
+            assert r.status_code == 200, r.text[:400]
+        first = await report()
+        model, chunks = first["chunks"]["embedder_model"], first["chunks"]["searchable"]
+        assert chunks >= 3
+        # The view wrote each chunk's postings inside its insert; no check has run.
+        assert first["postings"] == {**unchecked, "chunk_rows": chunks, "rankable_chunks": chunks}
+
+        assert await _postings_pass(ch, org, ns, model) == "complete"
+        checked = (await report())["postings"]
+        assert checked["checked_at"] is not None
+        assert checked == {
+            **first["postings"],
+            "state": "complete",
+            "checked_at": checked["checked_at"],
+        }
+
+        # The command asks; it deletes nothing, and the section names the request.
+        refused = _loom(tmp_path, "lexical-postings-reset", "--org", org)
+        assert refused.returncode == 2 and "--namespace" in refused.stderr
+        asked = _loom(tmp_path, "lexical-postings-reset", "--org", org, "--namespace", ns)
+        assert asked.returncode == 0, asked.stderr[-400:]
+        assert "nothing is deleted yet" in asked.stdout
+        pending = (await report())["postings"]
+        assert pending["reset_requested_at"] is not None
+        assert pending == {**checked, "reset_requested_at": pending["reset_requested_at"]}
+
+        status = _loom(tmp_path, "lexical-postings-status", "--org", org)
+        assert status.returncode == 0, status.stderr[-400:]
+        [line] = status.stdout.splitlines()
+        assert line.startswith(f"{org}/{ns}  complete  {chunks} of {chunks} chunk(s) with postings")
+        assert "  reset requested " in line
+
+        # The worker marks the namespace filling, and deletes and refills a minute later.
+        assert await _postings_pass(ch, org, ns, model) == "reset"
+        marked = (await report())["postings"]
+        assert marked == {
+            **pending,
+            "state": "filling",
+            "filled_by_last_check": 0,
+            "orphans_found_by_last_check": 0,
+        }
+        did = await _postings_pass(ch, org, ns, model, later_s=terms.RESET_HOLD_SECONDS)
+        assert did == "filled"
+        refilled = (await report())["postings"]
+        assert (refilled["state"], refilled["reset_requested_at"]) == ("filling", None)
+        assert (refilled["chunk_rows"], refilled["rankable_chunks"]) == (chunks, chunks)
+        assert refilled["filled_by_last_check"] == chunks
+        did = await _postings_pass(ch, org, ns, model, later_s=terms.COMPLETE_HOLD_SECONDS)
+        assert did == "complete"
+        again = (await report())["postings"]
+        assert again == {**checked, "checked_at": again["checked_at"]}
+        assert again["checked_at"] >= checked["checked_at"]
+
+        # The section is read under the op's own authorization.
+        foreign = mint_test_token(org=org, namespaces=[f"{ns}-other"], roles=["viewer"])
+        r = await post("knowledge.inspect", {}, foreign)
+        if (await c.post("/v1/knowledge.inspect", json=base)).status_code != 200:
+            assert r.status_code == 403, r.text[:300]

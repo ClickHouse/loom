@@ -7256,25 +7256,26 @@ type KnowledgeInspectInput struct {
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
 type KnowledgeInspectOutput struct {
-	IgnoredArgs    *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored       *bool               `json:"mirrored,omitempty"`
-	Degraded       *[]string           `json:"degraded,omitempty"`
-	Org            string              `json:"org"`
-	Namespace      string              `json:"namespace"`
-	ComputedAt     string              `json:"computed_at"`
-	Documents      DocumentTotals      `json:"documents"`
-	Chunks         ChunkTotals         `json:"chunks"`
-	Decisions      DecisionTotals      `json:"decisions"`
-	Listed         *[]InspectDocument  `json:"listed,omitempty"`
-	ListedComplete *bool               `json:"listed_complete,omitempty"`
-	Findings       *[]DocumentFinding  `json:"findings,omitempty"`
-	Coverage       ReportCoverage      `json:"coverage"`
-	Ingestions     IngestionTotals     `json:"ingestions"`
-	Extraction     ExtractionTotals    `json:"extraction"`
-	IngestFindings *[]IngestFinding    `json:"ingest_findings,omitempty"`
-	MemoryFindings *[]MemoryFindingRef `json:"memory_findings,omitempty"`
-	Skipped        *[]string           `json:"skipped,omitempty"`
+	IgnoredArgs    *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                   `json:"mirrored,omitempty"`
+	Degraded       *[]string               `json:"degraded,omitempty"`
+	Org            string                  `json:"org"`
+	Namespace      string                  `json:"namespace"`
+	ComputedAt     string                  `json:"computed_at"`
+	Documents      DocumentTotals          `json:"documents"`
+	Chunks         ChunkTotals             `json:"chunks"`
+	Postings       Optional[PostingsState] `json:"postings,omitempty"`
+	Decisions      DecisionTotals          `json:"decisions"`
+	Listed         *[]InspectDocument      `json:"listed,omitempty"`
+	ListedComplete *bool                   `json:"listed_complete,omitempty"`
+	Findings       *[]DocumentFinding      `json:"findings,omitempty"`
+	Coverage       ReportCoverage          `json:"coverage"`
+	Ingestions     IngestionTotals         `json:"ingestions"`
+	Extraction     ExtractionTotals        `json:"extraction"`
+	IngestFindings *[]IngestFinding        `json:"ingest_findings,omitempty"`
+	MemoryFindings *[]MemoryFindingRef     `json:"memory_findings,omitempty"`
+	Skipped        *[]string               `json:"skipped,omitempty"`
 }
 
 // KnowledgeListEntry is a model used by Loom operations.
@@ -14002,6 +14003,17 @@ type PolicySetOutput struct {
 	LeafCount   int64              `json:"leaf_count"`
 	Widening    *bool              `json:"widening,omitempty"`
 	Change      *[]string          `json:"change,omitempty"`
+}
+
+// PostingsState is a model used by Loom operations.
+type PostingsState struct {
+	State                   *string          `json:"state,omitempty"`
+	ChunkRows               *int64           `json:"chunk_rows,omitempty"`
+	RankableChunks          *int64           `json:"rankable_chunks,omitempty"`
+	CheckedAt               Optional[string] `json:"checked_at,omitempty"`
+	FilledByLastCheck       *int64           `json:"filled_by_last_check,omitempty"`
+	OrphansFoundByLastCheck *int64           `json:"orphans_found_by_last_check,omitempty"`
+	ResetRequestedAt        Optional[string] `json:"reset_requested_at,omitempty"`
 }
 
 // Precision is a model used by Loom operations.

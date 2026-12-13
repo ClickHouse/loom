@@ -32107,6 +32107,36 @@ pub struct ChunkTotals {
     pub by_model: Vec<ChunkModelCount>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PostingsStateState {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "filling")]
+    Filling,
+    #[serde(rename = "complete")]
+    Complete,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PostingsState {
+    #[serde(default = "default_postings_state_state")]
+    pub state: PostingsStateState,
+    #[serde(default = "default_postings_state_chunk_rows")]
+    pub chunk_rows: Integer,
+    #[serde(default = "default_postings_state_rankable_chunks")]
+    pub rankable_chunks: Integer,
+    #[serde(default = "default_postings_state_checked_at")]
+    pub checked_at: Option<String>,
+    #[serde(default = "default_postings_state_filled_by_last_check")]
+    pub filled_by_last_check: Integer,
+    #[serde(default = "default_postings_state_orphans_found_by_last_check")]
+    pub orphans_found_by_last_check: Integer,
+    #[serde(default = "default_postings_state_reset_requested_at")]
+    pub reset_requested_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionStage {
@@ -32454,6 +32484,8 @@ pub struct KnowledgeInspectOutput {
     pub computed_at: String,
     pub documents: DocumentTotals,
     pub chunks: ChunkTotals,
+    #[serde(default = "default_knowledge_inspect_output_postings")]
+    pub postings: Option<PostingsState>,
     pub decisions: DecisionTotals,
     #[serde(default = "default_knowledge_inspect_output_listed")]
     pub listed: Vec<InspectDocument>,
@@ -86556,6 +86588,30 @@ fn default_chunk_totals_unembedded() -> Option<Integer> {
 }
 fn default_chunk_totals_by_model() -> Vec<ChunkModelCount> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_postings_state_state() -> PostingsStateState {
+    serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_postings_state_chunk_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_rankable_chunks() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_checked_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_postings_state_filled_by_last_check() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_orphans_found_by_last_check() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_postings_state_reset_requested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_inspect_output_postings() -> Option<PostingsState> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_totals_refs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

@@ -14780,6 +14780,7 @@ class KnowledgeInspectOutput(TypedDict, total=False):
     computed_at: Required[str]  # date-time as ISO-8601 text
     documents: Required["DocumentTotals"]
     chunks: Required["ChunkTotals"]
+    postings: NotRequired[Optional["PostingsState"]]
     decisions: Required["DecisionTotals"]
     listed: NotRequired[list["InspectDocument"]]
     listed_complete: NotRequired[bool]
@@ -14825,6 +14826,18 @@ class ChunkModelCount(TypedDict, total=False):
     model: Required[str]
     live: Required[int]
     embedded: Required[int]
+
+
+class PostingsState(TypedDict, total=False):
+    "The namespace's postings: each chunk's stored term counts, and how far the worker"
+
+    state: NotRequired[Literal["none", "filling", "complete"]]
+    chunk_rows: NotRequired[int]
+    rankable_chunks: NotRequired[int]
+    checked_at: NotRequired[Optional[str]]
+    filled_by_last_check: NotRequired[int]
+    orphans_found_by_last_check: NotRequired[int]
+    reset_requested_at: NotRequired[Optional[str]]
 
 
 class DecisionTotals(TypedDict, total=False):

@@ -3,7 +3,9 @@ erasure. The view `loom.chunk_terms_mv` writes the rows inside each chunk insert
 module removes them when a write removes its own chunks, and holds what the worker
 `knowledge_chunk_terms` sends: the read of every namespace's chunks and state, the
 sweep's reads and its fill, the read of the versions whose chunks are gone, and the
-`terms` row of `loom.chunk_vector_state`, which that worker alone writes."""
+`terms` row of `loom.chunk_vector_state`, which that worker alone writes. It also holds
+what a report of the postings reads (`knowledge.inspect`, `loom lexical-postings-status`)
+and the `terms_reset` row, which `loom lexical-postings-reset` alone writes."""
 
 from __future__ import annotations
 
@@ -22,13 +24,18 @@ from server.core.ch import (
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index.state import STATE_WRITE_SETTINGS, age_ms_sql, write_layered_sql
 from server.knowledge.domain.chunk_terms import (
+    CHECKED_AT,
     CHUNK_ROWS,
     COMPLETE,
     FILL_SECONDS,
+    FILLING,
+    NOT_ACCESS_LIST_SQL,
+    PHASE_RESET,
     TERM_ROWS,
     TERMS,
     TERMS_RESET,
     TERMS_TIMES,
+    UNCHECKED,
     VERSION_ID_SQL,
     VIEW_FILTER_SQL,
     Cursor,
@@ -37,6 +44,7 @@ from server.knowledge.domain.chunk_terms import (
     version_id_sql,
     view_select_sql,
 )
+from server.knowledge.domain.live_chunks import live_chunk_sql
 
 log = logging.getLogger(__name__)
 
@@ -403,3 +411,104 @@ async def materialize_length(*, ch: _CHClient | None = None) -> bool:
         return False
     await client.execute(MATERIALIZE_LENGTH)
     return True
+
+
+# --- What a report reads, and the reset an operator asks for ---
+
+# The versions of the scope retired under the model: no search reads their chunks.
+_RETIRED = (
+    "SELECT version_id FROM loom.chunk_supersessions "
+    "WHERE org = {org:String}<of> AND embedding_model = {model:String}"
+)
+# A reset whose delete of the postings is still to come: one newer than the reset the
+# `terms` row names, or the one that row waits to delete for.
+_RESET_PENDING = (
+    "reset != 0 AND (reset != JSONExtractUInt(terms_detail, 'reset') "
+    f"OR (terms = '{FILLING}' AND JSONExtractString(terms_detail, 'phase') = '{PHASE_RESET}'))"
+)
+# The namespaces of the org that hold a chunk of the model: the scope of the liveness
+# predicate of a read of the whole org.
+_ORG_NAMESPACES = (
+    "WITH (SELECT groupUniqArray(toString(namespace)) FROM loom.chunks "
+    "WHERE org = {org:String} AND embedding_model = {model:String}) AS namespace_set "
+)
+# One row per namespace of the org that holds a chunk a search ranks, a chunk row or a
+# row of either slot, the largest first. `rankable_chunks` are the live chunks of the
+# model that carry a vector, and `chunk_rows` the chunks whose chunk row is stored, of
+# versions that are not retired, each counted once: a row a second fill wrote is one
+# after a merge. Neither count reads chunk text. The times and counts of the last check
+# are read from the `terms` row's `detail` as the worker wrote them. `<of>` narrows every
+# read to one namespace, `<live>` is the liveness predicate of that scope and `<with>`
+# names the namespaces it reads.
+_POSTINGS = (
+    f"SELECT namespace, if(terms IN ('{FILLING}', '{COMPLETE}'), terms, '{UNCHECKED}') AS state, "
+    "chunk_rows, rankable_chunks, parseDateTime64BestEffortOrNull("
+    f"JSONExtractString(terms_detail, '{CHECKED_AT}'), 3, 'UTC') AS checked_at, "
+    "JSONExtractUInt(terms_detail, 'checked', 'missing') AS filled_by_last_check, "
+    "JSONExtractUInt(terms_detail, 'checked', 'suspects') AS orphans_found_by_last_check, "
+    f"if({_RESET_PENDING}, fromUnixTimestamp64Milli(reset, 'UTC'), NULL) AS reset_requested_at "
+    "FROM (SELECT namespace, rankable_chunks, chunk_rows FROM ("
+    "<with>SELECT toString(namespace) AS namespace, count() AS rankable_chunks FROM loom.chunks "
+    "WHERE org = {org:String}<of> AND embedding_model = {model:String} AND embedding_dim > 0 "
+    f"AND <live> AND {NOT_ACCESS_LIST_SQL} GROUP BY namespace) AS held FULL JOIN ("
+    "SELECT toString(namespace) AS namespace, uniqExact(version_id, chunk_idx) AS chunk_rows "
+    f"FROM loom.chunk_terms WHERE org = {{org:String}}<of> AND {CHUNK_ROWS} "
+    f"AND version_id NOT IN ({_RETIRED}) GROUP BY namespace) AS stored USING (namespace)"
+    ") AS counted FULL JOIN (SELECT namespace, "
+    f"anyIf(value, slot = '{TERMS}') AS terms, anyIf(detail, slot = '{TERMS}') AS terms_detail, "
+    f"anyIf(toUnixTimestamp64Milli(written_at), slot = '{TERMS_RESET}') AS reset "
+    "FROM loom.chunk_vector_state FINAL WHERE org = {org:String}<of> "
+    f"AND slot IN ('{TERMS}', '{TERMS_RESET}') GROUP BY namespace) AS state USING (namespace) "
+    "ORDER BY rankable_chunks DESC, namespace SETTINGS join_use_nulls = 0"
+)
+POSTINGS = (
+    _POSTINGS.replace("<of>", " AND namespace = {ns:String}")
+    .replace("<live>", live_chunk_sql(namespace="ns", model="model"))
+    .replace("<with>", "")
+)
+ORG_POSTINGS = (
+    _POSTINGS.replace("<of>", "")
+    .replace("<live>", live_chunk_sql(namespace_set="namespace_set", model="model"))
+    .replace("<with>", _ORG_NAMESPACES)
+)
+# The namespace's `terms_reset` row, newer than the one it holds: the worker answers a
+# reset whose version differs from the one its `terms` row names.
+WRITE_TERMS_RESET = write_layered_sql("loom.chunk_vector_state", TERMS_RESET)
+
+
+async def postings(
+    org: str, namespace: str | None = None, *, model: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What a report says of the postings of one namespace, or of every namespace of
+    the org for None, the largest first: its state (`filling`, `complete`, or `none`
+    with no `terms` row), the chunks a search of `model` ranks, the chunks whose postings
+    are stored, the last check's time and counts, and the time of a reset whose delete is
+    still to come. No row for a namespace that holds none of them. The read of a whole
+    org takes the limit of the sweep's reads."""
+    client = ch or _default_client()
+    params = {"org": org, "model": model}
+    if namespace is not None:
+        return await client.query_all(POSTINGS, params=params | {"ns": namespace})
+    with statement_timeout(FILL_SECONDS):
+        return await client.query_all(ORG_POSTINGS, params=params, settings=READ_SETTINGS)
+
+
+async def request_terms_reset(
+    org: str, namespace: str, *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """Ask for the namespace's postings to be deleted and written again: one
+    `terms_reset` row, newer than the one the namespace holds. It deletes nothing; the
+    worker reads the row at its next pass."""
+    await (ch or _default_client()).execute(
+        WRITE_TERMS_RESET,
+        params={
+            "org": org,
+            "ns": namespace,
+            "value": "",
+            "detail": "{}",
+            "keep": [],
+            "stamp": [],
+            "actor": actor,
+        },
+        settings=STATE_WRITE_SETTINGS,
+    )

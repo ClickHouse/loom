@@ -75,6 +75,12 @@ before ClickHouse applies it; watch `system.mutations`.
   immediately. `--backfill`, with no org or namespace, fills the session statistics of
   every namespace after an upgrade the migration refused to fill at boot
   ([upgrades](./upgrades.md#session-searchs-word-indexes-and-statistics)).
+- **`loom lexical-postings-status --org ORG`** prints the state of each namespace's
+  postings (`none`, `filling` or `complete`), the largest namespace first, and
+  **`loom lexical-postings-reset --org ORG --namespace NS`** asks the worker that fills
+  them to delete one namespace's postings and write them again. The reset writes a
+  request and deletes nothing itself; no chunk changes
+  ([the lexical index of a namespace](../features/knowledge.md#searching)).
 - **`loom reextract --org ORG --namespace SRC --into DST`** replays a namespace's stored
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else
