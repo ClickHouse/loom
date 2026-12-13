@@ -3947,6 +3947,11 @@ fn knowledge_add() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.add:anchor_warnings"
     );
+    assert_eq!(
+        encoded["properties_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:properties_skipped"
+    );
 }
 #[test]
 fn knowledge_reads() {
@@ -4026,6 +4031,11 @@ fn knowledge_upsert() {
         encoded["anchor_warnings"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.upsert:anchor_warnings"
+    );
+    assert_eq!(
+        encoded["properties_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:properties_skipped"
     );
 }
 #[test]
@@ -4351,6 +4361,11 @@ fn knowledge_get() {
         encoded["source_modified_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:source_modified_at"
+    );
+    assert_eq!(
+        encoded["properties"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:properties"
     );
     assert_eq!(
         encoded["as_recorded"],

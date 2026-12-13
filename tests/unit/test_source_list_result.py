@@ -41,6 +41,8 @@ def world(monkeypatch):
             "ingested_at": now + timedelta(seconds=stamp),
             "superseded_at": None,
             "chunk_count": stamp,
+            "version": stamp,
+            "content_sha256": "",
             "content_preview": uri + " preview",
         }
 

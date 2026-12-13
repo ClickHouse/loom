@@ -1,9 +1,9 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
 // namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER
-// and read-only; namespace.tune's one draft that calls a model, entity types, is asked for
-// only when an admin turns it on in the tune card. The types mirror their server models. Its writes are namespace.tune_apply
-// (WRITER), sent from the tune card's dialog, and namespace.register_ontology (ADMIN),
-// an ontology draft's Accept or Reject.
+// and read-only; namespace.tune's one draft that calls a model, entity types, is asked
+// for only when an admin turns it on in the tune card. The types mirror their server
+// models. Its writes are namespace.tune_apply (WRITER), sent from the tune card's
+// dialog, and namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 

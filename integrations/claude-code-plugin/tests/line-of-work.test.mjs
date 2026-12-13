@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { currentBranch, lineHeaders, lineOf, lineTags, LINEAGE_RE, normalizeBranch } from "../lib/line-of-work.mjs";
-import { git, hookLine, repoIdentity } from "../lib/loom-client.mjs";
+import { HOOK_LINES_MAX, git, hookLine, repoIdentity } from "../lib/loom-client.mjs";
 
 const REMOTE = "git@github.com:ClickHouse/example-private.git";
 const REPO_TAG = `repo:${repoIdentity(REMOTE).id}`;
@@ -129,6 +129,17 @@ test("hookLine is read once per session and checkout", () => {
   assert.equal(hookLine({ session_id: "memo-session", cwd: dir }), first);
   assert.notEqual(hookLine({ session_id: "other-session", cwd: dir }), first);
   assert.equal(hookLine(null), null);
+});
+
+test("hookLine keeps at most HOOK_LINES_MAX lines: a host's process judges calls of many sessions", () => {
+  const cwd = path.join(os.tmpdir(), `loom-no-such-dir-${process.pid}`);
+  const line = (session_id) => hookLine({ session_id, cwd });
+  const first = line("bounded-first");
+  let added = 0;
+  while (line("bounded-first") === first && added <= HOOK_LINES_MAX) line(`bounded-${added++}`);
+  // The memo started again within HOOK_LINES_MAX new lines: the first session's line was read anew.
+  assert.ok(added <= HOOK_LINES_MAX, String(added));
+  assert.deepEqual(line("bounded-first"), first);
 });
 
 test("every hook request carries its line, a caller's header first", () => {

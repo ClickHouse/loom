@@ -7099,7 +7099,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": ""},
+    "knowledge.list": {"delimiter": "", "property_equals": ""},
     "knowledge.update_metadata": {"expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
 }
@@ -14346,6 +14346,7 @@ class KnowledgeAddOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class DocumentCurrent(TypedDict, total=False):
@@ -14447,6 +14448,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     current: NotRequired[Optional["DocumentCurrent"]]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeEntryRefusal(TypedDict, total=False):
@@ -15305,6 +15307,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    properties: NotRequired[Optional[dict[str, str]]]
     as_recorded: NotRequired[Literal["", "exact", "identified"]]
     passages: NotRequired[Optional[list["DocumentPassage"]]]
     doc_version: NotRequired[Optional[int]]
@@ -15813,6 +15816,7 @@ class KnowledgeListInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15833,6 +15837,7 @@ class KnowledgeListBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15863,6 +15868,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
     anchor_warnings: NotRequired[int]
+    properties: NotRequired[Optional[dict[str, str]]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -18588,6 +18594,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):

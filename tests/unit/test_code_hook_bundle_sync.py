@@ -18,10 +18,12 @@ from scripts.codegen import agent_plugin_sync as sync
 def test_the_bundle_is_the_closure_of_its_entries_and_is_current() -> None:
     closure = {p.relative_to(sync.SOURCE).as_posix() for p in sync.bundle_closure()}
     assert set(sync.BUNDLE_ENTRIES) <= closure
-    adapters = {f"lib/adapters/{c}.mjs" for c in ("claude-code", "codex", "cursor", "copilot")}
-    assert adapters <= closure
+    clients = ("claude-code", "codex", "cursor", "copilot", "gemini", "opencode")
+    assert {f"lib/adapters/{c}.mjs" for c in clients} | {"opencode/plugin.mjs"} <= closure
     # what the policy and the spool need, loaded only by a literal dynamic import
     assert {"lib/code-policy.mjs", "lib/code-events.mjs", "lib/repo-due.mjs"} <= closure
+    # started by path, never imported: an agent's token renewal
+    assert "bin/loom-agent-token.mjs" in closure
     shipped = {p.relative_to(sync.BUNDLE).as_posix() for p in sync.BUNDLE.rglob("*") if p.is_file()}
     assert shipped == closure | set(sync.BUNDLE_COPIES) | {sync.BUNDLE_MANIFEST}
     # what `loom install` runs at a Cursor session's end, executable as its source is
@@ -35,7 +37,7 @@ def test_the_bundle_is_the_closure_of_its_entries_and_is_current() -> None:
 
 
 def _plugin(root: Path) -> Path:
-    """A plugin of two entries, an adapter and the modules they import."""
+    """A plugin of four entries, an adapter and the modules they import."""
     src = root / "plugin"
     files = {
         "hooks/loom-code-shunt.mjs": (
@@ -44,6 +46,8 @@ def _plugin(root: Path) -> Path:
             'const m = await import("../lib/later.mjs");\n'
         ),
         "hooks/loom-code-events-flush.mjs": 'import "../lib/b.mjs";\n',
+        "opencode/plugin.mjs": 'const m = await import("../lib/later.mjs");\n',
+        "bin/loom-agent-token.mjs": 'import { b } from "../lib/b.mjs";\n',
         "lib/a.mjs": 'export * from "./b.mjs";\nimport fs from "node:fs";\n',
         "lib/b.mjs": "export const b = 1;\n",
         "lib/later.mjs": "export const later = 1;\n",
@@ -78,6 +82,8 @@ def test_the_sync_writes_the_closure_and_the_manifest(fake: Path) -> None:
     assert written == {
         "hooks/loom-code-shunt.mjs",
         "hooks/loom-code-events-flush.mjs",
+        "opencode/plugin.mjs",
+        "bin/loom-agent-token.mjs",
         "lib/a.mjs",
         "lib/b.mjs",
         "lib/later.mjs",
