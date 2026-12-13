@@ -1499,8 +1499,8 @@ stops at 5,000,000 rows read: where one row in ten states a triple, the type sam
 section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
 extraction answers its writers with an `ontology_warnings` entry for each verb it uses
 that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
-entries; the tune card reads its own, shows them with Accept and Reject, and drafts entity
-types when an admin presses its **Draft entity types**.
+entries; the tune card's own read drafts them, shows each with Accept and Reject, and asks
+for entity type drafts when an admin presses its **Draft entity types**.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
   rows state, across at least `min_rows` distinct subject and object pairs, most rows

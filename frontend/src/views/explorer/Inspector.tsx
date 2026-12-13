@@ -604,7 +604,6 @@ export function Inspector({
             <SectionHeading level={2} label={isSeed ? "Seed" : "Selected"} />
             <div className="text-sm font-semibold font-mono break-words">
               {n.entity}
-              {/* In the heading, after the name, rather than a row of its own among the details. */}
               {nodeType && <span className="font-normal text-text-muted"> ({nodeType})</span>}
             </div>
           </div>
