@@ -528,7 +528,7 @@ def test_a_pass_that_left_versions_is_followed_by_the_next_one_soon(
     wait: float,
 ) -> None:
     """Fails when a pass that stopped at a bound of its own waits the hourly interval,
-    so a backlog leaves at 16 statement pairs an hour, or when a pass that reached the
+    so a backlog leaves at 16 lists of versions an hour, or when a pass that reached the
     end of the walk, or one another writer's unfinished mutation ended, asks for the
     next one early."""
     table = _Table(_keys(5))
