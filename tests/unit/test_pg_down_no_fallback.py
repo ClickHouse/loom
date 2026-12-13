@@ -163,7 +163,8 @@ _NO_ROW_FOUND = (
 _DIAGNOSTIC = "a diagnostic: it reports Postgres as unanswered and answers"
 _ROLLOUT = "refused until every replica serves it, before any storage step"
 _SIGNED_IN = (
-    "refuses a caller with no signed-in identity, as the test's is, before any storage step"
+    "refuses a caller with no signed-in identity, as the test's is, before it reads or "
+    "writes its rows"
 )
 _STATIC = "answers from the deployment's configuration"
 

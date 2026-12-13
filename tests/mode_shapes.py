@@ -150,7 +150,11 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ["keeper:memory_refusal/"],
         _FENCED_SENDS,
     ),
-    *_allowed(("knowledge.restore",), ["keeper:knowledge-source:"], _SOURCE_CLAIMS),
+    *_allowed(
+        ("knowledge.add", "knowledge.delete", "knowledge.restore"),
+        ["keeper:knowledge-source:"],
+        _SOURCE_CLAIMS,
+    ),
     *_allowed(("memory.search",), ["keeper:namespace_write_keys"], _WRITE_KEYS),
     *_allowed(
         (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
@@ -207,8 +211,8 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _seq("memory.app.blacklist_guard._current_version", "blacklist_version"),
         _BRANCHES,
     ),
-    # A read of the document head right after the caller's own write, and of the heads a
-    # proposal cites.
+    # A read of the document head right after the caller's own write or under its
+    # source's claim, and of the heads a proposal cites.
     *_allowed(
         (_PROPOSED,),
         _seq("knowledge.app.document_reads.document_heads", "documents"),
@@ -217,6 +221,11 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(
         ("knowledge.get",),
         _seq("knowledge.app.document_reads._ordinary_get_row", "documents"),
+        _BRANCHES,
+    ),
+    *_allowed(
+        ("knowledge.add",),
+        _seq("knowledge.app.source_claims.heads_under_claim", "documents"),
         _BRANCHES,
     ),
     *_allowed(
@@ -592,7 +601,8 @@ CACHED_SCANS: frozenset[str] = frozenset(
         "SELECT embedder_model, similar_p10, similar_p25, similar_p50, similar_p75,"
         " distractor_p50, distractor_p90, noise_floor, rerank_skip_above,"
         " hyde_fallback_threshold, query_rewrite_threshold, abstain_threshold,"
-        " conflict_threshold, duplicate_threshold, similar_pairs_n, distractor_pairs_n"
+        " conflict_threshold, duplicate_threshold, similar_pairs_n, distractor_pairs_n,"
+        " rule_paraphrase_p10, rule_distractor_p90, instruction_close_threshold"
         " FROM loom.namespace_calibration_result FINAL"
         " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
         "SELECT namespace, slot, value, detail, written_at FROM loom.chunk_vector_state FINAL"

@@ -35,12 +35,13 @@ count: the count is the mutation's time.
 
 A request that retires an orphan row, reads a shared row's consent or captures an
 erasure's refusals replaces its query tag (`_SWITCHED_TAGS`), and its later statements
-carry no request id. They are read by the tag and by the time between the send and the
-answer, so `memory.demote`'s file holds its writes. The statements read that started
-before the answer must be at least as many as the request's `Server-Timing` header
-counts, so a tag missing from `_SWITCHED_TAGS` fails the case. The header is built before
-the statements the request sends after its handler (its audit row, its tail), so a
-missing tag of no more statements than those still passes.
+carry no request id; the schema guard's ledger read, a refresh read, has a tag of its
+own. They are read by the tag and by the time between the send and the answer, so
+`memory.demote`'s file holds its writes. The statements read that started before the
+answer must be at least as many as the request's `Server-Timing` header counts, so a tag
+missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
+the request sends after its handler (its audit row, its tail), so a missing tag of no
+more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -436,6 +437,7 @@ _BODIES: dict[str, Bodies] = {
 _REFRESH_READS = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
+        "SELECT filename FROM loom._migrations FINAL",
         "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
         "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
         " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
@@ -478,12 +480,15 @@ _POLL = statement_shape(
 )
 # Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
 # and server/erasure/store/refusals.py): its statements from there on hold no request id.
+# The schema guard's ledger read has a tag of its own (server/core/ch_schema_guard.py),
+# and the request that found the guard's copy stale counts it.
 _SWITCHED_TAGS = [
     "memory.retire_orphan_vector",
     "memory.shared_consent",
     "memory.retire_orphan_shared",
     "erasure.memory_refusals",
     "erasure.memory_refusals_delivered",
+    "ch.schema_guard",
 ]
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
 # Postgres authority does not run.
