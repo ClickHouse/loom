@@ -258,11 +258,14 @@ alerts:
     # Share of the followed code namespaces whose memory links newly trail their head.
     codeLinksBehindRiseRatio: 0.02
     # Vector index cache misses a document search read may average on one ClickHouse
-    # replica, over 10 minutes, for 30 (LoomDocumentIndexCacheMisses). A starting value:
-    # a replica that holds the graphs misses only on parts made since its last read, one
-    # that cannot misses at least once a read. Set it from what your replicas show with
-    # every graph held.
+    # replica, over 10 minutes, for 30 (LoomDocumentIndexCacheMisses). A starting value: a
+    # replica that holds the graphs misses only on parts made since its last read, one that
+    # cannot misses at least once a read. Set it from what your replicas show with every
+    # graph held.
     documentIndexCacheMissesPerRead: 0.5
+    # Orgs self-service sign-ups may create in an hour (LoomSignupFlood): above what real
+    # onboarding reaches. Set it from your own launches.
+    signupOrgsPerHour: 500
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.

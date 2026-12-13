@@ -500,8 +500,8 @@ SETTINGS skip_unavailable_shards = 1
 
 
 def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
-    """The document index reads and their cache misses, by replica; cached one minute.
-    With no LOOM_CH_CLUSTER, or one this server does not know, this server's alone."""
+    """The document index reads and their cache misses, by replica. With no
+    LOOM_CH_CLUSTER, or one this server does not know, this server's alone."""
     client = _probe_client()
     cluster = settings.ch_cluster
     source = f"clusterAllReplicas('{cluster}', system.query_log)" if cluster else "system.query_log"
@@ -519,9 +519,8 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
 
 def _state_gauge_probes() -> dict[str, Any]:
     """The probe callables `register_state_gauges` wires, named once."""
-    # The fast probe (per-replica counters, 30 s) runs in
-    # every process; the whole-table censuses and the replica-wide cache read run where
-    # the lease is.
+    # The fast probe (per-replica counters, 30 s) runs in every process; the whole-table
+    # censuses and the replica-wide cache read run where the lease is.
     return {
         "ch_probe": _probe_state,
         "code_probe": _census_only(_probe_code_state),

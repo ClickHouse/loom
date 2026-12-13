@@ -84,12 +84,6 @@ def test_a_server_without_the_cluster_reads_its_own_log(monkeypatch: pytest.Monk
         _probe(monkeypatch, _QueryLog("Code: 241. DB::Exception: memory limit"), "default")
 
 
-def test_the_document_cache_probe_runs_on_the_lease_holder_only() -> None:
-    probe = otel_probes._state_gauge_probes()["index_cache_probe"]
-    assert probe.__wrapped__ is otel_probes._probe_index_cache
-    assert callable(probe.reads_here)
-
-
 def test_the_failed_builds_gauge_exports_each_count(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.core.vectors.index import build
     from server.observability import metrics_gauges

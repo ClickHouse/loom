@@ -38,10 +38,10 @@ read. [What to alert on](monitoring.md#what-to-alert-on) gives each rule's signa
   (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `retention` and `meter` always render; `postgres` and `delivery` render
-  with `postgres.host`, under the Postgres memory authority. The thresholds are starting
-  values: the ones the chart takes from `alerts.prometheusRule` state their formula in
-  `values.yaml`.
+  `vector-index`, `auth`, `retention` and `meter` always render; `postgres` and `delivery`
+  render with `postgres.host`, under the Postgres memory authority. The thresholds are
+  starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
+  in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
   ([billing](billing.md#what-can-be-lost)).
@@ -63,14 +63,21 @@ look at the node.
 
 ## LoomSliRollupMissedRows
 
-Request rows of the last day reached the ledger after the SLI rollup's mark had passed
-them: their insert committed late, so `loom_telemetry.sli_minute` never counts them, and
-`ops.incidents`, the objective rules and the SLO dashboards undercount those minutes. The
-storage probe counts them every five minutes on the workers-lease holder.
+`loom.sli.rollup_missed_rows` rose in the last 30 minutes: more request rows reached the
+ledger after the SLI rollup's mark had passed them. Their insert committed more than 70
+seconds after ClickHouse took the rows, so `loom_telemetry.sli_minute` never counts them,
+and `ops.incidents` and the SLO dashboards undercount those minutes; the objective rules
+read Prometheus's request counters, not the rollup. The storage probe counts the rows of the
+last day every five minutes on the workers-lease holder, so a count holds for a day after
+its rows; the rule fires only while it rises.
 
-First step: refold the rollup, which reads the last 31 days of the ledger again
-([the SLI rollup's database](../architecture/clickhouse.md)); a refold takes about 12
-hours, and `loom.sli.rollup_lag_s` shows how far it is.
+First step: the slow ledger inserts in `system.query_log` around those minutes, the
+`INSERT`s into `loom.agent_events` that ran over 70 seconds, and the ClickHouse server that
+ran them. A small count can be left alone. A refold of the rollup counts the rows, but it
+truncates `sli_minute`, which keeps 400 days, and reads back only the last 31 days of the
+ledger: back up `loom_telemetry` first or lose the older minutes, and expect the newest
+minutes to read empty for the 12 hours it runs
+([the SLI rollup's database](../architecture/clickhouse.md)).
 
 ## LoomLatencyBudgetFastBurn
 
@@ -194,6 +201,16 @@ Postgres at a busy hour.
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in
 [monitoring](monitoring.md#audit-verifier-behind).
 
+## LoomIntegrityInvariantBroken
+
+A `loom.integrity.*` gauge other than `graph_facts_unlinked` reads above 0: the integrity
+census, which walks every org on the workers-lease holder, found stored data that breaks an
+invariant. The defect already happened and will not drain; the gauge holds until a repair
+clears it, and drops within two walks of the repair.
+
+First step: the gauge that reads above 0, then its repair in the
+[integrity table](monitoring.md#integrity-invariants).
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
@@ -288,6 +305,29 @@ the workers-lease holder.
 First step: the cache size and the graphs' bytes on that replica. The other replicas'
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
+
+## LoomAgentTrustSurging
+
+`loom.auth.trusts_surging` reads above 0: a workload trust made
+`LOOM_OTEL_TRUST_SURGE_AGENTS` (50) agents or more in the last
+`LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s), faster than a fleet grows: a leaked issuer key or
+a runaway control plane.
+
+First step: name the trust with the [drill-down query](monitoring.md#agent-trusts-surging)
+and compare its `auth.agent_provisioned` audit rows (`audit.list` in its org) with the
+agents its control plane started. If they differ, `loom bot disable --name <trust>` and
+rotate the issuer's key.
+
+## LoomSignupFlood
+
+Self-service sign-ups created more orgs in the last hour than `signupOrgsPerHour` (500),
+faster than any real onboarding: a scripted sign-up across many mailboxes and domains. The
+limits per address, mailbox and mail domain hold each sender, and nothing limits the
+deployment as a whole.
+
+First step: set `LOOM_SELF_SIGNUP_NEW_ORG=false` (a runtime override), which stops new
+sign-ups at once and leaves every existing org serving, then list the new orgs with
+`org.list(origin="self_service")`.
 
 ## LoomRetentionRestampBehind
 

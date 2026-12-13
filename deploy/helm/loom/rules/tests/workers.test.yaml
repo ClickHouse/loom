@@ -158,3 +158,35 @@ tests:
       - eval_time: 40m
         alertname: LoomAuditVerifyBehind
         exp_alerts: []
+  - name: an orphaned vector the census found, read on the workers-lease holder
+    interval: 1m
+    input_series:
+      - series: loom_integrity_orphan_vectors_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x10 4x20
+      - series: loom_integrity_divergent_entities_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomIntegrityInvariantBroken
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomIntegrityInvariantBroken
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The integrity census found stored data that breaks an invariant
+              description: "A loom.integrity gauge reads above 0: a defect that already happened and will not drain. The gauge's row in the integrity table names its repair."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomintegrityinvariantbroken
+  - name: graph facts the relink pass fixed are no defect
+    interval: 1m
+    input_series:
+      - series: loom_integrity_graph_facts_unlinked_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 5x30
+      - series: loom_integrity_orphan_vectors_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomIntegrityInvariantBroken
+        exp_alerts: []

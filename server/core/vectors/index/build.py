@@ -326,7 +326,7 @@ def failed_builds() -> dict[tuple[str, str], int]:
         return dict(_FAILED)
 
 
-def _count_reasons(spec: IndexSpec) -> None:
+def _seed_reasons(spec: IndexSpec) -> None:
     """Export a 0 for each reason before the first failure, so a rule that reads the
     increase sees that failure too."""
     with _FAILED_LOCK:
@@ -812,7 +812,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     alone, and hourly the read of the index table's partitions. With the index turned
     off for the deployment no index is built or verified, and every namespace whose
     method is `hnsw` is turned off as one set to `brute_force` is."""
-    _count_reasons(plane.spec)
+    _seed_reasons(plane.spec)
     with own_write_reads():
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()
