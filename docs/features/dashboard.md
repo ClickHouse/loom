@@ -695,6 +695,17 @@ on a row opens the memory. The count shows only where the checks ran:
 "Out of date (0)" means every repository the memories name is checked and none is out of
 date.
 
+### Memories due for a recheck
+
+A memory past the recheck time its writer set is still served
+([facts to recheck](memory/writing.md#facts-to-recheck)). Its drawer says "Due for a
+recheck since {day}: check it at its source, then mark it still true or edit it.", with
+**Still true** and **Edit**. **Still true** asks the same question as on an out-of-date
+memory, says "This signs the memory as checked by you now.", and verifies the text the
+drawer shows without revoking a verification it already has, which confirms the recheck
+time; the drawer then reads "Marked still true; it is no longer due for a recheck." The
+worklist's **Due for a recheck** group opens these memories.
+
 ### Skills
 
 **Skills** (`/skills`) lists the [skills](skills.md) the server holds and the ones your
