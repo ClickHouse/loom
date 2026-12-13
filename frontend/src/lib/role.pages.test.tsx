@@ -38,7 +38,7 @@ const HOLDS_ONLY: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"], wielded_roles: 
 // A platform admin's whoami from an older replica, which answers without the field.
 const OLDER_REPLICA: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"] };
 
-const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|org\.)/;
+const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|org\.(list|get|create|update|delete)\b)/;
 const ORG_WIDE = "One user, across the org";
 
 function sent(): string[] {

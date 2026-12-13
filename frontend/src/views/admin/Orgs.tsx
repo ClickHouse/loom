@@ -25,8 +25,10 @@ import {
 import { useStore } from "../../lib/state";
 import { canAdministerOrgs } from "../../lib/role";
 import { useAbortableEffect, useVisiblePoll } from "../../lib/hooks";
+import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { humanizeError } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
+import { parseChTime } from "../../lib/chTime";
 import { listTimeTitle } from "../../lib/format";
 import { CopyButton } from "../../components/CopyButton";
 import { EmptyState } from "../../components/EmptyState";
@@ -62,21 +64,26 @@ const ORIGINS: Record<OrgOrigin, string> = {
   config: "Configuration",
 };
 const ALL = "all";
+// The start of a row menu's name (`ui/RowMenu`), which the last page's focus looks for.
+const MENU = "Actions for ";
 // How often an org this page deleted is read again until its rows are erased.
 const POLL_MS = 15_000;
 
-/** A row changed since it was read: org.update answers 409 PRECONDITION_FAILED for a stale
- *  version. Its other reasons (a state a later build wrote, the org's cell) say more in the
- *  server's words. */
+/** A row changed since it was read: org.update answers 409 PRECONDITION_FAILED with reason
+ *  "version", or with none from a router. Its other reason, "state", refuses a deleting or
+ *  deleted org, which the server's words say. */
 function staleVersion(e: unknown): boolean {
   return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && (e.detail.reason ?? "version") === "version";
 }
 
 function claimWords(o: Org): ReactNode {
-  if (o.owner_claim_expires_at) {
+  // The directory keeps a claim's expiry once it passes: only a redeem or the org's
+  // deletion clears it.
+  const expires = parseChTime(o.owner_claim_expires_at);
+  if (expires) {
     return (
       <>
-        Open until <ListTime time={o.owner_claim_expires_at} quiet />
+        {expires.getTime() > Date.now() ? "Open until" : "Expired"} <ListTime time={o.owner_claim_expires_at} quiet />
       </>
     );
   }
@@ -87,7 +94,15 @@ function claimWords(o: Org): ReactNode {
       </>
     );
   }
-  return o.owner_claim_version > 0 ? "Expired unclaimed" : "None issued";
+  // A deleted org whose last claim nobody redeemed.
+  return o.owner_claim_version > 0 ? "Not redeemed" : "None issued";
+}
+
+/** org.list answers 503 ORG_REGISTRY_UNAVAILABLE where no org directory serves: a Postgres
+ *  deployment with no router, and a router cell that is not the first. Only a configuration
+ *  change ends it. */
+function noDirectory(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "ORG_REGISTRY_UNAVAILABLE";
 }
 
 /**
@@ -109,13 +124,28 @@ export function Orgs() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [dialog, setDialog] = useState<"create" | { rename: Org } | { remove: Org } | null>(null);
   // The one-time owner claim the server just answered: shown in its dialog, kept nowhere else.
-  const [claim, setClaim] = useState<OrgClaimed | null>(null);
+  const [claim, setClaim] = useState<{ org: OrgClaimed; reissued: boolean } | null>(null);
   // The orgs this page deleted, read again until they are deleted.
   const [watching, setWatching] = useState<string[]>([]);
   const filters: OrgFilters = { ...(state && { state }), ...(origin && { origin }) };
   const reload = () => setReads((n) => n + 1);
   // Moves with every first-page read, so a Load more answer for the list it replaced is dropped.
   const generation = useRef(0);
+  const rows = list?.orgs ?? null;
+  const cursor = list?.next_cursor ?? "";
+  const tableBox = useRef<HTMLDivElement | null>(null);
+  // The last page removes Load more, which held the focus: the menu of the first row it
+  // added takes it. A deleting or deleted row has no menu.
+  const markShown = useLastPageFocus({
+    loading: loadingMore,
+    more: cursor !== "",
+    rows: () =>
+      [...(tableBox.current?.querySelectorAll<HTMLElement>(`button[aria-label^="${MENU}"]`) ?? [])].map((el) => [
+        el.getAttribute("aria-label")?.slice(MENU.length) ?? "",
+        el,
+      ]),
+    fallback: () => tableBox.current,
+  });
 
   useAbortableEffect(
     (signal, live) => {
@@ -177,10 +207,24 @@ export function Orgs() {
     );
   }
 
-  const rows = list?.orgs ?? null;
-  const cursor = list?.next_cursor ?? "";
+  if (noDirectory(error)) {
+    return (
+      <PageContainer>
+        <div className="mb-6">
+          <PageHeader title="Orgs" />
+        </div>
+        <EmptyState
+          icon="building"
+          title="No org directory here"
+          description="Under the Postgres storage authority the org ops run on the first cell of a router. A deployment with no router has no org directory, and any other cell refuses them: open this page on the first cell."
+        />
+      </PageContainer>
+    );
+  }
+
   const loadMore = () => {
     const at = generation.current;
+    markShown((rows ?? []).map((o) => o.name));
     setLoadingMore(true);
     listOrgs(filters, cursor)
       .then((page) => {
@@ -238,7 +282,7 @@ export function Orgs() {
     });
     if (!ok) return;
     const answer = await change(org, { reissue_owner_claim: true }, "Issuing a claim failed");
-    if (answer?.owner_claim) setClaim(answer);
+    if (answer?.owner_claim) setClaim({ org: answer, reissued: true });
   };
 
   const someCell = (rows ?? []).some((r) => r.cell);
@@ -270,7 +314,7 @@ export function Orgs() {
     );
   } else {
     body = (
-      <>
+      <div ref={tableBox} tabIndex={-1} className="outline-none">
         <Table
           aria-label="Orgs"
           aria-busy={rows === null || refreshing || undefined}
@@ -331,7 +375,7 @@ export function Orgs() {
             </BusyButton>
           </div>
         )}
-      </>
+      </div>
     );
   }
 
@@ -397,7 +441,7 @@ export function Orgs() {
           onCreated={(org) => {
             setDialog(null);
             reload();
-            if (org.owner_claim) setClaim(org);
+            if (org.owner_claim) setClaim({ org, reissued: false });
             // A resent create answers the org it made, with no claim once that one is spent.
             else
               toast(
@@ -415,7 +459,7 @@ export function Orgs() {
           onSaved={(org) => {
             setDialog(null);
             put(org);
-            toast(`Renamed ${org.name}`, "ok");
+            toast(`Saved the display name of ${org.name}`, "ok");
           }}
         />
       )}
@@ -431,7 +475,7 @@ export function Orgs() {
           }}
         />
       )}
-      {claim && <ClaimDialog claim={claim} onClose={() => setClaim(null)} />}
+      {claim && <ClaimDialog claim={claim.org} reissued={claim.reissued} onClose={() => setClaim(null)} />}
     </PageContainer>
   );
 }
@@ -513,7 +557,7 @@ function RenameDialog({
   const [error, setError] = useState<string | null>(null);
   const shown = displayName.trim();
   const submit = async () => {
-    if (!shown) return;
+    if (!shown || shown === row.display_name) return;
     setBusy(true);
     setError(null);
     try {
@@ -537,7 +581,7 @@ function RenameDialog({
     <Modal
       open
       onOpenChange={(v) => !v && !busy && onClose()}
-      title={`Edit ${org.name}`}
+      title={`Display name of ${org.name}`}
       className="w-full max-w-[520px]"
     >
       <form
@@ -560,7 +604,12 @@ function RenameDialog({
           <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="primary" htmlType="submit" disabled={busy || !shown} loading={busy}>
+          <Button
+            type="primary"
+            htmlType="submit"
+            disabled={busy || !shown || shown === row.display_name}
+            loading={busy}
+          >
             Save
           </Button>
         </ModalFooter>
@@ -571,17 +620,17 @@ function RenameDialog({
 
 function DeleteDialog({ org, onClose, onDeleted }: { org: Org; onClose: () => void; onDeleted: (org: Org) => void }) {
   const [typed, setTyped] = useState("");
-  const [immediate, setImmediate] = useState(false);
+  const [now, setNow] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ready = typed === org.name && (!immediate || reason.trim() !== "") && !busy;
+  const ready = typed === org.name && (!now || reason.trim() !== "") && !busy;
   const submit = async () => {
     if (!ready) return;
     setBusy(true);
     setError(null);
     try {
-      onDeleted(await deleteOrg(org.name, immediate, reason.trim()));
+      onDeleted(await deleteOrg(org.name, now, reason.trim()));
     } catch (e) {
       const from = e instanceof ApiError && e.code === "ORG_DELETE_GRACE" ? String(e.detail.deletable_at ?? "") : "";
       setError(
@@ -613,12 +662,12 @@ function DeleteDialog({ org, onClose, onDeleted }: { org: Org; onClose: () => vo
           <TextField id="org-delete-confirm" label={`Type ${org.name} to confirm`} value={typed} onChange={setTyped} />
           <Checkbox
             label="Delete now, before the grace after its suspension ends"
-            checked={immediate}
-            onCheckedChange={(x) => setImmediate(x === true)}
+            checked={now}
+            onCheckedChange={(x) => setNow(x === true)}
           />
           <TextAreaField
             id="org-delete-reason"
-            label={immediate ? "Reason (kept in the audit log)" : "Reason (optional, kept in the audit log)"}
+            label={now ? "Reason (kept in the audit log)" : "Reason (optional, kept in the audit log)"}
             value={reason}
             onChange={setReason}
             rows={2}
@@ -640,8 +689,12 @@ function DeleteDialog({ org, onClose, onDeleted }: { org: Org; onClose: () => vo
 }
 
 /** The one-time owner claim: shown while this dialog is open and kept nowhere, so closing
- *  it is the last time the page has it. */
-function ClaimDialog({ claim, onClose }: { claim: OrgClaimed; onClose: () => void }) {
+ *  it is the last time the page has it. A claim issued again may go to an org that already
+ *  has org admins, so its redeemer is not said to be the first. */
+function ClaimDialog({ claim, reissued, onClose }: { claim: OrgClaimed; reissued: boolean; onClose: () => void }) {
+  // With no router and no LOOM_PUBLIC_BASE_URL the server answers the path alone, which is
+  // this dashboard's own server.
+  const page = new URL(claim.claim_url, window.location.origin).href;
   return (
     <Modal
       open
@@ -659,8 +712,8 @@ function ClaimDialog({ claim, onClose }: { claim: OrgClaimed; onClose: () => voi
           }
         />
         <p className="text-sm text-text-muted leading-relaxed">
-          Send it to the org's owner privately. They open the claim page, enter the org and the claim, and become its
-          first org admin
+          Send it to the org's owner privately. They open the claim page, enter the org and the claim, and become
+          {reissued ? " an org admin" : " its first org admin"}
           {claim.owner_claim_expires_at && (
             <>
               {" "}
@@ -671,11 +724,9 @@ function ClaimDialog({ claim, onClose }: { claim: OrgClaimed; onClose: () => voi
         </p>
         <code className="block break-all rounded-lg bg-surface-2 p-3 font-mono text-xs">{claim.owner_claim}</code>
         <CopyButton text={claim.owner_claim} label="Copy claim" ariaLabel="Copy the owner claim" />
-        {claim.claim_url && (
-          <p className="text-sm">
-            Claim page: <span className="font-mono text-xs break-all">{claim.claim_url}</span>
-          </p>
-        )}
+        <p className="text-sm">
+          Claim page: <span className="font-mono text-xs break-all">{page}</span>
+        </p>
       </div>
       <ModalFooter>
         <Button type="primary" htmlType="button" onClick={onClose}>

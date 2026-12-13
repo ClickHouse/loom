@@ -22,7 +22,8 @@ export interface Org {
   created_at: string;
   updated_at: string;
   owner_claim_version: number;
-  /** When the unredeemed owner claim expires; null when none is live. */
+  /** When the last owner claim issued expires: the time stays once it has passed. Null
+   *  once that claim is redeemed, for a deleted org, and when none was issued. */
   owner_claim_expires_at: string | null;
   claimed_at: string | null;
   suspended_at?: string | null;
@@ -49,14 +50,12 @@ export interface OrgFilters {
 /** One change an update makes, at the row's version. */
 export type OrgChange = { display_name: string } | { state: "active" | "suspended" } | { reissue_owner_claim: true };
 
-export const PAGE_SIZE = 100;
-
 export function listOrgs(filters: OrgFilters, cursor = "", signal?: AbortSignal): Promise<OrgPage> {
-  return post<OrgPage>("/v1/org.list", { ...filters, cursor, limit: PAGE_SIZE }, signal);
+  return post<OrgPage>("/v1/org.list", { ...filters, cursor }, signal);
 }
 
-export function getOrg(name: string, signal?: AbortSignal): Promise<Org> {
-  return post<Org>("/v1/org.get", { name }, signal);
+export function getOrg(name: string): Promise<Org> {
+  return post<Org>("/v1/org.get", { name });
 }
 
 export function createOrg(name: string, displayName: string): Promise<OrgClaimed> {

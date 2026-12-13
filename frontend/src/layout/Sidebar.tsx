@@ -183,11 +183,11 @@ export function isDrawerView(v: View): boolean {
 // PLATFORM_ADMIN / ORG_ADMIN. The Users view is the most-load-bearing
 // of these (you can't manage who has access without seeing the list).
 export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "Users", icon: "users", scope: "org" }];
-/** Platform-admin-only items: the deployment's orgs, which the org ops serve to a platform
- *  admin with auth on alone; its own settings, which apply to every org and which
- *  `/v1/admin/settings.*` serves to a platform admin alone; and its instance transfers,
- *  which move whole orgs. */
+// The deployment's orgs: the org ops serve a platform admin with auth on alone.
 const ORGS_ITEM: NavItem = { id: "admin:orgs", label: "Orgs", icon: "building", scope: "deployment" };
+/** Platform-admin-only items: the deployment's orgs; its own settings, which apply to every
+ *  org and which `/v1/admin/settings.*` serves to a platform admin alone; and its instance
+ *  transfers, which move whole orgs. */
 export const ADMIN_PLATFORM_ONLY: NavItem[] = [
   ORGS_ITEM,
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },

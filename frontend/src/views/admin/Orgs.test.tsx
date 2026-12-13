@@ -22,7 +22,7 @@ vi.mock("../../components/Toast", async (orig) => ({
 }));
 
 import { confirmAction } from "../../components/ConfirmDialog";
-import { toastErrorLine } from "../../components/Toast";
+import { toast, toastErrorLine } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { Orgs } from "./Orgs";
@@ -43,9 +43,11 @@ const org = (over: Partial<Org>): Org => ({
   ...over,
 });
 
+// A claim nobody redeemed keeps its expiry once that passes.
+const PAST = "2026-01-05T03:04:05Z";
 const ROWS = [
   org({}),
-  org({ name: "beta", state: "suspended", origin: "self_service", claimed_at: null }),
+  org({ name: "beta", state: "suspended", origin: "self_service", claimed_at: null, owner_claim_expires_at: PAST }),
   org({ name: "gamma", state: "deleting", origin: "config", owner_claim_version: 0, claimed_at: null }),
   org({ name: "delta", state: "deleted", display_name: "", origin: "backfill" }),
 ];
@@ -55,6 +57,12 @@ const claimed = (row: Org): OrgClaimed => ({
   owner_claim: CLAIM,
   claim_url: "https://loom.example.com/org/claim",
 });
+
+// Click UI's Select items carry no option role; they are addressed by value.
+const pick = async (select: string, value: string) => {
+  await userEvent.click(screen.getByRole("button", { name: select }));
+  await userEvent.click(document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`)!);
+};
 
 const menuOf = async (name: string) => {
   await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
@@ -91,9 +99,50 @@ describe("Orgs", () => {
     }
     expect(within(table).queryByRole("columnheader", { name: "Cell" })).toBeNull();
     expect(within(table).getByRole("columnheader", { name: "Owner claim" })).toBeInTheDocument();
-    expect(within(table).getByText("Expired unclaimed", { exact: false })).toBeTruthy();
     expect(api.listOrgs).toHaveBeenCalledWith({}, "", expect.anything());
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says whether the owner claim is open, expired, redeemed or never issued", async () => {
+    const future = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    api.listOrgs.mockResolvedValue({
+      orgs: [
+        org({ name: "open", claimed_at: null, owner_claim_expires_at: future }),
+        org({ name: "lapsed", claimed_at: null, owner_claim_expires_at: PAST }),
+        org({ name: "taken" }),
+        org({ name: "unissued", origin: "config", owner_claim_version: 0, claimed_at: null }),
+        org({ name: "gone", state: "deleted", claimed_at: null }),
+      ],
+      next_cursor: "",
+    });
+    render(<Orgs />);
+    await screen.findByRole("table", { name: "Orgs" });
+    // The cell's text after the column name Click UI repeats in it for narrow screens.
+    const claimOf = (name: string) => {
+      const cells = within(screen.getByText(name).closest("tr")!).getAllByRole("cell");
+      return cells[cells.length - 2]?.textContent?.replace(/^Owner claim/, "") ?? "";
+    };
+    expect(claimOf("open")).toMatch(/^Open until /);
+    expect(claimOf("lapsed")).toMatch(/^Expired /);
+    expect(claimOf("taken")).toMatch(/^Claimed /);
+    expect(claimOf("unissued")).toBe("None issued");
+    expect(claimOf("gone")).toBe("Not redeemed");
+  });
+
+  it("says when this server has no org directory, and offers nothing to do", async () => {
+    api.listOrgs.mockRejectedValue(
+      new ApiError({
+        status: 503,
+        code: "ORG_REGISTRY_UNAVAILABLE",
+        message: "cell 'eu-2' is not the first cell, which serves the org ops",
+      }),
+    );
+    render(<Orgs />);
+    expect(await screen.findByText("No org directory here")).toBeInTheDocument();
+    expect(screen.getByText(/open this page on the first cell/)).toBeInTheDocument();
+    for (const name of ["Retry", "Refresh", "Create org"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
   });
 
   it("shows the cell column once a row has a cell", async () => {
@@ -111,6 +160,31 @@ describe("Orgs", () => {
     expect(screen.getByText(/signs up for one/)).toBeInTheDocument();
   });
 
+  it("says no org matches the filters, and Clear filters drops both", async () => {
+    render(<Orgs />);
+    await screen.findByRole("table", { name: "Orgs" });
+    api.listOrgs.mockResolvedValue({ orgs: [], next_cursor: "" });
+    await pick("Filter orgs by state", "deleting");
+    await pick("Filter orgs by origin", "admin");
+    expect(await screen.findByText(/No orgs match/)).toBeInTheDocument();
+    expect(screen.queryByText("No orgs yet")).toBeNull();
+    api.listOrgs.mockResolvedValue({ orgs: ROWS, next_cursor: "" });
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(api.listOrgs).toHaveBeenLastCalledWith({}, "", expect.anything()));
+    expect(await screen.findByRole("table", { name: "Orgs" })).toBeInTheDocument();
+  });
+
+  it("gives the focus to the first added row's menu after the last page", async () => {
+    api.listOrgs.mockResolvedValueOnce({ orgs: [ROWS[0]], next_cursor: "acme" });
+    render(<Orgs />);
+    api.listOrgs.mockResolvedValueOnce({ orgs: [ROWS[2], org({ name: "zeta" })], next_cursor: "" });
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await screen.findByText("zeta");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
+    // gamma is deleting, so it has no menu: the next row added takes the focus.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions for zeta" })));
+  });
+
   it("filters by state and origin, and pages with the cursor", async () => {
     api.listOrgs.mockResolvedValueOnce({ orgs: ROWS.slice(0, 2), next_cursor: "beta" });
     render(<Orgs />);
@@ -120,11 +194,6 @@ describe("Orgs", () => {
     expect(api.listOrgs).toHaveBeenLastCalledWith({}, "beta");
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
 
-    // Click UI's Select items carry no option role; they are addressed by value.
-    const pick = async (select: string, value: string) => {
-      await userEvent.click(screen.getByRole("button", { name: select }));
-      await userEvent.click(document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`)!);
-    };
     await pick("Filter orgs by state", "suspended");
     await waitFor(() => expect(api.listOrgs).toHaveBeenLastCalledWith({ state: "suspended" }, "", expect.anything()));
     await pick("Filter orgs by origin", "self_service");
@@ -264,6 +333,8 @@ describe("Orgs", () => {
 
     const shown = await screen.findByRole("dialog", { name: "Owner claim for new-org" });
     expect(within(shown).getByText(CLAIM)).toBeInTheDocument();
+    expect(within(shown).getByText(/become its first org admin/)).toBeInTheDocument();
+    expect(within(shown).getByText("https://loom.example.com/org/claim")).toBeInTheDocument();
     expect(within(shown).getByRole("button", { name: "Copy the owner claim" })).toBeInTheDocument();
     const stored = [localStorage, sessionStorage].flatMap((s) => Object.keys(s).map((k) => s.getItem(k) ?? ""));
     expect(stored.join("\n")).not.toContain(CLAIM);
@@ -272,13 +343,20 @@ describe("Orgs", () => {
   });
 
   it("reissues an owner claim at the row's version and keeps it out of the row", async () => {
-    api.updateOrg.mockImplementation(async (row: Org) => claimed({ ...row, version: row.version + 1 }));
+    // With no router and no LOOM_PUBLIC_BASE_URL the server answers the claim page's path.
+    api.updateOrg.mockImplementation(async (row: Org) => ({
+      ...claimed({ ...row, version: row.version + 1, claimed_at: null }),
+      claim_url: "/org/claim",
+    }));
     render(<Orgs />);
     await menuOf("acme");
     await userEvent.click(screen.getByRole("menuitem", { name: "Issue owner claim" }));
     await waitFor(() => expect(api.updateOrg).toHaveBeenCalledWith(ROWS[0], { reissue_owner_claim: true }));
     const shown = await screen.findByRole("dialog", { name: "Owner claim for acme" });
     expect(within(shown).getByText(CLAIM)).toBeInTheDocument();
+    // acme is claimed: the new claim's redeemer is one more org admin.
+    expect(within(shown).getByText(/become an org admin/)).toBeInTheDocument();
+    expect(within(shown).getByText(`${window.location.origin}/org/claim`)).toBeInTheDocument();
     await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByText(CLAIM)).toBeNull());
     // The next change names the row's new version, which the answer carried.
@@ -302,7 +380,9 @@ describe("Orgs", () => {
     render(<Orgs />);
     await menuOf("acme");
     await userEvent.click(screen.getByRole("menuitem", { name: "Edit display name" }));
-    const dialog = await screen.findByRole("dialog", { name: "Edit acme" });
+    const dialog = await screen.findByRole("dialog", { name: "Display name of acme" });
+    // Saving the name it holds would write a version and an audit row for nothing.
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
     fireEvent.change(within(dialog).getByLabelText("Display name"), { target: { value: "Acme Corp" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByText(/changed since it was read/)).toBeInTheDocument();
@@ -312,5 +392,6 @@ describe("Orgs", () => {
         display_name: "Acme Corp",
       }),
     );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Saved the display name of acme", "ok"));
   });
 });
