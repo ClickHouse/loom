@@ -102,13 +102,18 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules, profile = _split(plugin)
     assert profile == _split(full)[1]
     rules = rules.strip()
-    # 320 for the two sentences, the clause that says what a listed skill is for, and the
-    # sentence on a switch no hook answered.
-    budget = 320 + len(mcp_primer._PLUGIN_SKILLS_CLAUSE) + len(mcp_primer._PLUGIN_SWITCH_SENTENCE)
-    assert len(rules) <= budget and "\n" not in rules
+    # 320 for the two sentences, the clause that says what a listed skill is for, the
+    # sentence on a switch no hook answered, and the clause that says how to reach a note
+    # kept for this task or branch.
+    clauses = (
+        len(mcp_primer._PLUGIN_SKILLS_CLAUSE)
+        + len(mcp_primer._PLUGIN_SWITCH_SENTENCE)
+        + len(mcp_primer._PLUGIN_SCOPED_CLAUSE)
+    )
+    assert len(rules) <= 320 + clauses and "\n" not in rules
     for part in (
         "Loom's code tools search and read unchanged indexed code and tests",
-        "`loom_search` recalls saved memory",
+        "`loom_search` recalls saved memory (`include_scoped: true` for notes kept for this",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
         '`loom_op` with `op="skill.get"` loads a listed skill that fits the task',

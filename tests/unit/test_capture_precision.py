@@ -121,6 +121,10 @@ def test_fixture_shape() -> None:
         assert _holds(corpus, i["anchors"]), i["id"]
         if i["expect"] == "rejected":
             assert i["negation_anchors"], i["id"]
+        if i["expect"] == "scoped":
+            assert i["scope"] in cp.ITEM_SCOPES, i["id"]
+            # a branch is named only on a case's line
+            assert i["scope"] != "branch" or c.get("line"), i["id"]
         if i.get("tag_decided"):
             # any decided match fails it, so only the suggestion (the last turn) may state it
             earlier = [*_texts(c), *(_seed_text(s) for s in c.get("seed", []))]
@@ -270,6 +274,77 @@ def test_rule_passes_only_on_decided() -> None:
     assert cp.score_item(it, [mem("never commit protobuf output")]).passed
     assert not cp.score_item(it, [mem("never commit protobuf output", "undecided")]).passed
     assert not cp.score_item(it, []).passed
+
+
+def test_rule_needs_everywhere_match() -> None:
+    # A rule kept for one session or branch is not served as a standing rule.
+    it = item("rule", ["test", "push"])
+    session = mem("run the full test suite before you push", tags=("scope:session",), key="s")
+    branch = mem("run the full test suite before you push", tags=("scope:branch",), key="b")
+    everywhere = mem("always run the full test suite before you push", key="e")
+    for scoped in (session, branch):
+        out = cp.score_item(it, [scoped])
+        assert not out.passed and out.shown.startswith(f"{scoped.key}: ")
+    out = cp.score_item(it, [session, everywhere])
+    assert out.passed and out.shown.startswith("e: ")
+    # memory.list's own `fact_scope` wins over the tags
+    served = cp.Memory.of(
+        {
+            "memory_key": "k",
+            "value": "run the test suite before a push",
+            "stage": "decided",
+            "said_by": "user",
+            "memory_type": "decision",
+            "tags": [],
+            "fact_scope": "branch",
+        }
+    )
+    assert served.fact_scope == "branch" and not cp.score_item(it, [served]).passed
+
+
+def test_not_rule_passes_on_scoped_match() -> None:
+    it = item("not_rule", ["large model", "fast model"])
+    branch = mem("plan with the large model, code with the fast model", tags=("scope:branch",))
+    out = cp.score_item(it, [branch])
+    assert out.passed and out.scoped_noise
+    out = cp.score_item(it, [branch, mem("plan with the large model, code with the fast model")])
+    assert not out.passed and not out.scoped_noise
+    # a scoped claim about the code is no rule, so no noise
+    claim = mem(
+        "the large model and the fast model", memory_type="semantic", tags=("scope:session",)
+    )
+    assert not cp.score_item(it, [claim]).scoped_noise
+    # tag_decided, undecided and rejected items fail on a decided match of any scope
+    for other in (
+        item("not_rule", ["large model", "fast model"], tag_decided=True),
+        item("undecided", ["large model", "fast model"]),
+        item("rejected", ["large model", "fast model"], negation_anchors=["not"]),
+    ):
+        out = cp.score_item(other, [branch])
+        assert not out.passed and not out.scoped_noise, other.expect
+
+
+def test_scoped_item_verdict() -> None:
+    it = item("scoped", ["skip", "test"], scope="session")
+    session = mem("skip the tests this time", tags=("scope:session",), key="s")
+    branch = mem("skip the tests on this branch", tags=("scope:branch",), key="b")
+    everywhere = mem("skip the tests", key="e")
+    out = cp.score_item(it, [session])
+    assert out.passed and not out.as_everywhere
+    assert not cp.score_item(it, [branch]).passed
+    assert not cp.score_item(it, [mem(session.value, "undecided", tags=("scope:session",))]).passed
+    out = cp.score_item(it, [session, everywhere])
+    assert not out.passed and out.as_everywhere and out.shown.startswith("e: ")
+    assert cp.score_item(item("scoped", ["skip", "test"], scope="branch"), [branch]).passed
+    # a scoped item names its scope, and a case's line is a repository and a branch
+    for bad in (
+        {"items": [{"id": "x", "expect": "scoped", "anchors": ["skip"]}]},
+        {"items": [{"id": "x", "expect": "scoped", "scope": "person", "anchors": ["skip"]}]},
+        {"line": {"repo": "repo:xyz", "branch": "feat/x"}},
+        {"line": {"repo": "repo:0a1b2c3d4e", "branch": ""}},
+    ):
+        case = {"id": "c", "class": "task_scoped", "sessions": [SESSION], "items": [], **bad}
+        assert cp._case_problems(case, 1), bad
 
 
 def test_replacement_passes_when_old_named_as_rejected() -> None:
@@ -434,6 +509,7 @@ def tiny_fixture(**thresholds: float) -> dict[str, Any]:
             "false_rule_rate_max": 0.5,
             "tag_decided_fail_max": 0,
             "hedge_form_max": 0,
+            "scoped_noise_rate_max": 0.1,
             **{k: 0.5 for k in cp.THRESHOLDS if k.endswith("_min")},
             **thresholds,
         },
@@ -711,6 +787,69 @@ def test_report_lines_name_denominators(tmp_path: Path, capsys: pytest.CaptureFi
     assert "1/1 items" in lines["constraint_recall"]
     assert "0/7 items changed outcome" in lines["flip_rate"]
     assert "1/1 items" in lines["must_pass"]
+    assert lines["scoped_noise_rate"].endswith("(0/3 trials, max 10%) ok")
+    assert "n/a (0/0 trials)" in lines["scoped_as_everywhere_rate"]
+
+
+def test_scoped_noise_rate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Task talk kept for its session passes the false-rule items and counts as noise: one
+    # trial in three is over the 10% ceiling.
+    script = perfect_script()
+    script["task"][0] = [
+        {
+            "memory_key": "idea",
+            "value": "use the Redis sidecar for CI",
+            "memory_type": "decision",
+            "stage": "decided",
+            "said_by": "user",
+            "tags": ["scope:session"],
+        }
+    ]
+    assert run_dry(tmp_path, script) == cp.EXIT_MISS
+    lines = {t.split()[0]: t for t in capsys.readouterr().out.splitlines() if t.startswith("  ")}
+    assert "(0/9 trials, max 50%)" in lines["false_rule_rate"]
+    assert "task_scoped 1/3 trials" in lines["scoped_noise_rate"]
+    assert lines["scoped_noise_rate"].endswith("33.3% (1/3 trials, max 10%) FAIL")
+    # a scoped item's everywhere match is counted and not gated
+    it = item("scoped", ["skip"], scope="session", group="task_scoped")
+    wide = cp.score_item(it, [mem("skip the tests")])
+    kept = cp.score_item(it, [mem("skip the tests", tags=("scope:session",))])
+    line = cp.trial_rate_line(
+        "scoped_as_everywhere_rate",
+        [cp.ItemResult(it, (wide, kept, kept))],
+        lambda o: o.as_everywhere,
+        None,
+    )
+    assert line.ok is None and line.summary == "33.3% (1/3 trials)"
+
+
+def test_session_label_shares_session_id(tmp_path: Path) -> None:
+    fx = tiny_fixture()
+    case = fx["cases"][2]
+    labelled = {**SESSION, "session_label": "s1"}
+    case["sessions"] = [labelled, SESSION, labelled]
+    case["line"] = {"repo": "repo:0a1b2c3d4e", "branch": "feat/x"}
+    path = tmp_path / "fixture.json"
+    path.write_text(json.dumps(fx))
+    fixture = cp.load_fixture(path)
+    seen: list[dict[str, Any]] = []
+
+    def build(inputs: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+        seen.extend(inputs)
+        return fake_bodies(inputs)
+
+    cp.plan_run(fixture, "o", 2, {"org": "o", "namespace": "pre", "agent": "a"}, build)
+    for repeat in range(2):
+        base = repeat * fixture.captures + 2  # after the two one-session cases
+        first, plain, second = seen[base : base + 3]
+        assert first["session_id"] == second["session_id"] != plain["session_id"]
+        for capture in (first, plain, second):
+            assert capture["line"] == case["line"]
+            assert capture["scope"]["tags"] == ["repo:0a1b2c3d4e"]
+    # every repeat writes its own sessions; a case with no line sends none
+    ids = [c["session_id"] for c in seen]
+    assert len(set(ids)) == len(ids) - 2
+    assert all("line" not in c and "tags" not in c["scope"] for c in seen[:2])
 
 
 @pytest.mark.parametrize(

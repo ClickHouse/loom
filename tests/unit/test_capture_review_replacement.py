@@ -27,6 +27,7 @@ from server.memory.domain.capture_review import (
     HOPS,
     base_key,
     is_sibling,
+    live_peers,
     sibling_key,
     split_peers,
 )
@@ -171,6 +172,27 @@ def test_long_keys_that_share_their_first_56_characters_count_as_one_base_key() 
     capture = _capture("twin", key=sibling_key(long_key, sha256_value(NEW)))
     gone, edit_only, flagged = split_peers(capture, {"twin": _head("twin", twin)})
     assert ([h.memory_id for h in gone], edit_only, flagged) == (["twin"], [], [])
+
+
+def test_a_keep_neither_replaces_nor_flags_a_row_of_another_scope() -> None:
+    """Fails when keeping one session's capture supersedes or flags its writer's row of
+    another session, or the everywhere row, at the same base key: the other session would
+    lose its instruction, or the standing rule would be retired by a one-off."""
+    key = "skip_tests_this_session"
+    session = ["scope:session"]
+    heads = {
+        "other_session": _head("other_session", key, tags=session, session_id="sess-a"),
+        "same_session": _head("same_session", key, tags=session, session_id="sess-b"),
+        "everywhere": _head("everywhere", key, actor=OTHER),
+    }
+    capture = {
+        **_capture("other_session", "same_session", "everywhere", key=sibling_key(key, "ab" * 32)),
+        "tags": session,
+        "session_id": "sess-b",
+    }
+    gone, edit_only, flagged = split_peers(capture, heads)
+    assert ([h.memory_id for h in gone], edit_only, flagged) == (["same_session"], [], [])
+    assert live_peers(capture, heads) == ["same_session"]
 
 
 # --- the move, once per extraction -------------------------------------------------------

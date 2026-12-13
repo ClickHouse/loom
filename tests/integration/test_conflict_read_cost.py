@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.settings import settings
 from tests.integration._resources import unique_org
 
@@ -123,7 +124,8 @@ async def test_a_narrowed_writers_conflict_reads_cost_at_most_two_namespace_read
         finally:
             set_query_tag("")
 
-    wide = await measured("wide", lambda: conflicts.nearest_peer_rows(ch, params))
+    ew = EVERYWHERE_KEY
+    wide = await measured("wide", lambda: conflicts.nearest_peer_rows(ch, params, write_scope=ew))
     set_current_auth(
         AuthInfo(
             subject="sa:bot",
@@ -136,8 +138,12 @@ async def test_a_narrowed_writers_conflict_reads_cost_at_most_two_namespace_read
     )
     try:
         scope = conflicts._writer_scope("u3")
-        own = await measured("scoped", lambda: conflicts.nearest_peer_rows(ch, params, scope))
-        pinned = await measured("pinned", lambda: conflicts._foreign_pinned_rows(ch, params, scope))
+        own = await measured(
+            "scoped", lambda: conflicts.nearest_peer_rows(ch, params, scope, write_scope=ew)
+        )
+        pinned = await measured(
+            "pinned", lambda: conflicts._foreign_pinned_rows(ch, params, scope, write_scope=ew)
+        )
     finally:
         set_current_auth(None)
 
@@ -225,14 +231,21 @@ async def test_a_foreign_pinned_row_blocks_a_narrowed_write_single_and_bulk(
             resolved_duplicate_threshold=0.9,
             resolved_policy="auto_reinforce",
             allowlisted_keys={},
+            write_scope=EVERYWHERE_KEY,
         )
 
     put = SimpleNamespace(
-        org=org, namespace=_NS, agent="bot", user_id="U", run_id="-", valid_at=None
+        org=org,
+        namespace=_NS,
+        agent="bot",
+        user_id="U",
+        session_id="-",
+        run_id="-",
+        valid_at=None,
     )
     metas = [
         (SimpleNamespace(memory_type="semantic", memory_key=k, valid_at=None), "U lives in Lisbon")
-        + (None,) * 3
+        + ([], None, None)
         for k in keys
     ]
     tag = f"it.conflict_pinned.{secrets.token_hex(4)}.bulk"

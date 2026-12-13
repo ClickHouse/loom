@@ -44,7 +44,7 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
@@ -66,6 +66,11 @@ from server.memory.store.rows import identity_key
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
+
+
+def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
+    """The scope key of the row `input` writes: its peers are rows of that key."""
+    return fact_scope.scope_key(input.tags or (), input.session_id)
 
 
 def count_attribute_tags(tags: list[str]) -> None:
@@ -347,6 +352,7 @@ async def commit_set_rows(
             reach=w.max_distance,
             peer_ids={str(p.get("memory_id")) for p in w.peer_rows},
             user_id=w.input.user_id,
+            write_scope=_write_scope(w.input),
         )
     try:
         return await pg_publish.commit(rows, targets=targets, admission=admission, idempotent=True)
@@ -365,6 +371,7 @@ async def commit_set_rows(
                 max_distance=w.max_distance,
                 peers=w.peer_rows,
                 user_id=w.input.user_id,
+                write_scope=_write_scope(w.input),
             )
         if absorbed is None:
             w.generations, w.peer_rows = {}, None
@@ -744,6 +751,7 @@ async def _set_conflict_verdict(
             new_run_id=input.run_id,
             new_user_id=input.user_id,
             new_valid_at=conflict_date(input.valid_at, input.valid_to),
+            write_scope=_write_scope(input),
             **check_kwargs,
         )
     # An undecided write disputes nothing: its conflict lands clear, owing no judgement.
@@ -832,6 +840,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         embedding=w.embedding,
                         max_distance=w.max_distance,
                         user_id=input.user_id,
+                        write_scope=_write_scope(input),
                     )
     return str(policy)
 
@@ -1234,7 +1243,8 @@ def _same_key_batch(
     """The one-row batch same-key supersession takes, with the serialized value (the form
     the row stores), the write's user, so the peer read stays in that user's scope, and
     what its stage is read from (an undecided row retires nothing): `person_attested`,
-    the carried attestation binds the new text."""
+    the carried attestation binds the new text. Its session and tags give its scope key:
+    a live row retires only behind a new row of its own."""
     stored = json.dumps(input.value, default=str) if input.value is not None else ""
     return [
         {
@@ -1242,6 +1252,7 @@ def _same_key_batch(
             "memory_key": input.memory_key,
             "value": stored,
             "user_id": input.user_id,
+            "session_id": input.session_id,
             "memory_type": input.memory_type,
             "tags": list(input.tags or ()),
             "pinned": input.pinned,

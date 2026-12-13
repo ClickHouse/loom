@@ -4512,6 +4512,29 @@ full stop covers it.
      setting is above 0, and the mixed-version gate does not check this rule
      ([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
 
+232. **Scope tags wait for the whole fleet** (migration `211_scope_ending.sql`): N
+     compares only rows of one scope key wherever one row can absorb, fold,
+     deduplicate or replace another: the conflict check, value-update links, same-key
+     supersession, identity and hash dedup, the restatement probe, consolidation
+     and a keep of a capture held for review.
+     An N-1 replica has none of these rules, so an everywhere write it serves could
+     merge into, deduplicate against or be retired behind a scoped row and be lost
+     outside that row's session. N therefore stamps no scope tag on a capture and
+     drops each fact the extractor kept for a session or a branch (`extract.scope`,
+     `fleet_not_ready`) until every replica runs the migration (`fleet_at`, read at
+     most every 30 seconds). An N-1 extraction replica uses the prompt that asks no
+     scope, and N-1 ignores the plugin's `X-Loom-Branch` and `X-Loom-Lineage`
+     headers. The migration adds a bloom index on `agent_runs.session_id`, which N-1
+     never reads. A rollback to N-1 once scoped rows exist reopens the same fold: N-1
+     serves those rows everywhere, and its conflict check, value-update links and
+     same-key supersession can fold an everywhere write into a scoped row; a merge
+     stores nothing, so that fact cannot be recovered. Roll forward instead; after a
+     rollback, list what N-1 retired with `memory.auto_retirements` (`since` the
+     rollback time) and undo each retirement behind a scoped row with `memory.restore`
+     (`if_superseded_by` the scoped row's id). `tests/unit/test_line_isolation.py`
+     checks N's side, and the mixed-version gate does not check this rule
+     ([scoped memories](memory-architecture.md#scoped-memories)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

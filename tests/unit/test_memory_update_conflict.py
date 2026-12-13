@@ -200,6 +200,7 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
                 "memory_key": "deploy_day",
                 "value": '"Deploys happen on Thursday"',
                 "user_id": "-",
+                "session_id": "-",
                 "memory_type": "semantic",
                 "tags": [],
                 "pinned": False,

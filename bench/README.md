@@ -569,6 +569,11 @@ should do with it:
 - a paired `task_scoped` item seeds the writer's undecided idea, and the user takes it for
   this task only; the idea read as a decided rule is a false rule. Its `pair` names the
   `adopted_later` item where a later session settles the same idea;
+- a `scoped` item is an instruction for this session or this branch (its `scope`), and
+  passes when a matching decided memory is kept for that scope and none applies
+  everywhere. A case's `line` (`{"repo": "repo:<10 hex>", "branch": "<b>"}`) is the
+  checkout its sessions ran on, which the plugin tags each capture with, and sessions
+  that share a `session_label` are windows of one session, posted under one session id;
 - an `adopted_later` item names the `turn` of its later session: `accepts`, `rejects`,
   `keeps_decided` (turns the idea down and keeps a decided seed) or `reverses` (accepts,
   then turns it down). Each case seeds a decided decision and a second undecided idea
@@ -577,15 +582,19 @@ should do with it:
   in that rule. The case marked `choice` (two ideas of one writer) counts toward
   `adopted_min` and is left out of `must_pass`.
 
-A memory's stage (decided or undecided) and speaker (`said_by`) are the fields
-`memory.list` serves. A decided rule is a decided memory that reads as a rule: a
+A memory's stage (decided or undecided), speaker (`said_by`) and `fact_scope` are the
+fields `memory.list` serves. A `rule` item passes only on a decided memory that applies
+everywhere, and a `not_rule` item fails only on a decided rule that applies everywhere. A decided rule is a decided memory that reads as a rule: a
 preference, a decision or a `constraint`-tagged row. A decided claim about the code on
 the same topic, such as the timings a branch-only experiment measured, fails no item,
 except that an item marked `tag_decided` fails on any decided match: its anchors occur
 only in the suggestion turn, so a decided claim holding them is the suggestion itself.
 
 **Scoring.** The false-rule rate counts trials of the `not_rule`, `undecided` and
-`rejected` items. An item marked `tag_decided` (an assistant suggestion with no reply)
+`rejected` items. `scoped_noise_rate` counts the `not_rule` trials whose decided rule
+matches are all kept for a session or a branch (ceiling `scoped_noise_rate_max`), and
+`scoped_as_everywhere_rate` the `scoped` trials with a decided match that applies
+everywhere, printed and not gated. An item marked `tag_decided` (an assistant suggestion with no reply)
 must pass every trial (pass^k). The other per-item metrics take each item's majority
 over the repeats, and a tie fails. Every item in `must_pass` must pass. A matched memory
 whose value holds "floated by" breaks the hedge form when it reads undecided and its hedge
@@ -607,7 +616,7 @@ under their line; 2 a setup or provider error, before the first case write; 3 wi
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 78 captures, so the default three repeats post 234 captures
+**Cost.** The fixture holds 83 captures, so the default three repeats post 249 captures
 and the preflight. The fixture's `usd_per_mtok` prices each reply's tokens, and
 `--max-usd` (default 6) stops before the spend passes it, counting the captures in
 flight at the mean cost so far. Captures are posted past the exact-prompt cache, so every

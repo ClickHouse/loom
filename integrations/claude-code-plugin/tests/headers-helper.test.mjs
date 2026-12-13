@@ -212,8 +212,7 @@ function pluginEntry(mode = "", extra = {}) {
 /** The headers the helper builds under `env` for a session whose SessionStart
  *  published a checkout of gitRepo()'s repository, which the cached lookup
  *  finds indexed. In process, with the client's identity given (as above). */
-async function sessionHeaders(env) {
-  const repo = gitRepo();
+async function sessionHeaders(env, repo = gitRepo()) {
   const { tmp } = sandbox();
   const client = { pid: 10, parent: 1, born: "client", name: "claude" };
   publishProject({ cwd: repo, session_id: "repo" }, { pid: client.pid, identity: () => client, tmp });
@@ -231,6 +230,18 @@ const CODE_SCOPE = { "X-Loom-Code-Scope": "clickhouse/code-example-private" };
 
 test("memory mode carries X-Loom-Repo and the client, and no code scope", async () => {
   assert.deepEqual(await sessionHeaders(pluginEntry("memory")), {
+    ...BEARER,
+    ...REPO_HEADER,
+    "X-Loom-Client": "claude-code",
+  });
+});
+
+test("the helper names no branch and no lineage: it runs once per connection", async () => {
+  // A checkout or a /clear later in the session would leave either stale, and a stale
+  // one would serve notes outside their line.
+  const repo = gitRepo();
+  execSync("git checkout -q -b feat/x", { cwd: repo });
+  assert.deepEqual(await sessionHeaders(pluginEntry("memory"), repo), {
     ...BEARER,
     ...REPO_HEADER,
     "X-Loom-Client": "claude-code",

@@ -2042,3 +2042,17 @@ async def test_an_org_over_its_limit_may_consolidate_two_memories_into_one(
     assert summary["memory_key"] == "dog"
     assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
     assert org_quota.usage("o", org_quota.MEMORIES) == 2
+
+
+def test_a_row_scoped_since_the_read_is_held() -> None:
+    """A tags-only revision keeps the hash: a member scoped since the read is left as a
+    pinned one is, while provenance tags alone hold nothing."""
+    from server.core.hashing import hash_text
+
+    row = _existing("m1", "dog_name")
+    read_sha = hash_text(row.content_sha256)
+    assert not consolidate._held_since(row, read_sha)
+    scoped = row.model_copy(update={"tags": ["scope:session"]})
+    assert consolidate._held_since(scoped, read_sha)
+    provenance = row.model_copy(update={"tags": ["branch:feat/x", "lineage:abc"]})
+    assert not consolidate._held_since(provenance, read_sha)

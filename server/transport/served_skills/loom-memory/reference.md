@@ -101,6 +101,11 @@ Ask, in order — and write only what earns a "yes":
 5. Did I discover something non-obvious that cost real effort to find?
 6. Did I write anything above as an inference that is now confirmed? (Raise
    `confidence`, drop the "Inferred" prefix.)
+7. Scoped notes: list them with
+   `loom_op memory.list {"tags": ["scope:session", "scope:branch"], "agent": "*", "user_id": "*", "session_id": "*", "limit": 20}`;
+   name the ones from this task to the user and ask whether any should apply
+   everywhere; on yes call
+   `loom_op memory.apply_everywhere {"namespace": "<namespace>", "memory_key": "<key>", "agent": "*"}`.
 
 Then, where the server offers it, call `namespace.validate` for the
 namespace you wrote to and act on findings that name your keys (a

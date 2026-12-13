@@ -291,6 +291,43 @@ refused switch), always under Codex and in the skill form under Claude Code: the
 starts with the switch's answer, the plugin sends it as written, and search drops it, the
 answer to the prompt included.
 
+## Line of work
+
+Every hook request names the line of work it serves, so the server serves a session or
+branch memory only there ([scoped
+memories](memory-architecture.md#scoped-memories)). `lib/line-of-work.mjs` reads it:
+
+- **Repository**: `X-Loom-Repo`, the `repo:<10 hex>` identity of the checkout's remote
+  (`repoIdentity`), and beside it `X-Loom-Client`.
+- **Branch**: `X-Loom-Branch`, from `git symbolic-ref`, lowercased; none outside a
+  repository, on a detached HEAD or on the default branch (the `HEAD` of the `upstream`
+  or `origin` remote, else `main` and `master`), where a branch note holds for the
+  session.
+- **Lineage**: `X-Loom-Lineage`, the session the record continues
+  ([lineage at session start](#lineage-at-session-start)): a resume, a compaction and a
+  fork keep it, a `/clear` starts a new one.
+
+`requestJson` adds the headers after the off-record gate, so a blocked request runs no
+git, and reads the line on the first request of a hook process, once per session and
+directory: `PreToolUse` runs on every tool call. A header that the secret redactor would
+change is not sent, a header the caller sets wins, and a failure sends no line, never
+holds the request. A capture (`sessionMemoryBody`) tags its facts with `branch:<b>` and,
+for a session that continues another, `lineage:<id>`; the extractor decides which facts
+the user limited to the session or the branch.
+
+**Over MCP.** The MCP headers helper (`bin/loom-mcp-headers.mjs`) runs once per
+connection, so it sends `X-Loom-Repo` and `X-Loom-Client` and never a branch or a
+lineage: a `git checkout` or a `/clear` later in the session would leave the header
+stale, and a stale header would serve memories outside their scope. The agent's routine
+`loom_search` therefore serves no session or branch memory, even in its own session or
+on its own branch; the hook surfaces (the startup primer, prompt recall, file context,
+`context.pack`) do. The plugin's server instructions tell the agent to pass
+`include_scoped: true` when the user refers to this task, session or branch.
+
+**End of a task.** The `loom-memory` skill lists the session's scoped memories, names the
+ones from this task to the person and asks whether any should apply everywhere, which
+`memory.apply_everywhere` does.
+
 ## Restatements of a replaced value
 
 A fact is often stated twice under different keys: `staging_deploy_day` says deploys run

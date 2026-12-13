@@ -27,7 +27,7 @@ from server.llm.fake import FakeLLMClient
 from server.memory.app import intent_marks
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_peer
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.sensitivity import reads_high, value_reads_high
@@ -763,6 +763,7 @@ async def resolve_row(
         prefer=flagged,
         shown=shown,
         only_flagged=undecided,
+        scope_id=fact_scope.scope_id(row.tags, row.session_id),
     )
     # A peer the Postgres authority no longer serves at the version read is never sent; an
     # unflagged one is left out of this judgement, a flagged one holds the row back.

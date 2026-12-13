@@ -22,6 +22,7 @@ from loom import cli
 
 from server.memory.domain import fact_scope
 from server.memory.domain.trust import actor_for
+from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, unique_org
 
 AGENT = "claude-code"
@@ -100,6 +101,14 @@ async def _hit(
     found = await _ok(client, "memory.search", _here(me, query=query, top_k=10), **line)
     (hit,) = [h for h in found["results"] if h["memory_key"] == key]
     return dict(hit)
+
+
+# The fields a write answers or sends that its row reads back with.
+_ROW_FIELDS = ("memory_id", "value", "version", "pinned", "tags", "content_sha256", "session_id")
+
+
+def _row_fields(row: dict[str, Any]) -> dict[str, Any]:
+    return {f: row[f] for f in _ROW_FIELDS}
 
 
 async def _get(
@@ -406,3 +415,88 @@ async def test_cli_applies_captured_row_by_key(
     assert code == 0, capsys.readouterr().out
     restored = await _get(client, me, key, "sess-cli")
     assert (restored["memory_id"], restored["tags"]) == (written["memory_id"], SESSION)
+
+
+async def _searchable(
+    client: httpx.AsyncClient, me: dict[str, str], query: str, keys: set[str]
+) -> None:
+    """Wait until an explicit search finds every key in `keys`: a write's conflict check
+    reads the embedding rows, which are inserted asynchronously."""
+
+    async def found() -> bool:
+        hits = await _ok(client, "memory.search", _here(me, query=query, top_k=20))
+        return keys <= {h["memory_key"] for h in hits["results"]}
+
+    await eventually(found, description=f"{sorted(keys)} searchable")
+
+
+async def test_everywhere_write_merges_past_scoped_neighbours(client, me) -> None:
+    # Ten rows kept for other sessions hold the same text, each a scope of its own; an
+    # everywhere write of it merges into the one everywhere row, never into one of them.
+    text = "Run the database migrations before the app server starts"
+    scoped = {f"migrate_first_{n}" for n in range(10)}
+    for n in range(10):
+        kept = await _set(
+            client,
+            me,
+            f"migrate_first_{n}",
+            text,
+            [*SESSION, f"lineage:sess-mg{n}"],
+            session_id=f"sess-mg{n}",
+        )
+        assert kept["conflict_verdict"] == "clear", kept
+    await _searchable(client, me, text, scoped)
+    standing = await _set(client, me, "migrate_first", text, [])
+    assert standing["conflict_verdict"] == "clear", standing
+    await _searchable(client, me, text, {"migrate_first"})
+    again = await _ok(
+        client, "memory.set", _here(me, memory_key="migrate_first_again", value=text, tags=[])
+    )
+    assert (again["conflict_verdict"], again["merged_into_key"]) == ("merge", "migrate_first")
+
+
+async def test_scoped_write_beside_pinned_everywhere_is_stored(client, me, mint_test_token) -> None:
+    # A pinned rule refuses a close write of its own scope only: the override kept for
+    # this session is stored, and applying it everywhere meets the pin.
+    admin = mint_test_token(org=me["org"], namespaces=["*"], roles=["admin"])
+    # Fake-ngram embeddings put a near paraphrase under the default conflict threshold.
+    await _ok(
+        client,
+        "namespace.register",
+        {
+            "org": me["org"],
+            "namespace": me["namespace"],
+            "owner_email": "itest@loom",
+            "conflict_threshold": 0.6,
+        },
+        Authorization=f"Bearer {admin}",
+    )
+    rule = "Always use 2-space indentation"
+    pin = await _ok(client, "memory.pin", _here(me, memory_key="indent", value=rule))
+    await _searchable(client, me, rule, {"indent"})
+    close = "Always use 2-space indentation throughout the project"
+    refused = await client.post(
+        "/v1/memory.set", json=_here(me, memory_key="indent_here", value=close, tags=[])
+    )
+    assert refused.status_code == 409 and "PINNED_CONFLICT" in refused.text, refused.text[:400]
+
+    kept = await _set(client, me, "indent_here", close, SESSION, session_id="sess-pin1")
+    assert kept["conflict_verdict"] == "clear", kept
+    # Both rows read back as their writes answered them; the pin is untouched. An
+    # everywhere row carries no `fact_scope`.
+    pinned = await _get(client, me, "indent")
+    sent = {"value": rule, "tags": [], "session_id": "-"}
+    assert _row_fields(pinned) == _row_fields({**pin, **sent}) and pinned["pinned"] is True
+    assert "fact_scope" not in pinned
+    here = await _get(client, me, "indent_here", "sess-pin1")
+    sent = {"value": close, "tags": SESSION, "session_id": "sess-pin1"}
+    assert _row_fields(here) == _row_fields({**kept, **sent})
+    assert here["fact_scope"] == "session"
+
+    applied = await client.post(
+        "/v1/memory.apply_everywhere", json={"org": me["org"], "memory_id": kept["memory_id"]}
+    )
+    assert applied.status_code == 409 and "PINNED_CONFLICT" in applied.text, applied.text[:400]
+    # The refused apply changed neither row: every field reads as before.
+    assert await _get(client, me, "indent_here", "sess-pin1") == here
+    assert await _get(client, me, "indent") == pinned
