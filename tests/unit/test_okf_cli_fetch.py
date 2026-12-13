@@ -423,6 +423,9 @@ def test_export_keeps_the_evidence_of_a_held_row_home(tmp_path, monkeypatch, cap
 
     monkeypatch.setattr(cli_okf, "_Client", lambda *_a: _OlderEvidenceClient())
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    # No `--server-url`: the server is asked of a `loom login` session, under a home of
+    # the test's own.
+    monkeypatch.setenv("HOME", str(tmp_path))
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     out = tmp_path / "b"

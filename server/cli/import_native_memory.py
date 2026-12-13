@@ -27,12 +27,12 @@ from server.cli import _client, native_memory
 from server.cli._apply import add_apply_flags
 from server.cli._client import (
     DEFAULT_BASE_URL,
+    add_client_options,
     agent_mode,
-    default_base_url,
+    connect,
     jwt_claims,
     loom_config,
     refused_for_agent,
-    resolve_token,
 )
 from server.cli._ingest_http import ledger_reader
 from server.cli._ingest_off_record import LedgerMark, OffView, ledger_scope, off_view
@@ -544,13 +544,17 @@ class _Target:
     agent: str
     client: str
     me: str  # the token's subject
+    profile: str = ""  # the `--profile` the import was given
 
     def undo_command(self, batch: str) -> str:
         """The undo of `batch` as any shell runs it: the flags that name where its rows
-        are, the server and org only when they are not the defaults."""
+        are, the server and org only when they are not the defaults, and the `--profile`
+        the import was given, so the undo signs with that session on its server."""
         argv = ["loom", "import-native-memory", "--client", self.client]
         if self.base != DEFAULT_BASE_URL:
             argv += ["--server-url", self.base]
+        if self.profile:
+            argv += ["--profile", self.profile]
         if self.org != str(jwt_claims(self.token).get("org") or "default"):
             argv += ["--org", self.org]
         argv += ["--namespace", self.namespace, "--agent", self.agent]
@@ -578,6 +582,7 @@ def _target(args: argparse.Namespace, token: str) -> _Target:
         agent=agent or args.client,
         client=args.client,
         me=str(claims.get("sub") or ""),
+        profile=str(getattr(args, "profile", None) or ""),
     )
 
 
@@ -1066,7 +1071,7 @@ def cmd_import_native_memory(args: argparse.Namespace) -> int:
         if args.undo and not BATCH_RE.match(args.undo):
             print("ERROR: --undo takes a batch id like imp_0123456789abcdef", file=sys.stderr)
             return 2
-        token, source = resolve_token(args.token)
+        token, source = connect(args)
         if refused_for_agent(source):
             return 2
         if not token:
@@ -1130,15 +1135,6 @@ def _add_native_import_parser(sub: Any) -> None:
         default="",
         help="default: LOOM_AGENT, ~/.loom/config.json agent, else the client id",
     )
-    p.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default LOOM_BASE_URL, else {DEFAULT_BASE_URL}).",
-    )
-    p.add_argument(
-        "--token",
-        default=None,
-        help="JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
-    )
+    add_client_options(p)
     add_apply_flags(p, writes="write the entries, or with --undo remove the import's rows")
     p.set_defaults(func=cmd_import_native_memory)
