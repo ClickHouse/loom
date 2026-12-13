@@ -84,21 +84,17 @@ async def test_clickhouse_only_refuses_nothing_and_reads_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_cli_process_reads_the_limits_only_under_the_postgres_authority(
+async def test_a_cli_process_reads_the_limits_before_it_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    loads: list[int] = []
+    """In both modes: the code repositories limit holds on a ClickHouse-only deployment."""
 
     async def load() -> ro.Snapshot:
-        loads.append(1)
-        return {ro.TENANT_QUOTA: {("o", "memories"): {"limit": 5}}}
+        return {ro.TENANT_QUOTA: {("o", "code_repos"): {"limit": 5}}}
 
     monkeypatch.setattr(ro, "load", load)
     await org_quota.load_once()
-    assert loads == [] and org_quota.own_limit("o", "memories") is None
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    await org_quota.load_once()
-    assert loads == [1] and org_quota.limit("o", org_quota.MEMORIES) == 5
+    assert org_quota.limit("o", org_quota.CODE_REPOS) == 5
 
 
 def test_a_write_marks_the_heads_it_retires_only_inside_its_block() -> None:

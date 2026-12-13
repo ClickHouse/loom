@@ -2049,7 +2049,8 @@ def retiring_seen(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 async def test_the_summary_write_retires_the_two_members_it_replaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An org over its memories limit can still merge two memories into one."""
+    """The summary write is marked as retiring the two members it replaces, which the
+    Postgres commit counts against the head it adds."""
     seen = retiring_seen(monkeypatch)
     ch = await _merge(monkeypatch, "dog")
     [summary] = [r for r in _memory_rows(ch) if r["tombstoned_at"] is None]

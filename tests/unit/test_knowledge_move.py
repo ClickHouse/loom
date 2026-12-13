@@ -616,9 +616,8 @@ async def _running_move() -> asyncio.Task[Any]:
 async def test_the_copys_insert_retires_the_source_it_moves(
     real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An org over its documents limit can still move a source: the copy's insert counts
-    the source it retires next against the one it adds (`org_quota.retiring`), as the
-    Postgres commit reads it."""
+    """The copy's insert is marked as retiring the source the move retires next
+    (`org_quota.retiring`), which the Postgres commit counts against the one it adds."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     real_copy["copy_gate"].set()
     retiring: list[tuple[str, int]] = []

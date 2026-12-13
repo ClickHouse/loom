@@ -265,9 +265,10 @@ class PreconditionFailedError(LoomServerError):
     the backfill and the rollout are done. On a ClickHouse-only deployment
     `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
     that would render a table's TTL past the server's `max_query_size`: clear another
-    namespace's value, or have the operator raise the limit, and
-    `/v1/admin/tenant_quota.set` for a `memories` or `documents` limit, which only the
-    Postgres memory authority holds. `knowledge.corrections.open` answers it with `reason:
+    namespace's value, or have the operator raise the limit.
+    `/v1/admin/tenant_quota.set` answers it on a ClickHouse-only deployment for a set of a
+    `memories` or `documents` limit, which only the Postgres memory authority holds.
+    `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
     `reason: "state"` and the `state` of a correction that is closed: only an open

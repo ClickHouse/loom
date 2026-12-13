@@ -723,8 +723,8 @@ async def admin_tenant_quota_set(
       {org, unit, limit}        — install: the org is held to `limit` in `unit`
       {org, unit, clear: true}  — remove: the deployment's default applies again
 
-    The memories and documents units need the Postgres memory authority; code_repos is
-    taken in both modes.
+    Setting a memories or documents limit needs the Postgres memory authority; a clear and
+    a code_repos limit are taken in both modes.
     """
     from server.core import org_quota, pg
     from server.core import runtime_overrides as ro
@@ -732,7 +732,9 @@ async def admin_tenant_quota_set(
 
     set_query_tag("admin.tenant_quota_set")
     await admit_org(info, input.org, "set a quota for")
-    if input.unit in org_quota.COUNTED_UNITS and not pg.enabled():
+    # A clear is taken in both modes: it removes a row an earlier build stored, which a
+    # later move to the Postgres authority would otherwise adopt.
+    if input.limit is not None and input.unit in org_quota.COUNTED_UNITS and not pg.enabled():
         raise PreconditionFailedError(
             f"a {input.unit} limit needs the Postgres memory authority: a ClickHouse-only "
             "deployment holds no org to one; nothing was changed"

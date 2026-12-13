@@ -19,9 +19,11 @@ A platform admin replaces the default for one org with `POST /v1/admin/tenant_qu
 `{org, unit, limit}` installs a limit of at least 1, `{org, unit, clear: true}` removes it. The
 limit is a runtime override of kind `tenant.quota`, which every process adopts with the other
 overrides ([runtime settings](../operations/runtime-settings.md)); the process that took the
-call applies it at once. On a ClickHouse-only deployment a set or a clear of `memories` or
-`documents` answers 409 `PRECONDITION_FAILED` naming the Postgres memory authority and changes
+call applies it at once. On a ClickHouse-only deployment a set of a `memories` or `documents`
+limit answers 409 `PRECONDITION_FAILED` naming the Postgres memory authority and changes
 nothing, and `LOOM_ORG_DEFAULT_MAX_MEMORIES` and `LOOM_ORG_DEFAULT_MAX_DOCUMENTS` are not read.
+A clear is taken in both modes: it removes a limit an earlier build stored, which would hold
+the org once `loom authority migrate` moves the deployment to the Postgres authority.
 
 The limits bound rows, not bytes. A source's size is bounded by
 `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`, which every knowledge writer applies: `knowledge.add`,

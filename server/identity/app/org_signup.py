@@ -84,8 +84,8 @@ def _refused(status: int, *, code: str, message: str) -> HTTPException:
 
 
 def _gate() -> None:
-    """The routes' one gate: on, on the first cell or with no router, under the Postgres
-    authority with the default org limits set, with mail."""
+    """The routes' one gate: on, on the first cell or with no router, with mail, and under
+    the Postgres authority with both default org limits set."""
     here = org_admins.local() or (bool(settings.cell) and cell.is_first() is not False)
     if not settings.self_signup_new_org or not here:
         raise _refused(

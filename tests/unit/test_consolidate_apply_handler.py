@@ -688,7 +688,8 @@ def test_a_request_outside_its_bounds_is_refused(clusters: list[dict[str, Any]])
 async def test_an_applied_summary_write_retires_the_two_members_it_replaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An org over its memories limit can still apply a previewed merge."""
+    """The applied merge's summary write is marked as retiring its two members, which the
+    Postgres commit counts against the head it adds."""
     world = _World(monkeypatch, _two_row_cluster())
     (cluster,) = await _previewed(world, _LLM(_DOG))
     seen = retiring_seen(monkeypatch)

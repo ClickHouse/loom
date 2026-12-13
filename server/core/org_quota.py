@@ -182,10 +182,9 @@ def retiring(n: int) -> Iterator[None]:
 
 
 async def load_once() -> None:
-    """What a process with no override refresh (a CLI command) reads before it writes
-    under the Postgres authority: the org limits its early refusals check."""
-    if pg.enabled():
-        adopt(await ro.load())
+    """What a process with no override refresh (a CLI command) reads before it writes: the
+    org limits its early refusals and commits check."""
+    adopt(await ro.load())
 
 
 def reset() -> None:
