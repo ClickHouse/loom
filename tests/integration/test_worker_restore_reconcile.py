@@ -96,6 +96,22 @@ async def _restore_registry(org: str, backup: list[dict[str, Any]]) -> None:
     assert await _registry(org) == backup
 
 
+async def _queued(org: str) -> list[tuple[str, str, str, str, str]]:
+    """Each pending retirement entry of the org as the retirement worker reads it: its
+    home, namespace, name, source id and kind."""
+    from server.core.ch import get_client
+    from server.knowledge.store import source_retirements as queue
+
+    rows = await get_client().query_all(
+        f"SELECT org, namespace, state_key, detail FROM {queue.TABLE} FINAL "
+        "WHERE org = {org:String} AND startsWith(state_key, {prefix:String}) "
+        "AND state_value = 'pending' ORDER BY state_key",
+        params={"org": org, "prefix": queue.PREFIX},
+    )
+    entries = [queue.from_row(dict(row)) for row in rows]
+    return [(e.home, e.namespace, e.name, e.source_id, e.kind) for e in entries]
+
+
 async def _reconcile(restored: str, point: datetime, *, apply: bool) -> int:
     from server.cli import restore as cli_restore
     from server.core.ch import get_client
@@ -109,13 +125,18 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
     fleet: _Fleet, ch_client: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """After a ClickHouse restore the deleted owner's registration is back while Postgres
-    holds no account for it: the reconcile removes it again, and leaves the other
-    owner's registration and the assignment byte for byte."""
+    holds no account for it: the reconcile removes it again and queues its copies for
+    retirement under the namespace's mirror, and leaves the other owner's registration
+    and the assignment byte for byte."""
     from server.core.ch import get_client
+    from server.core.naming import new_mirror_name
+    from server.knowledge.store import mirrors
+    from server.knowledge.store import source_retirements as queue
 
     org = fleet.org
     erased, kept = f"erased-{uuid4().hex[:8]}", f"kept-{uuid4().hex[:8]}"
     accounts = await fleet.seed(_TEAM, (erased, kept))
+    mirror, handbook = new_mirror_name(), ""
     try:
         await get_client().insert(
             "loom.knowledge_sources",
@@ -133,6 +154,10 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
         untouched = [row for row in backup if row["owner_subject"] != erased]
         assert await _registry(org) == untouched
         await _restore_registry(org, backup)
+        # The namespace has a mirror by the reconcile: the home of a registration's copies.
+        await mirrors.add_mirror(org, _TEAM, mirror)
+        handbook = next(str(row["source_id"]) for row in backup if row["name"] == "handbook")
+        assert await _queued(org) == []
 
         capsys.readouterr()
         assert await _reconcile("clickhouse", point, apply=False) == 0, worker_history_orgs(
@@ -140,7 +165,8 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
         )
         dry = capsys.readouterr().out
         assert "worker sources whose owner's account is gone, to remove: 1 in 1 namespaces" in dry
-        assert await _registry(org) == backup  # a dry run changes nothing
+        # A dry run changes nothing.
+        assert await _registry(org) == backup and await _queued(org) == []
 
         assert await _reconcile("clickhouse", point, apply=True) == 0
         applied = capsys.readouterr().out
@@ -150,13 +176,22 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
         for stored in (erased, "handbook", str(accounts[erased])):
             assert stored not in dry + applied
         assert await _registry(org) == untouched
+        # The removed registration's copies are queued under the mirror, and nothing is
+        # queued for the kept registration or the assignment.
+        retirement = [(mirror, _TEAM, "handbook", handbook, "mcp")]
+        assert await _queued(org) == retirement
 
         # A second run finds nothing to remove.
         assert await _reconcile("clickhouse", point, apply=True) == 0
         assert "removed: 0 in 0 namespaces" in capsys.readouterr().out
-        assert await _registry(org) == untouched
+        assert await _registry(org) == untouched and await _queued(org) == retirement
     finally:
         remove_worker_sources(ch_client, [org])
+        # No worker runs here: end the entry and the mirror as a retirement would.
+        if handbook:
+            ended = queue.Retirement(org, _TEAM, "handbook", handbook, "mcp", mirror)
+            await queue.write(ended, pending=False)
+            await mirrors.forget_mirrors(org, {mirror: _TEAM})
 
 
 async def test_a_registration_bound_to_a_revoked_account_is_kept(

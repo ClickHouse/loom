@@ -24,7 +24,7 @@ from server.erasure.store import ledger
 from server.router import directory
 from server.settings import settings
 from tests.integration import test_cell_place as placement
-from tests.integration._resources import unique_org, worker_history_orgs
+from tests.integration._resources import unique_org
 from tests.integration.test_restore_reconcile import _PG_TABLES
 
 TABLES = ("tenancy", *_PG_TABLES)
@@ -230,11 +230,9 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
     result = await reconciliation.reconcile(
         restored, point, apply=True, live=False, ch=ch, steps=[]
     )
-    # After a Postgres restore `loom reconcile` reads no worker row of the registry; its
-    # connected-account cleanup stops on a connected row it cannot retire: the orgs name
-    # the test that left one.
+    # The connected-account cleanup stops on a connected row it cannot retire: the orgs
+    # name the test that left one.
     assert result == (0 if restored == "postgres" else 2), (
-        f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}; "
         f"connected source rows by org: {connected_source_orgs(ch_client)}"
     )
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_current WHERE org=$1", org) == 0

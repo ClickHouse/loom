@@ -1240,9 +1240,10 @@ full stop covers it.
     (`code.repo.remove`, `namespace.delete`, `collection.delete` and the erasure step)
     writes it inactive with its bytes unchanged. N-1's `knowledge.source.live` decodes an
     active worker row as N does, so it serves the new source to its owner. In both builds
-    owner erasure, which SCIM user deletion runs, deletes the owner's worker rows (rule 73),
-    and a restore's worker-source step, which runs before the connected-account cleanup,
-    refuses a worker row that names an owner and that it cannot verify
+    owner erasure, which SCIM user deletion runs, deletes the owner's worker rows (rule 73).
+    N-1's restore cleanup refuses for the whole deployment while any worker row exists; N's
+    worker-source step, which runs before the connected-account cleanup, refuses only a
+    worker row other than an assignment that it cannot verify
     ([document sources](document-sources.md#erasure-and-audit)). N counts
     an active worker source with connected sources, the class of sources on a person's own
     account, in the per-namespace (`knowledge_connected_sources_max_per_namespace`) and

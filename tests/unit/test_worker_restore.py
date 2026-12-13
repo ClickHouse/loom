@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pytest
@@ -18,14 +18,18 @@ from server.core import pg
 from server.core.errors import OverloadedError
 from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
-from server.knowledge.app import mcp_worker_credentials, worker_restore
+from server.knowledge.app import mcp_worker_credentials, mirrors, worker_restore
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+from server.knowledge.store import source_retirements
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit import clickhouse_local
+
+if TYPE_CHECKING:
+    from server.erasure.app.replay import Restored
 
 pytestmark = pytest.mark.asyncio
 
@@ -116,7 +120,7 @@ class _World:
         self.calls.append(("count", org, tuple(connections)))
         return sum(len(self.registry.get(c, [])) for c in connections)
 
-    async def run(self, restored: worker_restore.Restored, *, apply: bool) -> None:
+    async def run(self, restored: Restored | None, *, apply: bool) -> None:
         await worker_restore.restore_all(restored, apply=apply, ch=self, say=self.lines.append)
 
 
@@ -215,7 +219,7 @@ async def test_without_a_second_store_a_registration_refuses_and_assignments_pas
 
 @pytest.mark.parametrize("restored", ["clickhouse", "postgres", None])
 async def test_a_recent_worker_pass_refuses_the_step(
-    world: _World, restored: worker_restore.Restored
+    world: _World, restored: Restored | None
 ) -> None:
     """The step takes no live override: the reconcile's `--allow-live` skips only its own
     check."""
@@ -333,11 +337,18 @@ _REGISTRY = [
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_statements_classify_and_remove_real_rows(tmp_path: Path) -> None:
-    """On the production table: the inventory leaves the assignments and the native row
+async def test_the_statements_classify_and_remove_real_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the production tables: the inventory leaves the assignments and the native row
     out and marks every connection id but a canonical UUID; the listing and the delete,
-    given one account, touch that registration's rows only."""
-    ch: Any = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("knowledge_sources"))
+    given one account, touch that registration's rows only; and the listed registration
+    is queued for retirement under its namespace's mirror."""
+    ch: Any = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("knowledge_sources"),
+        clickhouse_local.ddl("code_index_state"),
+    )
     for n, (name, kind, source_kind, mode, owner, connection) in enumerate(_REGISTRY):
         # One insert a row: two versions of one key in one block would collapse.
         await ch.insert(
@@ -378,6 +389,26 @@ async def test_the_statements_classify_and_remove_real_rows(tmp_path: Path) -> N
     assert [(s.namespace, s.name) for s in listed] == [(TEAM, "registered")]
     # Both raw versions, or one once a merge replaced the older.
     assert await census.worker_account_residue(ORG, [GONE], ch=ch) in (1, 2)
+
+    # The queue itself, as the step calls it: a listed registration names no owner and
+    # no worker subject, so its entry is filed under the mirror and reads back as the
+    # retirement worker reads it. A namespace with no mirror holds no copy to queue.
+    mirror = "acl-" + "0a" * 12
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        return mirror if (org, namespace) == (ORG, TEAM) else ""
+
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    assert not await source_ops._queue_retirement(_registration("elsewhere", "no-mirror"))
+    assert await source_ops._queue_retirement(listed[0])
+    (queued,) = await ch.query_all("SELECT * FROM loom.code_index_state")
+    assert queued["state_value"] == "pending"
+    entry = source_retirements.from_row(queued)
+    assert (entry.org, entry.namespace, entry.name, entry.home) == (ORG, TEAM, "registered", mirror)
+    assert (entry.source_id, entry.kind) == (str(uuid5(NAMESPACE_URL, "registered")), "mcp")
+    assert entry.reason == source_retirements.REMOVED and not entry.assigned
+    assert await source_retirements.pending(entry, ch=ch)
 
     before = await names()
     await source_store.erase_worker_accounts("another-org", TEAM, [GONE], ch=ch)

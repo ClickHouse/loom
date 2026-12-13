@@ -2751,8 +2751,9 @@ of a registration whose account is absent and deletes its rows, and keeps one wh
 account exists. After a Postgres restore it is the directory's deleted user and the
 owner's revocation, the inputs of the deletion itself: the reconcile deletes that owner's
 worker accounts, challenges and reader links again by the same cutoff rule, and asks no
-worker. A row that names no owner or no account refuses the reconcile, and
-`loom restore-cleanup`, which has no second store, refuses any row that names an owner
+worker. After a ClickHouse restore a row that names no owner or no account refuses the
+reconcile, and `loom restore-cleanup`, which has no second store, refuses any row that
+names an owner
 ([backup and recovery](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
 Native rows go because the cleanup deletes every connected row. Local completion precedes
 bounded

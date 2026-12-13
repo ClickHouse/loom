@@ -237,19 +237,28 @@ run too, when a worker row that is no assignment names no owner, or a connection
 is not the id of a worker account as a registration writes it; the refusal gives the
 count, and no rerun clears it, since no account can vouch for such a row. It refuses the
 same way when the worker rows or the accounts cannot be read, which a rerun clears once
-the store answers, and when the registry names more accounts or owners than
-`LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` reads, which a higher limit clears.
+the store answers, and when the registry names more accounts than
+`LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` reads, which a higher limit clears. After a
+Postgres restore it refuses when the worker tables, the directory or the revocations
+cannot be read, and when more owners hold a worker row than that limit reads.
 
 A registration the reconcile removes may be one its owner made after their cutoff on an
 account the deletion removed, or one whose account was linked after the point of an
 earlier Postgres restore: either way the account is gone, the copies are retired, and the
-owner registers again on a new account. Two cases are settled by the identity provider
-sending its delete again after the restore, not by the reconcile: an account its owner
-disconnected while the deletion ran is kept by that deletion, so after a ClickHouse
-restore its registration is kept too, unserved, until the delete is sent again; and
-after a Postgres restore a person the provider deleted after the point and provisioned
-again before the reconcile keeps the worker rows of the restored copy, whose accounts
-answer `reconnect` because their tokens are deleted at the worker.
+owner registers again on a new account. Two cases are left to what follows the
+reconcile. An account its owner disconnected while the deletion ran is kept by that
+deletion, so after a ClickHouse restore its registration is kept too, unserved, until the
+identity provider sends its delete again. After a Postgres restore a person the provider
+deleted after the point and provisioned again before the reconcile keeps the worker rows
+of the restored copy, whose accounts answer `reconnect` because their tokens are deleted
+at the worker.
+
+After a Postgres restore the reconcile cannot tell a deletion a worker never confirmed
+from a finished one. When the provider's delete was still failing on an unreachable
+worker at the restore, the reconcile deletes that owner's account rows, the only record
+of where the worker holds the token, and the provider's retry then asks no worker. The
+token record is then one no account in Loom names: delete it in the worker's mount
+([source worker](../../source_worker/README.md#a-persons-own-authorization)).
 
 This step does not certify erasure of every mirror document, chunk, head or original.
 The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)

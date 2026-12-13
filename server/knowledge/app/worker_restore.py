@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from server.auth import aliases, scim
@@ -29,8 +29,8 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 from server.knowledge.store import sources as source_store
 
-# The store a backup replaced; None for a cleanup with no second store to verify against.
-Restored = Literal["clickhouse", "postgres"] | None
+if TYPE_CHECKING:
+    from server.erasure.app.replay import Restored
 
 
 async def _named_accounts(ch: Any) -> dict[str, list[UUID]]:
@@ -95,14 +95,12 @@ async def _require_no_owned_row(ch: Any) -> None:
 
 
 async def check(restored: Restored, ch: Any) -> None:
-    """Refuse a restore that may not run over this deployment's worker sources. Reads
+    """Refuse a reconcile that may not run over this deployment's worker sources. Reads
     only, before anything is held."""
     if restored == "clickhouse":
         await _gone_accounts(ch)
-    elif restored == "postgres":
-        await _deleted_owners()
     else:
-        await _require_no_owned_row(ch)
+        await _deleted_owners()
 
 
 async def _remove(
@@ -133,12 +131,13 @@ async def _remove(
 
 
 async def restore_all(
-    restored: Restored, *, apply: bool, ch: Any, say: Callable[[str], None]
+    restored: Restored | None, *, apply: bool, ch: Any, say: Callable[[str], None]
 ) -> None:
     """Maintenance for the configured deployment, with every server and worker stopped:
-    recent worker activity always refuses. `say` is given each line of the report, which
-    holds counts, organizations and namespaces, never an owner, a source name or a
-    connection."""
+    recent worker activity always refuses. `restored` is the store a backup replaced, or
+    None for a cleanup with no second store to verify against. `say` is given each line
+    of the report, which holds counts, organizations and namespaces, never an owner, a
+    source name or a connection."""
     if ch is not ch_module.get_client():
         raise RestoreRefused("worker_restore_target_mismatch")
     set_query_tag("knowledge.worker_sources.restore")
