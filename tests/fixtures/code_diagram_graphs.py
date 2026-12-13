@@ -291,6 +291,7 @@ def _module_drawn() -> DiagramGraph:
         max_nodes=6,
         max_edges=20,
         scope_files=127,
+        keys_total=len(dirs),
     )
 
 

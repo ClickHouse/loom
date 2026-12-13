@@ -895,13 +895,14 @@ statements.
   `tests/fixtures/code_diagram/` with `mermaid` itself, a test-only devDependency that is
   not in the built bundle.
 - **Module.** `module_tree` counts the live indexed files of the scope per directory key
-  cut to `depth` levels (`code_files`, at most 5,000 keys; a wider tree is read a level
-  shallower). `module_call_edges` groups the live call edges whose call site is in the
-  scope per directory key and callee, strongest first, at most 200,000 rows. Beside it,
-  `callee_paths` reads the defining file of every callee of the scope's call edges in one
-  statement, the callees an IN subquery: `code_symbols` is sorted by name, so a bound
-  list of ids would read most of the namespace once per statement. A scope of more than
-  20,000 files reads no edges.
+  cut to `depth` levels (`code_files`, at most 5,000 keys, the most files first). A wider
+  tree is read a level shallower; at depth 1 the directories past the 5,000 are counted
+  in the `more` node. `module_call_edges` groups the live call edges whose call site is
+  in the scope per directory key and callee, strongest first, at most 200,000 rows.
+  Beside it, `callee_paths` reads the defining file of every callee of the scope's call
+  edges in one statement, the callees an IN subquery: `code_symbols` is sorted by name, so
+  a bound list of ids would read most of the namespace once per statement. A scope of
+  more than 20,000 files reads no edges.
 - **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
   `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
   coverage envelope, on call edges, one walk per direction asked, run together.

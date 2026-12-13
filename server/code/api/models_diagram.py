@@ -55,7 +55,8 @@ class DiagramNode(BaseModel):
     id: str
     # The label the diagram shows, unescaped.
     label: str
-    # A symbol's file, a directory (ending in '/'), or '' for a symbol outside the index.
+    # A symbol's file, a directory (ending in '/', '' for the repository root), or '' for
+    # a symbol outside the index.
     path: str = ""
     # A symbol's first line; 0 for a directory.
     line: int = 0

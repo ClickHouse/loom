@@ -30,7 +30,8 @@ class DiagramReadsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """One row per directory key under `base` (`key`, `files`) of the live indexed
         files under `prefix` and under one of `indexed` (the repository's path prefixes;
-        none reads every path), by key and at most `limit`. Each row also carries
+        none reads every path), the most files first and at most `limit`, so a cut read
+        keeps the directories the diagram's fold keeps. Each row also carries
         `scope_files`, every such file, and `keys_total`, every key, so a caller sees a
         cut read. `base` is a byte prefix of every path read, so the key's `substring` is
         exact."""
@@ -50,7 +51,7 @@ class DiagramReadsMixin(CodeRepoBase):
                        OR arrayExists(p -> startsWith(path, p), {{indexed:Array(String)}}))
                 GROUP BY key
             )
-            ORDER BY key
+            ORDER BY files DESC, key
             LIMIT {{limit:UInt32}}
             """,
             {

@@ -24,6 +24,7 @@ from server.code.app.diagram import calls as calls_mod
 from server.code.app.diagram import handler as h
 from server.code.app.symbol.graph import GraphWalk
 from server.code.domain.diagram import (
+    MODULE_TREE_ROWS,
     REPLY_CAUSES,
     REPLY_TIERS,
     DiagramGraph,
@@ -233,6 +234,42 @@ def test_an_empty_scope_is_not_found(env, monkeypatch):
     monkeypatch.setattr(env["repo"], "module_tree", empty)
     with pytest.raises(NotFoundError, match="no indexed file under prefix 'nope/'"):
         _call(kind="module", prefix="nope/")
+
+
+def test_a_cut_tree_read_is_read_a_level_shallower_and_a_cut_at_depth_one_is_folded(
+    env, monkeypatch
+):
+    repo = env["repo"]
+    # depth: (rows, keys_total) of that depth's tree read
+    trees = {2: ([("api/v1", 3)], MODULE_TREE_ROWS + 1), 1: ([("api", 3), ("store", 2)], 2)}
+    reads: list[int] = []
+    edge_depths: list[int] = []
+    real_edges = repo.module_call_edges
+
+    async def module_tree(org, ns, *, depth, limit, **kw):
+        assert limit == MODULE_TREE_ROWS
+        reads.append(depth)
+        rows, total = trees[depth]
+        return [{"key": k, "files": n, "scope_files": 5, "keys_total": total} for k, n in rows]
+
+    async def module_call_edges(org, ns, **kw):
+        edge_depths.append(kw["depth"])
+        return await real_edges(org, ns, **kw)
+
+    monkeypatch.setattr(repo, "module_tree", module_tree)
+    monkeypatch.setattr(repo, "module_call_edges", module_call_edges)
+    lowered = _call(kind="module")
+    assert reads == [2, 1] and edge_depths == [1]
+    assert lowered.summary.startswith("Module diagram of (root) to depth 1: 2 directories")
+    assert "depth lowered from 2" in lowered.summary
+    # a read cut at depth 1 keeps the directories with the most files; the rest fold
+    trees[1] = ([(f"d{i:02d}", 100 - i) for i in range(70)], 75)
+    reads.clear()
+    cut = _call(kind="module", depth=1)
+    assert reads == [1] and cut.truncated
+    assert cut.omitted_nodes == 75 - 59
+    assert cut.node_index[-1].label == "16 more directories not shown"
+    assert "16 more directories folded" in cut.summary
 
 
 # ---- the per-commit cache --------------------------------------------------------------

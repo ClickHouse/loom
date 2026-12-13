@@ -32,8 +32,8 @@ async def build_module(
     max_edges: int,
 ) -> DiagramGraph:
     """The module diagram of `args` (`prefix`, `depth`, `indexed`). A tree wider than one
-    read carries is read a level shallower; a scope over MODULE_EDGE_FILES_MAX files is
-    drawn without edges."""
+    read carries is read a level shallower, and at depth 1 keeps the directories with the
+    most files; a scope over MODULE_EDGE_FILES_MAX files is drawn without edges."""
     prefix, depth = str(args["prefix"]), int(args["depth"])
     base = base_dir(prefix)
     read_depth = depth
@@ -81,6 +81,7 @@ async def build_module(
         max_nodes=max_nodes,
         max_edges=max_edges,
         scope_files=scope_files,
+        keys_total=int(tree[0]["keys_total"]),
         edges_skipped=skipped,
         edges_capped=capped,
     )

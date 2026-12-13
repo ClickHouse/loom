@@ -559,7 +559,7 @@ def test_roster_sizes_derive_from_the_registry():
 
 # The most the coding and compact listings may reach: 600 and 200 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
-# them; the reply size hint's 24 coding tokens and the 17 of code.callers' pointer to
+# them; the reply size hint's 24 coding tokens and the 18 of code.callers' pointer to
 # code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
@@ -584,7 +584,7 @@ def test_listing_budget_chars_over_four():
     # must know its next recall does not return it.
     # `loom_search`'s `include_scoped` field (40 tokens) is on every listing here: it is
     # how an agent reaches the memories kept for its own session or branch.
-    # The first sentence of `loom_code_callers` names code.diagram (17 tokens), here and
+    # The first sentence of `loom_code_callers` names code.diagram (18 tokens), here and
     # on the coding listing: no curated listing carries the diagram op.
     assert _tok({"tools": _listing("core", True)}) <= 10_133
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of

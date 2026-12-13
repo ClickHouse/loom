@@ -50,8 +50,9 @@ MODULE_EDGE_FILES_MAX = 20_000
 MODULE_PAIR_ROWS = 200_000
 # not a setting: (directory, callee directory) pairs folded from them, strongest first.
 MODULE_EDGE_ROWS = 20_000
-# not a setting: directory rows of the tree read; a scope with more reads a level shallower.
-MODULE_TREE_ROWS = 5_000
+# Directory rows of the tree read: a wider tree is read a level shallower, and at depth 1
+# the read keeps the directories with the most files.
+MODULE_TREE_ROWS = 5_000  # not a setting: one read's row bound, past any max_nodes
 # The most directories outside the scope a module diagram draws (fewer under a small
 # `max_nodes`: one in five nodes).
 EXTERNALS_MAX = 12  # not a setting: what keeps the drawing legible, not a cost
@@ -151,7 +152,8 @@ def summary_for(graph: DiagramGraph) -> str:
     clauses = list(graph.notes)
     if graph.fit_nodes or graph.fit_edges:
         clauses.append(
-            f"{graph.fit_nodes:,} nodes and {graph.fit_edges:,} edges dropped to fit the reply size"
+            f"{_count(graph.fit_nodes, 'node', 'nodes')} and "
+            f"{_count(graph.fit_edges, 'edge', 'edges')} dropped to fit the reply size"
         )
     text += "".join(f"; {c}" for c in clauses) + "."
     advice = f" {graph.advice}" if clauses and graph.advice else ""
@@ -269,6 +271,7 @@ def module_graph(
     max_nodes: int,
     max_edges: int,
     scope_files: int,
+    keys_total: int,
     edges_skipped: bool = False,
     edges_capped: bool = False,
 ) -> DiagramGraph:
@@ -276,17 +279,20 @@ def module_graph(
     tree read's depth, below `requested_depth` when the read itself was lowered), the
     call sites between them, and up to EXTERNALS_MAX directories outside the scope. A
     tree too wide for `max_nodes` is drawn a level shallower, down to one level, then
-    keeps the directories with the most files and folds the rest into the `more` node."""
+    keeps the directories with the most files and folds the rest into the `more` node.
+    `keys_total` counts the tree read's keys: past `len(dirs)` the read was cut, which
+    only happens at depth 1 with more keys than any `max_nodes`, and the keys it left
+    out are folded too."""
     externals = _externals(edges, base, max_nodes)
     d = depth
     while d > 1 and len(_dirs_at(dirs, d)) + len(externals) > max_nodes:
         d -= 1
     at_d = _dirs_at(dirs, d)
     shown = sorted(at_d.items(), key=lambda kv: (-kv[1], kv[0]))
-    folded = 0
+    folded = keys_total - len(dirs)
     if len(shown) + len(externals) > max_nodes:
         keep = max_nodes - 1 - len(externals)
-        folded, shown = len(shown) - keep, shown[:keep]
+        folded, shown = folded + len(shown) - keep, shown[:keep]
     groups = _shared_levels([k for k, _ in shown])
     nodes = [
         MNode(
@@ -311,7 +317,7 @@ def module_graph(
     capped_edges = len(inside) - len(drawn)
     undrawn_ends = len(pairs) - len(inside)
     omitted_edges = len(pairs) - len(drawn)
-    truncated = bool(folded or omitted_edges)
+    truncated = bool(folded or omitted_edges or edges_skipped or edges_capped)
     notes = [
         *([f"{folded:,} more directories folded"] if folded else []),
         *(
@@ -510,7 +516,13 @@ def calls_graph(
     omitted_edges = len(pairs) - len(drawn)
     truncated = bool(folded or omitted_edges or walk_cap)
     merged_causes = [c for c in CAUSES if c in causes or (c == CAUSE_TRUNCATED and truncated)]
-    graph = DiagramGraph(
+    levers = _calls_levers(direction, depth, max_nodes)
+    notes = [
+        *([f"{folded:,} more not shown{levers}"] if folded else []),
+        *([f"{_count(capped_edges, 'edge', 'edges')} past the cap"] if capped_edges else []),
+        *([f"walk truncated at {walk_cap:,} edges"] if walk_cap else []),
+    ]
+    return DiagramGraph(
         nodes=nodes,
         edges=[
             MEdge(
@@ -521,6 +533,7 @@ def calls_graph(
         subgraphs=[MSubgraph(p, p) for p in groups],
         title=f"Calls diagram of {_subject_name(subjects, symbols)} "
         f"({'both directions' if direction == 'both' else direction}, depth {depth})",
+        notes=notes,
         omitted_nodes=folded,
         omitted_edges=omitted_edges,
         truncated=truncated,
@@ -529,13 +542,6 @@ def calls_graph(
         edge_tiers={pair: frozenset(s.tier for s in sites) for pair, sites in drawn},
         symbol_ids={n.key: n.key for n in nodes},
     )
-    levers = _calls_levers(direction, depth, max_nodes)
-    graph.notes = [
-        *([f"{folded:,} more not shown{levers}"] if folded else []),
-        *([f"{_count(capped_edges, 'edge', 'edges')} past the cap"] if capped_edges else []),
-        *([f"walk truncated at {walk_cap:,} edges"] if walk_cap else []),
-    ]
-    return graph
 
 
 _TIER_RANK = {"scip": 0, "treesitter": 1}

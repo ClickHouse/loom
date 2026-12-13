@@ -46,6 +46,7 @@ def _graph(dirs, edges, *, depth=2, max_nodes=60, max_edges=120, base="src/", **
         max_nodes=max_nodes,
         max_edges=max_edges,
         scope_files=kw.pop("scope_files", sum(n for _, n in dirs)),
+        keys_total=kw.pop("keys_total", len(dirs)),
         **kw,
     )
 
@@ -199,6 +200,15 @@ def test_past_max_nodes_at_depth_one_the_smallest_directories_fold_into_more():
     assert check_flowchart(_text(graph)) == []
 
 
+def test_the_directories_a_cut_tree_read_left_out_are_folded_too():
+    dirs = [(f"d{i:02d}", 100 - i) for i in range(10)]
+    graph = _graph(dirs, [], depth=1, max_nodes=5, keys_total=13)
+    assert [n.key for n in graph.nodes] == ["d:d00", "d:d01", "d:d02", "d:d03"]
+    assert graph.omitted_nodes == 9 and graph.truncated
+    assert _labels(graph)[-1] == "9 more directories not shown"
+    assert "9 more directories folded" in summary_for(graph)
+
+
 def test_edges_past_the_cap_keep_the_most_sites():
     dirs = [(f"d{i}", 1) for i in range(5)]
     edges = [_edge("d0", f"d{i}", sites=i) for i in range(1, 5)]
@@ -231,10 +241,12 @@ def test_every_module_diagram_says_it_draws_calls_only():
 
 def test_a_scope_too_large_for_edges_and_a_capped_read_say_so():
     skipped = _graph([("a", 1)], [], edges_skipped=True, scope_files=25_000)
-    assert CAUSE_MODULE_EDGES_SKIPPED in skipped.causes
+    assert skipped.causes == [CAUSE_CALLS_ONLY, CAUSE_MODULE_EDGES_SKIPPED, CAUSE_TRUNCATED]
+    assert skipped.truncated
     assert "25,000 files in scope, so no call edges were read" in summary_for(skipped)
     capped = _graph([("a", 1), ("b", 1)], [_edge("a", "b")], edges_capped=True)
-    assert capped.causes == [CAUSE_CALLS_ONLY, CAUSE_MODULE_EDGES_CAPPED]
+    assert capped.causes == [CAUSE_CALLS_ONLY, CAUSE_MODULE_EDGES_CAPPED, CAUSE_TRUNCATED]
+    assert capped.truncated
     assert "only the strongest call edges were read" in summary_for(capped)
 
 

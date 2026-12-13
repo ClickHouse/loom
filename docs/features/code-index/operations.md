@@ -822,7 +822,7 @@ read degraded is not kept.
 ```bash
 curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"namespace":"code-myrepo","kind":"calls","name":"handle_code_read","direction":"callers"}'
+  -d '{"org":"acme","namespace":"code-myrepo","kind":"calls","name":"handle_code_read","direction":"callers"}'
 ```
 
 ### Check function changes and API contracts

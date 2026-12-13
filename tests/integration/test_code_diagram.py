@@ -4,6 +4,7 @@ same commit draws the diagram again."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -62,9 +63,13 @@ async def test_both_kinds_parse_and_a_repeat_is_served_from_the_commit_cache(
             module = await _diagram(http, module_body)
             assert check_flowchart(module["mermaid"]) == []
             assert module["as_of"] == SHA and not module["cached"]
-            labels = {n["label"] for n in module["node_index"]}
-            assert {"pkg/api/ (1 file)", "pkg/store/ (1 file)"} <= labels, labels
+            ids = {n["label"]: n["id"] for n in module["node_index"]}
+            api, store = ids["pkg/api/ (1 file)"], ids["pkg/store/ (1 file)"]
             assert module["summary"].startswith("Module diagram of (root) to depth 2")
+            # the two query(x) calls share a line: one call site
+            assert module["edges"] == 1
+            edge = rf'^{api} -\.?->\|"1 call"\| {store}$'
+            assert re.search(edge, module["mermaid"], re.MULTILINE), module["mermaid"]
 
             repeat = await _diagram(http, module_body)
             assert repeat["cached"] and repeat["mermaid"] == module["mermaid"]
