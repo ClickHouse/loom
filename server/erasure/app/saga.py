@@ -24,6 +24,7 @@ from typing import Any
 
 from server.core import pg, write_deadline
 from server.core.background import create_deferred_task
+from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
 from server.core.naming import is_mirror_name
@@ -683,6 +684,7 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         try:
             await _audit_completed(input, row, erasure_id, run.steps, census, strict=True)
         except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
+            log.warning("erasure %s: receipt not written: %s", erasure_id, error_summary(e))
             return await _record_failed(run, ErasureStepError("receipt", e))
     await checkpoint(
         row=row,
@@ -737,6 +739,8 @@ async def _audit_completed(
                 "scope_type": input.scope_type,
                 "scope_value": shown_scope(input.scope_type, input.scope_value),
                 "requester": input.requester,
+                # The ledger's row of it leaves, for a session's after 7 days.
+                "requested_at": as_aware_utc(row["requested_at"]).isoformat(),
                 "steps": [s.model_dump() for s in steps],
                 # Counts only: a copy of the receipt that outlives the ledger row.
                 "census": census,

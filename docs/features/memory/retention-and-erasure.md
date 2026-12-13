@@ -465,7 +465,7 @@ namespace, and to the namespace's admins. `erasure.list` shows it to its request
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
 ledger rows expire after 7: its `erasure.completed` audit row is the lasting record. The
 saga writes that row before its completed row, and a write that fails fails the saga,
-which the recovery worker runs again, so a completed session erasure always has it.
+which the recovery worker runs again, so a session erasure its saga completed has it.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).

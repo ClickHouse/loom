@@ -4614,7 +4614,9 @@ full stop covers it.
      erasure N-1 completed may have no receipt, and `loom restore-carry export` no longer
      holds one without it once the ledger's 6 days have passed. For a backup from before
      N served alone, send `erasure.request` again for each session N-1 erased since the
-     backup that the apply does not name ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
+     backup that the apply does not name: the `erasure.started` audit row of a session
+     with no `erasure.completed` row of its `erasure_id` names it
+     ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
      A rollback changes no data. `tests/unit/test_erasure_session_scope.py` checks N's
      side, and the mixed-version gate does not check this rule.
 

@@ -1608,13 +1608,27 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     tmp_path: Path,
 ) -> None:
     """The ledger keeps a session saga's rows for a reader 6 days; its completion's audit
-    row stays, and a rerun writes another under its id."""
+    row stays, and a rerun writes another under its id. The row names the request's
+    time; one an older build wrote names none, and its own time stands for it."""
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
     done = "2000-01-01T00:00:05Z"
+    asked = "1999-12-28T09:00:00+00:00"  # a saga resumed days after its request
+
+    def row(erasure_id: str, org: str, value: str, requester: str, at: str) -> dict[str, Any]:
+        return {
+            "id": erasure_id,
+            "org": org,
+            "scope_value": value,
+            "requester": requester,
+            "requested_at": at,
+            "completed_at": done,
+        }
+
     sessions = [
-        {"id": "e-s", "org": "o", "scope_value": scope, "requester": "u1", "completed_at": done},
-        {"id": "e-1", "org": "o", "scope_value": "u1", "requester": "ops", "completed_at": done},
-        {"id": "e-x", "org": "x", "scope_value": scope, "requester": "u9", "completed_at": done},
+        row("e-s", "o", scope, "u1", asked),
+        row("e-1", "o", "u1", "ops", asked),
+        row("e-x", "x", scope, "u9", asked),
+        row("e-t", "o", scope, "u2", ""),
     ]
     out = tmp_path / "carry.jsonl"
     ch = _store(sessions=sessions)
@@ -1622,7 +1636,10 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     lines = [json.loads(line) for line in out.read_text().splitlines()]
     header = lines[0]
     erasures = [e for e in lines[1:] if e["kind"] == "erasure"]
-    assert [e["id"] for e in erasures] == ["e-1", "e-s"]  # the ledger's, then the audit's
+    # The ledger's, then the audit's.
+    assert [e["id"] for e in erasures] == ["e-1", "e-s", "e-t"]
+    (older,) = [e for e in erasures if e["id"] == "e-t"]
+    assert older["requested_at"] == older["at"] == "2000-01-01T00:00:05+00:00"
     (session,) = [e for e in erasures if e["id"] == "e-s"]
     assert session == {
         "kind": "erasure",
@@ -1635,7 +1652,7 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
         "requester": "u1",
         "urgency": "normal",
         "mirror_marked": False,
-        "requested_at": "2000-01-01T00:00:05+00:00",
+        "requested_at": asked,
     }
     # Whatever their age, streamed: the audit log keeps them for good at its default
     # retention, and a read of all of it has no time limit.

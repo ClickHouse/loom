@@ -422,6 +422,7 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     fails the run, which the recovery worker runs again."""
     saga_runner(monkeypatch)
     written: list[str] = []
+    receipts: list[dict[str, Any]] = []
     down = [True]
 
     async def checkpoint_row(row: Any) -> None:
@@ -431,6 +432,7 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
         if down[0]:
             raise BackendUnavailableError("audit log unavailable")
         written.append(event_type)
+        receipts.append(kw["subject"])
         return ""
 
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
@@ -450,6 +452,8 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
         result=result,
     )
     assert result.completed == 1 and written[-2:] == ["erasure.completed", "completed"]
+    # It names the request's time, which the ledger's rows take with them.
+    assert [r["requested_at"] for r in receipts] == [now.replace(tzinfo=UTC).isoformat()]
 
 
 async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:

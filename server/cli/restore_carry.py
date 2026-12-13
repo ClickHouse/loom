@@ -251,7 +251,9 @@ _ERASURES = (
 _SESSION_ERASURES = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_value') AS scope_value, "
-    "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, min(ts) AS completed_at "
+    "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, "
+    "argMin(JSONExtractString(subject, 'requested_at'), ts) AS requested_at, "
+    "min(ts) AS completed_at "
     "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
     "GROUP BY id, org, scope_value ORDER BY completed_at"
@@ -565,8 +567,9 @@ async def _session_erasures(
 ) -> list[dict[str, Any]]:
     """The session erasures the ledger read leaves out, as it gives each: the ledger keeps
     a session saga's rows for a reader 6 days (`LIVE_SESSION_ROWS`), its completion's
-    audit row as long as the audit log's retention (`sessions_from`). The row's time
-    stands for the request's, and a session's turns always leave the parts."""
+    audit row as long as the audit log's retention (`sessions_from`). The row names the
+    request's time; one an older build wrote names none, and its own time stands for it.
+    A session's turns always leave the parts."""
     from server.cli.instance_export import stream_rows
 
     read = {str(r["id"]) for r in held}
@@ -581,7 +584,7 @@ async def _session_erasures(
             "requester": str(r["requester"]),
             "urgency": "normal",
             "mirror_marked": False,
-            "requested_at": r["completed_at"],
+            "requested_at": r["requested_at"] or r["completed_at"],
             "status": "completed",
             "completed_at": r["completed_at"],
         }
