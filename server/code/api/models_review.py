@@ -157,6 +157,10 @@ class CodeReviewBriefOutput(BaseModel):
     ledger: Literal["", "present", "absent"] = ""
     # True when this call built the brief and stored it
     stored: bool = False
+    # True when a brief was served that its build would store (no read failed, fell back or
+    # may come out differently) and the response has no `degraded` entry; a cap or token
+    # cut leaves it true
+    complete: bool = False
     # A mirror-built brief's disclosure — source, ledger, merge_commit
     # (mirror_first_parent: placed by PR number on the first-parent chain | named_commit:
     # the commit the read or the stored row named), files, title (tracker | mirror),
@@ -173,9 +177,14 @@ class CodeReviewBriefOutput(BaseModel):
     overlay_head_sha: str = ""
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
-    # On a miss, why no open brief exists: `no_git_mirror: ...`, `no_git_history: ...`,
-    # `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; on a served one, why its
-    # overlay was off or how many changed files it did not fully read; else ''.
+    # With no brief: why (`head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
+    # gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed
+    # read of the head, the branch tip or the merge base, which `degraded` names), or ''
+    # when the head was read and no brief was built from it. With a brief: '', why its
+    # overlay was off (the same reasons, or `error` when a failed mirror or store read or a
+    # load that raised turned it off), or how many changed files the overlay did not fully
+    # read, and `head moved: <12-character sha prefix>` when it parsed a later push than
+    # the brief's diff.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
@@ -195,14 +204,14 @@ class CodeReviewBriefOutput(BaseModel):
     decisions: dict[str, bool] = Field(default_factory=dict)
     # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
     # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names
-    # the reads of a section that raised, among its causes except the advice reads
-    # (`code.test_home`, `code.test_gate`). `symbols` adds `not_read`, the touched
-    # definitions it did not read ([{path, definitions_left_out, definitions:
-    # [[qualified_name, start_line], ...]}]; a budget drops `definitions` and counts each
-    # row it trims in its file's group, adding a group without `definitions` for a file
-    # not there yet), `collapsed` ({registration | factory | constructor | one_line:
-    # count}) for the wiring the PR adds that it lists as counts, not rows, and marks a
-    # function an open PR's overlay adds `via: added`.
+    # the reads of a section that raised, or the PR's diff when the brief needed it and did
+    # not read it (`paths`), among its causes except the advice reads (`code.test_home`,
+    # `code.test_gate`). `symbols` adds `not_read`, the touched definitions it did not read
+    # ([{path, definitions_left_out, definitions: [[qualified_name, start_line], ...]}]; a
+    # budget drops `definitions` and counts each row it trims in its file's group, adding a
+    # group without `definitions` for a file not there yet), `collapsed` ({registration |
+    # factory | constructor | one_line: count}) for the wiring the PR adds that it lists as
+    # counts, not rows, and marks a function an open PR's overlay adds `via: added`.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

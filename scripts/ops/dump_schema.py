@@ -15,7 +15,8 @@ It connects with the `LOOM_CH_*` settings `loom migrate` uses. The dump is
 built in full before anything is written: a failed dump leaves the file as it
 was, and `--check` never writes. Internal tables (`_migrations`, leading `_`
 or `.` names) and `vector_similarity` indexes added by hand are left out; the
-one a migration declares, on `loom.chunk_vectors`, is dumped.
+ones the migrations declare, on the index tables (`vector_index_ddl.INDEX_TABLES`),
+are dumped.
 """
 
 from __future__ import annotations

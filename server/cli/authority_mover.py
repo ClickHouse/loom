@@ -1160,7 +1160,8 @@ async def precopy(
     started = time.monotonic()
     # The session lock is held through the whole ClickHouse copy, so it is taken on a
     # connection of its own: closing it frees the lock even if the unlock never runs.
-    async with pg.dedicated() as lock:
+    # A long place, so the pass's own short sessions still open under a cap of 1.
+    async with pg.dedicated(session_class="long") as lock:
         if not await lock.fetchval("SELECT pg_try_advisory_lock($1)", _PASS_LOCK):
             raise Refused(_PASS_HELD)
         try:

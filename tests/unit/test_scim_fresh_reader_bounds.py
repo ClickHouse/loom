@@ -46,7 +46,7 @@ async def test_existing_inheritance_reader_keeps_its_query_contract(
 ) -> None:
     subject, org = "sa:" + "s" * 32750, "o" * 32750
     people.services[subject] = {"created_by": "alice@example.test", "lineage": []}
-    monkeypatch.setattr(service_accounts, "_creators", {})
+    service_accounts._creators.clear()
 
     creator = await service_accounts.read_sa_creator(org, subject)
 

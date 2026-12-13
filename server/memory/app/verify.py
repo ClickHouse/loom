@@ -28,8 +28,10 @@ Rules, all enforced here rather than trusted from the body:
     attestation columns and `content_sha256` are the only deltas. The
     embeddings' `verified` ranking mirror follows after the answer; the orphan
     reconcile pass heals it when that write was lost.
-  * Idempotent: re-verifying a live attestation by the same actor, or
-    revoking a row that has none, writes nothing.
+  * Every attestation writes a version dated now, a repeat by the same actor on
+    unchanged content too: a "still true" after a PR merges clears the memory's
+    out-of-date mark however often it is given. Revoking a row that has no
+    attestation writes nothing.
 """
 
 from __future__ import annotations
@@ -81,8 +83,9 @@ def _actor_for_caller(requested: str) -> str:
             detail={
                 "code": "VALIDATION",
                 "message": (
-                    "memory.verify needs an authenticated caller, or (dev mode) an "
-                    "explicit actor of the form 'human:<id>' or 'process:<id>'"
+                    "memory.verify needs a signed-in caller; without sign-in an agent "
+                    "passes actor 'process:you' (only a single-user server's own "
+                    "dashboard attests as a person)"
                 ),
             },
         )
@@ -123,8 +126,8 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
         org=input.org,
         namespace=input.namespace,
         agent=input.agent or "-",
-        user_id=input.user_id or "-",
-        session_id=input.session_id or "-",
+        user_id=input.user_id,
+        session_id=input.session_id,
     )
     # Read current: verify often follows set in the same breath, and the attestation is a
     # version built from what this reads.
@@ -163,6 +166,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
                     await wielding_admits_read(
                         current_auth(), Role.WRITER, input.org, input.namespace
                     ),
+                    current_auth(),
                 ),
             },
         )
@@ -182,18 +186,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         )
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
 
-    if input.revoke:
-        actor = ""
-        verified_at: datetime | None = None
-        verified_sha = ""
-        no_op = before == "none"
-    else:
-        actor = _actor_for_caller(input.actor)
-        verified_at = naive_utc_now()
-        verified_sha = sha
-        no_op = before in ("human", "process") and row.verified_by == actor
-
-    if no_op:
+    if input.revoke and before == "none":  # nothing to revoke
         return MemoryVerifyOutput(
             found=True,
             changed=False,
@@ -206,6 +199,16 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             version=row.version,
             content_sha256=sha,
         )
+    if input.revoke:
+        actor = ""
+        verified_at: datetime | None = None
+        verified_sha = ""
+    else:
+        # A repeat by the same actor writes too: its new `verified_at` is what clears an
+        # out-of-date mark from an event after the earlier attestation.
+        actor = _actor_for_caller(input.actor)
+        verified_at = naive_utc_now()
+        verified_sha = sha
 
     version = version_over(row)
     new_row = memory_repo.build_memory_version_row(

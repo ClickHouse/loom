@@ -83,6 +83,19 @@ SERVED: dict[str, dict[str, Served]] = {
                     "The primer's `<namespace_guide>` is",
                     "`context.pack`'s `<namespace_guide>` is",
                 ),
+                (  # no capture runs for an MCP client: only a pin decides
+                    "The user decides it\n  by saying so, which the session's capture adopts, or"
+                    " by pinning it.",
+                    "The user decides it\n  by pinning it.",
+                ),
+                (  # the `loom:` switches are read by the plugin's prompt hook
+                    "If the user asks you not to remember something or not to use memory, give\n"
+                    "them the switches to type: `loom: off-record` keeps the rest of the session\n"
+                    "out of Loom (`loom: on-record` resumes); `loom: no-recall` skips memory for\n"
+                    "one prompt. You cannot switch it yourself; it is off only when a line\n"
+                    'starting "Loom: off the record" says so.\n\n',
+                    "",
+                ),
             ),
         ),
         "reference.md": Served(
@@ -163,14 +176,20 @@ SERVED: dict[str, dict[str, Served]] = {
             replace=(
                 (
                     "\n> When this plugin is installed, the `loom-code-shunt` PreToolUse hook "
-                    "enforces\n"
-                    "> the substitutions below mechanically: a whole-file `Read` (> 350 lines), a\n"
-                    "> tree-wide `Grep`, or a bulk `cat`/`rg` inside an indexed repo is denied "
-                    "with a\n"
-                    "> reason naming the op to call. Targeted reads (`offset`/`limit`, a single "
-                    "file)\n"
-                    "> and your own modified files always pass. `LOOM_CODE_SHUNT=off` disables "
-                    "it.\n\n",
+                    "answers\n"
+                    "> two kinds of call from the index inside an indexed repo by default: a "
+                    "whole-file read\n"
+                    "> of a file over 800 lines (`Read`, or `cat` in Codex's shell) is refused "
+                    "with\n"
+                    "> the file's declarations, and a one-file grep for a symbol with its "
+                    "definition,\n"
+                    "> once per symbol per session. Targeted reads, tree-wide greps, your own "
+                    "modified\n"
+                    "> files and anything the index does not answer in full run. With\n"
+                    "> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused "
+                    "with the\n"
+                    "> declarations in its span, at most twice per file per session.\n"
+                    "> `LOOM_CODE_SHUNT=off` disables it.\n\n",
                     "",
                 ),
             ),
@@ -184,7 +203,7 @@ _PLUGIN_ONLY: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"hook", re.IGNORECASE), "a hook"),
     (re.compile(r"plugin", re.IGNORECASE), "the plugin"),
     (re.compile(r"LOCAL-FIRST"), "the plugin's local-first mode"),
-    (re.compile(r"/loom[-:]"), "a slash command"),
+    (re.compile(r"/clickhouse-loom:|/loom[-:]"), "a slash command"),
     (re.compile(r"\b(?:LOOM|CLAUDE)_[A-Z]"), "a client environment variable"),
     (re.compile(r"!`"), "a `!` command"),
     (re.compile(r"(?<![\w`<])@[\w./~]"), "an `@` file reference"),

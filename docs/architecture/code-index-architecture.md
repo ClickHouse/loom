@@ -296,6 +296,28 @@ flowchart LR
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
    heals and extractor re-chunks (below).
+4. **Brings the Markdown files over as documents** for a repository whose maintainer
+   turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
+   same budget; an entry that never set the option is not in the step, so a pass the
+   budget cut before it names only the entries that hold one. The option is the `repo_documents` row
+   of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
+   the documents were brought to, and the digest of the option and of the entry's deny
+   rules that pass ran under. At that commit, option and rules nothing is read.
+   Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
+   (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
+   `.gitattributes` patterns; not its path prefixes),
+   reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
+   documents table's sort key, writes only the files whose blob id or link differs
+   through `knowledge.upsert`'s handler, and retires the documents of files that left.
+   It writes as `worker:code-repo-documents` with the class `imported`, whatever token
+   started the pass, and touches no document another actor holds under the prefix. The
+   head row is written once the tree is brought over, and under the Postgres memory
+   authority only once none of its commits waits on its publication, so a pass the
+   budget cut repeats the comparison. The mirror is a cache: a replica that cloned it
+   again compares with the same stored documents and writes nothing twice. A file has
+   one document, in the trunk namespace only; its section chunks in `code_chunks` stay
+   for `code.search`, and no search op reads both stores. A build one release behind
+   that leads the pass runs no such step and leaves the documents as they are.
 
 | Bound                                   | Effect                                                                                        |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -337,6 +359,17 @@ the extractor stamp:
 6. Expected-output fixtures, one unembedded chunk per file (`lang_reference`).
 7. Any other text, chunked without symbols (`lang_text`).
 
+`code.coverage` reports each language at a `tier`: `compiler` once compiler-tier symbols
+are present, `fast` for a language `ingest_parse.fast_tier_langs()` returns
+(`FAST_TIER_LANGS`, the `_PARSERS` languages, plus SQL while statement records are on), and
+`text_search_only` otherwise. `config` stays `text_search_only` while host islands are on:
+they give symbols only to the host files among the config files, and its row counts them.
+`text_languages` names the source languages step 7 reads as text, by extension
+(`lang_text.TEXT_SOURCE_LANGUAGES`), from a `text_exts` count published with the coverage
+row. Text rows of an extension in `lang_text.LANE_EXTENSIONS` whose lane this build parses
+predate the lane; they are listed as "(not re-read yet)" until
+`loom code backfill --languages` re-reads them.
+
 The parser comes from `ingest_parse._PARSERS`. A failure of that parse, including a missing
 grammar or a tree-sitter parse past `code_parse_timeout_s` or `code_parse_memory_mb`
 (`bounded_parse`, one parse at a time), degrades to a chunk-only file with
@@ -359,11 +392,12 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar, and Ruby,
-cut on their symbol spans (`lane_units.span_chunks`, one chunk per method for Ruby). A chunk id is
-`uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
-an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
-Identical chunks in one file get an ordinal suffix.
+Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
+Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
+method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
+holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
+skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -419,6 +453,98 @@ record already there. The step reads the change from the rows against that recor
 drops the files it ran over from it; a worker that dies between the writes and the step,
 or a step that fails, leaves them for the next reconciliation.
 
+### Contract facets
+
+`loom.code_contract_facets` holds the contract facts of a namespace's files: the keys
+that tie a call in one repository to what another one defines or publishes. Its kinds
+are `CONTRACT_FACET_KINDS` in `code/domain/contracts.py`: `http_call` (an HTTP client
+call), `idl_def` and `idl_ref` (an IDL definition and a reference to it), and
+`pkg_export` and `pkg_import` (a published package and an import from one). The server
+side of an HTTP contract is the `http_route` test facet, which stays in
+`code_test_facets`. The table has the columns of `code_test_facets` and is kept apart
+from it: `code.tests_for` and the closest-test scoring read that table, as a build one
+release behind does, and none of them sees a contract kind
+([rolling upgrades](rolling-upgrades.md), rule 214).
+
+Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
+regexes over the source with the import bindings read once per file:
+
+- `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
+  factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
+  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
+  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
+  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
+  (0.8) alone when the URL starts with a variable base. A receiver that is a client
+  only by its name and the file's imports takes 0.9 of each.
+- `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
+  (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
+  `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
+  imports and their messages and clients in TypeScript, Python and Go, gRPC method
+  paths written as strings, and GraphQL operations in `.graphql` files and `gql`
+  literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
+  reference whose package is not fully known match.
+- `package_keys.py`: a `package.json` with a `name` and no `"private": true`, a
+  `pyproject.toml` with a `[project] name`, or a `go.mod` gives one `pkg_export`
+  (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
+  module that is neither relative nor in the language's standard library (Node's
+  builtins included), a first-party module included, gives one `pkg_import` per imported
+  name (`<ecosystem>:<package>#<Name>`, 0.9): a named or default import at the import
+  line, used or not, and a name read through a TypeScript namespace, a Python module
+  alias (`import m as l`) or a Go package at its first use. An unaliased Go import is
+  used by the name Go tooling assumes from its path (`pgx` for
+  `github.com/jackc/pgx/v5`, `yaml` for `gopkg.in/yaml.v3`).
+
+A file yields at most 200 rows, of which at most 100 `pkg_import`, numbered 1..n per
+kind in source order; a name over 200 characters is dropped. Files over 512 KiB,
+generated stubs and files under `node_modules`, `vendor` or `dist` yield none. These
+limits are constants, not settings: changing one renames or drops stored rows.
+`contracts.route_query_keys` and `contracts.package_keys` give the keys a route
+handler or an exported symbol is matched under; a stored key never matches a key
+derived from another stored key, so a match is always one hop.
+
+The modules are outside the extractor stamp (`NON_EXTRACTOR_MODULES` in
+`tests/unit/test_code_extractor_stamp.py`): a stamp heal re-derives only the stages
+whose stamp moved and cannot give rows to files that never carried them, so a change to
+them reaches stored files through `loom code backfill --contract-facets`.
+`chunks_and_facets` in `code/app/index/ingest_chunks.py` returns them apart from the
+chunk stage's test facets, and a failure there costs the file only its contract facts.
+A round's model prefetch calls the chunk stage alone and computes none.
+
+The per-file key-diff of the test facets, `_reconcile_facets` in
+`code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
+facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,
+writes a new one and tombstones one the parse no longer yields; the folder-inherited
+dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
+runs that step for every file `is_contract_path` admits, outside the rule that lets the
+test facets ride the symbol stage: a file whose last call is removed has the row
+tombstoned. A round reads the live contract rows of those files only, one statement per
+100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
+fact, reads none. A file that is not parsed again goes through `tombstone_file` in
+`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
+reports a rename as a delete and an add), and one the denylist now refuses. It
+tombstones every live contract row of the path before the file row. Unlike the
+caller-guard and declined-site steps, that step is not best effort: a row left live
+names a caller at a path that no longer exists, so a failed read or insert fails the
+delete, and the next pass deletes the file again.
+
+The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
+key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
+paths a statement) ride the `path` bloom filter under FINAL with exact mode off: `path`
+is a sort-key column, so every version of a key carries it and a granule the filter
+skips holds no version of a key the read returns. `code_index.purge` deletes the rows
+with the namespace.
+
+`loom code backfill --contract-facets` re-ingests every contract file at the commit in
+repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
+`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
+no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
+`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
+are the rows of files that a build that does not maintain the table deleted or renamed
+([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
+row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
+lease, and a file being ingested writes its contract rows before its file row. A failed
+read or batch is counted in the run's `errors` and the index phase still closes.
+
 ### Embeddings and vector tables
 
 `code_ingest` embeds new chunks inline, memoized by content hash (`embed_reuse.py`),
@@ -426,8 +552,16 @@ with bounded text (`embed_text.py`). With `LOOM_CODE_CONTEXT_DESCRIPTION_ENABLED
 default) a chunk gets a one-line LLM description prepended to its embedded text,
 best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` stub that
 `code_embed_recovery` fills, with per-text fallback and poisoning after
-`LOOM_CODE_EMBED_MAX_ATTEMPTS`. Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's
-chunks have vectors, `code.search` answers from its lexical legs and says so.
+`LOOM_CODE_EMBED_MAX_ATTEMPTS`. A key the provider does not accept (a 401 outside the
+workload-token bearer mode, or Gemini's 400 `API_KEY_INVALID`) charges none of its org's
+rows an attempt: the pass records it as a failed leg, and the org's repositories are
+left out of the scans until the oldest such refusal is one full-scan interval old
+(`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
+do not fill the version-ordered page every pass reads. Every waiting org is then asked
+again in one scan from version 0. A 403 stays each text's failure, since a proxy can
+answer one text's content that way.
+Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
+`code.search` answers from its lexical legs and says so.
 
 | Table                                     | Filled by                                          | Use                                                                                                   |
 | ----------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -463,12 +597,12 @@ applies it. Per touched file the apply upserts what the delta emits and tombston
 file's `scip` rows it no longer emits; a deleted file is tombstoned whole. Re-applying a
 delta gives the same live set.
 
-| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. The converter still bounds the output to the TypeScript window. |
-| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
+| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -613,24 +747,27 @@ is embedded. Queued dependents drain first from the same budget. While paths are
 missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
 (half by default) of the budget, and the drain takes the rest, since the heal's own
 dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
-healed the same way. The `loom.code.stale_files` gauge reports the count.
+healed the same way. The `loom.code.entries_with_stale_files` gauge counts the entries whose
+stale paths outnumber one pass's heal.
 
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
 holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
-`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
-ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
-A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
-with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
-mirror asks whether the head contains the commit (`history_bound.contains`). The issue
-and PR mirror leaves out a PR merged after `history_until`, and the head of an unmerged
-change (a PR's `refs/pull/N/head`, or a `head_sha` a caller names) is read only while it
-is not of a change merged after the head (`history_bound.placed`).
-The `as_of` block on every answer and
-`loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
-a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
-`git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR ledger's
+clock ([the
+bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)). A
+read that names a change stays inside `git_head`: a ledger read compares `merged_at` with
+`history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the mirror asks
+whether the head contains the commit (`history_bound.contains`). The issue and PR mirror
+leaves out a PR merged after `history_until`, and the head of an unmerged change (a PR's
+`refs/pull/N/head`, or a `head_sha` a caller names) is read only while it is not of a change
+merged after the head (`history_bound.placed`). The `as_of` block on every answer is
+computed from these rows and the mirror, not from a producer's log. Right after each fetch
+the ingest pass counts every watermark's distance to the tip it fetched into the entry's
+`tier_lags` row; the fleet tier gauges (`loom.code.tiers_behind` and the counts beside it)
+read those rows, with no git call. Per-commit coverage (`code/app/index/commit_coverage.py`)
+is one `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
 What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
@@ -687,12 +824,100 @@ after one on N. Other processes keep the rows they read for up to
 | `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                 |
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                   |
+| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                        |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                          |
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                |
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
+| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                  |
 
-Every column is in the generated [schema reference](../reference/schema.md).
+Every column is in the generated [schema reference](../reference/schema.md). A trace or
+outcome row records who made the call: its session, client and principal
+([agent-use telemetry](agent-use-telemetry.md)).
+
+## Per-commit caches
+
+A code op whose answer one indexed commit fixes keeps it in `CommitCache`
+(`server/code/app/commit_cache.py`), so the same call at the same commit does no index
+work again, on any replica.
+
+- **Two levels.** The first is a process cache per kind, a `TtlCache` named
+  `code.commit.<kind>` that the op's module declares. The second is
+  `loom.code_commit_cache`: one row per `(org, namespace, key)`, written with the commit
+  it answers. The key is `commit:<kind>:v<version>:<digest of the arguments>`, so a new
+  payload version is a new key. An argument JSON cannot encode, such as a set, raises
+  `TypeError`: its text would follow each process's hash seed and key the entry
+  differently on each replica. A read also filters on the commit, so a row is never
+  served for another one. The entry is correct for as long as it exists, and the table's
+  7-day TTL only bounds space. A payload over `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES`
+  stays in the process cache. Each caller gets a fresh object parsed from the payload's
+  canonical JSON, whether the call built it or found it stored, so a datetime arrives as
+  its string and a tuple as a list on both paths.
+- **Failure.** A failed read or write of the table costs one rebuild, never the request.
+  Concurrent calls in a process that miss its cache for one entry share one table read
+  and, on a miss, one build (`get_or_build`), which a caller's cancellation does not
+  stop. The build's table write runs in the background, so no caller waits for it. A
+  build that noted a degradation, or called `degradations.unkeepable()` because the index
+  moved under it, is served with its notes to every caller that waited for it and is not
+  stored.
+- **Graph stamp.** Graph rows change while `git_head` stays put: a compiler tier lands, or
+  a repair rewrites the name table. `graph_stamp(state)`
+  (`server/code/domain/index/graph_stamp.py`) digests the index state rows the graph
+  answers to: `git_head`, each compiler tier's watermark and the `name_table` row, each
+  with its value, detail and time. A payload derived from graph rows puts the stamp in its
+  key, reads it again after the build and calls `degradations.unkeepable()` when it moved,
+  so the payload is served and not stored.
+  `state_generation` would be correct too, but it moves on every ingest pass, so a cache
+  keyed by it would rarely hit.
+- **Stable head.** `at_stable_head` (`server/code/app/stable_head.py`) builds at the
+  indexed head and builds again when the head moved during the build, up to
+  `LOOM_CODE_MAP_RENDER_ATTEMPTS` times, then answers a retryable 503 `OVERLOADED`. A
+  result is kept by a cache only when its build noted no degradation. `code.map` renders
+  through it.
+- **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
+  session content, and `code_index.purge` deletes them with the namespace.
+
+## Diagrams
+
+`code.diagram` (`server/code/app/diagram/`) answers with one Mermaid flowchart drawn from
+index rows. `server/code/domain/diagram.py` builds each kind's graph without I/O, with its
+caps, its "N more not shown" node and its summary; `server/code/domain/mermaid.py` renders
+and checks the text; `server/code/store/index/diagram.py` holds the module kind's
+statements.
+
+- **A checked subset.** The server writes a small part of the flowchart grammar: a
+  direction, quoted labels with the characters Mermaid reads as syntax written as
+  entities, subgraphs nested at most two deep, three arrow forms and fixed class
+  definitions. `check_flowchart` reads every reply against that subset before it is sent,
+  so a builder bug answers a 500 instead of text a renderer could misread, and the server
+  runs no JavaScript. The dashboard's tests parse each golden under
+  `tests/fixtures/code_diagram/` with `mermaid` itself, a test-only devDependency that is
+  not in the built bundle.
+- **Module.** `module_tree` counts the live indexed files of the scope per directory key
+  cut to `depth` levels (`code_files`, at most 5,000 keys, the most files first). A wider
+  tree is read a level shallower; at depth 1 the directories past the 5,000 are counted
+  in the `more` node. `module_call_edges` groups the live call edges whose call site is
+  in the scope per directory key and callee, strongest first, at most 200,000 rows.
+  Beside it, `callee_paths` reads the defining file of every callee of the scope's call
+  edges in one statement, at most 200,000 rows, the callees an IN subquery: `code_symbols`
+  is sorted by name, so a bound list of ids would read most of the namespace once per
+  statement. Either read cut at its bound marks the reply `module_edges_capped`. A scope
+  of more than 20,000 files reads no edges.
+- **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
+  `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
+  coverage envelope, on call edges, one walk per direction asked, run together.
+- **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
+  (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
+  text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
+  measured overshoot until the reply is at most 48,000 characters and the text at most
+  47,600 units. The `more` node alone fits whatever the input.
+- **Cache.** A reply is a `CommitCache` entry of kind `diagram` (process cache
+  `code.commit.diagram`). Its key holds the arguments the kind reads, with defaults filled,
+  the caps and the graph stamp, so a second identical call at the same index state reads
+  the index state and at most one cache row, and draws nothing. The handler reads the
+  cache before it builds at a stable head and stores the reply only when the build noted
+  no degradation and the stamp read after it is unchanged; a stored reply this build
+  cannot validate is drawn again.
 
 ## Query patterns
 
@@ -1080,8 +1305,8 @@ up reach for a changed class or module-level chunk (see Cost).
 - **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
-  values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
-  Swift, C#, PHP). A unit of such a file has no function of its own file to
+  values (`.tfvars`), a file with no extension, and a language with no parser (Scala,
+  Dart, Elixir, Zig). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are
@@ -1212,6 +1437,41 @@ deadline. Both read as unknown, so a slow mirror never turns a link positive and
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
+## The code hook
+
+The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
+or a search. It refuses a call only with the index's answer: by default, a whole-file read
+of a file over 800 lines with the file's declarations, and a one-file grep for a symbol with
+its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
+with the declarations in its span, at most twice per file per session. Every other code read
+or search runs (a one-file grep that asks for lines runs as a content grep); a GitHub issue
+search is answered apart (below).
+
+The hook is one policy and a thin adapter per client:
+
+- The entry names the client as every hook does (`hookClient` in `lib/hook-client.mjs`:
+  the argument after the event, as in `PreToolUse codex`, else `LOOM_CLIENT`; with none
+  named, or one with no adapter, Claude Code), arms its deadline, then imports that
+  client's adapter and hands the policy the adapter's call. Its static imports reach only
+  Node's built-in modules, so a failed import, a throw or a hang in the adapter or the
+  policy prints the client's allow output and exits 0.
+- An adapter (`lib/adapters/<client>.mjs`) knows only its client's shapes. `parse`
+  turns the payload into a call: a read, a grep or a shell command, with the session,
+  the tool call and the directory. `reply` turns the verdict into the client's output.
+  Its allow output comes from `lib/allow-output.mjs`, the one place an allow literal is
+  written.
+- The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
+  a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
+  read or search it judged is one event: `answered`, or `ran_locally` with its reason.
+  A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+- The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
+  are pending, flushes the batch as `code.outcome` rows before the hook replies.
+
+The closed sets every verdict and event names (clients, decisions, reasons, tool names)
+are in `lib/code-contract.mjs`. The server keeps the same reasons
+(`server/code/api/models_outcome.py` `SHUNT_PASS_REASONS`), and
+`tests/unit/test_code_observability.py` checks that the two agree.
+
 ## Invariants
 
 - A code namespace is one branch; every `code_*` row is keyed by `(org, namespace)`.
@@ -1233,7 +1493,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
 | Path                                                                                                                               | What                                                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/code/app/index/ingest_pass.py`                                                                                             | The fast-tier pass.                                                                           |
+| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                        | The fast-tier pass and its documents step.                                                    |
 | `server/code/app/index/ingest.py`                                                                                                  | `ingest_file`, the per-file stages.                                                           |
 | `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`         | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                         | Languages.                                                                                    |
@@ -1245,6 +1505,8 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
+| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
 
 ## Related
 

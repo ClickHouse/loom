@@ -143,7 +143,12 @@ def dedup_settings(token: str, base: dict[str, Any] | None) -> dict[str, Any]:
     buffer through `async_insert_deduplicate`. With a token the check is by
     token only, never by content, so the reason the async switch is otherwise
     off (byte-identical event rows in one flush window) does not apply. A token
-    the caller set is kept: a replay names its batch so a second attempt drops."""
+    the caller set is kept: a replay names its batch so a second attempt drops.
+    `base` holds the mode the statement is sent in, which for a guarded batch is
+    synchronous whatever its caller asked for (`CHClient._insert_rows`). The two
+    switches decide where `deduplicate_insert` is `backward_compatible_choice`, the
+    value of a profile that sets it or of a `compatibility` level that predates the
+    default of `enable`."""
     out = dict(base or {})
     out.setdefault("insert_deduplication_token", token)
     if out.get("async_insert") == 1:

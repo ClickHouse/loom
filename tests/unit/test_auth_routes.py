@@ -117,7 +117,7 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["authenticated"] is True
     assert (body["subject"], body["org"], body["namespaces"]) == ("alice", "o", ["n"])
     assert body["roles"] == ["WRITER"] and body["is_service_account"] is True
-    assert body["wielded_roles"] == ["WRITER"]
+    assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
     assert isinstance(body["iat"], int)
     assert set(body) == {
         "authenticated",
@@ -127,6 +127,7 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
         "roles",
         "wielded_roles",
         "is_service_account",
+        "delegated",
         "kid",
         "exp",
         "iat",
@@ -173,6 +174,7 @@ def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
     assert body["authenticated"] is True, body
     assert body["roles"] == ["PLATFORM_ADMIN"]
     assert body["wielded_roles"] == wielded
+    assert body["delegated"] is ("creator" in claims)
 
 
 def test_the_app_serves_the_routes() -> None:

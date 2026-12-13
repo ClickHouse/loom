@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { joinNamespace, listMine } from "../api";
-import { joinTarget, leaveTarget, withdrawTarget } from "./joinActions";
+import { confirmAction } from "../components/ConfirmDialog";
+import { joinTarget, LEAVE_HELD, leaveTarget, withdrawTarget } from "./joinActions";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 import { pendingKey } from "./waitingRequests";
@@ -34,6 +35,14 @@ it.each([
   await act();
   await sharedMine("dev");
   expect(listMine).toHaveBeenCalledTimes(2);
+});
+
+it("leaving a grant this token does not read with says only that the grant ends", async () => {
+  const said = () => vi.mocked(confirmAction).mock.lastCall?.[0].message;
+  await leaveTarget(target, true);
+  expect(said()).toBe(LEAVE_HELD);
+  await leaveTarget(target);
+  expect(said()).toMatch(/^You stop seeing this index/);
 });
 
 it("records a request that waits, so the next visit says how it was decided", async () => {

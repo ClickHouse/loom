@@ -147,9 +147,24 @@ async def apply_windows(ch: Any) -> AsyncIterator[Apply]:
 
 
 def _expire(ch_client: Any) -> None:
-    """What a merge does in its own time: the rows past the table's TTL leave now."""
-    ch_client.command(f"ALTER TABLE {TABLE} MATERIALIZE TTL SETTINGS mutations_sync = 2")
-    ch_client.command(f"OPTIMIZE TABLE {TABLE} FINAL")
+    """What a merge does in its own time: the rows past the table's TTL leave now.
+
+    ClickHouse applies the TTL to each part on its own: with the table's
+    `materialize_ttl_recalculate_only` off, `MATERIALIZE TTL` rewrites every part
+    without its expired rows and returns when all are written. The table's own value,
+    which leaves the rows to a merge, is set again afterwards.
+
+    A forced merge does not serve: `OPTIMIZE ... FINAL` merges all the parts of a
+    partition, and ClickHouse refuses that while one of them lacks the table's
+    projection (a part a merge emptied, or one whose every row an erasure deleted) or a
+    replaced part still sits between two of them. Other tests leave both, and neither
+    goes at a time a test can wait for."""
+    setting = f"ALTER TABLE {TABLE} MODIFY SETTING materialize_ttl_recalculate_only"
+    ch_client.command(f"{setting} = 0")
+    try:
+        ch_client.command(f"ALTER TABLE {TABLE} MATERIALIZE TTL SETTINGS mutations_sync = 2")
+    finally:
+        ch_client.command(f"{setting} = 1")
 
 
 def _versions(ch_client: Any, me: dict[str, str]) -> dict[str, list[int]]:
@@ -703,7 +718,11 @@ async def test_first_modify_ttl_is_timed(me, ch, ch_client, apply_windows) -> No
             await ch.execute(retention_overrides.alter_statement(planned))
             elapsed = time.monotonic() - started
             assert await retention_overrides.current_ttl_matches(ch, TABLE, planned) is True
-            assert await retention_overrides.unfinished_mutations(ch, TABLE) == 0
+            [[pending]] = ch_client.query(
+                "SELECT count() FROM system.mutations WHERE database = 'loom'"
+                " AND table = 'memory_versions' AND NOT is_done"
+            ).result_rows
+            assert pending == 0
             assert _parts(ch_client) == before
         finally:
             ch_client.command(f"SYSTEM START MERGES {TABLE}")

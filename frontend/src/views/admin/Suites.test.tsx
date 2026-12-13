@@ -38,7 +38,7 @@ const HOME = "/admin/suites";
 const NOT_SERVED = "Regression suites are not available on this deployment yet.";
 // For FINANCE, whose row shows revision 3.
 const RETIRE_WARNING =
-  "This suite will cover no key. Its cases stay stored until the namespace is erased. Results recorded for revision 3 stop counting.";
+  "This suite will cover no key and no document. Its cases stay stored until the namespace is erased. Results recorded for revision 3 stop counting.";
 
 const person: WhoAmI = {
   authenticated: true,
@@ -417,7 +417,7 @@ describe("Suites", () => {
       expect.objectContaining({ org: "acme", namespace: "team" }),
       "finance",
       3,
-      DETAIL.cases,
+      DETAIL,
     ]);
     // The list is read again, and the suite now covers nothing.
     await waitFor(() => expect(vi.mocked(listSuites)).toHaveBeenCalledTimes(2));
@@ -798,7 +798,9 @@ describe("Suites", () => {
 
     // Nothing filled in: the dialog says what is missing and sends nothing.
     await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
-    expect(within(dialog).getByText("Add at least one memory key or key prefix.")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Add at least one memory key, key prefix or document address."),
+    ).toBeInTheDocument();
     expect(name).toHaveAttribute("aria-invalid", "true");
     expect(within(dialog).getByLabelText("Prompt")).toHaveAccessibleDescription("Enter the prompt.");
     expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
@@ -928,7 +930,7 @@ describe("Suites", () => {
     await user.type(screen.getByRole("textbox", { name: "Add a memory key" }), "billing/tax{Enter}");
     const blocked = await screen.findByRole("button", { name: "Publish (1)" });
     expect(blocked).toHaveAttribute("aria-disabled", "true");
-    expect(blocked).toHaveAccessibleDescription("A suite that covers a key holds at least one case.");
+    expect(blocked).toHaveAccessibleDescription("A suite that covers a key or a document holds at least one case.");
     await user.click(blocked);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(/^Covers nothing/)).toBeNull();
@@ -1153,26 +1155,26 @@ describe("Suites", () => {
     expect(suiteAddress()).toBeNull();
   });
 
-  // Fails if the switch is named for the acceptance of a proposal alone: it holds every
-  // write of new text under the suite's keys.
-  it("the switch says new text under these keys needs passing results", async () => {
+  // Fails if the switch is named for the acceptance of a proposal alone, or for keys
+  // alone: it holds every write of new text under the suite's keys and its documents.
+  it("the switch names keys and documents", async () => {
     const user = userEvent.setup();
     await openSuite(user);
     expect(
-      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
     ).not.toBeChecked();
     expect(screen.queryByRole("switch", { name: /to accept a proposal/ })).toBeNull();
   });
 
   // Fails if the hint stops listing the writes that are held, the promotion to shared
-  // memory among them, or names a route as not checked.
+  // memory and a document write among them, or names a route as not checked.
   it("the hint says every write is checked", async () => {
     const user = userEvent.setup();
     await openSuite(user);
     expect(
-      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
     ).toHaveAccessibleDescription(
-      "Every write of new text under these keys is refused until passing results are recorded for that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory.",
+      "Every write of new text under these keys and documents is refused until passing results are recorded for that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory, and a document upload, edit, restore, move or sync.",
     );
   });
 
@@ -1181,10 +1183,12 @@ describe("Suites", () => {
   it("publishing a required suite says writes are refused until results exist", async () => {
     const user = userEvent.setup();
     await openSuite(user);
-    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    );
     await user.click(screen.getByRole("button", { name: "Publish (1)" }));
     expect(await screen.findByRole("dialog", { name: "Publish finance?" })).toHaveAccessibleDescription(
-      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting; every write of new text under these keys is refused until results are recorded for revision 4.",
+      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting; every write of new text under these keys and documents is refused until results are recorded for revision 4.",
     );
   });
 
@@ -1200,7 +1204,9 @@ describe("Suites", () => {
     await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
     await screen.findByRole("heading", { level: 1, name: "finance" });
 
-    const toggle = screen.getByRole("switch", { name: "Require passing results for new text under these keys" });
+    const toggle = screen.getByRole("switch", {
+      name: "Require passing results for new text under these keys and documents",
+    });
     expect(toggle).not.toBeChecked();
     await user.click(toggle);
     expect(toggle).toBeChecked();
@@ -1214,7 +1220,9 @@ describe("Suites", () => {
     const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
     expect(
       within(
-        within(dialog).getByRole("list", { name: "Require passing results for new text under these keys" }),
+        within(dialog).getByRole("list", {
+          name: "Require passing results for new text under these keys and documents",
+        }),
       ).getByText("Turned on"),
     ).toBeInTheDocument();
     // The read after the publish answers the revision it wrote.
@@ -1230,7 +1238,9 @@ describe("Suites", () => {
     expect(await screen.findByText("Published revision 4")).toBeInTheDocument();
     expect(screen.queryByText(/did not take the requirement/)).toBeNull();
     // The answer's requirement is the suite's now: the switch is on with nothing unpublished.
-    expect(screen.getByRole("switch", { name: "Require passing results for new text under these keys" })).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    ).toBeChecked();
     expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
   });
 
@@ -1241,7 +1251,9 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: false, conflict: false, revision: 3 });
     const user = userEvent.setup();
     await openSuite(user);
-    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    );
     await publishNow(user, "Publish (1)");
     await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: true });
@@ -1249,7 +1261,7 @@ describe("Suites", () => {
       "This server did not take the requirement: it runs a release that does not check a required suite. A write of new text or an acceptance on these keys needs no results.",
     );
     expect(
-      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
     ).not.toBeChecked();
   });
 
@@ -1261,7 +1273,9 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     const user = userEvent.setup();
     await openSuite(user);
-    const toggle = screen.getByRole("switch", { name: "Require passing results for new text under these keys" });
+    const toggle = screen.getByRole("switch", {
+      name: "Require passing results for new text under these keys and documents",
+    });
     expect(toggle).toBeChecked();
     await user.click(toggle);
     // The read after the publish answers the requirement that is still stored.
@@ -1274,7 +1288,9 @@ describe("Suites", () => {
       "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds writes of new text on these keys. Turn it off again once the server is upgraded.",
     );
     expect(alert).not.toHaveTextContent("needs no results");
-    expect(screen.getByRole("switch", { name: "Require passing results for new text under these keys" })).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    ).toBeChecked();
   });
 
   // Fails if a draft is sent before Publish, goes out under another id, stays listed as a
@@ -1445,5 +1461,247 @@ describe("Suites", () => {
     await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
     const sent = vi.mocked(publishSuite).mock.calls[0][3];
     expect(sent.cases[2]).toEqual({ ...WITH_REPORT.cases[2], prompt: REWORDED });
+  });
+
+  const POLICY = "https://docs.example.com/policy/refunds";
+  const PAGES = "https://docs.example.com/pages/";
+  const SELECTING: SuiteDetail = { ...DETAIL, source_uris: [POLICY], source_uri_prefixes: [PAGES] };
+  // A suite with no document, as a server that holds a selection serves it: both lists, empty.
+  const SERVED: SuiteDetail = { ...DETAIL, source_uris: [], source_uri_prefixes: [] };
+  const DOCUMENTS_ONLY: SuiteHead = {
+    ...FINANCE,
+    suite: "policies",
+    memory_keys: [],
+    memory_key_prefixes: [],
+    source_uris: [POLICY, "https://docs.example.com/a", "https://docs.example.com/b", "https://docs.example.com/c"],
+    source_uri_prefixes: [PAGES],
+  };
+
+  // Fails if the editor does not show the suite's addresses, if an added or a removed
+  // address is not an unpublished change, or if Publish sends a document list other than
+  // the suite's with exactly those changes.
+  it("the editor adds and removes a document address", async () => {
+    vi.mocked(getSuite).mockResolvedValue(SELECTING);
+    const user = userEvent.setup();
+    const { container } = await openSuite(user);
+    const documents = screen.getByRole("list", { name: "Documents" });
+    expect(within(documents).getByText(POLICY)).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Document prefixes" })).getByText(PAGES)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Add a document address" }),
+      "https://docs.example.com/runbook{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: `Remove ${POLICY}` }));
+    await publishNow(user, "Publish (2)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toEqual({
+      memory_keys: DETAIL.memory_keys,
+      memory_key_prefixes: DETAIL.memory_key_prefixes,
+      source_uris: ["https://docs.example.com/runbook"],
+      source_uri_prefixes: [PAGES],
+      cases: DETAIL.cases,
+    });
+    expect(screen.queryByText(/did not take the document selection/)).toBeNull();
+  });
+
+  // Fails if New suite needs a memory key, sends a key list for a suite of documents
+  // only, or leaves the address out of the first revision.
+  it("a suite of documents only can be created", async () => {
+    const user = userEvent.setup();
+    page();
+    await table();
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    await fill(user, within(dialog).getByLabelText("Name"), "policies");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a document address prefix" }), `${PAGES}{Enter}`);
+    await fill(user, within(dialog).getByLabelText("Case id"), "refund-policy");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What does the refund policy say?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Thirty days.");
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: true, conflict: false, revision: 1 });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(within(dialog).queryByText(/Add at least one/)).toBeNull();
+    expect(vi.mocked(publishSuite).mock.calls[0].slice(1)).toEqual([
+      "policies",
+      0,
+      expect.objectContaining({
+        memory_keys: [],
+        memory_key_prefixes: [],
+        source_uris: [POLICY],
+        source_uri_prefixes: [PAGES],
+      }),
+    ]);
+    await waitFor(() => expect(suiteAddress()).toBe("policies"));
+  });
+
+  // Fails if a new suite whose document lists a server a release behind ignored is
+  // reported as created with them: its page then opens with no document and no reason.
+  it("New suite says so when the server did not take the document selection", async () => {
+    const user = userEvent.setup();
+    page();
+    await table();
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    await fill(user, within(dialog).getByLabelText("Name"), "policies");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a key prefix" }), "policy/{Enter}");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    await fill(user, within(dialog).getByLabelText("Case id"), "refund-policy");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What does the refund policy say?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Thirty days.");
+    // A server a release behind created the suite with the key prefix alone and named the
+    // two lists it holds no field for.
+    vi.mocked(publishSuite).mockResolvedValueOnce({
+      written: true,
+      conflict: false,
+      revision: 1,
+      ignored_args: ["source_uris", "source_uri_prefixes"],
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    expect(
+      await screen.findByText(
+        "policies created at revision 1 without its documents: this server runs a release that does not hold a document selection. Add them on the suite's page once the server is upgraded.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("policies created at revision 1")).toBeNull();
+    await waitFor(() => expect(suiteAddress()).toBe("policies"));
+  });
+
+  // Fails if the publish dialog leaves a document change out of what it is about to send.
+  it("the change summary names the addresses", async () => {
+    vi.mocked(getSuite).mockResolvedValue(SELECTING);
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(
+      screen.getByRole("textbox", { name: "Add a document address" }),
+      "https://docs.example.com/runbook{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: `Remove ${POLICY}` }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Add a document address prefix" }),
+      "https://wiki.example.com/{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: `Remove ${PAGES}` }));
+    await user.click(screen.getByRole("button", { name: "Publish (4)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+    for (const [group, name] of [
+      ["Documents added", "https://docs.example.com/runbook"],
+      ["Documents removed", POLICY],
+      ["Document prefixes added", "https://wiki.example.com/"],
+      ["Document prefixes removed", PAGES],
+    ])
+      expect(within(within(dialog).getByRole("list", { name: group })).getByText(name)).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("list")).toHaveLength(4);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if a suite with no key is drawn as retired while it selects a document, if its
+  // row does not name its addresses, or if its page says it covers nothing.
+  it("a suite of documents only is not listed as covering nothing", async () => {
+    vi.mocked(listSuites).mockResolvedValue({ suites: [DOCUMENTS_ONLY, LEGACY] });
+    vi.mocked(getSuite).mockResolvedValue({ ...SELECTING, memory_keys: [], memory_key_prefixes: [] });
+    const user = userEvent.setup();
+    page();
+    const row = await rowOf("policies");
+    expect(within(row).queryByText("Covers nothing")).toBeNull();
+    // The first three addresses, then the count of the rest, as for keys.
+    expect(within(row).getByText(DOCUMENTS_ONLY.source_uris?.slice(0, 3).join(" · ") ?? "")).toBeInTheDocument();
+    expect(within(row).getByText("and 1 more")).toBeInTheDocument();
+    expect(within(row).getByText(PAGES)).toBeInTheDocument();
+    expect(within(await rowOf("legacy-pricing")).getByText("Covers nothing")).toBeInTheDocument();
+    // Retire is offered: the suite covers a document.
+    await user.click(screen.getByRole("button", { name: "Actions for policies" }));
+    expect(await screen.findByRole("menuitem", { name: "Retire…" })).not.toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+
+    await user.click(within(row).getByRole("button", { name: "policies" }));
+    await screen.findByRole("heading", { level: 1, name: "policies" });
+    expect(screen.queryByText(/Covers nothing/)).toBeNull();
+    // Without its last address and prefix the suite would be retired, and the page says so.
+    await user.click(screen.getByRole("button", { name: `Remove ${POLICY}` }));
+    await user.click(screen.getByRole("button", { name: `Remove ${PAGES}` }));
+    expect(screen.getByText("Published like this, the suite covers nothing and is retired.")).toBeInTheDocument();
+  });
+
+  // Fails if the page holds back a required suite with a document selection, which the
+  // server takes, or sends it without the selection.
+  it("a required suite with documents is published", async () => {
+    vi.mocked(getSuite).mockResolvedValue({ ...SERVED, required: true });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    const publish = await screen.findByRole("button", { name: "Publish (1)" });
+    expect(publish).not.toHaveAttribute("aria-disabled", "true");
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ source_uris: [POLICY] });
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).not.toHaveProperty("required", false);
+  });
+
+  // Fails if a server that named the document lists as ignored leaves the page showing
+  // the addresses as the suite's, or says nothing about the selection it did not take.
+  it("a selection an older server ignored is reported", async () => {
+    // The suite was read from a server that holds a selection. A server a release behind
+    // took the publish: it wrote the revision without the lists and named them.
+    vi.mocked(getSuite).mockResolvedValue(SERVED);
+    vi.mocked(publishSuite).mockResolvedValue({
+      written: true,
+      conflict: false,
+      revision: 4,
+      ignored_args: ["source_uris", "source_uri_prefixes"],
+    });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This server did not take the document selection: it runs a release that does not hold one. Publish it again once the server is upgraded.",
+    );
+    expect(screen.queryByRole("list", { name: "Documents" })).toBeNull();
+    expect(screen.queryByText(POLICY)).toBeNull();
+  });
+
+  // Fails if a document change made on a read that served no document list is offered to
+  // the server: the lists hold the change alone, and a server that stores a selection
+  // would replace the addresses the page never showed with them.
+  it("a document change on a read without the document lists is not published and says why", async () => {
+    // DETAIL is a read from a server a release behind: it holds neither document list.
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    const blocked = await screen.findByRole("button", { name: "Publish (1)" });
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    expect(blocked).toHaveAccessibleDescription(
+      "This server did not serve the suite's documents: it runs a release that does not hold a document selection. Remove the document changes, or reload the page once the server is upgraded.",
+    );
+    await user.click(blocked);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a retirement whose empty document lists a server a release behind ignored is
+  // reported as a retirement: a server that holds the selection still serves the suite as
+  // covering its documents.
+  it("Retire says so when the server did not take the empty document lists", async () => {
+    vi.mocked(getSuite).mockResolvedValue(SELECTING);
+    vi.mocked(retireSuite).mockResolvedValue({
+      written: true,
+      conflict: false,
+      revision: 4,
+      ignored_args: ["source_uris", "source_uri_prefixes"],
+    });
+    const user = userEvent.setup();
+    page();
+    await chooseRetire(user, "finance");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Retire" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "finance still covers its documents. This server did not take the document selection: it runs a release that does not hold one. Retire it again once the server is upgraded.",
+    );
+    expect(screen.queryByText("finance retired")).toBeNull();
+    // The list is read again, as after any retirement.
+    await waitFor(() => expect(vi.mocked(listSuites)).toHaveBeenCalledTimes(2));
   });
 });

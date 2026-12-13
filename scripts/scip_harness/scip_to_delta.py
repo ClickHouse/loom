@@ -32,9 +32,10 @@ of T — 1.0 for a single constructor, 0.8 each for several. A `--full`
 conversion with source claims the `ctor_calls` feature when its constructor
 scan read every document of the index and it skipped none of its files. The
 server records it per namespace so the read side stops labelling a constructor's
-empty answer `ctor_edges_absent`. The type argument may sit on the line
-after the factory (`std::make_shared<\n    T>(...)`): the
-test then runs from the factory occurrence's end to the token.
+empty answer `ctor_edges_absent`. Every full C++ conversion carries the `full`
+feature, so one that makes no claim withdraws the recorded one. The type
+argument may sit on the line after the factory (`std::make_shared<\n    T>(...)`):
+the test then runs from the factory occurrence's end to the token.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 _HERE = Path(__file__).resolve().parent
 _VENDOR = _HERE / "vendor"
@@ -148,8 +150,6 @@ class _GoContext:
     ) -> None:
         self.root = source_root
         self.prefix = path_prefix.strip("/")
-        # the directory as the store names a path; the reads below open it by its own
-        self.key = _path_text(self.prefix)
         self._clauses: dict[str, str] = {}
         # scip-go's own kind per definition symbol
         # (SymbolInformation.kind: Struct, Interface, Field, Method,
@@ -217,13 +217,13 @@ class _GoContext:
             # root): the directory is the real one, the clause the package's
             # clause plus `_test` — the fast tier's `cht.cht_test`
             rel = pkg_path[len(module) :].strip("/")[: -len("_test")].rstrip("/")
-            directory = "/".join(p for p in (self.key, rel) if p)
+            directory = "/".join(p for p in (self.prefix, rel) if p)
             base_path = pkg_path[: -len("_test")]
             return f"{self.dir_scope(directory)}.{self.clause(rel, base_path)}_test"
         if not (pkg_path == module or pkg_path.startswith(module + "/")):
             return None
         rel = pkg_path[len(module) :].strip("/")
-        directory = "/".join(p for p in (self.key, rel) if p)
+        directory = "/".join(p for p in (self.prefix, rel) if p)
         return f"{self.dir_scope(directory)}.{self.clause(rel, pkg_path)}"
 
 
@@ -272,6 +272,45 @@ def _ts_descriptors(desc: str) -> list[tuple[str, str, str]]:
             else:
                 out.append((name, m.group("term") or "", ""))
     return out
+
+
+def _ts_symbol_file(symbol: str) -> str | None:
+    """The workspace file a scip-typescript symbol is defined in; None for locals,
+    externals and a symbol with no file."""
+    ctx = _TS
+    if ctx is None or symbol.startswith("local "):
+        return None
+    parts = symbol.split(" ", 4)
+    if len(parts) < 5 or parts[1] != "npm" or parts[2] not in ctx.pkg_dirs:
+        return None
+    segs: list[str] = []
+    for name, suffix, _disamb in _ts_descriptors(parts[4]):
+        if suffix != "/":
+            return None
+        segs.append(name)
+        if name.endswith(_TS_CODE_EXTS):
+            pkg_dir = ctx.pkg_dirs[parts[2]]
+            return f"{pkg_dir}/{'/'.join(segs)}" if pkg_dir else "/".join(segs)
+    return None
+
+
+def _ts_needs_failed_kind(doc: Any, failed: set[str], skipped: set[str]) -> bool:
+    """`doc` refers to a term defined in one of the `failed` files (their indexer
+    failed) or `skipped` ones (their document did not decode) whose kind the index
+    does not hold. A term's kind decides whether a reference is a `calls` edge, and
+    only its definition gives it (`_ts_prepass`)."""
+    if _TS is None:
+        return False
+    for occ in doc.occurrences:
+        symbol = occ.symbol
+        if occ.symbol_roles & 0x1 or not symbol.endswith(".") or symbol.endswith(")."):
+            continue
+        if symbol in _TS.def_kinds:
+            continue
+        file = _ts_symbol_file(symbol)
+        if file in failed or file in skipped:
+            return True
+    return False
 
 
 def _parse_ts_symbol(symbol: str) -> tuple[str, str, str] | None:
@@ -627,10 +666,17 @@ def _direct_targets(targets: set[str], ancestors: dict[str, set[str]]) -> set[st
     return direct or targets
 
 
+class _AncestorsIncomplete(Exception):
+    """An edge from a symbol left with several bases in a run whose ancestor scan skipped
+    a document: the skipped document may show that one of them reaches another."""
+
+
 def _relationship_edges(
     doc_symbols,
     def_lines: dict[str, int],
     ancestors: dict[str, set[str]] | None = None,
+    *,
+    ancestors_complete: bool = True,
 ) -> list[dict]:
     """`overrides` / `inherits` edges from SCIP relationships.
 
@@ -654,6 +700,8 @@ def _relationship_edges(
         targets = {rel.symbol for rel in rels if getattr(rel, "is_implementation", False)}
         if ancestors is not None:
             targets = _direct_targets(targets, ancestors)
+        # a fuller map only drops more targets: one left is exact, several may not be
+        unsure = len(targets) > 1 and not ancestors_complete
         for rel in rels:
             if not getattr(rel, "is_implementation", False) or rel.symbol not in targets:
                 continue
@@ -670,6 +718,10 @@ def _relationship_edges(
                 continue
             if (tq, tsig) == (sq, ssig):
                 continue
+            if unsure:
+                raise _AncestorsIncomplete(
+                    f"{si.symbol} keeps several bases, and the ancestor scan skipped a document"
+                )
             edges.append(
                 {
                     "edge_kind": kind,
@@ -734,6 +786,7 @@ _CTOR_FACTORY_SPAN_RE = re.compile(
 _FACTORY_SPAN_MAX_LINES = 8
 
 CTOR_CALLS_FEATURE = "ctor_calls"
+FULL_FEATURE = "full"  # a C++ index converted whole, with or without the claim
 CXX_SCHEME = "cxx"  # scip-clang's symbol scheme
 
 
@@ -954,41 +1007,35 @@ def _document_path_bytes(payload: bytes) -> bytes:
     return _read_document_path(payload)[0]
 
 
-def _path_text(path: str | bytes) -> str:
-    """One logical path as the store holds it: its bytes decoded as UTF-8 with
-    `replace`, the one decode policy of the harness. `bytes` is the raw name a git
-    list carries; a `str` is a name Python already decoded — argv, a directory
-    listing — whose undecodable bytes came back as lone surrogates
-    (`surrogateescape`), which this turns into the same replacement character. So a
-    path is one key on both sides of a comparison; two paths that differ only in
-    which malformed byte they hold share that key."""
-    raw = path if isinstance(path, bytes) else path.encode("utf-8", "surrogateescape")
-    return raw.decode("utf-8", "replace")
-
-
-def _document_path(payload) -> str:
-    """The relative_path as text; a malformed byte reads as U+FFFD.
-
-    This string is the key a document is ordered and paired by and the name a skip is
-    reported under, so it must stay distinct per path: an undecodable path decodes with
-    `replace` (the one decode policy of the harness, and the key the store holds), where
-    "" would collapse every such path onto one shared key."""
-    return _path_text(_document_path_bytes(payload))
-
-
 class _Skips:
     """The documents one run skipped: one python-protobuf refuses (a string field that
     is not UTF-8, say) or one that fails to convert. Each is named once on stderr, the
     delta lists the named ones (`skipped_files`: the server keeps their rows and marks
     them stale) and counts all of them. With `stop` the failure fails the run instead.
     So does one with no path at all in a run over every document (`whole`): the server
-    reads a file such a delta does not name as gone and retires its rows."""
+    reads a file such a delta does not name as gone and retires its rows. A document
+    whose path is not UTF-8 is dropped, not skipped (`name`)."""
 
     def __init__(self, stop: bool = False, whole: bool = False) -> None:
         self.stop, self.whole = stop, whole
         self.labels: set[str] = set()
         self.paths: set[str] = set()
         self.failures = 0  # every skip, repeats included: a pass can tell it missed one
+        self.dropped: set[bytes] = set()
+
+    def name(self, raw: bytes) -> str | None:
+        """A document's path as text, or None for one that is not UTF-8. No tier holds a
+        row under such a name, so the document is dropped as a list drops the name
+        (`_path_list`): one warning a run, no skip, no stale mark. Nor is it counted in
+        `failures`: no pass ever reads it, so a scan that misses it reads the index as
+        one without it, where counting it would skip and mark each file that depends on
+        it (a factory call, a symbol with several bases) on every pass."""
+        if raw in self.dropped:
+            return None
+        name = next(_utf8_names([raw]), None)
+        if name is None:
+            self.dropped.add(raw)
+        return name
 
     def add(self, path: str, err: Exception, index: int) -> None:
         if self.stop:
@@ -1027,7 +1074,8 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
     path (index order among equal paths), so the delta does not depend on
     the order a parallel indexer wrote its documents in. A document that does
     not parse is skipped (`skips`), named under the path its own records carry
-    before the damage; an index whose records cannot be read to the end raises."""
+    before the damage, and one whose path is not UTF-8 is dropped
+    (`_Skips.name`); an index whose records cannot be read to the end raises."""
     records = enumerate(payload for field, payload in _top_level_records(data) if field == 2)
     if paths is not None or ordered:
         keyed: list[tuple[str, int, bytes]] = []
@@ -1039,7 +1087,8 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
                 # refresh unmarked, and it cannot be listed as skipped. Fails, as a whole
                 # run fails for any document it cannot name (`_Skips.add`).
                 raise ValueError(f"document {i}'s path cannot be read: {failure}") from failure
-            keyed.append((raw.decode("utf-8", "replace"), i, payload))
+            if (name := skips.name(raw)) is not None:
+                keyed.append((name, i, payload))
         if paths is not None:
             keyed = [k for k in keyed if k[0] in paths]
         if ordered:
@@ -1049,7 +1098,9 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
         try:
             doc = _document(payload, scip_pb2)
         except Exception as e:  # noqa: BLE001 — any failure of one document skips it
-            skips.add(_document_path(payload), e, i)
+            # a path that is not UTF-8 lands here too: python-protobuf refuses it
+            if (name := skips.name(_document_path_bytes(payload))) is not None:
+                skips.add(name, e, i)
             continue
         yield i, doc
 
@@ -1068,9 +1119,11 @@ def _document(payload: bytes, scip_pb2):
         try:
             doc.ParseFromString(_text_as_utf8(payload, doc.DESCRIPTOR))
         except (DecodeError, UnicodeDecodeError) as e:
+            # the caller drops a path that is not UTF-8, but this decode runs first
+            path = _document_path_bytes(payload).decode("utf-8", "backslashreplace")
             raise DecodeError(
-                f"{_document_path(payload)}: refused with its text read as UTF-8: a path, a "
-                f"symbol or the record itself is malformed ({e})"
+                f"{path}: refused with its text read as UTF-8: a path, a symbol or the "
+                f"record itself is malformed ({e})"
             ) from e
         path = doc.relative_path
         if path not in _TEXT_REPAIRED:
@@ -1193,6 +1246,7 @@ class _Run:
         *,
         is_python: bool = False,
         ctors_complete: bool = True,
+        ancestors_complete: bool = True,
     ) -> None:
         self.src = src
         self.is_ts = is_ts
@@ -1201,6 +1255,7 @@ class _Run:
         self.ctors = ctors
         self.ctors_complete = ctors_complete
         self.ancestors = ancestors
+        self.ancestors_complete = ancestors_complete
         self.exclude_generated = exclude_generated
         self.factory_edges = 0
         self.skipped_generated = 0
@@ -1243,12 +1298,14 @@ def _prepare(
     ctors: dict[str, list[str]] = {}
     # constructor calls through factories are a C++ form (`std::make_shared<T>`)
     is_cxx = scheme == CXX_SCHEME
-    complete = True  # only the C++ scan's own skips count, not another pass's
+    ctors_complete = True  # only each scan's own skips count, not another pass's
     if src.available and is_cxx:
-        failed = skips.failures
+        before = skips.failures
         ctors = _ctor_overloads(data, scip_pb2, skips)
-        complete = skips.failures == failed
+        ctors_complete = skips.failures == before
+    before = skips.failures
     ancestors = _implementation_targets(data, scip_pb2, skips)
+    ancestors_complete = skips.failures == before
     return _Run(
         src,
         is_ts,
@@ -1257,7 +1314,8 @@ def _prepare(
         ancestors,
         exclude_generated,
         is_python=scheme == "scip-python",
-        ctors_complete=complete,
+        ctors_complete=ctors_complete,
+        ancestors_complete=ancestors_complete,
     )
 
 
@@ -1455,7 +1513,11 @@ def _convert_document(doc, run: _Run) -> dict | None:
     for occ in doc.occurrences:
         if occ.symbol_roles & 0x1 and occ.symbol not in def_lines:
             def_lines[occ.symbol] = _line_of(occ.range)
-    edges.extend(_relationship_edges(doc.symbols, def_lines, run.ancestors))
+    edges.extend(
+        _relationship_edges(
+            doc.symbols, def_lines, run.ancestors, ancestors_complete=run.ancestors_complete
+        )
+    )
     seen = set()
     uniq_edges = []
     for e in edges:
@@ -1498,18 +1560,25 @@ class DeltaStream:
         exclude_generated: bool = False,
         path_prefix: str = "",
         stop_on_failed_document: bool = False,
+        failed: list[str] | None = None,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
         self._skips = _Skips(stop_on_failed_document, whole=changed is None)
+        # files whose indexer run failed: in no index, their rows stay, marked stale.
+        # The delta's own are warned about and counted as skipped documents; the rest
+        # tell `_ts_needs_failed_kind` which definitions the index lacks.
+        self._failed = set(failed or ())
+        failure = RuntimeError("its indexer run failed")
+        for path in sorted(self._failed):
+            if changed is None or path in changed:
+                self._skips.add(path, failure, -1)
         self._changed = changed
         self._run = _prepare(
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
         )
         self._deleted = sorted(set(deleted))
-        # the emitted paths are the store's keys, so the module's directory is decoded
-        # as a window's names are; `_prepare` keeps the checkout's own name to read by
-        self._prefix = _path_text(path_prefix.strip("/"))
+        self._prefix = path_prefix.strip("/")
         # A FULL index converted with its source claims the feature: the
         # server records that this namespace's compiler tier carries
         # constructor calls through factories, and code.callers stops
@@ -1517,15 +1586,22 @@ class DeltaStream:
         # per-merge delta emits the edges for its files but cannot speak for
         # the namespace. Only scip-clang indexes carry the form; the other
         # tiers never compute factory edges, so they never claim them.
-        self._claims_ctor_calls = (
-            (changed is None or full) and self._run.src.available and self._run.is_cxx
-        )
+        self._full_cxx = (changed is None or full) and self._run.is_cxx
+        self._claims_ctor_calls = self._full_cxx and self._run.src.available
         self.head = {"commit": commit, "base": base}
         self.files = self._files(data, scip_pb2, changed)
 
     def _files(self, data, scip_pb2, changed: set[str] | None):
         for i, doc in _indexed_documents(data, scip_pb2, self._skips, changed, True):
             if changed is not None and doc.relative_path not in changed:
+                continue
+            if (self._failed or self._skips.paths) and _ts_needs_failed_kind(
+                doc, self._failed, self._skips.paths
+            ):
+                # Converted, it would lose the `calls` edges into the failed or skipped
+                # files that a complete index writes: its rows stay instead, marked stale.
+                failure = ValueError("refers to a definition in a file the index lacks")
+                self._skips.add(doc.relative_path, failure, i)
                 continue
             try:
                 entry = _convert_document(doc, self._run)
@@ -1556,8 +1632,14 @@ class DeltaStream:
         }
         # a skipped document may hold a factory call, and a constructor scan that missed
         # a document, inside the window or not, may miss an overload: neither claims
-        if self._claims_ctor_calls and self._run.ctors_complete and not skipped:
-            out["features"] = [CTOR_CALLS_FEATURE]
+        claims = self._claims_ctor_calls and self._run.ctors_complete and not skipped
+        features = [CTOR_CALLS_FEATURE] if claims else []
+        if self._full_cxx:
+            # speaks for the namespace either way: without the claim, the server withdraws
+            # the one an earlier full run recorded
+            features.append(FULL_FEATURE)
+        if features:
+            out["features"] = features
         # 2 lists skipped files: a server that applies version 1 only refuses it instead of
         # applying it without their stale marks. Last, since a document that fails to
         # convert is known only once `files` is written.
@@ -1577,6 +1659,7 @@ def convert(
     exclude_generated: bool = False,
     path_prefix: str = "",
     stop_on_failed_document: bool = False,
+    failed: list[str] | None = None,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
@@ -1598,6 +1681,7 @@ def convert(
         exclude_generated=exclude_generated,
         path_prefix=path_prefix,
         stop_on_failed_document=stop_on_failed_document,
+        failed=failed,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -1693,9 +1777,18 @@ def upload(
 
 def _strip_prefix(path: str, prefix: str) -> str:
     """A repository-relative changed path as the module-relative one the index
-    knows; a path outside the module is left as is (it matches nothing). Both are
-    the store's keys (`_path_text`), so an undecodable directory strips too."""
+    knows; a path outside the module is left as is (it matches nothing)."""
     return path[len(prefix) + 1 :] if path.startswith(prefix + "/") else path
+
+
+def _utf8_names(names):
+    """`utf8_paths.utf8_names`: the names that decode as UTF-8, each other one named on
+    stderr."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from utf8_paths import utf8_names
+
+    return utf8_names(names)
 
 
 def _path_list(path: str | None) -> list[str]:
@@ -1707,14 +1800,10 @@ def _path_list(path: str | None) -> list[str]:
     name such a file, and is split on its lines."""
     if not path:
         return []
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    from utf8_paths import utf8_names
-
     raw = Path(path).read_bytes()
     if b"\0" in raw:
-        return list(utf8_names(name for name in raw.split(b"\0") if name))
-    return [name for name in (n.strip() for n in utf8_names(raw.splitlines())) if name]
+        return list(_utf8_names(name for name in raw.split(b"\0") if name))
+    return [name for name in (n.strip() for n in _utf8_names(raw.splitlines())) if name]
 
 
 def _summary(counts: dict) -> str:
@@ -1767,6 +1856,11 @@ def main() -> int:
         "of skipping it with a warning",
     )
     ap.add_argument(
+        "--failed-files",
+        help="NUL-separated list of files whose indexer run failed (a TypeScript member, "
+        "say): listed as skipped, so the server keeps their rows and marks them stale",
+    )
+    ap.add_argument(
         "--source-root",
         default=None,
         help="checkout to read source lines from for factory constructor calls; "
@@ -1783,17 +1877,17 @@ def main() -> int:
         return 2
 
     prefix = args.path_prefix.strip("/")
-    # The directory as the delta keys a path: a window's names are the `replace`
-    # decoding of git's bytes, and argv's may hold a lone surrogate. `prefix` itself
-    # stays the checkout's name, which is what the source reads open.
-    prefix_key = _path_text(prefix)
     changed = None
     if args.changed_files:
         names = _path_list(args.changed_files)
-        changed = {_strip_prefix(name, prefix_key) if prefix_key else name for name in names}
+        changed = {_strip_prefix(name, prefix) if prefix else name for name in names}
     deleted = _path_list(args.deleted_files)
-    if prefix_key:
-        deleted = [f"{prefix_key}/{_strip_prefix(d, prefix_key)}" for d in deleted]
+    if prefix:
+        deleted = [f"{prefix}/{_strip_prefix(d, prefix)}" for d in deleted]
+    if next(_utf8_names([os.fsencode(prefix)]), None) is None:
+        # argv holds a directory that is not UTF-8 surrogate-escaped. No name under it is
+        # UTF-8 either, so the delta converts none of the module's files and lists none.
+        changed, deleted = set(), []
     stream = DeltaStream(
         args.index,
         changed,
@@ -1805,6 +1899,7 @@ def main() -> int:
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
+        failed=_path_list(args.failed_files),
     )
 
     if args.dry_run:

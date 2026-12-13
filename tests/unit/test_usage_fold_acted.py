@@ -301,12 +301,16 @@ def test_a_full_page_holds_the_watermark_at_the_last_credited_write(events, monk
     )
 
 
+# The fold's cut statement over no totals.
+_NO_CUT = {"n": 0, "last": None, "read_at": datetime(2026, 6, 12)}
+
+
 def test_run_pass_runs_acted_first_and_a_failure_never_stops_the_fold(events, monkeypatch) -> None:
     ch = StubCH()
     ch.query_one_returns.append(None)  # acted watermark derivation
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
-    ch.query_one_returns.append({"hwm": None})  # fold probe: nothing to fold
+    ch.query_one_returns.append(_NO_CUT)  # the fold's cut: nothing to fold
     res = asyncio.run(run_pass(ch=ch))
     assert res.acted_candidates == 1 and res.acted_emitted == 1
     rec = get_registry().snapshot()["usage_fold"]
@@ -324,7 +328,7 @@ def test_run_pass_runs_acted_first_and_a_failure_never_stops_the_fold(events, mo
 
     ch2 = Boom()
     ch2.query_one_returns.append(None)
-    ch2.query_one_returns.append({"hwm": None})
+    ch2.query_one_returns.append(_NO_CUT)
     from server.workers import pass_context
 
     ctx = pass_context.begin("usage_fold")
@@ -341,3 +345,19 @@ def test_run_pass_runs_acted_first_and_a_failure_never_stops_the_fold(events, mo
 def test_result_dataclass_carries_the_acted_counters() -> None:
     r = UsageFoldResult()
     assert (r.acted_candidates, r.acted_emitted, r.acted_ms) == (0, 0, 0)
+
+
+def test_a_shut_cell_gate_credits_nothing_and_keeps_the_watermark(events, monkeypatch) -> None:
+    from server.core import org_registry
+
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(org_registry, "work_refused", shut)
+    ch = StubCH()
+    ch.query_one_returns.append({"last": None})
+    asyncio.run(acted_pass(ch, now=T0))
+    held = usage_fold.current_acted_watermark()
+    asyncio.run(acted_pass(ch, now=T0 + timedelta(hours=1)))
+    assert ch.query_all_calls == [] and events == []
+    assert usage_fold.current_acted_watermark() == held == T0 - timedelta(days=1)

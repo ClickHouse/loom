@@ -1,5 +1,6 @@
 // The schema check clients, imported from here rather than through the `api.ts` barrel: only
-// the Schema check section of a document's preview and of the memory drawer calls them.
+// the Schema check section of a document's preview and of the memory drawer, and the Review
+// queue's Schema checks tab, call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type { ItemTarget } from "./stewardship";
@@ -107,5 +108,85 @@ export async function runSchemaCheck(id: Scope, target: ItemTarget): Promise<Sch
     "/v1/knowledge.schema_checks.run",
     address(id, target),
     AbortSignal.timeout(RUN_TIMEOUT_MS),
+  );
+}
+
+/** The answer of a set. `changed` is false when the stored check already says what was sent
+ *  or a detach found no check; `item` is null after a detach. */
+export interface SchemaCheckSet {
+  changed: boolean;
+  item?: SchemaCheckItem | null;
+}
+
+/** POST /v1/knowledge.schema_checks.set (admin): attach a check to the content whose hash
+ *  the caller read, or replace the one attached. A hash that is not the content's any more
+ *  answers 409 and writes nothing. */
+export async function setSchemaCheck(
+  id: Scope,
+  target: ItemTarget,
+  check: { ifMatchSha256: string; source: string; objects: Required<SchemaCheckObject>[] },
+): Promise<SchemaCheckSet> {
+  return post<SchemaCheckSet>("/v1/knowledge.schema_checks.set", {
+    ...address(id, target),
+    if_match_sha256: check.ifMatchSha256,
+    source: check.source,
+    objects: check.objects,
+  });
+}
+
+/** POST /v1/knowledge.schema_checks.set (admin) with no object: detach the target's check.
+ *  A detach binds no content, so it carries no hash and no source. */
+export async function detachSchemaCheck(id: Scope, target: ItemTarget): Promise<SchemaCheckSet> {
+  return post<SchemaCheckSet>("/v1/knowledge.schema_checks.set", { ...address(id, target), objects: [] });
+}
+
+/** A target's newest result as the list serves it: without its findings. */
+export interface SchemaCheckLastResult {
+  result_id: string;
+  outcome: string;
+  /** Why the run could not judge; null unless `outcome` is `unable`. */
+  reason?: string | null;
+  checked_at: string;
+  /** Whether the run read the content the target holds now. */
+  of_current_content: boolean;
+  /** Whether the run evaluated the definition attached now. */
+  of_current_definition: boolean;
+}
+
+/** An attached check as the list serves it: no declared objects and no findings. */
+export interface SchemaCheckSummary {
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  /** The name of the registration the check names. */
+  source: string;
+  state: string;
+  /** Null when the target was never run. */
+  last_result?: SchemaCheckLastResult | null;
+}
+
+/** Counts over every attached check of the namespace, whatever states were asked for. */
+export interface SchemaCheckCounts {
+  total?: number;
+  /** Checks per state; a state with no check is left out. */
+  by_state?: Record<string, number>;
+}
+
+export interface SchemaCheckList {
+  items?: SchemaCheckSummary[];
+  counts?: SchemaCheckCounts;
+}
+
+/** POST /v1/knowledge.schema_checks.list (viewer): every check attached in the namespace,
+ *  each with its state, and the namespace's counts. `states` keeps the checks in any of
+ *  them; none lists every state. The answer is the whole list: the op has no pages. */
+export async function listSchemaChecks(
+  id: Scope,
+  opts: { states?: string[] } & RequestOpts = {},
+): Promise<SchemaCheckList> {
+  return post<SchemaCheckList>(
+    "/v1/knowledge.schema_checks.list",
+    { org: id.org, namespace: id.namespace, state: opts.states ?? [] },
+    opts.signal,
   );
 }

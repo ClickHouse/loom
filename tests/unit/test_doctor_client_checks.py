@@ -7,6 +7,12 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
+import plistlib
+import pwd
+import re
+import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -28,6 +34,16 @@ NOW = 1_800_000_000.0
 TOKEN = _jwt(
     sub="bob", org="acme", namespaces=["coding", "docs"], roles=["writer"], exp=NOW + 30 * 86400
 )
+
+
+@pytest.fixture(autouse=True)
+def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """client_checks reads Claude Code settings from the directory it runs in;
+    a call without PWD reads none of the developer's own, nor the machine's
+    managed settings."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
 
 
 def _args(**kw: Any) -> argparse.Namespace:
@@ -348,6 +364,18 @@ def test_a_repositorys_failing_tier_does_not_make_the_server_warn() -> None:
     assert grade == "PASS" and "status ok" in detail
 
 
+def test_session_search_gaps_are_warn_lines_naming_the_operator() -> None:
+    from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
+
+    assert dc.session_gap_checks({"extraction_queue_enabled": True, "fake_embedding": False}) == []
+    # a server that does not answer the field shows no gap
+    assert dc.session_gap_checks({}) == []
+    assert dc.session_gap_checks({"extraction_queue_enabled": False, "fake_embedding": True}) == [
+        ("client:session_search", "WARN", GAP_EXTRACTION_OFF),
+        ("client:session_search", "WARN", GAP_NO_EMBEDDER),
+    ]
+
+
 # ---- client wiring ----
 
 
@@ -367,7 +395,8 @@ def test_claude_code_wiring_is_read_from_the_files_claude_code_reads(tmp_path: P
     assert g["client:claude-code:mcp"] == "PASS"
     assert g["client:claude-code:plugin"] == "WARN"
     assert (
-        'claude plugin install loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
+        "claude plugin marketplace update loom && "
+        'claude plugin install clickhouse-loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
         '&schema_profile=plugin"' in _detail(checks, "client:claude-code:plugin")
     )
     # a trailing slash on the base gives no empty path segment
@@ -382,6 +411,335 @@ def test_claude_code_wiring_is_read_from_the_files_claude_code_reads(tmp_path: P
     assert (
         _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
         == "PASS"
+    )
+
+
+@pytest.mark.parametrize(
+    "ids", [["loom@loom"], ["clickhouse-loom@loom", "loom@loom"]], ids=["alone", "both"]
+)
+def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[str]) -> None:
+    record = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": dict.fromkeys(ids, install)}))
+    checks = dc.claude_code_checks(tmp_path, "https://loom.test")
+    assert _grades(checks)["client:claude-code:plugin"] == "WARN"
+    assert _detail(checks, "client:claude-code:plugin").endswith(
+        "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
+        "&& claude plugin install clickhouse-loom@loom "
+        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`.'
+    )
+    # A disabled loom@loom does not load. With nothing else installed the
+    # doctor says so; clickhouse-loom@loom beside it still counts.
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": False}})
+    )
+    disabled = dc.claude_code_checks(tmp_path, "https://loom.test")
+    if ids == ["loom@loom"]:
+        assert _grades(disabled)["client:claude-code:plugin"] == "WARN"
+        assert "not installed" in _detail(disabled, "client:claude-code:plugin")
+        assert _grades(disabled)["client:claude-code:mcp"] == "WARN"
+    else:
+        assert _grades(disabled)["client:claude-code:plugin"] == "PASS"
+        # every recorded id disabled: installed, not missing
+        settings = {"enabledPlugins": {"loom@loom": False, "clickhouse-loom@loom": False}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(settings))
+        off = dc.claude_code_checks(tmp_path, "https://loom.test")
+        assert _grades(off)["client:claude-code:plugin"] == "WARN"
+        assert "installed but disabled" in _detail(off, "client:claude-code:plugin")
+        assert "`claude plugin enable clickhouse-loom@loom`" in _detail(
+            off, "client:claude-code:plugin"
+        )
+        # the MCP check does not contradict it with "not installed"
+        assert "not installed" not in _detail(off, "client:claude-code:mcp")
+        assert "is disabled" in _detail(off, "client:claude-code:mcp")
+    (tmp_path / ".claude" / "settings.json").unlink()
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    assert (
+        _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
+        == "PASS"
+    )
+
+
+def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) -> None:
+    """Claude Code applies the user's enabledPlugins, then the project's
+    settings.json, then its settings.local.json."""
+    home, project = tmp_path / "home", tmp_path / "repo"
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    off = {"enabledPlugins": {"clickhouse-loom@loom": False}}
+    on = {"enabledPlugins": {"clickhouse-loom@loom": True}}
+    (home / ".claude" / "settings.json").write_text(json.dumps(off))
+    (project / ".claude").mkdir(parents=True)
+
+    def grade() -> str:
+        checks = dc.claude_code_checks(home, "https://loom.test", project=project)
+        return _grades(checks)["client:claude-code:plugin"]
+
+    assert grade() == "WARN"  # disabled for the user, nothing in the project
+    (project / ".claude" / "settings.json").write_text(json.dumps(on))
+    assert grade() == "PASS"
+    (project / ".claude" / "settings.local.json").write_text(json.dumps(off))
+    assert grade() == "WARN"
+    # another directory does not see this project's settings
+    elsewhere = dc.claude_code_checks(home, "https://loom.test", project=tmp_path / "other")
+    assert _grades(elsewhere)["client:claude-code:plugin"] == "WARN"
+    # `loom doctor` passes the directory it runs in (PWD)
+    (project / ".claude" / "settings.local.json").unlink()
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
+    )
+    assert _grades(checks)["client:claude-code:plugin"] == "PASS"
+
+
+def test_a_plugin_the_managed_settings_turn_off_asks_whoever_sets_them(tmp_path: Path) -> None:
+    """`claude plugin enable` cannot outrank the managed settings: when they
+    turn the plugin off, the fix names them instead."""
+    record = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    remote = tmp_path / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+
+    def detail() -> str:
+        return _detail(
+            dc.claude_code_checks(tmp_path, "https://loom.test"), "client:claude-code:plugin"
+        )
+
+    assert f"turned off in the managed settings in {remote}" in detail()
+    assert "ask whoever sets them" in detail()
+    assert "claude plugin enable" not in detail()
+    # The user's own false, under managed settings that leave the plugin alone.
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    remote.write_text(json.dumps({"enabledPlugins": {"other@x": True}}))
+    assert "`claude plugin enable clickhouse-loom@loom`" in detail()
+    assert "managed settings" not in detail()
+
+
+def test_the_start_dir_and_the_managed_settings_decide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code applies the project settings of the directory it started
+    in, wherever its Bash tool has moved since, and over every file its
+    managed settings: the highest admin source that sets a key (the
+    server-managed cache, the configuration profiles or HKLM, the managed
+    files), every one with `managedSourcesBehavior: "merge"`, and HKCU only
+    when none sets one."""
+    home, project = tmp_path / "home", tmp_path / "ré😀po"
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    (project / ".claude").mkdir(parents=True)
+    (project / "server").mkdir()
+    off = {"enabledPlugins": {"clickhouse-loom@loom": False}}
+    on = {"enabledPlugins": {"clickhouse-loom@loom": True}}
+    (project / ".claude" / "settings.json").write_text(json.dumps(off))
+    get_json, post_json, _ = _http()
+    env = {
+        "LOOM_BASE_URL": "https://loom.test",
+        "LOOM_API_KEY": TOKEN,
+        "PWD": str(project / "server"),
+        "CLAUDE_CODE_SESSION_ID": "s-1",
+    }
+
+    def grade() -> str:
+        checks = dc.client_checks(
+            _args(),
+            get_json=get_json,
+            post_json=post_json,
+            home=home,
+            env=env,
+            tmp=tmp_path,
+            now=NOW,
+        )
+        return _grades(checks)["client:claude-code:plugin"]
+
+    assert grade() == "PASS"  # no transcript: the subdirectory, with no settings
+    # One `-` per UTF-16 unit: two for the emoji.
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + "-r---po"
+    (home / ".claude" / "projects" / slug).mkdir(parents=True)
+    transcript = home / ".claude" / "projects" / slug / "s-1.jsonl"
+    transcript.write_text("")
+    assert grade() == "WARN"  # the start directory's settings disable it
+    # Moved outside the start directory's tree: the transcript records it.
+    env["PWD"] = str(tmp_path / "elsewhere")
+    assert grade() == "PASS"  # the transcript records no directory yet
+    transcript.write_text(json.dumps({"type": "user", "cwd": str(project.resolve())}) + "\n")
+    assert grade() == "WARN"
+    env["PWD"] = str(project / "server")
+    drop_ins = tmp_path / "managed" / "managed-settings.d"
+    drop_ins.mkdir(parents=True)
+    (drop_ins / "10-loom.json").write_text(json.dumps(on))
+    assert grade() == "PASS"
+    (drop_ins / ".30-hidden.json").write_text(json.dumps(off))
+    assert grade() == "PASS"  # a hidden drop-in is skipped
+    (drop_ins / "20-off.json").write_text(json.dumps(off))
+    assert grade() == "WARN"  # a later drop-in wins
+    (drop_ins / "20-off.json").unlink()
+    mdm = tmp_path / "mdm" / "com.anthropic.claudecode.plist"
+    mdm.parent.mkdir()
+    mdm.write_text("<plist><dict><key>env</key></dict")
+    assert grade() == "PASS"  # a malformed profile is not a source
+    mdm.write_bytes(plistlib.dumps({"managedSourcesBehavior": "first-wins"}))
+    assert grade() == "PASS"  # a profile with only control keys is not a source
+    mdm.write_bytes(plistlib.dumps(off))
+    assert grade() == "WARN"  # the profile outranks the files
+    user_mdm = (
+        tmp_path / "mdm" / pwd.getpwuid(os.getuid()).pw_name / "com.anthropic.claudecode.plist"
+    )
+    user_mdm.parent.mkdir()
+    user_mdm.write_bytes(plistlib.dumps(on))
+    assert grade() == "PASS"  # the user's profile wins over the machine's
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps(off))
+    assert grade() == "WARN"  # the server-managed settings outrank the profiles
+    # The top source decides how admin sources combine.
+    user_mdm.unlink()
+    mdm.write_bytes(plistlib.dumps(on))
+    other = {"enabledPlugins": {"other@x": True}}
+    remote.write_text(json.dumps({**other, "managedSourcesBehavior": "first-wins"}))
+    assert grade() == "WARN"  # only the server-managed settings apply: the project's off
+    remote.write_text(json.dumps(other))
+    assert grade() == "WARN"  # without managedSourcesBehavior, first-wins
+    remote.write_text(json.dumps({**other, "managedSourcesBehavior": "merge"}))
+    assert grade() == "PASS"  # every admin source applies: the profile turns it on
+    remote.write_text(json.dumps({**off, "managedSourcesBehavior": "merge"}))
+    assert grade() == "WARN"  # merged, the server-managed off wins over the profile's on
+    remote.write_text(json.dumps({"managedSourcesBehavior": "merge"}))
+    mdm.write_bytes(plistlib.dumps(other))
+    assert grade() == "PASS"  # a top source of control keys still decides: the files' on
+    # Windows: HKLM ranks with the profiles; HKCU applies only alone.
+    remote.unlink()
+    mdm.unlink()
+    policies: dict[str, dict[str, Any]] = {"HKLM": off}
+    monkeypatch.setattr(
+        dc, "_windows_policy", lambda hive: (hive, policies[hive]) if hive in policies else None
+    )
+    assert grade() == "WARN"  # HKLM outranks the files
+    policies = {"HKCU": off}
+    assert grade() == "PASS"  # the managed files set a key, so HKCU does not apply
+    shutil.rmtree(tmp_path / "managed")
+    (project / ".claude" / "settings.json").write_text(json.dumps(on))
+    assert grade() == "WARN"  # no admin source sets a key: HKCU applies
+    (tmp_path / "managed").mkdir()
+    control_only = {"managedSourcesBehavior": "first-wins"}
+    (tmp_path / "managed" / "managed-settings.json").write_text(json.dumps(control_only))
+    assert grade() == "WARN"  # control keys are no policy: HKCU still applies
+
+
+def test_client_checks_include_native_memory(tmp_path: Path) -> None:
+    """The last lines: the native memory beside Loom, PASS, for each client
+    installed on the machine, in the words loom-status prints."""
+    home = tmp_path / "home"
+    project = tmp_path / "app"
+    memory = home / ".claude" / "projects" / dc._claude_project_folder(project) / "memory"
+    memory.mkdir(parents=True)
+    project.mkdir()
+    (memory / "build_flags.md").write_text("x")
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
+    )
+    assert checks[-1] == (
+        "client:claude-code:native-memory",
+        "PASS",
+        f"Claude Code auto memory is on for this project: 1 note in ~/{memory.relative_to(home)}"
+        " (decided by default); Loom works beside it",
+    )
+    assert not any(name == "client:codex:native-memory" for name, _, _ in checks)
+
+
+def test_claude_config_dir_moves_the_settings_the_record_and_claude_json(tmp_path: Path) -> None:
+    """CLAUDE_CONFIG_DIR replaces ~/.claude for settings.json and the plugin
+    record, and holds .claude.json."""
+    home, config = tmp_path / "home", tmp_path / "config"
+    (home / ".claude").mkdir(parents=True)
+    (config / "plugins").mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    (config / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}})
+    )
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(tmp_path)}
+
+    def details() -> dict[str, str]:
+        checks = dc.client_checks(
+            _args(),
+            get_json=get_json,
+            post_json=post_json,
+            home=home,
+            env=env,
+            tmp=tmp_path,
+            now=NOW,
+        )
+        return {name: f"{grade} {line}" for name, grade, line in checks}
+
+    assert details()["client:claude-code:plugin"].startswith("WARN")  # ~/.claude has no record
+    env["CLAUDE_CONFIG_DIR"] = str(config)
+    assert details()["client:claude-code:plugin"].startswith("PASS")
+    (config / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    assert details()["client:claude-code:plugin"].startswith("WARN")
+    assert str(config / ".claude.json") in details()["client:claude-code:mcp"]
+    # The server-managed settings are cached there too.
+    (config / "settings.json").write_text("{}")
+    assert details()["client:claude-code:plugin"].startswith("PASS")
+    (config / "remote-settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    assert details()["client:claude-code:plugin"].startswith("WARN")
+
+
+@pytest.mark.parametrize(
+    ("name", "tail"),
+    [
+        (b"r\x80po", "-r-po"),
+        (b"r\xe2\x82po", "-r-po"),
+        (b"r\xf0\x9f\x98po", "-r-po"),
+        (b"r\x80\x80po", "-r--po"),
+    ],
+)
+def test_a_start_dir_name_that_is_not_utf8_is_found(tmp_path: Path, name: bytes, tail: str) -> None:
+    """Claude Code reads a name that is not UTF-8 with one U+FFFD, so one `-`,
+    per stray byte or cut-off sequence."""
+    home = tmp_path / "home"
+    start = Path(os.fsdecode(os.fsencode(tmp_path.resolve()) + b"/" + name))
+    folder = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + tail
+    (home / ".claude" / "projects" / folder).mkdir(parents=True)
+    (home / ".claude" / "projects" / folder / "s-1.jsonl").write_text("")
+    env = {"PWD": str(start / "sub"), "CLAUDE_CODE_SESSION_ID": "s-1"}
+    assert dc._claude_start_dir(home, env) == start
+
+
+def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": "8000"}})
+    )
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env=env,
+        tmp=tmp_path,
+        now=NOW,
+    )
+    assert str(project / ".claude" / "settings.local.json") in _detail(
+        checks, "client:hook-override"
     )
 
 

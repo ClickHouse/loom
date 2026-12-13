@@ -6,7 +6,11 @@ docs/benchmarks/proposal-triage-set.md.
 and the first decision of a run. The calls sent again and the calls after a correction are
 not counted, and neither is a listing read to check what another person is served. The
 unit test compares the page with the table of the fixture; the integration test compares
-a run with the table of the cases it ran."""
+a run with the table of the cases it ran.
+
+`recommendation_rows` is the table of the set's `recommendations`, the cases of a
+recommendation that follows its inputs: one row a case, read back from the same page by
+`read_recommendations`."""
 
 from __future__ import annotations
 
@@ -23,8 +27,19 @@ HEADINGS = (
     "## Undecided keys by code",
 )
 
+RECOMMENDATIONS = "## A recommendation follows its inputs"
+# What each `change` of a recommendation case is, in the words of the page.
+CHANGES = {
+    "edit": "the writer proposes other text under the key",
+    "guide": "the namespace's guide gets a new revision",
+    "none": "nothing",
+    "reader": "a person who cannot read the cited conversation lists the proposal",
+}
+
 Route = tuple[str, int, int, int, int, int]  # name, calls, list, read, decide, keys decided
 Decide = tuple[str, str, int, int]  # sent by, decision, keys decided, keys sent
+# Case, what changes, what the answer says, model calls after the change.
+Recommendation = tuple[str, str, str, int]
 
 
 @dataclass(frozen=True)
@@ -129,3 +144,43 @@ def read_page(text: str) -> Table:
         (undecided[row[0]],) = _counts(row[1:], by_code)
     _unique(found, 1, by_code)
     return Table(routes=tuple(routes), decides=tuple(decides), undecided=undecided)
+
+
+def _says(expect: Mapping[str, Any]) -> str:
+    """What a recommendation case's `expect` says of the answer, without `calls`."""
+    said = []
+    if "withheld" in expect:
+        said.append(f"no verdict, withheld as {expect['withheld']}")
+    if expect.get("served"):
+        said.append("the stored verdict")
+    if "source_state" in expect:
+        said.append(f"source {expect['source_state']} with {expect['refs']} references")
+    if "advice" in expect:
+        said.append(f"advice {expect['advice'] or 'empty'}")
+    if "advice_reason" in expect:
+        said.append(f"reason {expect['advice_reason']}")
+    if "set_aside" in expect:
+        said.append(f"{expect['set_aside']} graded runs set aside")
+    return "; ".join(said)
+
+
+def recommendation_rows(labelled: Mapping[str, Any]) -> list[Recommendation]:
+    """One row for each case of the set's `recommendations`, in the set's order: its id,
+    what changes, what the answer says after the change and the model calls made after
+    it. A `change` the page has no words for is a KeyError."""
+    return [
+        (case["id"], CHANGES[case["change"]], _says(case["expect"]), case["expect"]["calls"])
+        for case in labelled["recommendations"]
+    ]
+
+
+def read_recommendations(text: str) -> list[Recommendation]:
+    """The rows of the results page under `RECOMMENDATIONS`, with the code marks of a
+    cell removed. A missing heading, a row with another number of cells, a count that is
+    not an integer or a repeated case is a ValueError."""
+    found = _rows(text, RECOMMENDATIONS, 4)
+    _unique(found, 1, RECOMMENDATIONS)
+    return [
+        (row[0], row[1], row[2].replace("`", ""), *_counts(row[3:], RECOMMENDATIONS))
+        for row in found
+    ]

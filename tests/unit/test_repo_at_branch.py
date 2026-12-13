@@ -333,7 +333,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(member_writes, "authorize_op", _authorize_op)
     monkeypatch.setattr(gates, "may_read", _may_read, raising=False)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", "code-kj")

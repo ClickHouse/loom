@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from scripts.gates import mixed_version
@@ -910,3 +912,375 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
     assert sent["url"] == "http://n/v1/knowledge.schema_checks.set"
     assert sent["json"] == {"objects": []}
     assert sent["headers"] == {"Authorization": "Bearer token"}
+
+
+def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
+    """A promote refuses a text that the builds' conflict threshold judges close to a
+    shared copy under another key, as it judges the two facts of `memories_read_across`:
+    fails when a build promotes a fact close to the copy the other build promoted."""
+    import json
+
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.memory.domain.excerpt import build_excerpt
+
+    env = mixed_version.Server("base", tmp_path, 0, tmp_path).env()
+    embedder = FakeNGramEmbedder(dim=int(env["LOOM_EMBEDDING_MODEL"].rpartition("-")[2]))
+    assert embedder.model_name == env["LOOM_EMBEDDING_MODEL"]
+    reach = 1.0 - float(env["LOOM_CONFLICT_THRESHOLD"])
+    stored = {"facts/N-1": "by N-1", "facts/N": "by N"}
+    shared: dict[str, list[float]] = {}
+    writes: list[tuple[str, str]] = []
+
+    def call(build: str, op: str, body: dict[str, str]) -> dict[str, object]:
+        key = body.get("memory_key", "")
+        if op == "memory.set":
+            stored[key] = body["value"]
+        elif op == "memory.promote":
+            vector = embedder._embed_raw(build_excerpt(json.dumps(stored[key]), memory_key=key))
+            close = [
+                peer
+                for peer, held in shared.items()
+                if peer != key
+                and 1.0 - sum(a * b for a, b in zip(held, vector, strict=True)) <= reach
+            ]
+            assert not close, f"{build} memory.promote: 409 SHARED_CONFLICT {close}"
+            shared[key] = vector
+            writes.append((build, op))
+        elif op == "memory.demote":
+            writes.append((build, op))
+            return {"demoted": shared.pop(key, None) is not None}
+        return {"coverage": {"kinds": [{"kind": "shared", "retained_from": "2024-03-10"}]}}
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.builds = {"N-1": None, "N": None}  # type: ignore[dict-item]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.shared_history_across()
+    assert scenario.failures == []
+    assert writes == [
+        ("N-1", "memory.promote"),
+        ("N", "memory.promote"),
+        ("N-1", "memory.demote"),
+    ]
+    call("N-1", "memory.promote", {"memory_key": "facts/N-1"})
+    with pytest.raises(AssertionError, match="SHARED_CONFLICT"):
+        call("N", "memory.promote", {"memory_key": "facts/N"})
+
+
+@pytest.mark.parametrize(
+    ("flags", "order"),
+    [
+        ([], ["base start", "head start", "base stop", "base start", "next start"]),
+        (["--schema-from-head"], ["head start", "base start", "next start"]),
+    ],
+)
+def test_the_base_build_boots_first_unless_head_is_to_create_the_schema(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, flags: list[str], order: list[str]
+) -> None:
+    """Fails when `--schema-from-head` still starts the base build on the empty
+    ClickHouse, or when the gate without the flag stops booting the base build first
+    and restarting it on head's schema."""
+    import contextlib
+    import subprocess
+
+    events: list[str] = []
+
+    class Build:
+        def __init__(self, name: str, tree, _ch_port: int, _logs) -> None:
+            self.name, self.tree = name, tree
+
+        def start(self) -> None:
+            events.append(f"{self.name} start")
+
+        def stop(self) -> None:
+            events.append(f"{self.name} stop")
+
+        def restart(self) -> None:
+            self.stop()
+            self.start()
+
+    class Passing:
+        def __init__(self, *_builds: object) -> None:
+            self.booted = list(events)
+
+        def run_all(self) -> list[str]:
+            assert self.booted == order
+            return []
+
+    @contextlib.contextmanager
+    def store(_keep: bool):
+        yield 8123
+
+    monkeypatch.setattr(mixed_version.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        mixed_version.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0)
+    )
+    monkeypatch.setattr(mixed_version, "clickhouse", store)
+    monkeypatch.setattr(mixed_version, "base_tree", lambda _rev, into: into)
+    monkeypatch.setattr(mixed_version, "worktree_copy", lambda into: into)
+    monkeypatch.setattr(mixed_version, "add_noop_migration", lambda _tree: "001_gate.sql")
+    monkeypatch.setattr(mixed_version, "build_frontend", lambda *_a, **_kw: False)
+    monkeypatch.setattr(mixed_version, "Server", Build)
+    monkeypatch.setattr(mixed_version, "Scenario", Passing)
+    monkeypatch.setattr(mixed_version.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
+    assert mixed_version.main(["--base", "abc123", *flags]) == 0
+    assert events[: len(order)] == order
+
+
+class _Reader:
+    """A build that serves the passage check's reads; `receipts` is whether the fleet
+    has the receipt table, without which no build writes a receipt and the base build
+    has no `run.reliance`."""
+
+    URI, KEY = "doc://mixed-version-gaskets", "facts/gaskets"
+
+    def __init__(self, label: str, tree, *, receipts: bool) -> None:
+        self.label, self.tree, self.receipts = label, tree, receipts
+        self.ops: list[str] = []
+
+    def call(self, _token: str, op: str, body: dict, _headers: dict | None = None) -> dict:
+        self.ops.append(op)
+        if op == "run.begin":
+            return {"run_id": f"{self.label}:{len(self.ops)}"}
+        if op == "context.pack":
+            return {"rendered": f"knowledge:mixed/{self.URI}"}
+        if op == "memory.ask":
+            return {"knowledge_hits": 1}
+        if op == "run.reliance":
+            assert self.receipts or self.label == "N", f"{self.label} run.reliance: 404"
+            if not self.receipts:
+                return {"items": []}
+            if body["run_id"].startswith("N-1:"):
+                return {"items": [{"kind": "memory", "key": self.KEY}]}
+            return {"items": [{"kind": "document", "key": self.URI}]}
+        return {}
+
+
+@pytest.mark.parametrize("base_receipts", [False, True])
+def test_no_receipt_is_looked_for_beside_a_base_build_without_the_receipt_table(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, base_receipts: bool
+) -> None:
+    """Fails when the passage check reads the receipt module of a base tree that has
+    none, asks such a build for `run.reliance`, or waits for the receipt N does not
+    write beside it; and when a base build that has the table is no longer asked."""
+    monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
+    (tmp_path / "schemas" / "migrations").mkdir(parents=True)
+    if base_receipts:
+        (tmp_path / "schemas" / "migrations" / "122_read_receipts.sql").write_text("SELECT 1;\n")
+        module = tmp_path / "server" / "memory" / "app" / "read_receipts.py"
+        module.parent.mkdir(parents=True)
+        module.write_text("def pack_items() -> None: ...\n")
+    old = _Reader("N-1", tmp_path, receipts=base_receipts)
+    new = _Reader("N", tmp_path, receipts=base_receipts)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": old, "N": new}  # type: ignore[dict-item]
+    scenario.org, scenario.token, scenario.failures = "org", "token", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.passage_receipts_across()
+    assert scenario.failures == []
+    assert old.ops.count("run.reliance") == (1 if base_receipts else 0)
+    assert [op for op in old.ops if op != "run.reliance"] == [
+        "run.begin",
+        "context.pack",
+        "run.begin",
+        "memory.ask",
+    ]
+    assert new.ops.count("run.reliance") == (6 if base_receipts else 0)
+
+
+_REVIEWED = {"reviewed_by": "human:gate@example.com", "result": "confirmed"}
+# The document's item as a build without the column serves it, as N serves a review
+# that stored no revision, and as a build that read the absent revision as 0 would.
+_NO_FIELD = {"state": "current", "last_review": _REVIEWED}
+_NO_REVISION = {
+    "state": "current",
+    "last_review": {**_REVIEWED, "target_revision": None},
+    "rewritten_since_review": False,
+}
+_FLAGGED = {
+    "state": "current",
+    "last_review": {**_REVIEWED, "target_revision": 0},
+    "rewritten_since_review": True,
+}
+_UNREVIEWED = {"state": "never_reviewed", "rewritten_since_review": False}
+
+
+@pytest.mark.parametrize(
+    ("new", "old", "base_knows", "revisions", "failures"),
+    [
+        pytest.param(_NO_REVISION, _NO_FIELD, False, (1, 2), 0, id="older-build"),
+        pytest.param(_NO_REVISION, _NO_REVISION, True, (1, 2), 0, id="base-knows-the-column"),
+        pytest.param(_FLAGGED, _NO_FIELD, False, (1, 2), 1, id="n-reads-a-revision"),
+        pytest.param(_UNREVIEWED, _NO_FIELD, False, (1, 2), 1, id="n-reads-no-review"),
+        pytest.param(_NO_REVISION, _NO_FIELD, False, (1, 1), 1, id="no-later-revision"),
+        pytest.param(_NO_REVISION, _NO_REVISION, False, (1, 2), 1, id="older-build-has-fields"),
+        pytest.param(_NO_REVISION, _FLAGGED, True, (1, 2), 1, id="base-reads-a-revision"),
+        pytest.param(_NO_REVISION, None, False, (), 0, id="base-without-the-ops"),
+    ],
+)
+def test_a_review_stored_without_a_revision_is_read_as_each_build_knows_the_column(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    new: dict[str, object],
+    old: dict[str, object] | None,
+    base_knows: bool,
+    revisions: tuple[int, ...],
+    failures: int,
+) -> None:
+    """Fails when N flags a review stored without a revision or serves a revision for
+    it, when the gate passes without a review of the live text or a later revision,
+    when a base build without the column serves either field or one with it answers
+    otherwise than N, when the row inserted names the column, or when the text stored
+    again does not share the reviewed hash."""
+    from types import SimpleNamespace
+
+    from server.core.hashing import sha256_document_text
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if base_knows:
+        (migrations / "190_stewardship_target_revision.sql").write_text("SELECT 1;\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns: f"token:{org}:{ns}")
+    calls: list[tuple[str, str, dict[str, object], str]] = []
+    statements: list[str] = []
+    numbered = iter(revisions)
+
+    def call(build: str, op: str, body: dict[str, object], token: str) -> dict[str, object]:
+        calls.append((build, op, body, token))
+        if op == "stewardship.assign" and old is None:
+            raise AssertionError(f'{build} {op}: 404 {{"detail":"Not Found"}}')
+        return {"item": new if build == "N" else old} if op == "stewardship.get" else {}
+
+    def sql(_port: int, statement: str, *_a: object, **_k: object) -> str:
+        statements.append(statement)
+        return str(next(numbered)) if statement.startswith("SELECT revision") else ""
+
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario.review_without_revision_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert {body["namespace"] for _, _, body, _ in calls} == {"mixed-stewardship"}
+    assert {token for _, _, _, token in calls} == {"token:org:mixed-stewardship"}
+    asked = [(build, op) for build, op, _, _ in calls]
+    if old is None:
+        # A base build with no stewardship ops: nothing is inserted and nothing is read.
+        assert asked == [("N-1", "knowledge.add"), ("N-1", "stewardship.assign")]
+        assert statements == []
+        return
+    assert asked == [
+        ("N-1", "knowledge.add"),
+        ("N-1", "stewardship.assign"),
+        ("N-1", "knowledge.upsert"),
+        ("N", "stewardship.get"),
+        ("N-1", "stewardship.get"),
+    ]
+    first, again = str(calls[0][2]["content"]), str(calls[2][2]["content"])
+    assert first != again
+    assert sha256_document_text(first) == sha256_document_text(again) != ""
+    # The review row is written as a build without the column writes it, on the head
+    # read before the text is stored again.
+    assert [s.split(" ", 1)[0] for s in statements] == ["INSERT", "SELECT", "SELECT"]
+    assert statements[0].startswith("INSERT INTO loom.stewardship_events")
+    assert "target_revision" not in statements[0] and "'review'" in statements[0]
+
+
+_CAPTURED = {"written": [{"memory_key": "gate_deploys_on_tuesdays", "version": 1}]}
+
+
+def _capture_scenario(
+    tmp_path, models_line: str, old: dict | None, listed: bool
+) -> tuple[mixed_version.Scenario, list[tuple[str, str, dict]]]:
+    """A scenario whose N-1 tree's `models_bulk.py` holds `models_line`, whose N-1 answers a
+    capture with `old` and whose N lists the captured key when `listed`; and its calls."""
+    models = tmp_path / "server" / "memory" / "api" / "models_bulk.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(models_line)
+    calls: list[tuple[str, str, dict]] = []
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict) -> dict:
+        calls.append((build, op, body))
+        if op == "memory.set_from_messages":
+            return dict(old or {})
+        return {"entries": [{"memory_key": "gate_deploys_on_tuesdays"}] if listed else []}
+
+    scenario.call = call  # type: ignore[method-assign]
+    return scenario, calls
+
+
+@pytest.mark.parametrize(
+    ("old", "listed", "base_knows", "failures"),
+    [
+        pytest.param({**_CAPTURED, "ignored_args": ["proposed"]}, True, False, 0, id="older"),
+        pytest.param(_CAPTURED, True, False, 1, id="silent"),
+        pytest.param(
+            {**_CAPTURED, "ignored_args": ["proposed"], "proposed": ["gate_deploys_on_tuesdays"]},
+            False,
+            False,
+            2,
+            id="held",
+        ),
+        pytest.param({"written": [], "ignored_args": ["proposed"]}, False, False, 1, id="nothing"),
+        pytest.param(None, False, True, 0, id="base-knows-the-field"),
+    ],
+)
+def test_a_held_capture_is_served_by_a_base_build_without_the_field(
+    tmp_path, old: dict | None, listed: bool, base_knows: bool, failures: int
+) -> None:
+    """Fails when a base build that drops `proposed` silently, holds the capture or writes
+    nothing passes the gate, or when a base build that knows the field is asked."""
+    line = "    proposed: bool = False\n" if base_knows else "    proposed: list[str]\n"
+    scenario, calls = _capture_scenario(tmp_path, line, old, listed)
+    scenario.held_capture_across()
+    assert len(scenario.failures) == failures
+    if base_knows:
+        assert calls == []
+        return
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N-1", "memory.set_from_messages"),
+        ("N", "memory.list"),
+    ]
+    sent, read = calls[0][2], calls[1][2]
+    assert sent["proposed"] is True and sent["session_id"] == read["session_id"] != "-"
+
+
+_OFFER_IGNORED = {"ignored_args": ["expire_offered_before"]}
+
+
+@pytest.mark.parametrize(
+    ("old", "listed", "base_knows", "failures"),
+    [
+        pytest.param({**_CAPTURED, **_OFFER_IGNORED}, True, False, 0, id="older"),
+        pytest.param(_CAPTURED, True, False, 1, id="silent"),
+        pytest.param({"written": [], **_OFFER_IGNORED}, False, False, 1, id="nothing"),
+        pytest.param({**_CAPTURED, **_OFFER_IGNORED}, False, False, 1, id="not-served"),
+        pytest.param(None, False, True, 0, id="base-knows-the-field"),
+    ],
+)
+def test_an_offer_time_is_ignored_by_a_base_build_without_the_field(
+    tmp_path, old: dict | None, listed: bool, base_knows: bool, failures: int
+) -> None:
+    """Fails when a base build that drops `expire_offered_before` silently, writes nothing
+    or leaves its facts unserved passes the gate, or when a base build that knows the field
+    is asked."""
+    line = "    expire_offered_before: datetime | None = None\n" if base_knows else "    x: int\n"
+    scenario, calls = _capture_scenario(tmp_path, line, old, listed)
+    scenario.capture_offer_across()
+    assert len(scenario.failures) == failures
+    if base_knows:
+        assert calls == []
+        return
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N-1", "memory.set_from_messages"),
+        ("N", "memory.list"),
+    ]
+    sent, read = calls[0][2], calls[1][2]
+    assert sent["expire_offered_before"] and "proposed" not in sent
+    assert sent["session_id"] == read["session_id"] != "-"

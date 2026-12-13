@@ -39,8 +39,17 @@ When the assistant and the general LLM both use the `openai` provider, their sha
 API root must serve both Chat Completions and Responses.
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
-(`LOOM_LLM_PROVIDER`) is independent. A deployment that requires an inference
-gateway refuses the direct Vertex route. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
+(`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct
+route: while `LOOM_INFERENCE_GATEWAY_REQUIRED`, `LOOM_INFERENCE_TOKEN_URL` or
+`LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer` sends model calls through the gateway, the
+`assistant` readiness check reports `bedrock_requires_direct_route` or
+`vertex_requires_direct_route`. To use Bedrock or Vertex directly, unset those three
+settings (and `LOOM_INFERENCE_TOKEN_AUDIENCE` with the token URL); they cover every model
+call, not only the assistant's. To answer through the gateway instead, set
+`LOOM_ASSISTANT_PROVIDER` to `anthropic` or `openai`, or to `local` with
+`LOOM_LOCAL_LLM_BASE_URL` at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists; readiness reports
+`local_requires_gateway_host` while it is at another host. That local route is billed, so
+it needs `LOOM_ASSISTANT_PRICE_MODEL` unless its model is priced. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
 for workload and local credentials.
 An unknown price or missing credential refuses an answer. With auth off, so does a
 revocation list or signing keyring this process has not read within
@@ -51,9 +60,10 @@ checked against both. The `assistant` readiness check reports it as
 `retryable: false`): `revocation_list_unready` clears once the process next reads
 `loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
 `loom.signing_keys`. The required checks stay ready. A price reference
-records an estimate from the configured rate, not a provider invoice. A zero ceiling
-refuses calls. Model calls never send temperature by default and do not retry a paid
-400 to learn which fields an endpoint supports. A provider must support the streaming tool
+records an estimate from the configured rate, not a provider invoice.
+`LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the readiness check
+reports `budget_required`. Model calls never send temperature by default and do not retry
+a paid 400 to learn which fields an endpoint supports. A provider must support the streaming tool
 contract; an incompatible endpoint fails closed.
 
 Configure the total deadline, model steps, tool count, context, output, token and

@@ -19,7 +19,10 @@ export function InYourSessions({
   if (!entry || entry.in_sessions == null) return null;
   if (entry.in_sessions) {
     return (
-      <p className="mt-1 text-xs text-text-muted">In your sessions: its guide and pinned memories at session start.</p>
+      <div className="mt-1 text-xs text-text-muted">
+        <p>In your sessions: its guide and pinned memories at session start.</p>
+        <p>With the Loom coding plugins: its file rules when you edit a matching file.</p>
+      </div>
     );
   }
   if (entry.inherited) {

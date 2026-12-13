@@ -6,6 +6,10 @@ A minimal client for Loom's memory ops (`memory.set`, `memory.get`, `memory.sear
 SDK ([#53](https://github.com/ClickHouse/loom/issues/53)); the Python and TypeScript SDKs
 cover every op.
 
+The client holds no knowledge operation and sends no session protection declaration. A
+deployment with mirrored sources on refuses its session-content calls (`memory.set`,
+`memory.search` and `conversation.append`) with 409 `SESSION_PROTECTION_REQUIRED`.
+
 Two chat memory modules build on it, each its own Maven project so the client keeps no
 framework dependency:
 
@@ -57,7 +61,7 @@ loom.conversationSetLogging(true);                  // admin; off by default
 loom.conversationAppend("order-1234", "user", "Where is my order?");
 ConversationGetResult t = loom.conversationGet("order-1234", 100, 0); // a page of messages
 t.messages().forEach(m -> System.out.println(m.role() + ": " + m.content()));
-loom.conversationDelete("order-1234");             // admin; sends confirm_thread_id
+loom.conversationDelete("order-1234");             // its writer or an admin; for good
 ```
 
 An append the server did not keep (recording is off, or the turn was deleted meanwhile) is

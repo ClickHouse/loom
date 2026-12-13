@@ -144,8 +144,17 @@ response observers without making the call automatic.
 
 This control covers JSON/SSE transport observation and Session buffer ownership.
 It does not qualify framework callbacks, restored host lineage or a concrete storage
-backend. Binding a handle does not send a session protection capability declaration
-or enable mirrored-source creation.
+backend. Binding a handle alone sends no session protection declaration and does not
+enable mirrored-source creation.
+
+`declareSessionProtection: true` sends `X-Loom-Session-Protection: v1` with every
+request of the client. The declaration is the promise that text of a private source
+reaches nothing the client sends later on its own, and the handle is what keeps it:
+the option without `sessionProtection` throws a `LoomError` of category `input` from
+the constructor. A deployment with mirrored sources on answers a client that sends no
+declaration with 409 `SESSION_PROTECTION_REQUIRED` on a session-content operation and
+with `status: "denied"` on `knowledge.source.live` and the `knowledge.source.worker_*`
+operations.
 
 ## Errors
 

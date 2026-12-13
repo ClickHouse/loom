@@ -137,7 +137,7 @@ def test_chunk_text_uses_the_size_and_stride_settings(monkeypatch) -> None:
 
     monkeypatch.setattr(settings, "knowledge_chunk_size", 40)
     monkeypatch.setattr(settings, "knowledge_chunk_stride", 30)
-    structured = h._chunk_text(DOC)
+    structured = h.chunk_text(DOC)
     assert structured == chunk_document(DOC, size=40, stride=30)
     assert any(c.section_path for c in structured)
 
@@ -150,8 +150,8 @@ def test_a_stride_past_the_size_steps_one_window_so_no_text_is_skipped(monkeypat
 
     monkeypatch.setattr(settings, "knowledge_chunk_size", 40)
     monkeypatch.setattr(settings, "knowledge_chunk_stride", 55)
-    assert h._chunk_text(DOC) == chunk_document(DOC, size=40, stride=40)
-    assert h._chunk_text(DOC) != chunk_document(DOC, size=40, stride=55)
+    assert h.chunk_text(DOC) == chunk_document(DOC, size=40, stride=40)
+    assert h.chunk_text(DOC) != chunk_document(DOC, size=40, stride=55)
 
 
 def test_a_fence_closes_only_on_its_own_run_at_least_as_long() -> None:

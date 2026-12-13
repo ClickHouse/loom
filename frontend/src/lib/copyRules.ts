@@ -9,8 +9,9 @@ import { isRecord } from "./guards";
 /** A rule's name as the server takes one (`server/memory/domain/copy_rules.py`). */
 export const RULE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** The server's bounds on a condition's text, a tag list and the update window. */
-export const LIMITS = { text: 256, tags: 50, days: 3650 } as const;
+/** The server's bounds on a condition's text, a tag list, the update window, and the
+ *  readers and the window of a served-to condition. */
+export const LIMITS = { text: 256, tags: 50, days: 3650, readers: 20, servedDays: 90 } as const;
 
 /** The types the dialog offers. A profile and a definition are never copied by a rule, and
  *  a rule saved elsewhere with another type keeps it. */
@@ -25,6 +26,15 @@ export const COPY_RULES_ABSENT = "Copy rules are not available on this deploymen
 
 const isText = (v: unknown): v is string => typeof v === "string" && v !== "";
 const isTags = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every(isText);
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1;
+
+/** A served-to condition in words; null unless it holds its two numbers and nothing else. */
+function servedWords(v: unknown): string | null {
+  if (!isRecord(v) || Object.keys(v).some((k) => k !== "readers" && k !== "within_days")) return null;
+  const { readers, within_days: days } = v;
+  if (!isCount(readers) || !isCount(days)) return null;
+  return `served to at least ${readers} ${readers === 1 ? "reader" : "readers"} in ${days} ${days === 1 ? "day" : "days"}`;
+}
 
 /** Each condition's words, in the order a rule states them; null for a value the condition
  *  does not take. */
@@ -42,11 +52,13 @@ const WORDS: Record<keyof CopyRuleConditions, (v: unknown) => string | null> = {
         : `updated in the last ${v} days`
       : null,
   agent: (v) => (isText(v) ? `from agent ${v}` : null),
+  served_to: servedWords,
 };
 
 const KNOWN = Object.keys(WORDS) as (keyof CopyRuleConditions)[];
 
-/** The conditions that select; the update window and the agent only narrow a rule. */
+/** The conditions that select; the update window, the agent and served-to only narrow a
+ *  rule. */
 const SELECTING = ["memory_type", "key_prefix", "tags_all", "tags_any", "pinned", "verified"] as const;
 
 /** Whether the conditions hold one that selects. */
@@ -81,6 +93,9 @@ export interface ConditionsForm {
   /** The window as typed; "" for none. */
   days: string;
   agent: string;
+  /** The served-to condition's readers and days as typed; "" for none. Both or neither. */
+  servedReaders: string;
+  servedDays: string;
 }
 
 export const EMPTY_FORM: ConditionsForm = {
@@ -92,6 +107,8 @@ export const EMPTY_FORM: ConditionsForm = {
   verified: false,
   days: "",
   agent: "",
+  servedReaders: "",
+  servedDays: "",
 };
 
 /** The conditions the fields state: only the ones that are set. A key prefix and an agent
@@ -99,6 +116,8 @@ export const EMPTY_FORM: ConditionsForm = {
  *  space at either end is part of the rule, and a save without it would select other keys. */
 export function toConditions(form: ConditionsForm): CopyRuleConditions {
   const days = form.days.trim();
+  const readers = form.servedReaders.trim();
+  const servedDays = form.servedDays.trim();
   return {
     ...(form.type && { memory_type: form.type }),
     ...(form.keyPrefix.trim() && { key_prefix: form.keyPrefix }),
@@ -108,6 +127,7 @@ export function toConditions(form: ConditionsForm): CopyRuleConditions {
     ...(form.verified && { verified: true as const }),
     ...(days && { updated_within_days: Number(days) }),
     ...(form.agent.trim() && { agent: form.agent }),
+    ...(readers && servedDays && { served_to: { readers: Number(readers), within_days: Number(servedDays) } }),
   };
 }
 
@@ -122,6 +142,8 @@ export function formOf(conditions: CopyRuleConditions): ConditionsForm {
     verified: conditions.verified === true,
     days: conditions.updated_within_days === undefined ? "" : String(conditions.updated_within_days),
     agent: conditions.agent ?? "",
+    servedReaders: conditions.served_to === undefined ? "" : String(conditions.served_to.readers),
+    servedDays: conditions.served_to === undefined ? "" : String(conditions.served_to.within_days),
   };
 }
 

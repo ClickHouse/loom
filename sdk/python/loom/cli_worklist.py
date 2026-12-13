@@ -16,8 +16,9 @@ names the error code. Nothing there says whether anything of the kind waits.
 `--kind K` also lists that kind: at most `--limit` rows (default: the operation's),
 with how many of the kind's total they are. A memory row prints its key, its writer, how
 often its key was served to agents in the window and how long ago it was written; it
-never prints a value. Anything else that waits prints its label, its state, what it
-names and for how long it has waited.
+never prints a value. A row of `evidence_changed` prints after its key whether the
+document it cites changed (`source_changed`) or is gone (`source_gone`). Anything else
+that waits prints its label, its state, what it names and for how long it has waited.
 
 `--json` prints the operation's answer.
 
@@ -80,12 +81,17 @@ def _not_listed_line(kind: Mapping[str, Any]) -> str:
 
 
 def _item_line(item: Mapping[str, Any], served_recorded: bool) -> str:
-    """One memory row: its key, its writer, its key's served reads and its age."""
+    """One memory row: its key, the state its kind gives it, its writer, its key's
+    served reads and its age."""
     writer = _line(item.get("agent") or "-")
     for name, label in (("user_id", "user"), ("session_id", "session")):
         if item.get(name) not in (None, "", "-"):
             writer += f", {label} {_line(item[name])}"
-    cells = [_line(item.get("memory_key")), f"by {writer}"]
+    cells = [_line(item.get("memory_key"))]
+    # Only a row of changed evidence carries one: what happened to the document it cites.
+    if item.get("state"):
+        cells.append(_line(item["state"]))
+    cells.append(f"by {writer}")
     # With no served read recorded in the window, a count of 0 is not the row's own.
     if served_recorded:
         cells.append(

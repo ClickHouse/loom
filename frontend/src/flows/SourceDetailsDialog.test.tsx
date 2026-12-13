@@ -1,6 +1,8 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { cleanup, render, screen, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccessRule, KnowledgeSourceDetail } from "../lib/knowledgeSources";
+import type { AccessRule, HeldDocument, KnowledgeSourceDetail } from "../lib/knowledgeSources";
+import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
@@ -355,6 +357,92 @@ describe("SourceDetailsDialog", () => {
     expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document."]);
   });
 
+  /** A source worker's registration as any reader of the collection is answered it. */
+  const WORKER: KnowledgeSourceDetail = {
+    ...DETAIL,
+    kind: "mcp",
+    credential_mode: "worker",
+    access: "mirrored",
+    created_by: "",
+    items: [],
+    config: {},
+    documents: [],
+    sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    worker: { mode: "live", interval_seconds: null, resource_count: 2 },
+  };
+  const SELECTED = "Only the selected resources; nothing is added later.";
+  async function workerRule(access_rule: AccessRule, worker = WORKER.worker) {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...WORKER, worker, access_rule });
+    collection();
+    await screen.findByText("A worker source's documents are not shown.");
+  }
+
+  it("words current team access", async () => {
+    await workerRule({
+      reader_policy: "current_team_access",
+      reason: "",
+      stores_copy: false,
+      later_matches: false,
+      limits: [],
+    });
+    expect(rowLines("Access")).toEqual([
+      "The source's owner reads it, and each member of this collection who links their own account reads it through that account.",
+    ]);
+    expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
+  });
+
+  it("says read live, no copy stored", async () => {
+    await workerRule({ reader_policy: "owner_only", reason: "", stores_copy: false, later_matches: false, limits: [] });
+    // No copy exists, so the sentence names none, and no token line: a worker source
+    // has no permission listing.
+    expect(rowLines("Access")).toEqual(["Only the source's owner reads it, whoever can see this collection."]);
+    expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
+    expect(screen.queryByText(TOKEN)).toBeNull();
+    expect(screen.queryByText(OWNER_LIVE)).toBeNull();
+    cleanup();
+    // A snapshot keeps one.
+    await workerRule(
+      { reader_policy: "owner_only", reason: "", stores_copy: true, later_matches: false, limits: [] },
+      { mode: "snapshot", interval_seconds: null, resource_count: 2 },
+    );
+    expect(rowLines("Access")).toEqual(["Only the source's owner reads the copies, whoever can see this collection."]);
+    expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document.", SELECTED]);
+  });
+
+  it("words copies turned off", async () => {
+    await workerRule(
+      {
+        reader_policy: "unavailable",
+        reason: "worker_copies_off",
+        stores_copy: null,
+        later_matches: false,
+        limits: [],
+      },
+      { mode: "snapshot", interval_seconds: null, resource_count: 2 },
+    );
+    expect(rowLines("Access")).toEqual([
+      "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
+    ]);
+    // A copy written earlier may still be stored, so the row claims neither state.
+    expect(rowLines("Copies")).toEqual([SELECTED]);
+  });
+
+  it("words a paused source", async () => {
+    await workerRule({
+      reader_policy: "unavailable",
+      reason: "worker_paused",
+      stores_copy: false,
+      later_matches: false,
+      limits: [],
+    });
+    expect(rowLines("Access")).toEqual(["Nobody can read this source while it is paused."]);
+    cleanup();
+    // A registration the server cannot read states no rule, and no fact about a copy.
+    await workerRule({ reader_policy: "not_stated", reason: "", stores_copy: null, later_matches: null, limits: [] });
+    expect(rowLines("Access")).toEqual(["This server does not say who can read the copies."]);
+    expect(screen.queryByText("Copies")).toBeNull();
+  });
+
   const CHECKED: AccessRule = {
     reader_policy: "source_permission_checked",
     reason: "",
@@ -547,5 +635,109 @@ describe("SourceDetailsDialog", () => {
     collection();
     await screen.findByText("Runbook");
     expect(screen.getByText("Connected by").nextElementSibling).toHaveTextContent("alice");
+  });
+});
+
+describe("the files a required suite holds", () => {
+  const SHA_A = "51".repeat(32);
+  const SHA_B = "a7".repeat(32);
+  const file = (source_uri: string, content_sha256: string, state = "failed"): HeldDocument => ({
+    source_uri,
+    suite: "finance",
+    revision: 3,
+    state,
+    passed: 4,
+    failed: state === "failed" ? 2 : 0,
+    unavailable: 0,
+    content_sha256,
+  });
+  const HEADING = "Held by a required regression suite";
+  const open = () =>
+    render(<SourceDetailsDialog org="acme" namespace="docs" name="design-docs" noun="namespace" onClose={() => {}} />);
+  const answer = (sync: Partial<KnowledgeSourceDetail["sync"]>) =>
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      sync: { ...DETAIL.sync, status: "ok", error: "", ...sync },
+    });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("the details list each held file and copy its hash", async () => {
+    const copied = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: copied } });
+    // A token narrowed below the namespace is served the second file with no state.
+    const narrowed = { ...file("drive/tax.md", SHA_B, ""), passed: null, failed: null, unavailable: null };
+    answer({ checks_held: [file("drive/refunds.md", SHA_A), narrowed], checks_held_total: 2 });
+    const { baseElement } = open();
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    expect(section).toHaveTextContent(
+      "These files changed at the source and wait for passing results. The stored revision of each stays served.",
+    );
+    const [first, second] = within(section).getAllByRole("listitem");
+    expect(first).toHaveTextContent("drive/refunds.md");
+    expect(first).toHaveTextContent("Suite finance, revision 3");
+    // The state reads as the Proposals list words it.
+    expect(first).toHaveTextContent("2 failed");
+    expect(first).toHaveTextContent(SHA_A);
+    expect(second).toHaveTextContent("drive/tax.md");
+    expect(second).toHaveTextContent(`Suite finance, revision 3${SHA_B}`);
+    await userEvent.click(within(second).getByRole("button", { name: "Copy hash of drive/tax.md" }));
+    expect(copied).toHaveBeenCalledWith(SHA_B);
+    await userEvent.click(within(first).getByRole("button", { name: "Copy hash of drive/refunds.md" }));
+    expect(copied).toHaveBeenLastCalledWith(SHA_A);
+    expect(section).not.toHaveTextContent("more");
+    expect(section).toHaveTextContent(
+      "An administrator of the namespace records passing results for a hash from a runner, under the document's address; the next sync writes the file.",
+    );
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  it("more held files than listed are counted", async () => {
+    answer({ checks_held: [file("drive/refunds.md", SHA_A)], checks_held_total: 23 });
+    open();
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    expect(within(section).getAllByRole("listitem")).toHaveLength(1);
+    expect(section).toHaveTextContent("and 22 more");
+  });
+
+  it("an assigned source's details list its held documents", async () => {
+    // A worker source's sync row and documents are withheld; the held list is drawn from
+    // the count the server sent, for a source assigned to a worker subject too.
+    const uri = `source-doc:11111111-2222-4333-8444-000000000005:${"c4".repeat(32)}`;
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:docs-sync",
+      managed_by: "sa:host-control",
+      created_by: "",
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "ok", error: "", checks_held: [file(uri, SHA_A)], checks_held_total: 3 },
+    });
+    open();
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    expect(screen.getByText("A worker source's documents are not shown.")).toBeInTheDocument();
+    const [held] = within(section).getAllByRole("listitem");
+    expect(held).toHaveTextContent(uri);
+    expect(held).toHaveTextContent("Suite finance, revision 3");
+    expect(held).toHaveTextContent("2 failed");
+    expect(held).toHaveTextContent(SHA_A);
+    expect(within(held).getByRole("button", { name: `Copy hash of ${uri}` })).toBeInTheDocument();
+    expect(section).toHaveTextContent("and 2 more");
+  });
+
+  it("a mirrored source shows no held list", async () => {
+    // The server answers a source whose copies are in a mirror no held file.
+    answer({ checks_held: [], checks_held_total: 0 });
+    open();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText(HEADING)).toBeNull();
+    cleanup();
+    // A server a release behind sends neither field.
+    answer({});
+    open();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText(HEADING)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Copy hash/ })).toBeNull();
   });
 });

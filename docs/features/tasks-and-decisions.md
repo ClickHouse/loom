@@ -289,7 +289,8 @@ reason is stated.
 
 The stage is kept on the row, not the record: `context.pack` lists a proposed decision as `→ proposed: <outcome>`, and
 `decision.precedents` and `decision.chain` answer its `stage`, read from the tag on the row that holds the record (a
-decision whose outcome is recorded reads as decided).
+decision whose outcome is recorded reads as decided). A user's profile leaves a proposed decision out until it is
+recorded as decided or its outcome is recorded ([structured profiles](./memory/working-memory-and-profiles.md#structured-profiles)).
 
 `decision.outcome` drops the stage, since an outcome records that the decision was acted on: the statement then reads
 `Decided … Realized: …`. Recording the decision again with `stage: "decided"` drops it too. `decision.record` ignores a
@@ -308,7 +309,8 @@ extracted rows that are not pinned or attested and extract it again, which reads
 - **Files**: `files` sets the row's files as on `memory.set`; unset, they are detected from the stored fields, never
   from the realized outcome. `memory.for_file` serves the decision before an edit of a file it names, as it is,
   `(pinned)` when pinned and `(source changed)` once tagged `source-changed`
-  ([how the block reads](../concepts/memory.md#tags-entities-and-files)).
+  ([how the block reads](../concepts/memory.md#tags-entities-and-files)). With `include_taken_up`, a decision of a
+  namespace the caller took up prints on one capped line headed `Decision (namespace "<namespace>", by <author>, …)`.
 - **Source**: `source_resource_id` and `source_class` set those columns as on `memory.set`; `source_resource_id`
   cites the document the decision was taken from.
 - **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags. It drops the

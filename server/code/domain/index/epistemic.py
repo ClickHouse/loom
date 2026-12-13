@@ -28,7 +28,9 @@ in fact exact. Both are knowable from what the handler already holds:
                                          run skipped: its line and caller come
                                          from content that tier never saw; or a
                                          seed in such a file, whose own calls
-                                         and callers may be missing; for an
+                                         and callers may be missing, or a
+                                         symbol a callees walk expanded past
+                                         its seeds, whose calls may be; for an
                                          incoming answer, any file the
                                          namespace holds marked skipped, which
                                          may hold a caller no edge shows
@@ -51,7 +53,7 @@ CAUSE_AMBIGUOUS = "ambiguous_calls"
 CAUSE_DISPATCH = "dispatch_seeds_missing"
 CAUSE_TREESITTER = "treesitter_only_files"
 CAUSE_EXTERNAL = "external_calls"
-# A constructor seed with an empty walk in a namespace whose index predates constructor
+# A constructor seed with an empty walk in a namespace whose index may lack constructor
 # calls through factories (`std::make_shared<T>`): the class may be constructed on every
 # other line and the graph would not know. Cleared once the tier that answers for the
 # seed carries them.

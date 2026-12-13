@@ -92,7 +92,8 @@ async def whoami(request: Request) -> dict[str, object]:
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
     flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
     with a `platform_admin` the token does not wield counted as `writer`. A
-    token with `ns_roles` acts by those instead.
+    token with `ns_roles` acts by those instead. `delegated`: the token carries a
+    `creator`, so it acts within that account's live grants.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -142,6 +143,7 @@ async def whoami(request: Request) -> dict[str, object]:
         "roles": [r.name for r in info.roles],
         "wielded_roles": [r.name for r in info.wielded_roles],
         "is_service_account": info.is_service_account,
+        "delegated": bool(info.creator),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),

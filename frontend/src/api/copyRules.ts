@@ -19,6 +19,9 @@ export type CopyRuleConditions = {
   verified?: true;
   updated_within_days?: number;
   agent?: string;
+  /** At least `readers` readers other than the writer were served the memory's current
+   *  content within `within_days` days; needs read receipts on. */
+  served_to?: { readers: number; within_days: number };
 };
 
 /** The schedule a rule's owner consented to. */

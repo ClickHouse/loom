@@ -75,10 +75,13 @@ export const OP_MIN_ROLE = {
   "knowledge.source.rotate": ADMIN,
   "knowledge.source.remove": WRITER,
   "knowledge.source.sync_now": WRITER,
+  // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
+  "code.repo.set_documents": ADMIN,
   // The Library's gaps tile lists other people's questions.
   "knowledge.gaps.list": ADMIN,
-  // Proposal acceptance requires an authenticated human administrator.
-  "memory.proposal_decide": ADMIN,
+  // A writer decides the session memories it wrote in a namespace that is its own; an
+  // administrator decides the rest, and acceptance needs a human one.
+  "memory.proposal_decide": WRITER,
   // The Review queue badge counts the skill drafts that wait only for a role that decides
   // on them, and the queue's Skills tab lists them for the same role.
   "skill.decide": ADMIN,
@@ -118,6 +121,7 @@ export type RowOp = Extract<
   | "knowledge.source.rotate"
   | "knowledge.source.remove"
   | "knowledge.source.sync_now"
+  | "code.repo.set_documents"
 >;
 
 /** The fields of a `code.repos` row that `canCallOn` reads. */
@@ -127,17 +131,20 @@ export type RepoRow = Pick<CodeRepoSummary, "org" | "namespace" | "my_role" | "m
  * Whether the caller may call `op` on the namespace of one `code.repos` row, by the rule
  * `server/auth/authz.py::check_authorized` applies, from the token's claims and the
  * row's `my_role` (the caller's grant there, else, on a row that is not restricted, an
- * inheriting service account's creator's) and `my_status` (from the caller's own rows):
+ * inheriting service account's creator's; a delegated token's creator's within its claim)
+ * and `my_status` (from the caller's own rows):
  * - auth off with no bearer: the server checks nothing. With a stored token or the
  *   proxy's header, or before whoami has loaded, the claims are unknown here, so only
  *   the grant counts and a restricted namespace offers nothing;
+ * - a delegated token (whoami's `delegated`): `my_role` is already the role its gate
+ *   admits, so that alone counts;
  * - a restricted namespace (`_check_restricted`): a token of its org naming it, a claim
  *   reaching the op's role, and a grant reaching it too. No claim widens it;
  * - otherwise a grant that reaches the role, or a claim that does on a token covering
  *   the namespace (named, or `*`); a token naming a namespace where its subject holds a
  *   grant or a request is held to that grant (`claim_cap`).
  * It cannot follow what whoami and the row do not carry: per-namespace token roles,
- * `ns_write`, delegation, a revoked grant row that still caps a claim, the restricted
+ * `ns_write`, a revoked grant row that still caps a claim, the restricted
  * kill switch and grants under other alias spellings. The server stays the authority.
  */
 export function canCallOn(op: RowOp, row: RepoRow, whoami: WhoAmI | null): boolean {
@@ -146,6 +153,7 @@ export function canCallOn(op: RowOp, row: RepoRow, whoami: WhoAmI | null): boole
   const min = RANK[OP_MIN_ROLE[op].min];
   const grant = row.my_role ? RANK[row.my_role] : 0;
   if (!whoami || isAuthDisabled()) return row.classification !== "restricted" && grant >= min;
+  if (whoami.delegated) return grant >= min;
   const claim = Math.max(0, ...wieldedRoles(whoami).map((r) => CLAIM_RANK[r.toLowerCase()] ?? 0));
   const namespaces = whoami.namespaces ?? [];
   const inOrg = whoami.org === "*" || whoami.org === row.org;

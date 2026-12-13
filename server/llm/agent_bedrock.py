@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, ClassVar
 
 from server.clients import bedrock
 from server.clients._http import get_model_client, refuse_off_gateway
@@ -109,6 +109,10 @@ async def _signed_request(
 
 
 class BedrockAgentModel:
+    # The module that reports this client's usage (usage meter): this one fills
+    # `Turn.usage`, and the answer's loop reports it.
+    usage_reporter: ClassVar[str] = "server.assistant.app.agent"
+
     def __init__(self, model: str) -> None:
         self.model = model
 

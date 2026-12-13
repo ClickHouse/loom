@@ -1,5 +1,6 @@
 """Read connections from a worker-owned KV v2 secret mount, and write the ones a person
-authorizes: a binding record created once and a token record beside it."""
+authorizes: a binding record created once, revoked when the person disconnects, and a
+token record beside it."""
 
 from __future__ import annotations
 
@@ -344,26 +345,36 @@ class VaultCredentialStore:
         if status not in {204, 404}:
             raise ReadFailure("unavailable")
 
+    async def _binding(self, connection_id: UUID) -> tuple[CredentialRecord, int] | None:
+        """The record at a connection's path and its version, whatever its state, binding
+        or generation; None for a path that holds no record the mount still serves."""
+        found = await self._read(self._record_url(connection_id), _Reply[CredentialRecord])
+        if found is None:
+            return None
+        record, metadata = found
+        if record is None or metadata.destroyed or _deleted(metadata.deletion_time):
+            return None
+        return record, metadata.version
+
+    async def read_binding(self, connection_id: UUID) -> CredentialRecord | None:
+        """The record at a connection's path, whatever its state, binding or generation;
+        None for a path that holds none. It serves no credential: `get` is the read that
+        checks a record before a read uses it."""
+        found = await self._binding(connection_id)
+        return None if found is None else found[0]
+
     async def mark_revoked(self, connection_id: UUID) -> bool:
         """Revoke the binding record of a connection a person authorized. False for a
         missing record and for one that is not `oauth`, which is left as it was."""
-        url = self._record_url(connection_id)
         for _attempt in range(2):
-            found = await self._read(url, _Reply[CredentialRecord])
-            if found is None:
+            found = await self._binding(connection_id)
+            if found is None or found[0].auth != "oauth":
                 return False
-            record, metadata = found
-            if (
-                record is None
-                or metadata.destroyed
-                or _deleted(metadata.deletion_time)
-                or record.auth != "oauth"
-            ):
-                return False
+            record, version = found
             if record.state == "revoked":
                 return True
             revoked = record.model_copy(update={"state": "revoked"})
             # Replaces only the version read: after a write that came between, read again.
-            if await self._write(url, revoked, version=metadata.version):
+            if await self._write(self._record_url(connection_id), revoked, version=version):
                 return True
         raise ReadFailure("unavailable")

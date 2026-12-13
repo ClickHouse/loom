@@ -2,7 +2,7 @@
 // before and after the search body loads (components/HeaderSearch.tsx).
 import type { MyNamespaceEntry } from "../api";
 import { claimReason } from "./assistantClaims";
-import { chatOff } from "./assistantDock";
+import { chatOff, settingUp } from "./assistantDock";
 import type { AssistantReason } from "./assistantLayout";
 import { isMemoryNamespace } from "./namespace";
 
@@ -13,7 +13,7 @@ export const ASK_PLACEHOLDER = "Search or ask a question";
  *  failure or a token state out of date doesn't block it: the card stays and says the refusal
  *  it causes. */
 export function blocksCard(reason: AssistantReason | null): boolean {
-  return !!reason && reason.kind !== "failing" && reason.kind !== "token_state";
+  return !!reason && !settingUp(reason.kind);
 }
 
 /** Whether the search can offer Ask AI in this namespace: the chat on, no reason that

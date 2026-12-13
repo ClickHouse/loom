@@ -147,7 +147,7 @@ def mirror(tmp_path: Path) -> tuple[str, str]:
 
 @pytest.fixture
 def fresh_mirror_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(review_brief_sources, "_mirror_cache", {})
+    review_brief_sources._mirror_cache.clear()
 
 
 @pytest.mark.asyncio
@@ -220,7 +220,7 @@ async def test_mirror_merge_facts_finds_the_merge_by_subject_not_body_and_caches
 
 
 @pytest.mark.asyncio
-async def test_mirror_cache_is_bounded_and_evicts_the_oldest_entry(
+async def test_mirror_cache_is_bounded_and_evicts_the_least_recently_read_entry(
     monkeypatch: pytest.MonkeyPatch, fresh_mirror_cache: None
 ) -> None:
     from server.code.app.index import gitrepo
@@ -229,14 +229,12 @@ async def test_mirror_cache_is_bounded_and_evicts_the_oldest_entry(
         return ""
 
     monkeypatch.setattr(gitrepo, "run", no_merge)
-    monkeypatch.setattr(review_brief_sources, "_MIRROR_CACHE_MAX", 3)
-    for n in range(1, 5):
+    monkeypatch.setattr(review_brief_sources._mirror_cache, "_maxsize", 3)
+    for n in (1, 2, 3, 1, 4):  # PR 1 read again before PR 4: PR 2 is the least recent
         assert await review_brief_sources.mirror_merge_facts("g", "master", n) is None
-    assert list(review_brief_sources._mirror_cache) == [
-        ("g", "master", 2),
-        ("g", "master", 3),
-        ("g", "master", 4),
-    ]
+    cache = review_brief_sources._mirror_cache
+    assert len(cache) == 3 and ("g", "master", 2) not in cache
+    assert all(("g", "master", n) in cache for n in (1, 3, 4))
 
 
 # ---- handler: ledger miss → mirror -------------------------------------------
@@ -661,7 +659,7 @@ STALE = f"code.review_brief: stale_brief_served ({h.REBUILD_FAILED})"
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The clock of the TTL caches, the rebuild hold's among them, moved only by the test;
     the event loop keeps the real one."""
-    from server.code.app import ttl_cache
+    from server.core import ttl_cache
 
     c = ManualClock(t=time.monotonic())
     monkeypatch.setattr(ttl_cache, "time", c)
@@ -1087,6 +1085,23 @@ async def test_a_rebuild_that_builds_nothing_is_tried_once_per_version(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["not_stored", "held", "found_nothing"])
+async def test_a_stale_brief_is_never_complete(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A stale brief is served with `stale_brief_served`, whether the read did not build it,
+    its rebuild failed and is held, or a build found nothing to replace it with."""
+    demo["repo"].stored = await _stale_row(
+        demo, **({h.FOUND_NOTHING_FOR: rb.PAYLOAD_VERSION} if case == "found_nothing" else {})
+    )
+    if case == "held":
+        _diff_fails(monkeypatch)
+    out, notes = await _read(**({"store": False} if case == "not_stored" else {}))
+    assert out.source == "precomputed" and out.complete is False
+    assert any(n.startswith("code.review_brief: stale_brief_served") for n in notes)
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_that_builds_nothing_writes_nothing_over_a_newer_or_a_deleted_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1454,11 +1469,15 @@ def _wire_open_build(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> N
     async def _merge_base(git_dir: str, a: str, b: str) -> str:
         return DEMO_PARENT
 
+    async def _tips(git_dir: str, *refs: str) -> dict[str, str]:
+        return dict.fromkeys(refs, "b" * 40)
+
     async def _names(git_dir: str, base: str, head: str, **kw: Any) -> list[str]:
         return list(DEMO_FACTS["files"])
 
     monkeypatch.setattr(h, "history_dir", _history_dir)
     monkeypatch.setattr(gitrepo_mod, "merge_base", _merge_base)
+    monkeypatch.setattr(gitrepo_mod, "ref_tips", _tips)
     monkeypatch.setattr(gitrepo_mod, "diff_name_only", _names)
 
 
@@ -1466,10 +1485,10 @@ def _wire_open_build(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> N
 async def test_an_open_read_without_a_merge_base_notes_it_and_writes_no_marker(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    """An open PR's head the mirror finds no merge base for (a git call that failed,
-    unrelated histories) builds nothing and notes it: a rebuild writes no marker and is
-    held, served with the same notes and no git call until the hold lapses, and a read with
-    no stored brief answers with the same note and `overlay_note`."""
+    """An open PR's head the mirror finds no merge base for (unrelated histories) builds
+    nothing and notes it: a rebuild writes no marker and is held, served with the same
+    notes and no git call until the hold lapses, and a read with no stored brief answers
+    with the same note and `overlay_note`."""
     import server.code.app.index.gitrepo as gitrepo_mod
 
     repo = demo["repo"]
@@ -1519,6 +1538,66 @@ async def test_an_open_build_without_its_items_row_answers_unstored(
     out, notes = await _read(open=True)
     assert out.source == "built" and out.stored is False and repo.inserted == []
     assert notes[0].startswith("code.review_brief: pr_item_unread")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failing", "note"),
+    [
+        ("ref_tips", "git_mirror: open_head_unread (GitError)"),
+        ("merge_base", "git_mirror: merge_base_unread (GitError)"),
+    ],
+)
+async def test_an_open_pr_whose_mirror_read_failed_is_missing_and_not_complete(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str, note: str
+) -> None:
+    """A failed git read of the open PR's head or merge base is not an absence: no brief,
+    `error`, and `degraded` names the read."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    async def _broken(*a: Any, **kw: Any) -> Any:
+        raise gitrepo_mod.GitError("bad pack", 128)
+
+    _wire_open_build(demo, monkeypatch)
+    if failing == "merge_base":
+        _open_at_head(monkeypatch)
+    monkeypatch.setattr(gitrepo_mod, failing, _broken)
+    out, notes = await _read(open=True)
+    assert out.source == "missing" and out.complete is False and out.overlay_note == "error"
+    assert notes == [note] and demo["repo"].inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tip_read", ["absent", "failed"])
+async def test_an_open_build_reads_the_branch_tip_before_the_merge_base(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tip_read: str
+) -> None:
+    """A mirror without the branch has no base to read, which git is not asked for: no
+    brief, `no_merge_base`, noted so a rebuild is held. A tip read that fails is noted as
+    a failed read."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    async def _tip(git_dir: str, branch: str) -> str:
+        if tip_read == "failed":
+            raise gitrepo_mod.GitError("bad pack", 128)
+        return ""
+
+    async def _merge_base(*a: Any) -> str:
+        raise AssertionError("no tip to read a merge base against")
+
+    _wire_open_build(demo, monkeypatch)
+    _open_at_head(monkeypatch)
+    monkeypatch.setattr(gitrepo_mod, "branch_tip", _tip)
+    monkeypatch.setattr(gitrepo_mod, "merge_base", _merge_base)
+    out, notes = await _read(open=True)
+    absent = tip_read == "absent"
+    assert out.source == "missing" and out.complete is False
+    assert out.overlay_note == ("no_merge_base" if absent else "error")
+    assert notes == [
+        "git_mirror: brief_missing (no_merge_base)"
+        if absent
+        else "git_mirror: branch_tip_unread (GitError)"
+    ]
 
 
 @pytest.mark.asyncio

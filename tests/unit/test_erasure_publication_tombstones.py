@@ -131,6 +131,8 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
             return [{"units": 3}]
 
         async def fetchval(self, sql, *args):
+            if "pg_try_advisory" in sql:
+                return True
             erasure_only = "('identity','erased_identity')" not in sql
             return bool(scope and (not erasure_only or scope != "identity"))
 
@@ -228,9 +230,9 @@ async def test_native_retirement_rechecks_on_its_only_connection(
             assert borrowed
             return []
 
-        async def fetchval(self, *args):
+        async def fetchval(self, sql, *args):
             assert borrowed
-            return None
+            return True if "pg_try_advisory" in sql else None
 
     connection = Connection()
 
@@ -283,8 +285,8 @@ async def test_a_recalled_heads_embedding_is_published(monkeypatch):
         async def fetch(self, *args):
             return []
 
-        async def fetchval(self, *args):
-            return None
+        async def fetchval(self, sql, *args):
+            return True if "pg_try_advisory" in sql else None
 
     @asynccontextmanager
     async def transaction():
@@ -384,6 +386,8 @@ async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(
 
             async def fetchval(self, *args):
                 assert borrowed
+                if "pg_try_advisory" in args[0]:
+                    return True
                 return args[3] == (user or "-") and scope in {
                     "namespace",
                     "user_id",

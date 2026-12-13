@@ -314,7 +314,8 @@ export function Spending() {
           )}
           <div className="mt-2 flex items-baseline justify-between gap-3">
             <div className="text-xs text-text-muted leading-relaxed">
-              Rolling 24h sum of upstream model and embedding cost on this namespace. {COST_CAP_EFFECT}
+              Upstream model and embedding cost on this namespace over the current hour and the 24 before it.{" "}
+              {COST_CAP_EFFECT}
             </div>
             <BudgetCapEditor
               org={identity.org}

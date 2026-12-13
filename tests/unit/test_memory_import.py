@@ -25,6 +25,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import (
     REFUSED,
+    REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
 )
@@ -133,8 +134,10 @@ class _StoreCH(StubCH):
             return [
                 {
                     "head_sha": r["content_sha256"],
+                    "session_id": r["session_id"],
                     "memory_key": r["memory_key"],
                     "memory_id": r["memory_id"],
+                    "head_tags": r["tags"],
                 }
                 for r in heads
                 if r["content_sha256"] in params["shas"]
@@ -173,11 +176,8 @@ def harness(monkeypatch: pytest.MonkeyPatch):
     what it leaves: embedding rows, usage events and audit rows. `verdicts` scripts the
     conflict check per value (clear otherwise); `blacklist` names a refused substring."""
     import server.core.ch as ch_mod
-    from server.settings import settings
 
     no_delete_in_flight(monkeypatch)
-    # One conflict statement per fact: the scripted check stands in for it.
-    monkeypatch.setattr(settings, "memory_write_candidate_batch", 0)
     real_client = ch_mod.get_client
     stubs: list[Any] = []
 
@@ -583,7 +583,8 @@ async def test_a_key_restored_after_its_delete_is_unchanged(harness) -> None:
 
 
 def test_every_verdict_a_bulk_write_refuses_names_its_check() -> None:
-    assert set(_import_mod._CHECK_OF) == REFUSED
+    # rejected_before refuses only a session capture held for review, which no import is.
+    assert set(_import_mod._CHECK_OF) == REFUSED - {REJECTED_BEFORE}
 
 
 @pytest.mark.asyncio

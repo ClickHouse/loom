@@ -91,6 +91,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "label",
         "status",
         "decision",
+        # memory.set_from_messages: whether the capture asked to wait for its writer's
+        # review, so the share of held captures is one GROUP BY away.
+        "proposed",
         "outcome",
         "kind",
         "scope",
@@ -311,6 +314,11 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
         "verdict_counts",
         "reason_counts",
+        # memory.instructions_plan: whether the call only counted rules (the session-start
+        # offer's refresh) and when the plugin last printed that offer, so offer → plan
+        # conversion is one query.
+        "count_only",
+        "offer_shown_at",
     }
 )
 
@@ -599,6 +607,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
     aside); `out_ch_share_wait_ms` and `out_ch_share_peak`, the longest wait for a slot of
     the pool's share and the most share slots held at once; `out_pg_statements`,
     `out_pg_elapsed_ms`, `out_pg_wait_ms` from the bag's pooled Postgres statements and wait;
+    `out_provider_wait_ms`, its waits on model providers, which its Loom time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
     and, when the handler marked stages of its own and the result carries no
@@ -632,6 +641,9 @@ def request_work_columns(work: Any) -> dict[str, str]:
             pg_elapsed_ms = float(getattr(work, "pg_elapsed_ms", 0.0) or 0.0)
             out[RESULT_PREFIX + "pg_elapsed_ms"] = f"{pg_elapsed_ms:.1f}"
             out[RESULT_PREFIX + "pg_wait_ms"] = f"{pg_wait_ms:.1f}"
+        provider_wait_ms = float(getattr(work, "provider_wait_ms", 0.0) or 0.0)
+        if provider_wait_ms > 0:
+            out[RESULT_PREFIX + "provider_wait_ms"] = f"{provider_wait_ms:.1f}"
         facts = int(getattr(work, "injected_facts", 0) or 0)
         chunks = int(getattr(work, "injected_chunks", 0) or 0)
         if facts or chunks:
@@ -691,6 +703,32 @@ def _read_outcome_columns(result: dict[str, Any]) -> dict[str, str]:
             if isinstance(sec.get("results"), list) and sec.get("abstain") is not True
         )
         out[RESULT_PREFIX + "section_hits"] = str(hits)
+    return out
+
+
+def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
+    """The size of a `context.pack` answer, in tokens: `out_pack_tokens`, the pack as
+    returned (the sections served on top of the budget included), and
+    `out_pack_sections`, each section's own estimate as `name=tokens`. A section's figure
+    is taken before the whole pack is cut to its budget, so on a truncated pack the
+    sections can sum to more than the pack. Numbers and section names only."""
+    out: dict[str, str] = {}
+    tokens = result.get("tokens_estimate")
+    if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+        out[RESULT_PREFIX + "pack_tokens"] = str(tokens)
+    blocks = result.get("blocks")
+    sections = _numeric_map(
+        {
+            block["section"]: block["tokens_estimate"]
+            for block in (blocks if isinstance(blocks, list) else [])
+            if isinstance(block, dict)
+            and isinstance(block.get("section"), str)
+            and isinstance(size := block.get("tokens_estimate"), int)
+            and not isinstance(size, bool)
+        }
+    )
+    if sections is not None:
+        out[RESULT_PREFIX + "pack_sections"] = sections
     return out
 
 
@@ -754,9 +792,15 @@ def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
+        # Before the identifier loop, so the map's entry cap never drops the pack's keys.
+        if op_name == "context.pack":
+            out.update(_pack_size_columns(result))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"
+        # The brief's own `complete`; other ops' `complete` means something else.
+        if op_name == "code.review_brief" and isinstance(complete := result.get("complete"), bool):
+            out[RESULT_PREFIX + "complete"] = "true" if complete else "false"
         if op_name.startswith("code."):
             from server.observability.code_response import code_response_counts
 
@@ -806,7 +850,13 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         and value.isascii()
         and value.isdigit()
     }
-    for key in ("out_ch_elapsed_ms", "out_ch_share_wait_ms", "out_pg_elapsed_ms", "out_pg_wait_ms"):
+    for key in (
+        "out_ch_elapsed_ms",
+        "out_ch_share_wait_ms",
+        "out_pg_elapsed_ms",
+        "out_pg_wait_ms",
+        "out_provider_wait_ms",
+    ):
         ms = args.get(key)
         if isinstance(ms, str) and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,6})?", ms):
             kept[key] = ms

@@ -120,8 +120,8 @@ async def people(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[People]:
     monkeypatch.setattr(settings, "scim_token", "unit-native-person-policy")
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "deployment_id", lambda: "unit-native-person-deployment")
-    monkeypatch.setattr(authz, "_ENDED", {})
-    monkeypatch.setattr(service_accounts, "_creators", {})
+    authz._ENDED.clear()
+    service_accounts._creators.clear()
     query_all, query_one = client.query_all, client.query_one
 
     async def all_rows(sql: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:

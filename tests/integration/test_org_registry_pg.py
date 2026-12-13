@@ -130,6 +130,25 @@ async def test_a_refresh_reads_the_delta_writing_nothing_then_acknowledges(
     assert row["read_at"] > read_in[0]["now"]
 
 
+async def test_the_load_and_the_delta_read_the_legacy_mark(writer: Any) -> None:
+    """An org host is served for a held org only while its row is not marked legacy_name:
+    the load and the delta both read the column a directory sync writes."""
+    mark = (
+        "UPDATE loom.orgs SET legacy_name = $2, "
+        "change_seq = (SELECT max(change_seq) + 1 FROM loom.orgs) WHERE org = $1"
+    )
+    await writer.execute(_WRITE, "acme", "active")
+    await writer.execute(_WRITE, "old", "active")
+    await writer.execute(mark, "old", True)
+    assert await cell.refresh()
+    assert org_registry.org_host_org("acme") and not org_registry.org_host_org("old")
+    await writer.execute(mark, "acme", True)
+    await writer.execute(mark, "old", False)
+    assert await cell.refresh()
+    assert not org_registry.org_host_org("acme") and org_registry.org_host_org("old")
+    assert await _state("acme") == "active"
+
+
 async def test_a_database_that_refuses_writes_applies_the_map_but_keeps_the_view(
     writer: Any,
 ) -> None:

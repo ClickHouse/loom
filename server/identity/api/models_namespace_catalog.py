@@ -173,6 +173,11 @@ class NamespaceSummaryOutput(BaseModel):
     distinct_agents: int
     # Time of the newest ledger row in the activity window, the same calls left out.
     last_activity_at: datetime | None
+    # Memories this namespace served to agents in the last seven days: one for each
+    # memory an agent's read returned, context packs included. The dashboard's and the
+    # assistant's reads are not counted. Not bound by `activity_seconds`. None when the
+    # read failed or passed its time limit.
+    served_7d: int | None = None
 
 
 # `attribute`: a memory-key attribute (`pet`, `employer`, `pet_name`); with
@@ -199,7 +204,8 @@ class NamespaceRegisterOntologyInput(BaseModel):
     kind: _OntologyKind
     # The name the extractor should prefer; registering it again replaces the entry.
     name: str = Field(min_length=1, max_length=200)
-    # Free text on what the name means.
+    # Free text on what the name means; the extraction prompt shows an accepted entity
+    # type's first 160 characters.
     description: str = ""
     # `accepted` names are read by the extractor; `pending` ones are on file only;
     # `tombstoned` retires a name.
@@ -312,7 +318,9 @@ class NamespaceValidateOutput(BaseModel):
     infos: int
     # One entry per check that ran, including checks whose count is 0.
     findings: list[_NamespaceValidateFinding]
-    # Rules that could not run (checks, the evidence read), as "name: reason".
+    # Rules that could not run (checks, the evidence read), then rules that do not apply
+    # here (`event_stale` where no reference can mark), as "name: reason". Only those that
+    # could not run are in `coverage.rules_skipped` and make the report incomplete.
     skipped: list[str] = Field(default_factory=list)
     # How many keys the report was scoped to (0 = whole
     # namespace), so a caller can tell a per-task report from a full one.
@@ -358,8 +366,9 @@ class NamespaceAuditSummary(BaseModel):
     # row still being retried, or whose model call was held or unbilled, is index_backlog).
     unembedded_rows: int = 0
     # Ledger counts over `window_seconds`. `gets` leaves out the reads of a repository's test
-    # cost row (key `repo:<id>/test-cost/pytest`) and command conventions row (key
-    # `repo:<id>/command-flags/shell`), which a coding-agent plugin's prompt hook sends in a
+    # cost row (key `repo:<id>/test-cost/pytest`), command conventions row (key
+    # `repo:<id>/command-flags/shell`) and command cost row (key
+    # `repo:<id>/command-cost/shell`), which a coding-agent plugin's prompt hook sends in a
     # session whatever its agent does.
     gets: int = 0
     searches: int = 0

@@ -511,7 +511,7 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
     for target in ("server.core.ch", "server.identity.app.namespace_membership"):
         monkeypatch.setattr(f"{target}.get_client", lambda: ch)
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _DIRECTORY_STATE)
-    monkeypatch.setattr(aliases, "_CACHE", {})
+    aliases._CACHE.clear()
     monkeypatch.setattr(ns, "grant_change", lambda *_a: nullcontext())
     monkeypatch.setattr(ns, "tell_admins", _no_mail)
     policies.clear()  # the policies are read from the directory row

@@ -120,7 +120,7 @@ export const KEYWORDS = new Set(wordList("if then else elif fi for while until d
 export const OTHER_COMMAND = new Set(
   wordList(
     "time env exec command nohup nice timeout gtimeout xargs eval watch sudo doas su",
-    "uv poetry pipx npx pdm hatch pipenv bunx stdbuf strace ltrace parallel",
+    "uv poetry pipx npx pdm hatch pipenv bunx uvx pnpx stdbuf strace ltrace parallel",
     "caffeinate xvfb-run valgrind unbuffer mpiexec mpirun ionice taskset setsid",
     "bash sh zsh dash ksh csh tcsh fish ash busybox pwsh powershell",
     "node nodejs deno bun tsx ts-node coffee ruby jruby perl php lua luajit java kotlin scala groovy",
@@ -172,7 +172,7 @@ export const REFUSED = wordList(
   "help version verbose debug trace usage list print dump",
 );
 
-const PROGRAM = /^[A-Za-z_][\w+-]{0,39}$/;
+export const PROGRAM = /^[A-Za-z_][\w+-]{0,39}$/;
 const FLAG = /^--[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 // A flag of one or two letters is an abbreviation (`--lf`, `--co`): no word
 // of `REFUSED`, three letters at least, can be read in it.
@@ -181,7 +181,7 @@ const MAX_FLAG = 40;
 // A `|` that ends a line: the pipeline goes on in the next one.
 const OPEN_PIPE = /(?<!\|)\|&?[ \t\r]*(?:\n|$)/;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
-const INTERPRETER = /^(?:python|pypy)(?:\d(?:\.\d+)?)?$/;
+export const INTERPRETER = /^(?:python|pypy)(?:\d(?:\.\d+)?)?$/;
 // The opener of a here-document, with what follows it; `<<<` opens none.
 const OPENER = /(?<!<)<<(?!<)(-?)[ \t]*([^ \t\n;&|<>()]*)/g;
 // The word of a here-document this reads, without its quotes.
@@ -193,7 +193,7 @@ const LEAD = /^[ \t\n]*cd[ \t]+([\w./][\w./+@-]*)[ \t]*(?:&&|;|\n|$)/;
 // A word that changes the folder: after `builtin`, behind a `&`, a `|` or a
 // redirect, or in quotes it is no first word. `chdir` is zsh's `cd`.
 const MOVES = new Set(["cd", "pushd", "popd", "chdir"]);
-const MAX_CALL = 64 * 1024;
+export const MAX_CALL = 64 * 1024;
 const MAX_WORDS = 24;
 // The programs a session's state holds, the runs of each, and the names that
 // are not counted.
@@ -306,17 +306,19 @@ function withoutComments(text) {
 }
 
 /** The words of `part`, one stage of a simple command, after its variable
- *  assignments, which are ones only outside quotes. */
+ *  assignments, which are ones only outside quotes: none for a stage that
+ *  only assigns. */
 function commandWords(part) {
   const pieces = splitOutsideQuotes(part, [" ", "\t"]).filter(Boolean);
   const from = pieces.findIndex((piece) => !ASSIGNMENT.test(piece));
-  return shellWords(part).slice(Math.max(0, from));
+  return from < 0 ? [] : shellWords(part).slice(from);
 }
 
 /** The simple commands of `text`, a shell call without its here-document
  *  bodies and comments: the words of each one's first stage from its program
- *  on, whether it is `read`, and the folder the `cd` that starts the call
- *  changed to (`cwd`); null for a call that is not read. */
+ *  on, whether it is `read`, whether a `&` puts a part of it in the
+ *  `background`, and the folder the `cd` that starts the call changed to
+ *  (`cwd`); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
   if (open === null || /\$[{[]/.test(text) || /[(){}]|[^ \t\n]\[/.test(open) || OPEN_PIPE.test(open)) return null;
@@ -333,7 +335,8 @@ function simpleCommands(text) {
   if ([cwd, ...parts].some(refused) || (cwd && open.replaceAll("&&", "").includes("&"))) return null;
   return parts.map((part) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
-    return { words: commandWords(stage), read: !/[&<>]/.test(unquotedText(stage)), cwd };
+    const background = unquotedText(part).includes("&");
+    return { words: commandWords(stage), read: !/[&<>]/.test(unquotedText(stage)), background, cwd };
   });
 }
 
@@ -353,15 +356,20 @@ function runOf(all) {
   return { program, words, flags: [...new Set(flags)] };
 }
 
+/** The simple commands of the shell call `command` (`simpleCommands`, the
+ *  rules are above); null for a call that is not read. */
+export function commandsOf(command) {
+  const call = String(command || "");
+  const text = /\\(?:\n|$)/.test(call) ? null : withoutBodies(call);
+  return text === null ? null : simpleCommands(withoutComments(text.replace(NO_FILE_REDIRECT, " ")));
+}
+
 /** The runs of the shell call `command`, in order (the rules are above). A
  *  run after a `cd` names the folder it changed to as `dir`, as the call
  *  wrote it: a POSIX shell's path, whatever the host. */
 export function runs(command) {
-  const call = String(command || "");
-  const text = /\\(?:\n|$)/.test(call) ? null : withoutBodies(call);
-  const commands = text === null ? null : simpleCommands(withoutComments(text.replace(NO_FILE_REDIRECT, " ")));
   const found = [];
-  for (const { words, read, cwd } of commands || []) {
+  for (const { words, read, cwd } of commandsOf(command) || []) {
     const run = read ? runOf(words) : null;
     if (run) found.push(cwd ? { ...run, dir: path.posix.normalize(cwd) } : run);
   }
@@ -485,7 +493,7 @@ function readRuns(sessionId) {
  *  checkout's own: it is in the checkout (`rel` is no null), and no folder
  *  from below the root down to it holds a `.git`, as the root of a submodule,
  *  a worktree or another clone does. */
-const own = (root, rel) =>
+export const own = (root, rel) =>
   rel !== null &&
   rel.split("/").every((_, i, parts) => !rel || !fs.existsSync(path.join(root, ...parts.slice(0, i + 1), ".git")));
 

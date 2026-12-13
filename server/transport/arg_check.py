@@ -16,30 +16,21 @@ or above, audited, or marked ``writes``) refuses a key that is a close match
 for one of its fields (`refusal`): the caller meant that field, and the write
 it would have made is not the one it asked for. Every other unknown key is
 served and reported — a client a release behind the server keeps working.
+
+The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) are
+defined in `server.operations.arguments`, which `skill.check` reads too.
 """
 
 from __future__ import annotations
 
 import difflib
 import json
-from functools import lru_cache
 from typing import Any
 from urllib.parse import quote
 
-from pydantic import AliasChoices, AliasPath, BaseModel
+from pydantic import BaseModel
 
-# Keys the transports read off the raw arguments themselves (consumer,
-# traffic class, explain for the MCP lean shape, and the idempotency key MCP
-# pops before validation). Never "ignored".
-TRANSPORT_KEYS: frozenset[str] = frozenset(
-    {"consumer", "traffic_class", "explain", "_idempotency_key", "idempotency_key"}
-)
-# The identity tuple (and the run a call joins). The SDKs and the dashboard client
-# send it on every call whatever the op takes, so naming them on each answer
-# would be noise, not a lost write.
-IDENTITY_KEYS: frozenset[str] = frozenset(
-    {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
-)
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 
 
 def asks_namespace(op_name: str) -> bool:
@@ -54,39 +45,6 @@ def asks_namespace(op_name: str) -> bool:
 # a field ("namepsace" → "namespace", "tag" → "tags", "memory_keys" →
 # "memory_key"). Below it the key is reported without a suggestion.
 CLOSE_MATCH_CUTOFF = 0.8
-
-
-def _alias_names(alias: Any) -> list[str]:
-    if isinstance(alias, str):
-        return [alias]
-    if isinstance(alias, AliasChoices):
-        out: list[str] = []
-        for choice in alias.choices:
-            out.extend(_alias_names(choice))
-        return out
-    if isinstance(alias, AliasPath):
-        first = alias.path[0] if alias.path else None
-        return [first] if isinstance(first, str) else []
-    return []
-
-
-@lru_cache(maxsize=2048)
-def known_fields(
-    model: type[BaseModel], *, include_forbidden: bool = False
-) -> frozenset[str] | None:
-    """Every key `model` reads at the top level — field names and their
-    aliases — or None when the model keeps extras itself (``extra='allow'``)
-    or refuses them (``extra='forbid'``, unless ``include_forbidden`` is set),
-    where nothing is silently lost."""
-    extra = model.model_config.get("extra")
-    if extra == "allow" or (extra == "forbid" and not include_forbidden):
-        return None
-    names: set[str] = set()
-    for name, info in model.model_fields.items():
-        names.add(name)
-        names.update(_alias_names(info.alias))
-        names.update(_alias_names(info.validation_alias))
-    return frozenset(names)
 
 
 def unknown_args(model: type[BaseModel], args: Any) -> list[str]:

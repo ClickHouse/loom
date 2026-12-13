@@ -17,6 +17,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
+from server.knowledge.store import lexical
 
 _NS = "org = {org:String} AND namespace = {ns:String}"
 _DOC = f"{_NS} AND source_uri = {{uri:String}}"
@@ -141,6 +142,52 @@ async def passages_of_revision(
     )
 
 
+async def passages_named(
+    org: str,
+    namespace: str,
+    passages: list[tuple[str, int, int]],
+    wholes: list[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The chunks named by `passages`, each a (source_uri, doc_version, chunk_idx), one
+    row a chunk under whichever embedding model holds it, with its text; and for each
+    ingestion of `wholes`, a (source_uri, doc_version), its first chunk without text,
+    which says the ingestion is stored. Retired ingestions are read; a chunk an erasure
+    stamped is not. The inner flag has a name of its own: an outer alias of its name
+    would stand for the aggregate inside the other aggregate."""
+    if not passages and not wholes:
+        return []
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, doc_version, chunk_idx,
+               argMax(if(asked, content, ''), embedding_model) AS content,
+               max(asked) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at
+        FROM (
+            SELECT source_uri, doc_version, chunk_idx, content, embedding_model, user_id,
+                   ingested_at,
+                   (source_uri, doc_version, chunk_idx)
+                       IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS asked
+            FROM loom.chunks
+            WHERE {_NS} AND doc_superseded_at IS NULL
+              AND source_uri IN {{uris:Array(String)}}
+              AND (asked OR (chunk_idx = 0
+                             AND (source_uri, doc_version)
+                                 IN {{wholes:Array(Tuple(String, UInt64))}}))
+        )
+        GROUP BY source_uri, doc_version, chunk_idx
+        ORDER BY source_uri, doc_version, chunk_idx
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "passages": passages,
+            "wholes": wholes,
+            "uris": sorted({uri for uri, *_ in [*passages, *wholes]}),
+        },
+    )
+
+
 async def ingestions_at(
     org: str,
     namespace: str,
@@ -243,13 +290,14 @@ async def other_model_ingestions(
     live then inside its filters under any embedding model but its own
     (`search._where`). That model is in the table's sort key after the namespace, so a
     namespace written under one model reads no chunk row and no retirement. No text is
-    read. An ingestion stored under the search's model too is returned: `ingestions_at`
-    says of each whether the legs read it."""
+    read unless a filter matches on it. An ingestion stored under the search's model too
+    is returned: `ingestions_at` says of each whether the legs read it."""
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT source_uri, doc_version FROM loom.chunks"
         f" WHERE {' AND '.join(where)} ORDER BY source_uri, doc_version LIMIT {{limit:UInt32}}",
         # The statement names no vector: the query's is not sent with it.
         params={**{k: v for k, v in params.items() if k not in ("q", "top_k")}, "limit": limit},
+        **lexical.text_index_settings(where),
     )
     return [(str(r["source_uri"]), int(r["doc_version"])) for r in rows]
 
@@ -262,6 +310,17 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
         params={"org": org, "ns": namespace},
     )
     return int(row["v"]) if row and int(row["n"]) else 0
+
+
+async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a document row of class `imported`, the class whose
+    replaced versions the retired-version purge deletes. No `FINAL`: a row of that class
+    a later write replaced counts until a merge drops it, which only adds a gap."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT 1 AS held FROM loom.documents WHERE {_NS} AND source_class = 'imported' LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None
 
 
 async def document_ingestions(

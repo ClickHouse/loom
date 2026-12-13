@@ -34,6 +34,9 @@ class Reader:
     session_id: str = ""
     # The client the request named, '' when it named none: a label, not an identity.
     consumer: str = ""
+    # The record time of a read that carried a time field, in epoch nanoseconds; 0 for
+    # a read of today's state.
+    as_of_ns: int = 0
 
 
 def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dict[str, Any]]:
@@ -59,6 +62,7 @@ def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dic
             "user_id": reader.user_id or SENTINEL,
             "session_id": reader.session_id or SENTINEL,
             "consumer": reader.consumer,
+            "as_of_ns": int(reader.as_of_ns),
         }
         for item, noted in served
     ]
@@ -70,3 +74,49 @@ async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> 
     await (ch or _default_client()).insert(
         TABLE, rows, settings=async_insert_settings(background=True)
     )
+
+
+# The most items one request match names: the hits of a report's search reference.
+MATCH_ITEMS = 20  # not a setting: the bound the report's wire field states
+
+
+async def request_items(
+    org: str,
+    namespace: str,
+    request_id: str,
+    actor: str,
+    items: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The `(kind, item_key)` pairs among the first `MATCH_ITEMS` of `items` that a read
+    of the last day served in the namespace under `request_id` to `actor`. Each pair is
+    one prefix of the sort key cut to a day. The version is not compared: a receipt
+    holds the version of the row the answer's text came from, which can differ from the
+    one on the wire. No item, no statement."""
+    from server.core.repo_base import _default_client
+
+    pairs = list(dict.fromkeys((str(kind), str(key)) for kind, key in items))[:MATCH_ITEMS]
+    if not pairs:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT kind, item_key
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND (kind, item_key) IN {items:Array(Tuple(String, String))}
+          AND ts >= now() - INTERVAL 1 DAY
+          AND request_id = {rid:String} AND actor = {actor:String}
+        LIMIT 1 BY kind, item_key
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "items": pairs,
+            "rid": request_id,
+            "actor": actor,
+            "n": MATCH_ITEMS,
+        },
+    )
+    return {(str(r["kind"]), str(r["item_key"])) for r in rows}

@@ -274,6 +274,9 @@ class _SearchHit(BaseModel):
     # The document version of the chunk the hit serves: with the date and the address,
     # the hit's row in a search ordered by date; not served.
     _doc_version: int = PrivateAttr(default=0)
+    # Whether the source of a worker's copy is syncing (`source_freshness`); '' for a
+    # hit that is no such copy. Not served: the hit's `use_guidance` carries it.
+    _source_state: str = PrivateAttr(default="")
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -320,6 +323,16 @@ class KnowledgeSearchInput(BaseModel):
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
     # Unset reads the first page.
     cursor: str | None = None
+    # all: keep only chunks whose text or context holds every word of the query (a run
+    # of letters or digits of three bytes or more), in every mode; a query of more than
+    # 32 words is refused (TOO_MANY_TOKENS). Default any: one word is enough for the
+    # lexical leg.
+    match: Literal["any", "all"] = "any"
+    # Keep only chunks whose text holds this exact string, in any case (1-200
+    # characters): an error code, a UUID, a hyphenated name, a quoted line, which words
+    # would split. Every mode filters by it; with `order: "recent"` the query needs no
+    # word. Unset = no such filter.
+    contains: str | None = Field(default=None, min_length=1, max_length=200)
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -532,6 +545,27 @@ class _KnowledgeBulkEntryResult(BaseModel):
     chunks_created: int
 
 
+class DocumentChecksHeld(BaseModel):
+    """A document text a required regression suite holds.
+
+    The entry a 409 `CHECKS_REQUIRED` of a document write lists for the address."""
+
+    source_uri: str
+    # The required suite that covers the address, and its current revision.
+    suite: str
+    revision: int
+    # The state of the text under that revision; '' for a token narrowed below the
+    # namespace, which also reads no counts (null).
+    state: str = ""
+    # The deciding result set's cases by outcome.
+    passed: int | None = None
+    failed: int | None = None
+    unavailable: int | None = None
+    # The hash of the document's title and text, to record results under with
+    # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
+    content_sha256: str = ""
+
+
 class KnowledgeBulkAddOutput(BaseModel):
     # One result per entry written, in input order: its `source_uri`, new `doc_id` and
     # chunk count.
@@ -539,6 +573,11 @@ class KnowledgeBulkAddOutput(BaseModel):
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.
     unchanged: list[str] = Field(default_factory=list)
+    # The entries not written because a required regression suite holds their text, in
+    # input order; the other entries are written. Once an administrator of the
+    # namespace records passing results for an entry's `content_sha256`, the same entry
+    # is written.
+    skipped_checks_required: list[DocumentChecksHeld] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -822,6 +861,10 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Leave out a document carrying any one of these tags, as written, at most 8; empty
+    # (the default) leaves none out. Not in the MCP listing: a repository's list of
+    # attached documents sets it to leave out the documents made from its files.
+    tags_none: list[str] = Field(default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN)
     # Documents dated at or after this time, ISO 8601 with an offset: a document's date
     # is its `source_modified_at`, or its write time when it has none. Unset = no lower
     # bound.
@@ -1229,8 +1272,8 @@ class KnowledgeIngestStatusOutput(BaseModel):
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
     # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `retries_exhausted`, ...), or
-    # `retrying` while it waits for its next attempt; empty otherwise.
+    # `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`,
+    # ...), or `retrying` while it waits for its next attempt; empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""

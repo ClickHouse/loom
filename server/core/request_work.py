@@ -1,25 +1,23 @@
 """Per-request work bag: what one request cost in ClickHouse and Postgres, where its
 wall went, and which legs it could not run.
 
-`agent_events` says how long a request took and what its LLM calls cost.
-This bag adds what the request read from ClickHouse, the statements it ran on pooled
-Postgres connections and its wait for them, the stages measured by code spans and
+`agent_events` says how long a request took and what its LLM calls cost. This bag adds what
+the request read from ClickHouse, the statements it ran on pooled Postgres connections and
+its wait for them, its waits on model providers, the stages measured by code spans and
 `memory.ask`, and which legs were skipped because the service lacks a table this build
-reads — facts that otherwise sit in `system.query_log` on whichever replica ran the
+reads. Those facts otherwise sit in `system.query_log` on whichever replica ran the
 statement and in log lines, one of them not readable by the loom login.
 
-This module is the request-scoped place those facts accumulate. The
-transport binds a fresh bag at op start (next to the cost accumulator and the
-degradation notes); the ClickHouse client, the Postgres pool, code spans, the ask
-service and the schema guard write into it. `event_args` flattens it onto the
-ledger row. It also carries one authorization outcome the row's `status_class` reads:
-`answered_unverified`, which `server.auth.fail_closed` sets when the request hid a
-row because a read the check needed failed.
-Like the cost accumulator, nothing is recorded when no bag is bound (the
-publication flush, a test) — a long-lived task never accumulates across requests. A
-worker pass binds a fresh bag of its own (`server.workers.supervisor`).
-Accounting helpers are best effort. A new marked-event claim refuses without
-a marked logical call and a live required request tail.
+This module is the request-scoped place those facts accumulate. The transport binds a fresh
+bag at op start (next to the cost accumulator and the degradation notes); the ClickHouse
+client, the Postgres pool, code spans, the ask service, the provider clients and the schema
+guard write into it. `event_args` flattens it onto the ledger row. It also carries one
+authorization outcome the row's `status_class` reads: `answered_unverified`, set by
+`server.auth.fail_closed` when the request hid a row because a read the check needed failed.
+Like the cost accumulator, nothing is recorded when no bag is bound (the publication flush,
+a test) — a long-lived task never accumulates across requests. A worker pass binds a fresh
+bag of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
+marked-event claim refuses without a marked logical call and a live required request tail.
 """
 
 from __future__ import annotations
@@ -87,6 +85,20 @@ class RequestWork:
     # resolved (a code op naming none runs in the code namespace): the ledger
     # row's tenant where the request named none.
     admitted: tuple[str, str] | None = None
+    # The call was answered from a stored idempotent result: no handler ran, so the usage
+    # meter does not bill it again (`server.observability.usage_meter`).
+    replayed: bool = False
+    # Milliseconds the gates waited on what the op's budget does not price (the comment
+    # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
+    # (`budgets.judged_budget_ms`).
+    gate_wait_ms: float = 0.0
+    # Waits on model providers (embedders, LLMs, rerankers), which the request's Loom time
+    # leaves out (`budgets.loom_ms`): `provider_calls` are the calls in flight now,
+    # `provider_since` is when the first of them started, and `provider_wait_ms` is the time
+    # at least one was in flight, so calls that overlap count once.
+    provider_calls: int = 0
+    provider_since: float = 0.0
+    provider_wait_ms: float = 0.0
     # Mutable with the bag: a child leg marks its parent request even when it admits
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
@@ -118,20 +130,48 @@ _http_owner: contextvars.ContextVar[RequestWork | None] = contextvars.ContextVar
     "loom_http_request_work_owner", default=None
 )
 _HTTP_OWNER_KEY = "loom.request_work_owner"
+# When the request's time began: what its budget and its ledger row's latency count from.
+_request_began: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "loom_request_began", default=None
+)
 
 
 @contextmanager
 def http_owner(scope: MutableMapping[str, Any]) -> Iterator[None]:
-    """Own HTTP marks across middleware tasks and fresh logical operation bags."""
+    """Own HTTP marks across middleware tasks and fresh logical operation bags. The
+    outermost ASGI layer enters it, so the owner's start is the request's start."""
     owner = RequestWork()
     scope[_HTTP_OWNER_KEY] = owner
     owner_token = _http_owner.set(owner)
+    began_token = _request_began.set(owner.began)
     local_token = _current.set(None)
     try:
         yield
     finally:
         _current.reset(local_token)
+        _request_began.reset(began_token)
         _http_owner.reset(owner_token)
+
+
+def request_began() -> float:
+    """The `perf_counter()` a request's budget, its ledger row's `latency_ms` and its
+    `budget.violated` row count from: the outermost ASGI layer's stamp (`http_owner`), or,
+    in an MCP batch, where the last entry that wrote a timed row ended
+    (`restart_request_clock`); now outside an HTTP request."""
+    began = _request_began.get()
+    return time.perf_counter() if began is None else began
+
+
+def ms_since(began: float) -> int:
+    """Whole milliseconds since the `perf_counter()` reading `began`."""
+    return int((time.perf_counter() - began) * 1000)
+
+
+def restart_request_clock() -> None:
+    """Start the time of an MCP batch's next entries now, once an entry's row holds the time
+    so far. Outside an HTTP request there is nothing to restart."""
+    if _request_began.get() is not None:
+        _request_began.set(time.perf_counter())
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
@@ -167,10 +207,88 @@ def age_s() -> float:
     return time.perf_counter() - bag.began if bag is not None else 0.0
 
 
+@contextmanager
+def gate_wait() -> Iterator[None]:
+    """Count the time inside as a gate's wait the op's budget does not price
+    (`gate_wait_ms`), also when the awaited call raises."""
+    bag, began = _current.get(), time.perf_counter()
+    try:
+        yield
+    finally:
+        if bag is not None:
+            bag.gate_wait_ms += (time.perf_counter() - began) * 1000.0
+
+
+def gate_wait_ms() -> int:
+    """The gates' waits this request made that its op's budget does not price; 0 outside a
+    request."""
+    bag = _current.get()
+    return int(bag.gate_wait_ms) if bag is not None else 0
+
+
+# The bag of a request whose nested requests' provider waits are its own as well
+# (`watch_provider_waits`).
+_provider_watch: contextvars.ContextVar[RequestWork | None] = contextvars.ContextVar(
+    "loom_provider_wait_watch", default=None
+)
+
+
+@contextmanager
+def watch_provider_waits() -> Iterator[None]:
+    """Count the provider waits of the requests made inside, each with a bag of its own, in
+    the current bag too: an assistant answer's tool calls wait on models for the answer."""
+    token = _provider_watch.set(_current.get())
+    try:
+        yield
+    finally:
+        _provider_watch.reset(token)
+
+
+@contextmanager
+def provider_wait() -> Iterator[None]:
+    """Count the time inside as a wait on a model provider (an embedder, an LLM, a
+    reranker), also when the call raises, in the request's bag and in the bag watching it
+    (`watch_provider_waits`). Waits that overlap count once in each."""
+    bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
+    if len(bags) == 2 and bags[0] is bags[1]:
+        bags.pop()
+    began = time.perf_counter()
+    for bag in bags:
+        if bag.provider_calls == 0:
+            bag.provider_since = began
+        bag.provider_calls += 1
+    try:
+        yield
+    finally:
+        ended = time.perf_counter()
+        for bag in bags:
+            bag.provider_calls -= 1
+            if bag.provider_calls == 0:
+                bag.provider_wait_ms += (ended - bag.provider_since) * 1000.0
+
+
+def provider_wait_ms() -> int:
+    """The time this request has waited on model providers; 0 outside a request."""
+    bag = _current.get()
+    return int(bag.provider_wait_ms) if bag is not None else 0
+
+
 def admitted_scope() -> tuple[str, str] | None:
     """Keep verified ledger attribution available when diagnostics hide the bag."""
     bag = _current.get()
     return bag.admitted if bag is not None else None
+
+
+def mark_replayed() -> None:
+    """Note that the call is answered from a stored idempotent result."""
+    bag = _current.get()
+    if bag is not None:
+        bag.replayed = True
+
+
+def replayed() -> bool:
+    bag = _current.get()
+    return bag is not None and bag.replayed
 
 
 def bound() -> bool:

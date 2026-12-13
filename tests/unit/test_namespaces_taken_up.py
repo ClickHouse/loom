@@ -4,8 +4,9 @@ creator whose own row is not new and not restricted. A grant alone is its sender
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -401,3 +402,78 @@ async def test_a_list_of_200_rows_makes_one_take_up_call(monkeypatch: pytest.Mon
     assert {r.namespace: r.in_sessions for r in rows} == {
         ns: i % 2 == 0 for i, ns in enumerate(names)
     }
+
+
+class _Sent(_Rows):
+    """`_Rows` that says when the membership read was sent."""
+
+    def __init__(self, rows: dict[str, list[dict[str, Any]]]) -> None:
+        super().__init__(rows)
+        self.sent = asyncio.Event()
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.sent.set()
+        return await super().query_all(sql, params)
+
+
+async def test_the_callers_grants_are_read_beside_the_fan_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read of the caller's grants waits for the fan-out's answer: the
+    list of taken-up namespaces then answers after both reads in turn, and the taken-up
+    reads of a search start that much later."""
+    from server.auth.fanout import Split
+
+    ch = _Sent({"kim": [_row("team-seen"), _row("team-new", is_new=1)]})
+
+    async def _fan_out(org: str, namespace: str, scope: str, **_: Any) -> Split:
+        # Answers only once the grants read was sent.
+        async with asyncio.timeout(2):
+            await ch.sent.wait()
+        return Split(["home", "team-seen", "team-new", "team-ungranted"], [])
+
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", _fan_out)
+    monkeypatch.setattr(membership, "get_client", lambda: ch)
+    _creator(monkeypatch, None)
+    with acting_as(_KIM):
+        assert await membership.taken_up_memory_namespaces("acme", "home") == ["team-seen"]
+
+
+async def test_a_fan_out_with_no_other_namespace_answers_none_and_leaves_no_read_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the grants read sent beside the fan-out outlives a fan-out that named
+    no other namespace or failed, or when its own failure then fails the list."""
+    from server.auth.fanout import Split
+
+    stopped: list[str] = []
+
+    class _Stuck:
+        async def query_all(self, sql: str, params: object = None) -> list[dict[str, Any]]:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.append("grants")
+                raise
+            return []
+
+    answers: list[Any] = [Split(["home"], []), RuntimeError("fan-out unread")]
+
+    async def _fan_out(org: str, namespace: str, scope: str, **_: Any) -> Split:
+        await asyncio.sleep(0)  # the grants read is sent meanwhile
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return cast(Split, answer)
+
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", _fan_out)
+    monkeypatch.setattr(membership, "get_client", lambda: _Stuck())
+    with acting_as(_KIM):
+        assert await membership.taken_up_memory_namespaces("acme", "home") == []
+        assert stopped == ["grants"]
+        with pytest.raises(RuntimeError, match="fan-out unread"):
+            await membership.taken_up_memory_namespaces("acme", "home")
+        assert stopped == ["grants", "grants"]
+        monkeypatch.setattr(membership, "get_client", lambda: _Down())
+        answers.append(Split(["home"], []))
+        assert await membership.taken_up_memory_namespaces("acme", "home") == []

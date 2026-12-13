@@ -25,7 +25,7 @@ import pytest
 
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
-from tests.integration._skills import folder, manifest_sha
+from tests.integration._skills import draft_no_publisher, folder, manifest_sha
 
 
 class _Pair:
@@ -149,6 +149,8 @@ def test_forker_cannot_publish_the_fork(pair: _Pair, ch_client: Any) -> None:
         "findings": [],
         "operations": [],
         "current": None,
+        # The target namespace holds no admin grant.
+        "no_publisher": draft_no_publisher(),
         "forked_from": lineage,
     }
     [row] = pair.rows(ch_client, pair.target)

@@ -24,8 +24,10 @@ from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
@@ -100,12 +102,13 @@ async def _deployment_id(ch: Any) -> str:
 
 
 async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
-    """Every erasure of `orgs`, completed ones too (they expire after 90 days)."""
+    """Every erasure of `orgs`, completed ones too (they expire after 90 days), a session
+    saga's for 6 days (`LIVE_SESSION_ROWS`: an older checkpoint its TTL left is not one)."""
     rows: list[dict[str, Any]] = await ch.query_all(
-        """
+        f"""
         SELECT toString(id) AS id, org, scope_type, toString(status) AS state
         FROM loom.erasure_requests FINAL
-        WHERE org IN {orgs:Array(String)}
+        WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}
         """,
         params={"orgs": list(orgs)},
     )
@@ -533,11 +536,12 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
     with w.section("memory_refusals") as sink:
         for org, names in content.items():
             if pg.enabled():
+                # Hint rows stay behind: the importer's insert writes its own.
                 async with pg.transaction() as conn:
                     async for r in conn.cursor(
                         f"SELECT {cols} FROM loom.memory_refusals WHERE org = $1 AND "
-                        "(scope_kind = 'user_id' OR (scope_kind = ANY($2::text[]) "
-                        "AND scope_value = ANY($3::text[])))",
+                        "kind <> 'unmarked' AND (scope_kind = 'user_id' OR "
+                        "(scope_kind = ANY($2::text[]) AND scope_value = ANY($3::text[])))",
                         org,
                         list(_NAMESPACE_SCOPES),
                         names,
@@ -559,6 +563,17 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
                     sink.write(r)
 
 
+# A type row whose row holds the value that gave it (`TYPE_HOLDER_SQL`), whatever its
+# type; the reads count only the types the namespace accepts now. The memory rows are
+# found by the identity the counted scope's type rows carry, `loom.memory`'s sort key,
+# as the type read finds them. `_SCOPE` stands for that scope.
+_SCOPE = "<scope>"
+_TYPED_LIVE_VALUE = (
+    "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL "
+    "WHERE (org, namespace, agent, user_id, session_id, memory_key) IN ("
+    "SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.entity_type_rows "
+    f"WHERE {_SCOPE}) AND {TYPE_HOLDER_SQL})"
+)
 # What the import does not write, counted per namespace: (kind, table, its live rows).
 _LEFT_BEHIND = (
     # Content
@@ -571,6 +586,8 @@ _LEFT_BEHIND = (
     ("working_memory", "loom.working_memory FINAL", "tombstoned_at IS NULL"),
     ("memory_links", "loom.operator_edges FINAL", "tombstoned_at IS NULL"),
     ("memory_categories", "loom.memory_categories FINAL", "tombstoned_at IS NULL"),
+    # A model gave them, so nothing rebuilds them; those of live values.
+    ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
     ("documents_of_end_users", "loom.documents FINAL", "superseded_at IS NULL AND user_id != '-'"),
     (
         "documents_of_sources",
@@ -616,7 +633,7 @@ async def _left_behind(
     )
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live} GROUP BY org, namespace"
+        f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)

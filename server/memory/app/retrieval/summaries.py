@@ -119,6 +119,13 @@ async def fetch_session_summaries(
         where.append("session_id IN {session_ids:Array(String)}")
         params["session_ids"] = [str(x) for x in session_ids]
     where_sql = " AND ".join(where)
+    # Leave room for source-state exclusions and, across agents, duplicate sessions.
+    # The shortlist stays bounded; source checks precede deduplication and top-n.
+    lim = int(n) * _SESSION_SUMMARY_OVERFETCH
+    params["lim"] = lim
+    codes = vector_search_settings(
+        limit=lim, table="loom.session_summaries", column="summary_embedding"
+    )
     sql = f"""
         SELECT agent, user_id, session_id, version,
                summary_text,
@@ -140,11 +147,8 @@ async def fetch_session_summaries(
         -- shortlist.
         ORDER BY distance ASC
         LIMIT {{lim:UInt32}}
-        {vector_search_settings(table="loom.session_summaries", column="summary_embedding")}
+        {codes}
     """
-    # Leave room for source-state exclusions and, across agents, duplicate sessions.
-    # The shortlist stays bounded; source checks precede deduplication and top-n.
-    params["lim"] = int(n) * _SESSION_SUMMARY_OVERFETCH
     try:
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
@@ -297,7 +301,7 @@ async def fetch_entity_summaries(
         ORDER BY distance ASC, entity ASC
         LIMIT 1 BY entity
         LIMIT {{n:UInt32}}
-        {vector_search_settings(table="loom.entity_summaries", column="summary_embedding")}
+        {vector_search_settings(limit=n, table="loom.entity_summaries", column="summary_embedding")}
     """
     try:
         rows = await ch.query_all(sql, params=params)

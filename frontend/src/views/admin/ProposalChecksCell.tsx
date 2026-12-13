@@ -39,6 +39,22 @@ export function checksWords(c: Pick<SuiteChecks, "state" | "passed" | "failed" |
   return { text: c.state, state: "neutral" };
 }
 
+/** The state of a text a required suite holds, in the same words; null when the server
+ *  served no state (a token narrowed below the namespace). A state served without its
+ *  counts shows as the server's word for it. */
+export function heldWords(h: {
+  state: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+}): { text: string; state: BadgeState } | null {
+  if (!h.state) return null;
+  const { passed, failed, unavailable } = h;
+  if (typeof passed !== "number" || typeof failed !== "number" || typeof unavailable !== "number")
+    return { text: h.state, state: "neutral" };
+  return checksWords({ state: h.state, passed, failed, unavailable });
+}
+
 /** The Suite checks cell of one row: its state as one badge, nothing for a key no suite
  *  covers, and plain words when the server could not read the checks. */
 export function ChecksCell({ checks, unread }: { checks: SuiteChecks | null | undefined; unread: boolean }) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import logging
@@ -13,6 +14,7 @@ import pytest
 from server.cli import restore as cli_restore
 from server.erasure.app import replay
 from server.erasure.app.saga_steps import (
+    CH_AUTHORITY_STEPS,
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
@@ -24,6 +26,7 @@ from server.knowledge.domain.restore import RestoreRefused
 from server.memory.store import pg_memory
 from server.settings import settings
 from tests.unit import clickhouse_local
+from tests.unit.clock_fake import ManualClock
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
@@ -85,11 +88,12 @@ def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 @pytest.mark.parametrize(
     "scope_type, steps", [("user_id", USER_STEPS), ("namespace", NAMESPACE_STEPS)]
 )
-def test_a_clickhouse_restore_runs_every_step_but_the_postgres_ones(
+def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     scope_type: str, steps: Any
 ) -> None:
     ran = _names(replay._replayed(scope_type, "clickhouse"))
-    assert ran == _names(steps) - PG_AUTHORITY_STEPS
+    # Reconcile runs only under Postgres, where no pre-copy exists to reach.
+    assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
 
@@ -105,6 +109,15 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran
+
+
+@pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
+def test_a_replay_never_asks_a_worker(restored: Any) -> None:
+    # A worker's secret mount is not a restored store, and the account rows Postgres
+    # holds now may name tokens stored after the erasure.
+    assert "worker_credentials.revoke" in _names(NAMESPACE_STEPS)
+    assert "worker_credentials.revoke" not in _names(replay._replayed("namespace", restored))
+    assert "worker_credentials.revoke" not in PG_ONLY_STEPS
 
 
 def _row(**kw: Any) -> dict[str, Any]:
@@ -184,6 +197,59 @@ def test_a_live_worker_refuses_unless_allowed() -> None:
     assert asyncio.run(cli_restore._refusal("postgres", _now(), live=True, ch=_CH(live=1))) == ""
 
 
+def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org stop wait covers the processes that check the registry per item, not a
+    reconcile's publishes run beside live workers."""
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    why = asyncio.run(cli_restore._refusal("postgres", _now(), live=True, ch=_CH(live=1)))
+    assert "--allow-live on a cell" in why and "org stop wait" in why
+
+
+@pytest.mark.asyncio
+async def test_publish_held_reads_the_registry_once_per_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each batch claims none of a suspended org's deliveries and publishes what it
+    claimed; a registry that cannot be read ends the command before a claim."""
+    from server.core import org_registry
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import pg_delivery, restore_reconcile
+
+    reads: list[int] = []
+    sent: list[list[str]] = []
+    batches = [[object(), object()], [object()], []]
+
+    async def work_refused() -> list[str]:
+        reads.append(1)
+        return ["hold"]
+
+    async def claim_due(limit: int, *, refused: list[str]) -> list[Any]:
+        sent.append(list(refused))
+        return batches.pop(0)
+
+    async def publish_claims(claims: list[Any], *, refused: list[str], worker: bool) -> Any:
+        assert refused == ["hold"] and not worker
+        return len(claims), 0
+
+    async def released() -> None:
+        return None
+
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(pg_memory, "claim_due", claim_due)
+    monkeypatch.setattr(pg_memory, "release_held", released)
+    monkeypatch.setattr(pg_delivery, "publish_claims", publish_claims)
+    assert await restore_reconcile.publish_held() == 3
+    assert len(reads) == 3 and sent == [["hold"]] * 3
+
+    async def unreadable() -> list[str]:
+        raise BackendUnavailableError("down", operation="org_registry")
+
+    monkeypatch.setattr(org_registry, "work_refused", unreadable)
+    with pytest.raises(BackendUnavailableError):
+        await restore_reconcile.publish_held()
+    assert len(sent) == 3
+
+
 def test_a_clickhouse_restore_holds_then_erases_then_publishes_then_redacts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -246,7 +312,9 @@ def test_a_clickhouse_restore_holds_then_erases_then_publishes_then_redacts(
     monkeypatch.setattr(knowledge_reconcile, "hold", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "publish_held", _zero_knowledge)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", redact)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH()))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH(), steps=[])
+    )
     assert rc == 0
     assert order == [
         "hold",
@@ -280,12 +348,173 @@ def test_a_dry_run_writes_nothing(
     monkeypatch.setattr(restore_reconcile, "hold", forbidden)
     monkeypatch.setattr(replay, "replay", forbidden)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", lost)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH(), steps=[])
+    )
     assert rc == 0
     assert "to ingest again (its datasets may miss rows): org o" in capsys.readouterr().out
 
 
-def test_a_failed_step_prints_its_type_and_code_never_its_message(
+def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
+    """One entry for every step, each stub moving the clock by its own seconds."""
+    from server.memory.app import restore_reconcile
+
+    def taking(seconds: float, answer: Any) -> Any:
+        async def stub(*a: Any, **k: Any) -> Any:
+            clock.advance(seconds)
+            return answer
+
+        return stub
+
+    monkeypatch.setattr(cli_restore.time, "monotonic", clock.monotonic)
+    erasure = {"id": "e1", "scope_type": "user_id"}
+    monkeypatch.setattr(replay, "completed_since", taking(1, [erasure]))
+    monkeypatch.setattr(replay, "still_open", taking(0, [{"id": "e2", "scope_type": "user_id"}]))
+    redaction = {"memory_id": "m", "version": 1}
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", taking(0, [redaction]))
+    monkeypatch.setattr(restore_reconcile, "hold", taking(2, 2))
+    monkeypatch.setattr(knowledge_reconcile, "hold", taking(0, 1))
+    monkeypatch.setattr(restore_reconcile, "hold_heads_behind", taking(0, 0))
+    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", taking(0, 0))
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", taking(3, None))
+    monkeypatch.setattr(replay, "replay", taking(4, "completed"))
+    monkeypatch.setattr(replay, "requeue", taking(5, None))
+    monkeypatch.setattr(restore_reconcile, "publish_held", taking(6, 2))
+    monkeypatch.setattr(knowledge_reconcile, "publish_held", taking(0, 1))
+    monkeypatch.setattr(restore_reconcile, "replay_redaction", taking(7, "redacted"))
+
+
+def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A restore drill reads Loom's part of the recovery time from these lines."""
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH(), steps=steps)
+    )
+    assert rc == 0
+    assert capsys.readouterr().out.split("step times:\n")[1].splitlines() == [
+        "  list: 1.000 s, rows: 3",
+        # No rows: one revision can be held twice.
+        "  hold: 2.000 s",
+        "  source_cleanup: 3.000 s",
+        "  erasures: 4.000 s, rows: 1",
+        "  open_erasures: 5.000 s, rows: 1",
+        "  publish: 6.000 s, rows: 3",
+        "  redactions: 7.000 s, rows: 1",
+    ]
+    for step in steps:
+        assert datetime.fromisoformat(step.started) <= datetime.fromisoformat(step.ended)
+
+
+def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    class WholeSecond(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> WholeSecond:
+            return cls.fromtimestamp(0, tz)
+
+    monkeypatch.setattr(cli_restore, "datetime", WholeSecond)
+    assert cli_restore._utc_now() == "1970-01-01T00:00:00.000+00:00"
+
+
+@pytest.mark.parametrize(
+    "restored, apply, names",
+    [
+        ("postgres", True, ["list", "source_cleanup", "erasures", "open_erasures", "redactions"]),
+        ("clickhouse", False, ["list", "source_cleanup"]),
+        ("postgres", False, ["list", "source_cleanup"]),
+    ],
+)
+def test_each_step_that_runs_is_timed(
+    monkeypatch: pytest.MonkeyPatch, restored: str, apply: bool, names: list[str]
+) -> None:
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile(restored, _now(), apply=apply, live=True, ch=_CH(), steps=steps)
+    )
+    assert rc == 0
+    assert [step.step for step in steps] == names
+
+
+def test_a_step_that_stops_the_run_is_still_timed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+
+    async def failing(ch: Any, *, apply: bool) -> None:
+        raise ValueError("a stored value")
+
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
+    )
+    assert rc == 1
+    assert [step.step for step in steps] == ["list", "source_cleanup"]
+    assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
+
+
+def _reconcile_json(monkeypatch: pytest.MonkeyPatch, *, apply: bool) -> int:
+    """`loom reconcile --json` after a ClickHouse restore, on the stub steps."""
+    from server.cli import hygiene
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
+    monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
+    args = argparse.Namespace(
+        restored="clickhouse",
+        point=_now().isoformat(),
+        dry_run=not apply,
+        allow_live=True,
+        json=True,
+    )
+    return cli_restore._cmd_reconcile(args)
+
+
+def test_json_prints_the_step_times_alone_on_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    assert _reconcile_json(monkeypatch, apply=False) == 0
+    captured = capsys.readouterr()
+    steps = json.loads(captured.out)["steps"]
+    assert [(s["step"], s["seconds"], s["rows"]) for s in steps] == [
+        ("list", 1.0, 3),
+        ("source_cleanup", 3.0, None),
+    ]
+    assert all(s["started"] <= s["ended"] for s in steps)
+    # The report goes to stderr.
+    assert "restored: clickhouse" in captured.err and "step times:" in captured.err
+
+
+def test_json_prints_the_step_times_before_a_step_that_raises(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed drill still reads the times of the steps that ran."""
+    from server.memory.app import restore_reconcile
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+
+    async def failing() -> int:
+        raise RuntimeError("publish failed")
+
+    monkeypatch.setattr(restore_reconcile, "publish_held", failing)
+    with pytest.raises(RuntimeError):
+        _reconcile_json(monkeypatch, apply=True)
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert [s["step"] for s in steps] == [
+        "list",
+        "hold",
+        "source_cleanup",
+        "erasures",
+        "open_erasures",
+    ]
+
+
+def test_a_failed_entry_prints_its_type_and_code_never_its_message(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from server.core.errors import ValidationError
@@ -293,7 +522,7 @@ def test_a_failed_step_prints_its_type_and_code_never_its_message(
     async def failing() -> None:
         raise ValidationError("a stored value: secret-marker", code="SOURCE_WORKER_OWNED")
 
-    assert asyncio.run(cli_restore._step(failing())) == "failed"
+    assert asyncio.run(cli_restore._run_entry(failing())) == "failed"
     err = capsys.readouterr().err
     assert "ValidationError" in err and "SOURCE_WORKER_OWNED" in err
     assert "secret-marker" not in err
@@ -319,7 +548,9 @@ def test_worker_source_history_refuses_before_anything_is_held(
     monkeypatch.setattr(restore_reconcile, "hold", forbidden)
     monkeypatch.setattr(cli_restore, "_restore_private_sources", forbidden)
     ch = _CH(worker_history=history)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=apply, live=live, ch=ch))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=apply, live=live, ch=ch, steps=[])
+    )
     assert rc == 2
     err = capsys.readouterr().err
     assert "source worker history" in err and "secret-marker" not in err
@@ -351,7 +582,9 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", none)
     monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH(), steps=[])
+    )
     err = capsys.readouterr().err
     assert rc == 1
     if raised == "refusal":
@@ -390,7 +623,9 @@ def test_apply_reports_a_private_source_failure_and_holds_publication(
     monkeypatch.setattr(knowledge_reconcile, "hold", zero)
     monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", zero)
     monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH()))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH(), steps=[])
+    )
     err = capsys.readouterr().err
     assert rc == 1 and "publication remains held" in err
     if raised == "refusal":
@@ -786,7 +1021,7 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
     from server.erasure.app.saga_steps import USER_STEPS
     from server.erasure.store import pg_ledger
 
-    ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS]
+    ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS]
     done = ran[:3]
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
     assert checkpoints[0]["steps_completed"] == sorted(done)  # kept for a run again
@@ -1093,7 +1328,9 @@ def test_a_clickhouse_restore_names_each_knowledge_namespace_to_rechunk(
 
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", lost)
     point = _now()
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=True, live=True, ch=_CH()))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", point, apply=True, live=True, ch=_CH(), steps=[])
+    )
     assert rc == 0
     out = capsys.readouterr().out
     # A dataset whose catalog row was written after the point may miss rows until an ingest.
@@ -1124,7 +1361,9 @@ def test_an_unread_code_registry_refuses_before_any_write(
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
     monkeypatch.setattr(restore_reconcile, "hold", no_write)
     _registry_read[0] = False
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH()))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH(), steps=[])
+    )
     assert rc == 2
     assert capsys.readouterr().err == f"loom reconcile: refused: {REGISTRY_UNREAD_MESSAGE}\n"
 
@@ -1154,12 +1393,14 @@ def test_erasures_are_read_from_the_point_and_revisions_from_before_it(
     monkeypatch.setattr(replay, "still_open", none)
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", redactions)
     point = _now()
-    assert asyncio.run(cli_restore.reconcile("postgres", point, apply=False, ch=_CH())) == 0
+    assert (
+        asyncio.run(cli_restore.reconcile("postgres", point, apply=False, ch=_CH(), steps=[])) == 0
+    )
     assert seen["erasures"] == point
     assert seen["redactions"] == point - cli_restore.margin()
 
 
-def test_a_failed_step_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_entry_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
     """What `hold` held is published, and the redactions run, whatever an erasure did."""
     from server.memory.app import restore_reconcile
 
@@ -1172,7 +1413,7 @@ def test_a_failed_step_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -
         return []
 
     async def boom(entry: Any, restored: str, point: datetime) -> str:
-        raise RuntimeError("the step failed")
+        raise RuntimeError("the erasure failed")
 
     async def held(*a: Any) -> int:
         order.append("held")
@@ -1203,7 +1444,9 @@ def test_a_failed_step_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(knowledge_reconcile, "publish_held", _zero_knowledge)
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", redactions)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", redact)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH()))
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH(), steps=[])
+    )
     assert rc == 1
     assert order == ["held", "publish", "redact"]
 
@@ -1566,3 +1809,45 @@ def test_a_replay_discovering_a_mirror_keeps_its_pending_fence_until_it_finishes
     assert marks == ["pg", "ch"]
     assert checkpoints[-1]["row"]["mirror_marked"]
     assert order[-1] == "checkpoint:completed"
+
+
+_SESSION = json.dumps({"namespace": "n", "session_id": "s1"}, sort_keys=True)
+
+
+def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ClickHouse restore replays a session delete: each of its steps over the session,
+    purging, and the completed row names them all."""
+    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.store import ledger, mutations
+
+    assert replay._replayed("session", "clickhouse") == list(SESSION_STEPS)
+    seen: list[tuple[str, tuple[str, ...], bool]] = []
+    checkpoints: list[dict[str, Any]] = []
+
+    def step(name: str) -> Any:
+        async def run(*args: str) -> int:
+            seen.append((name, args, mutations.purge_mode()))
+            return 0
+
+        return run
+
+    async def checkpoint(**kw: Any) -> None:
+        checkpoints.append(kw)
+
+    async def none(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(replay, "SESSION_STEPS", tuple((n, step(n)) for n, _ in SESSION_STEPS))
+    monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(ledger, "trusted_row", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    entry = _completed(scope_type="session", scope_value=_SESSION, purge=True)
+    assert asyncio.run(replay.replay(entry, "clickhouse", _now())) == "completed"
+    names = [n for n, _ in SESSION_STEPS]
+    assert seen == [(n, ("o", "n", "s1"), True) for n in names]
+    assert checkpoints[-1]["steps_completed"] == sorted(names)
+
+
+def test_session_replay_runs_nothing_after_postgres_restore() -> None:
+    """A session's raw turns are only in ClickHouse: a Postgres restore undid none of them."""
+    assert replay._replayed("session", "postgres") == []

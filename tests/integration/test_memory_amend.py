@@ -22,6 +22,7 @@ import pytest
 
 from server.core.past_time import bound_time, record_bound_ns
 from server.memory.domain.past_time import decide
+from server.memory.store.past_time import VERSIONS_PER_KEY
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit
 
@@ -618,8 +619,10 @@ async def test_five_writers_amend_and_revise_one_key(
     me, ch_client, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Five callers send 500 amends and updates of one key. Fails when the head is not
-    the newest row, the mirror misses a written row, or a read at another time differs
-    from the rule applied to the acknowledged writes."""
+    the newest row, the mirror misses a written row, a read at another time differs
+    from the rule applied to the versions of the acknowledged writes that a read counts,
+    a cut answer does not name its gap `cut` or another answer names it, or no read is
+    cut."""
     # A token that outlasts the run on a slow host.
     token = mint_test_token(org=me["org"], namespaces=["*"], ttl_seconds=7200)
     async with httpx.AsyncClient(
@@ -670,11 +673,26 @@ async def _five_writers(client: httpx.AsyncClient, me: dict[str, str], ch_client
     assert head["version"] == max(stored) == model[-1].version
     assert head["value"] == model[-1].text
     records = [None, *(bound_time(a["version"]) for a in rng.sample(acks, 6))]
+    newest_first = sorted(model, key=lambda m: m.version, reverse=True)
+    cut_reads = 0
     for known in records:
         record_ns = record_bound_ns(known) if known else model[-1].version
+        # A read counts the key's newest versions at or below the record time, up to
+        # `VERSIONS_PER_KEY`, and this key holds more: the rule is applied to the ones
+        # a read counts, and an answer an older one could change names the gap `cut`.
+        counted = [m for m in newest_first if m.version <= record_ns][:VERSIONS_PER_KEY]
+        full = len(counted) >= VERSIONS_PER_KEY
         for day in rng.sample(range(1, 100), 12):
-            want = decide(model, record_ns, _ago(day), served=None, ends_apply=False)
+            want = decide(
+                counted, record_ns, _ago(day), served=None, ends_apply=False, truncated=full
+            )
             fields = {"known_as_of": known} if known else {}
-            got = await _held(client, me, "oncall", day, **fields)
+            out = await _get(client, me, "oncall", as_of=_ago(day), **fields)
+            got = out["value"] if out["verdict"] == "value" else out["verdict"]
             expected = want.row.text if want.verdict == "value" else want.verdict
             assert got == expected, (day, known)
+            gaps = {gap["reason"] for gap in out["coverage"]["gaps"]}
+            assert ("cut" in gaps) == want.cut, (day, known, out["coverage"])
+            cut_reads += want.cut
+    # With no cut read, the comparison above holds as False == False on every read.
+    assert cut_reads, "no read was cut: the plan leaves too few versions of the key"

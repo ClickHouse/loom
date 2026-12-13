@@ -86,9 +86,10 @@ function sentences(held: Held, who: string, removal: boolean): string[] {
   const stating = (policy: string) => held.sources.filter((s) => s.access_rule?.reader_policy === policy);
   const wide = stating("collection_wide").map((s) => s.name);
   const checked = stating("source_permission_checked").length;
+  const team = stating("current_team_access").length;
   const owner = stating("owner_only").length;
   const nobody = stating("unavailable").length;
-  const unstated = held.sources.length - wide.length - checked - owner - nobody;
+  const unstated = held.sources.length - wide.length - checked - team - owner - nobody;
   const out: string[] = [];
   if (wide.length > 0) {
     const more = wide.length - NAMED;
@@ -98,6 +99,10 @@ function sentences(held: Held, who: string, removal: boolean): string[] {
   if (checked > 0)
     out.push(
       `${counted(checked, "checks", "check")} the provider's permissions: ${who} reads a copy only where the provider also admits them.`,
+    );
+  if (team > 0)
+    out.push(
+      `${counted(team, "is read by its owner and by each member who links their own account", "are read by their owner and by each member who links their own account")}: ${who} can link theirs.`,
     );
   if (owner > 0)
     out.push(

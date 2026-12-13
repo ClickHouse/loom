@@ -1,7 +1,7 @@
 [project]
 name = "clickhouse-loom-server"
 version = "1.4.1"
-description = "The Loom server: shared long-term memory, document search and a code index for AI agents, on ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one user runs this wheel as Loom Lite (clickhouse-loom-lite)."
+description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared long-term memory, documents and a code index in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one user runs this wheel as Loom Lite (clickhouse-loom-lite)."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
@@ -33,11 +33,6 @@ dependencies = [
   "httpx[http2]>=0.27",
   "idna>=3.7",               # UTS 46 host names: server.settings.catalog.ascii_host
   "dnspython>=2.6",          # a cancellable lookup for names a tenant chooses: server.core.hosts
-  # Outbound MCP sources use the official protocol client, qualified on its 1.x line only;
-  # schemas constrain approved tool mappings.
-  "mcp>=1.30.0,<2",
-  "jsonschema>=4.20",
-  "referencing>=0.37.0",
   "tenacity>=9.0",
   "pyjwt[crypto]>=2.15",
   # Application Default Credentials for the native Vertex AI client.
@@ -108,11 +103,15 @@ dev = [
   "pytest-randomly>=3.15",
   # The unit job spreads the suite over the runner's cores (`-n auto`).
   "pytest-xdist>=3.6",
+  # tests/integration/test_worker_disconnect.py serves the source worker's revoke route
+  # in this environment, and the worker's client imports these three.
+  "mcp>=1.30.0,<2",
+  "jsonschema>=4.20",
+  "referencing>=0.37.0",
   # The ratchets count mypy errors and ruff findings per file; a new release
   # moves those counts with no code change, so both are pinned.
   "mypy==2.3.1",
   "types-PyYAML>=6.0",
-  "types-jsonschema>=4.20",
   "ruff==0.16.9",
   "build>=1.0",
   # Translation table verification uses the documentation site's parser.
@@ -160,6 +159,11 @@ code = [
   "tree-sitter-go>=0.23",
   "tree-sitter-java>=0.23",
   "tree-sitter-ruby>=0.23",
+  # C#, Kotlin, Swift and PHP (lane parsers outside the extractor stamp)
+  "tree-sitter-c-sharp>=0.24",
+  "tree-sitter-kotlin>=1.1",
+  "tree-sitter-swift>=0.7",
+  "tree-sitter-php>=0.25",
 ]
 # scripts/scip_harness only (protobuf parse of scip-clang output). Never a
 # server dep — the server ingests the normalized JSON delta.
@@ -232,11 +236,14 @@ markers = [
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "suite_gate: a unit test that runs a write's read of the required regression suites (off by default in unit)",
+  "review_gate: a unit test that runs a write's read of the namespace review rule (off by default in unit)",
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
   "authority_copy: a unit test of an erasure or a redaction reaching a `loom authority migrate` pre-copy (off by default in unit)",
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
   "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
+  "stamp_clauses: a unit test that runs the read of which retention TTL clauses read their stamps, and the record of the table defaults (off by default in unit)",
+  "relink_cursor: a unit test that runs a graph read's read of the relink worker's cursor (off by default in unit)",
 ]
 
 [tool.mypy]

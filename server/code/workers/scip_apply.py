@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import pydantic
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError, caller_text
 from server.workers import pass_context
@@ -79,9 +80,14 @@ async def _run(result: CodeScipApplyResult) -> None:
     # the upload was already gated by a writer token on that namespace, and a
     # namespace indexed by the CLI alone has no other way to receive its
     # compiler tier. One statement for all of them.
-    batches = await repo.pending_scip_batches(per_namespace=3)
+    refused = await org_registry.work_refused()
+    batches = []
+    if refused is not None:  # None: a shut cell gate, nothing may be taken
+        batches = await repo.pending_scip_batches(per_namespace=3, refused=refused)
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])
+        if not org_registry.takes_work(org, refused):
+            continue  # its org is not active on this cell: the batch waits
         batch_id = str(batch["batch_id"])
         commit = _fixed_str(batch.get("commit_sha"))
         try:

@@ -123,6 +123,12 @@ def _planes(profile: mentor_rules.MentorProfile) -> list[MentorPlane]:
     return out
 
 
+async def _conflict_backlog(org: str, namespace: str) -> dict[str, dict[str, int]]:
+    from server.memory.app.conflicts_ops import conflict_backlog
+
+    return await conflict_backlog(org, namespace, ch=get_client(), op="mentor.brief") or {}
+
+
 async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]:
     """Sessions where a hint of each code reached this agent, and how many
     then called one of the hinted ops later in the same session — ANY call
@@ -318,6 +324,8 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
         sessions=profile.sessions,
         usage=dict(sorted(profile.usage.items(), key=lambda kv: (-kv[1], kv[0]))),
         planes=_planes(profile),
+        # Read here, not in the profile every call refreshes: the split names content hashes.
+        conflict_backlog=await _conflict_backlog(profile.org, profile.namespace),
         hints=hints,
         adoption=await _adoption(profile),
         usage_evidence=ladder.rungs,

@@ -10,7 +10,11 @@ vi.hoisted(() => {
   window.__LOOM_AUTH_OFF_ORG = "acme";
   window.__LOOM_DEFAULT_NAMESPACE = "local";
 });
-vi.mock("./views/registry", () => ({ preloadView: vi.fn(), VIEW_LOADERS: {} }));
+// The views load through the registry's loaders (App.tsx), so the mock keeps them.
+vi.mock("./views/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./views/registry")>()),
+  preloadView: vi.fn(),
+}));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
 import App from "./App";

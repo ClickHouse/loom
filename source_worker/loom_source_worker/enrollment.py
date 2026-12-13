@@ -1,6 +1,6 @@
 """Attest a connection to Loom without exposing its credential, and verify the grants
-of the enrollment family: an enrollment, and the start and finish of a person's own
-authorization."""
+of the enrollment family: an enrollment, and the start, finish and revocation of a
+person's own authorization."""
 
 from __future__ import annotations
 
@@ -90,6 +90,10 @@ class _FinishClaims(_Claims):
     key_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
 
 
+class _RevokeClaims(_Claims):
+    operation: Literal["authorize_revoke"]
+
+
 class EnrollmentGrant(NamedTuple):
     """A verified grant's binding, with its issue time and expiry as Loom stamped them."""
 
@@ -98,13 +102,13 @@ class EnrollmentGrant(NamedTuple):
     expires_at: int
 
 
-AuthorizationOperation = Literal["authorize_start", "authorize_finish"]
+AuthorizationOperation = Literal["authorize_start", "authorize_finish", "authorize_revoke"]
 
 
 @dataclass(frozen=True, repr=False)
 class AuthorizationGrant:
-    """A verified grant that starts or finishes a person's authorization. It has no
-    repr: a finish grant holds the code."""
+    """A verified grant that starts, finishes or revokes a person's authorization. It
+    has no repr: a finish grant holds the code."""
 
     binding: EnrollmentBinding
     expires_at: int
@@ -186,8 +190,12 @@ def verify_authorization_grant(
     worker_id: UUID,
     key: Ed25519PublicKey,
 ) -> AuthorizationGrant:
-    """A grant for `operation` alone, which starts or finishes a person's authorization.
-    The connection it names is new, so its generation is 1."""
+    """A grant for `operation` alone, which starts, finishes or revokes a person's
+    authorization. A start and a finish name a new connection, so their generation is 1;
+    a revocation names the generation Loom stores for the account."""
+    if operation == "authorize_revoke":
+        revoke = _verified(token, _RevokeClaims, issuer=issuer, worker_id=worker_id, key=key)
+        return AuthorizationGrant(revoke.binding, revoke.exp)
     if operation == "authorize_start":
         start = _verified(token, _StartClaims, issuer=issuer, worker_id=worker_id, key=key)
         grant = AuthorizationGrant(start.binding, start.exp, state=start.state)

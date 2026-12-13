@@ -110,6 +110,20 @@ Disconnects close and join the model and tool work before final accounting.
 The dashboard's existing namespace starters and draft cards use their existing
 operations. A write remains the person's explicit action under their own role.
 
+What each of the three may change:
+
+- **Inspect** (`memory.inspect`, `knowledge.inspect`): reads; nothing changes.
+- **Tune** (`namespace.tune`): reads; it drafts changes and applies none. Its card
+  accepts or rejects an ontology draft through `namespace.register_ontology`, an admin's
+  write on the person's click, and an assistant call of it drafts no ontology entry.
+- **Apply** (`namespace.tune_apply`): writes the guide and the categories of one
+  namespace, only from drafts the server computes again and a person selected by id,
+  through `namespace.guide_set` and `namespace.register_category` under the caller's
+  writer role. It changes no extraction rule, no deployment setting and no stored memory
+  or document, and it is on no assistant roster: the assistant drafts and explains, and
+  a person applies
+  ([applying drafts](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
+
 ### Asking again
 
 A retry is the caller's choice. Model requests are sent once per logical turn; an
@@ -122,12 +136,25 @@ bounded initial context before the first model request. Questions about what wai
 for a decision read `namespace.worklist`, and that rule is checked before the count
 rule; one that also asks for a count or a trend reads the analysis catalog after the
 worklist, because the SQL tools are offered only with the catalog and the worklist
-counts conflicts, disputed definitions, open reports, stale verifications, reviews,
-proposals and skill drafts alone. Named code questions use a symbol lookup;
+counts conflicts, disputed definitions, changed evidence, open reports, stale
+verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
+alone. Named code
+questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
 Additional calls are adaptive, with a shared total bound and normalized query
 deduplication. The model need not select its initial context.
+
+The host's symbol lookup is sent with `lead: false`, `include_history: false` and
+`include_examples: false`, so the first model request does not wait for the reads of
+the `lead` block. The MCP listing hides `lead`, and the model is not offered it: a
+lookup the model makes without it asks for the block, and a call that names it is
+accepted.
+
+An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
+`draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the
+bound on one tool result, the tune card reads them itself, and no chat turn waits on the
+entity-type model call.
 
 An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
 every kind's total, so the widest answer stays under the default bound on one tool result

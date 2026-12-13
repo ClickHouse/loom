@@ -204,7 +204,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repos, "config_entry", _code_entry)
     monkeypatch.setattr(sharing, "load_tree", _tree)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(tenancy, "_place_once", _place)
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "is_first", lambda: False)

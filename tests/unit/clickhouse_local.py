@@ -58,14 +58,22 @@ def run(
 
 
 def _output(
-    setup: list[str], sql: str, params: dict[str, Any] | None, *, path: Path | None, fmt: str
+    setup: list[str],
+    sql: str,
+    params: dict[str, Any] | None,
+    *,
+    path: Path | None,
+    fmt: str,
+    settings: dict[str, Any] | None = None,
 ) -> list[Any]:
-    """The parsed lines `sql` prints in `fmt` after the `setup` statements (see `run`)."""
+    """The parsed lines `sql` prints in `fmt` after the `setup` statements (see `run`),
+    under `settings`."""
     script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, sql])
     # The server's own binder, which also keeps a DateTime64 value's fraction; the
     # session is in UTC, as the server's is, since a zone-less one is read in it.
     _, bound = bind_query(script, params or {}, UTC)
     binds = [f"--{k}={v}" for k, v in bound.items()]
+    binds += [f"--{k}={v}" for k, v in (settings or {}).items()]
     # Use private storage even when clickhouse-local defaults to a persistent path.
     storage = (
         TemporaryDirectory(prefix="loom-clickhouse-local-")
@@ -96,6 +104,8 @@ def _output(
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
+# loom.shared, the history of its rows and the view that fills it
+SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 
 
 class LocalCH:
@@ -133,7 +143,8 @@ class KeptCH:
     """A ClickHouse client over clickhouse-local whose database is kept under `path`, so
     each statement sees what the earlier ones wrote. An insert into one of the `_UNREAD`
     side tables is dropped unless the fixture created it; any other statement on a table
-    the fixture did not create raises. Statement `settings` are ignored, and a row is
+    the fixture did not create raises. A read runs under the `settings` it is sent, an
+    insert's and a mutation's are ignored, and a row is
     inlined between `$$` quotes, so a value holding `$$` cannot be inserted.
     Explicit asynchronous mutations finish before their local process closes."""
 
@@ -184,8 +195,17 @@ class KeptCH:
                 f"INSERT INTO {table} ({cols}) SELECT {cols} FROM format(JSONEachRow, $${data}$$)"
             )
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        lines = _output([], sql, params, path=self.path, fmt="JSONCompactEachRowWithNamesAndTypes")
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> list[Any]:
+        lines = _output(
+            [],
+            sql,
+            params,
+            path=self.path,
+            fmt="JSONCompactEachRowWithNamesAndTypes",
+            settings=settings,
+        )
         names, types, *rows = lines
         # A DateTime column as the driver answers it: a datetime, not JSON text, also
         # inside Nullable or a SimpleAggregateFunction such as max(bumped_at).
@@ -201,3 +221,8 @@ class KeptCH:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         rows = await self.query_all(sql, params)
         return rows[0] if rows else None
+
+    def rows_read(self, sql: str, params: dict[str, Any] | None = None) -> int:
+        """The rows ClickHouse read to answer `sql`, subqueries included."""
+        lines = _output([], sql, params, path=self.path, fmt="JSONEachRowWithProgress")
+        return int([line for line in lines if "progress" in line][-1]["progress"]["read_rows"])

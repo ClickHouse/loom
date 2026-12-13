@@ -86,8 +86,8 @@ class NamespaceDirectory(Protocol):
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None
     ) -> list[str]:
-        """`namespaces` in order, narrowed to `kinds` (a comma list; the
-        memory fan-out's by default)."""
+        """`namespaces` in order, without the soft-deleted ones, narrowed to `kinds` (a
+        comma list; the memory fan-out's by default)."""
         ...
 
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:
@@ -109,6 +109,11 @@ class NamespaceDirectory(Protocol):
         namespace. With `skip_request_traces`, the rows a request writes about itself under
         the name it names (`namespace_census.REQUEST_TRACES`) do not count. Raises when
         it cannot be read."""
+        ...
+
+    async def org_in_use(self, org: str) -> bool:
+        """Whether `org` holds any row, live or not, in a table with an `org` column but
+        the log tables the first cell attach leaves out. Raises when it cannot be read."""
         ...
 
 

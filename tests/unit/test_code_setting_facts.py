@@ -11,9 +11,9 @@ import pytest
 
 import server.code.app.settings as h
 from server.code.api.models_conventions import CodeSettingFactsInput
-from server.code.app.ttl_cache import clear_all
 from server.code.domain.index import setting_facts as sf
 from server.core.errors import caller_text
+from server.core.ttl_cache import clear_all
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME

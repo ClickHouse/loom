@@ -17,14 +17,13 @@ from uuid import UUID
 from server.insights.app.provider_rebuild_batch import RebuildBatchError
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
+from server.insights.domain.provider_setup import REBUILD_PHASES
 from server.insights.store.provider_configuration import write_configuration
 from server.llm import customer
 
 Write = Callable[[dict[str, Any]], Awaitable[None]]
 
 log = logging.getLogger(__name__)
-
-_PHASES = ("drain", "snapshot", "rebuild", "verify", "publish", "cleanup", "activate")
 
 
 @dataclass(frozen=True)
@@ -69,7 +68,7 @@ def _progress(row: dict[str, Any]) -> dict[str, Any]:
     if (
         type(progress["plan_version"]) is not int
         or progress["plan_version"] != 1
-        or progress["phase"] not in _PHASES
+        or progress["phase"] not in REBUILD_PHASES
     ):
         raise ValueError("Unsupported rebuild checkpoint")
     if any(
@@ -175,7 +174,7 @@ async def _advance(config_id: UUID, progress: dict[str, Any], backend: RebuildBa
             "cleanup": backend.cleanup,
         }[phase]
         await operation(config_id, RebuildManifest.from_dict(progress["manifest"]))
-        progress["phase"] = _PHASES[_PHASES.index(phase) + 1]
+        progress["phase"] = REBUILD_PHASES[REBUILD_PHASES.index(phase) + 1]
     return True
 
 

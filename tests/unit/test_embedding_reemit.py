@@ -114,7 +114,10 @@ _LIVE = {
     "version": 11,
     "reinforcement_count": 4,
     "status": "active",
-    "content_excerpt_lc": "text",  # MATERIALIZED: dropped
+    # MATERIALIZED: dropped
+    "content_excerpt_lc": "text",
+    "content_excerpt_cased": "",
+    "content_excerpt_plain": "text",
 }
 
 
@@ -133,7 +136,10 @@ async def test_reemit_carries_every_persisted_column_and_applies_the_overrides()
     assert settings == {"async_insert": 0, "wait_for_async_insert": 1}
     for row in rows:
         assert set(row) >= set(M.EMBEDDING_PERSISTED_COLS)
-        assert "content_excerpt_lc" not in row  # MATERIALIZED columns are the server's
+        # MATERIALIZED columns are the server's
+        assert not {"content_excerpt_lc", "content_excerpt_cased", "content_excerpt_plain"} & set(
+            row
+        )
         assert row["embedding"] == [0.1, 0.2, 0.3] and row["memory_key_embedding"] == [
             0.4,
             0.5,
@@ -413,8 +419,8 @@ def _native_admission(monkeypatch, ch):
     async def fetch(*args, **kwargs):
         return []
 
-    async def fetchval(*args, **kwargs):
-        return None
+    async def fetchval(sql, *args, **kwargs):
+        return True if "pg_try_advisory" in sql else None
 
     @asynccontextmanager
     async def transaction():
@@ -801,6 +807,21 @@ async def test_an_active_vector_still_carrying_invalid_at_is_rewritten() -> None
     (live,) = ch.live_emb()
     assert (live["status"], live["invalid_at"]) == ("active", None)
     assert await M.mirror_status_to_embeddings([head], ch=ch) == 0, "now mirrored"
+
+
+@pytest.mark.asyncio
+async def test_a_carried_column_rewrites_a_vector_whose_status_already_matches() -> None:
+    """A keep changes a capture's tags, which a search filters on. Fails when a vector with
+    the old tags is skipped as mirrored, or one with the new tags is written again."""
+    ch = _RMTCH()
+    ch.emb.append(dict(_LIVE))
+    head = {**_LIVE, "tags": ["t", "source_role:user"]}
+    head.pop("version")
+    assert await M.mirror_status_to_embeddings([head], ch=ch) == 0, "status alone matches"
+    assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("tags",)) == 1
+    (live,) = ch.live_emb()
+    assert live["tags"] == ["t", "source_role:user"]
+    assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("tags",)) == 0
 
 
 @pytest.mark.asyncio

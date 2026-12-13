@@ -334,6 +334,17 @@ def child_env(parent: Mapping[str, str]) -> dict[str, str]:
     env = dict(parent)
     env["LOOM_BACKGROUND_WORKERS"] = "on"
     env["LOOM_WORKERS_PROCESS"] = "inline"
+    # The child's own Postgres sizes, which a cell's connection budget counts apart.
+    for name, size in (
+        ("LOOM_PG_POOL_MAX_SIZE", settings.workers_child_pg_pool_max_size),
+        ("LOOM_PG_DEDICATED_MAX_SESSIONS", settings.workers_child_pg_dedicated_max_sessions),
+        (
+            "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS",
+            settings.workers_child_pg_dedicated_long_max_sessions,
+        ),
+    ):
+        if size:
+            env[name] = str(size)
     return env
 
 

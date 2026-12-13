@@ -34,6 +34,7 @@ from datetime import datetime
 
 from server.auth import revocation
 from server.auth.machines import fleet_at
+from server.core import org_registry
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
@@ -140,6 +141,9 @@ async def run(now: datetime | None = None) -> dict[str, int]:
     done = {"namespaces": 0, "posted": 0, "cancelled": 0, "skipped": 0, "busy": 0, "failed": 0}
     if not revocation.loaded() or not await fleet_at(get_client(), REMINDER_MIGRATION):
         return done
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return done
     began = time.monotonic()
     at = now or naive_utc_now()
     after = _cursor(pass_context.resume_cursor())
@@ -150,6 +154,10 @@ async def run(now: datetime | None = None) -> dict[str, int]:
             if time.monotonic() - began > START_SECONDS:
                 return done
             done["namespaces"] += 1
+            if not org_registry.takes_work(org, refused):
+                done["skipped"] += 1  # its org is not active on this cell
+                after = (org, namespace)
+                continue
             try:
                 await _turn(org, namespace, inbox, at, done)
             except LeaseBusy:

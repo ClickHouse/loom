@@ -26,6 +26,7 @@ EMBEDDINGS = [
     "INDEX idx_valid_to_minmax valid_to TYPE minmax GRANULARITY 8",
     "INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8",
     "INDEX version_minmax version TYPE minmax GRANULARITY 1",
+    "INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1",
 ]
 VERSIONS = [
     "INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4",

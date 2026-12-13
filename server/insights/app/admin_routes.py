@@ -55,6 +55,11 @@ from server.insights.app.admin_models import (
     SettingsHistoryOutput,
     SettingsListInput,
     SettingsListOutput,
+    SettingWarning,
+    TenantInflightSetInput,
+    TenantInflightSetOutput,
+    TenantQuotaSetInput,
+    TenantQuotaSetOutput,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -109,6 +114,7 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
                 "message": unwielded_note(
                     f"this admin endpoint requires the {needed.name} role",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )
@@ -206,7 +212,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
     its 28-day reading in `counts_28d`.
     """
     from server.workers import status_store
-    from server.workers.registry import worker_meta
+    from server.workers.registry import RUNS_UNDER_TEXT, worker_meta
     from server.workers.status import get_registry
 
     snapshot = get_registry().snapshot()
@@ -216,10 +222,16 @@ async def admin_workers_status() -> WorkersStatusOutput:
     # callers can distinguish "disabled" from "enabled but hasn't fired yet."
     out: dict[str, dict[str, object]] = {}
     for name, m in worker_meta().items():
-        enabled = bool(m["enabled"])
+        enabled = m["enabled"]
         reason = None if enabled else "disabled_by_setting"
         # off by its own LOOM_*_ENABLED switch or by the plane switch it also requires
         detail = None if enabled else "A setting turned this worker off, or the plane it needs."
+        mode = m["outside_mode"]
+        if mode == "cell":
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this process is not on a cell."
+        elif mode:
+            here = RUNS_UNDER_TEXT[settings.storage_authority]
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this deployment runs {here}."
         base: dict[str, object] = {
             "enabled": enabled,
             "effective": enabled,
@@ -341,6 +353,8 @@ async def admin_events_tail(
                     "error_code": r["error_code"],
                     "request_id": r["request_id"],
                     "trace_id": r["trace_id"],
+                    "pack_tokens": r["pack_tokens"],
+                    "pack_sections": r["pack_sections"] or None,
                 }
                 for r in rows
             ],
@@ -358,8 +372,8 @@ async def admin_events_tail(
 async def admin_budget_violations(
     input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
-    """Aggregate recent `budget.violated` events (loom.events)
-    for ops alerting."""
+    """Aggregate recent `budget.violated` events (loom.events): a sampled
+    per-namespace drill-down of the requests over their latency budget."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,
@@ -699,6 +713,66 @@ async def admin_ratelimit_set(
     )
 
 
+@admin_router.post("/v1/admin/tenant_quota.set")
+async def admin_tenant_quota_set(
+    input: TenantQuotaSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaSetOutput:
+    """Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md).
+
+    Body shapes:
+      {org, unit, limit}        — install: the org is held to `limit` in `unit`
+      {org, unit, clear: true}  — remove: the deployment's default applies again
+    """
+    from server.core import org_quota
+    from server.core import runtime_overrides as ro
+
+    set_query_tag("admin.tenant_quota_set")
+    await admit_org(info, input.org, "set a quota for")
+    key = (input.org, input.unit)
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)
+    previous = stored.get("limit") if isinstance(stored, dict) else None
+    if input.limit is None:  # clear: true
+        await ro.clear(ro.TENANT_QUOTA, key)
+        org_quota.clear_limit(*key)
+    else:
+        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit})
+        org_quota.set_limit(*key, input.limit)
+    return TenantQuotaSetOutput(
+        ok=True, org=input.org, unit=input.unit, limit=input.limit, previous=previous
+    )
+
+
+@admin_router.post("/v1/admin/tenant_inflight.set")
+async def admin_tenant_inflight_set(
+    input: TenantInflightSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantInflightSetOutput:
+    """Set or clear an org's own in-flight request cap on every server process.
+
+    Body shapes:
+      {org, per_process}   — install: at most `per_process` of the org's requests run at
+                             once on each process
+      {org, clear: true}   — remove: the deployment's formula applies again
+    """
+    from server.core import runtime_overrides as ro
+    from server.core import tenant_slots
+
+    set_query_tag("admin.tenant_inflight_set")
+    await admit_org(info, input.org, "set an in-flight cap for")
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_INFLIGHT, {}).get((input.org,))
+    previous = stored.get("per_process") if isinstance(stored, dict) else None
+    if input.per_process is None:  # clear: true
+        await ro.clear(ro.TENANT_INFLIGHT, (input.org,))
+        tenant_slots.clear_inflight_cap(input.org)
+    else:
+        await ro.put(ro.TENANT_INFLIGHT, (input.org,), {"per_process": input.per_process})
+        tenant_slots.set_inflight_cap(input.org, input.per_process)
+    return TenantInflightSetOutput(
+        ok=True, org=input.org, per_process=input.per_process, previous=previous
+    )
+
+
 @admin_router.post("/v1/admin/settings.list")
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
@@ -720,21 +794,27 @@ async def admin_settings_set(
     """Install a deployment-wide override of a live setting ({name, value}) or
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
-    this one at once."""
+    this one at once. A change of a copy bound or of the full sync interval also answers
+    `warnings`: the sources whose turns arrive less often than the new value, and the
+    value to set back."""
     from server.auth.single_user import single_user_subject
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
     set_query_tag("admin.settings_set")
     refuse_browser_reach(request, "setting changes")
-    row = await settings_changes.change(
+    row, warnings = await settings_changes.change(
         input.name,
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
         actor=info.subject if info is not None else (single_user_subject() or "dev-admin"),
     )
-    return SettingSetOutput(ok=True, setting=SettingRow(**row) if row else None)
+    return SettingSetOutput(
+        ok=True,
+        setting=SettingRow(**row) if row else None,
+        warnings=[SettingWarning(**w) for w in warnings],
+    )
 
 
 @admin_router.post("/v1/admin/settings.history")
@@ -1175,6 +1255,7 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
                 "message": unwielded_note(
                     f"cannot {action} org {org!r} from org {info.org!r}",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )

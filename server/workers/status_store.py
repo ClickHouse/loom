@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.datetimes import UNIX_EPOCH
+from server.core.errors import BackendTimeoutError
 
 log = logging.getLogger(__name__)
 
@@ -495,6 +496,18 @@ FROM {TABLE}
 WHERE worker = {{worker:String}} AND resume_cursor != ''
 """
 
+# Passes of one worker whose cursors `read_resume_cursors` returns.
+_CURSOR_ROWS = 8  # not a setting: bounds the rows a reader compares, not what a pass does
+
+# The cursors the newest passes of a worker left, newest first.
+RESUME_CURSORS_SQL = f"""
+SELECT resume_cursor AS cursor
+FROM {TABLE}
+WHERE worker = {{worker:String}} AND resume_cursor != ''
+ORDER BY version DESC
+LIMIT {_CURSOR_ROWS}
+"""
+
 
 async def latest_rows(
     *, ch: Any = None, days: int = 7, strict: bool = False
@@ -561,14 +574,48 @@ async def last_pass_finished(
         return None
 
 
+async def read_resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
+    """The cursor the last pass of `worker` left, '' when none. Raises what the read
+    raises, and `BackendTimeoutError` after `timeout_s`: for a caller that must tell no
+    cursor from a store that cannot answer."""
+    client = ch if ch is not None else _client()
+    read = client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
+    row = await _cursor_read(worker, read, timeout_s)
+    return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
+
+
+async def read_resume_cursors(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> list[str]:
+    """The cursors the newest passes of `worker` left, newest first; empty when none.
+    For a reader that takes the furthest of them: a pass cancelled at a lease handover
+    writes its row when it stops, after the new holder's, so the newest row can be
+    behind. One statement, and it raises as `read_resume_cursor` does."""
+    client = ch if ch is not None else _client()
+    read = client.query_all(RESUME_CURSORS_SQL, {"worker": worker})
+    rows = await _cursor_read(worker, read, timeout_s)
+    return [str(r.get("cursor") or "")[:_CURSOR_LIMIT] for r in rows or []]
+
+
+async def _cursor_read(worker: str, read: Any, timeout_s: float) -> Any:
+    """The answer of `read` (an awaitable statement), or `BackendTimeoutError` after
+    `timeout_s`."""
+    try:
+        async with asyncio.timeout(timeout_s) as bound:
+            return await read
+    except TimeoutError:
+        if not bound.expired():
+            raise
+        raise BackendTimeoutError(
+            f"the cursor of {worker} was not read in {timeout_s:g} s",
+            statement_class="read",
+            timeout_s=timeout_s,
+        ) from None
+
+
 async def resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
     """The cursor the last pass of `worker` left ('' when none, or when the
     store cannot answer — a restarted pass then starts from the beginning)."""
     try:
-        client = ch if ch is not None else _client()
-        async with asyncio.timeout(timeout_s):
-            row = await client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
-        return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
+        return await read_resume_cursor(worker, ch=ch, timeout_s=timeout_s)
     except Exception as e:  # noqa: BLE001 — a missing cursor is a fresh start
         log.debug("%s: resume cursor not read (%s: %s)", worker, type(e).__name__, e)
         return ""
@@ -597,6 +644,31 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     Raises what the read raises; the caller decides what a missing ledger means."""
     client = ch if ch is not None else _client()
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
+
+
+# The newest supervisor pass of {worker} per instance within 7 days, past the longest
+# window `forget-tier` waits on (about 28.5 h for clang_full). A manual pass (`loom code
+# backfill`, `loom code scip-delta`) carries the label of the pod it runs in, so it is
+# dropped before the fold, where it would hide the supervisor's pass there.
+SUPERVISOR_PASSES_SQL = f"""
+SELECT instance_label,
+       max(pass_finished) AS finished,
+       argMax(interval_s, pass_finished) AS interval_s,
+       argMax(deadline_s, pass_finished) AS deadline_s
+FROM {TABLE}
+WHERE worker = {{worker:String}} AND trigger != 'manual'
+  AND pass_started > now() - toIntervalDay(7)
+GROUP BY instance_label
+ORDER BY instance_label
+"""
+
+
+async def supervisor_passes(worker: str, *, ch: Any = None) -> list[dict[str, Any]]:
+    """`SUPERVISOR_PASSES_SQL` rows for `worker`, `finished` as ISO UTC. Raises what the
+    read raises."""
+    client = ch if ch is not None else _client()
+    rows = await client.query_all(SUPERVISOR_PASSES_SQL, {"worker": worker})
+    return [{**r, "finished": _iso(r.get("finished"))} for r in rows or []]
 
 
 # The worker whose pass declares the three counts COUNTS_READING_SQL names
@@ -882,6 +954,7 @@ __all__ = [
     "COUNT_KEYS",
     "LATEST_SQL",
     "RESUME_CURSOR_SQL",
+    "RESUME_CURSORS_SQL",
     "STATUSES",
     "TABLE",
     "TRIGGERS",
@@ -897,6 +970,8 @@ __all__ = [
     "latest_rows",
     "merge_status",
     "queued",
+    "read_resume_cursor",
+    "read_resume_cursors",
     "record_manual_pass",
     "record_pass",
     "reset_for_tests",

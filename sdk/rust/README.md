@@ -226,6 +226,11 @@ underscores: `memory.pin` becomes `memory_pin`, and `task.create` becomes
 `task_create`. Every method accepts its typed request and also provides a
 `*_with_options` variant.
 
+The client carries `knowledge.source.live` and the `knowledge.source.worker_*`
+methods and sends no session protection declaration. A deployment with mirrored
+sources on answers those methods `denied` and refuses a session-content
+operation such as `memory.set` with 409 `SESSION_PROTECTION_REQUIRED`.
+
 The memory facade preserves its public request and response types, and offers
 key-only reads and deletes. It shares the transport with the generated methods:
 

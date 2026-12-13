@@ -25,7 +25,7 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from loom_source_worker import credential_store, direct_backend
+from loom_source_worker import authorization, credential_store, direct_backend
 from loom_source_worker._mcp_transport import AddressResolutionError, resolve_public_address
 from loom_source_worker.authorization import AuthorizationService
 from loom_source_worker.credential_store import VaultCredentialStore
@@ -230,6 +230,8 @@ class _Worker:
             if authorization
             else None
         )
+        if service is not None:
+            backend.refresh_with(service.refresh)
         return _Replica(create_app(reads, enrollment, service), store, backend, service)
 
     def binding(self, profile: ApprovedProfile | None = None, **changes: Any) -> dict[str, Any]:
@@ -494,6 +496,8 @@ async def test_finish_creates_the_binding_then_redeems_then_writes_the_token(
     assert [f"{request.method} {request.url.path}" for request in worker.mount.requests] == [
         f"POST {data}{worker.path(binding)}",
         f"POST {data}{worker.path(binding, token=True)}",
+        # The binding again: a revocation may have landed between the two writes.
+        f"GET {data}{worker.path(binding)}",
     ]
     assert worker.stored(binding) == {
         "binding": {
@@ -919,9 +923,9 @@ def session(monkeypatch: pytest.MonkeyPatch) -> type[_Session]:
 
 
 def _advance(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
-    """Move the clock a read and the store see."""
+    """Move the clock a read, a refresh and the store see."""
     now = time.time() + seconds
-    for module in (direct_backend, credential_store):
+    for module in (authorization, direct_backend, credential_store):
         monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now))
 
 
@@ -987,7 +991,8 @@ async def test_a_missing_or_expired_token_reads_reconnect(
         worker.endpoint.status = 500
         _refused(await _finish(replica.app, worker.finish(binding)), 503, "unavailable")
     else:
-        worker.endpoint.reply = {**_REPLY, "expires_in": 60}
+        # No refresh token: the record is used until its expiry.
+        worker.endpoint.reply = {**_REPLY, "expires_in": 60, "refresh_token": None}
         _finished(await _finish(replica.app, worker.finish(binding)))
         document = await _read(replica, worker, binding)
         assert document.text == "text"

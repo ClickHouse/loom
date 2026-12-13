@@ -17,6 +17,7 @@ from server.code.app.index.review_brief import (
     EMPTY,
     FAILED,
     GATE_ROWS,
+    HELD_BACK,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -24,6 +25,7 @@ from server.code.app.index.review_brief import (
     MAX_HISTORY_SYMBOLS,
     MAX_SETTINGS,
     MAX_SYMBOL_ROWS,
+    NO_DIFF_POSTED,
     NOT_BUILT,
     NOT_CLAIMED,
     NOT_READ,
@@ -398,7 +400,10 @@ def _paths_section(
     for r in rows:
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
-    causes = ["diff_unread"] if inp.diff_unread else []
+    # a diff the brief needed and did not read is a failed read: the brief is not of the
+    # PR's change
+    unread_diff = ["diff_unread"] if inp.diff_unread else []
+    causes = list(unread_diff)
     if inp.diff_empty:
         causes.append("diff_empty")
     cut = _cut_paths(diff)
@@ -416,6 +421,7 @@ def _paths_section(
         note=f"the first {PATHS_ROWS} of {len(rows)} changed paths"
         if len(rows) > PATHS_ROWS
         else "",
+        failed=unread_diff,
     )
     out["rows_total"] = len(rows)
     return out
@@ -1610,6 +1616,24 @@ def brief_row(org: str, ns: str, payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def mark_held_back(payload: dict[str, Any]) -> list[str]:
+    """Why a build must not store `payload` (a stored brief is served without its build's
+    `degraded`), marking it `HELD_BACK` when there is a reason. Call it inside the build's
+    `degradations.unit()`."""
+    why = []
+    if failed := failed_reads(payload.get("sections") or {}):
+        why.append(f"failed reads {failed}")
+    if not degradations.keepable():
+        why.append("a read fell back")
+    if (payload.get("provenance") or {}).get("tracker") == FAILED:
+        why.append("tracker failed")
+    if note_may_change(str(payload.get("overlay_note") or "")):
+        why.append("overlay off or partial")
+    if why:
+        payload[HELD_BACK] = True
+    return why
+
+
 async def build_for_merge(
     repo: Any,
     org: str,
@@ -1687,23 +1711,9 @@ async def build_for_merge(
         payload = await build_brief(inp, call=call, repo=repo)
         if provenance:
             payload["provenance"] = dict(provenance)
-        # A stored brief is served as it is: a read that raised would never be retried, and
-        # the stored copy would be served later without its `degraded`. A PR that changed
-        # files but whose diff could not be read (no mirror here yet, or a failed git call)
-        # gets a brief without its blame and diff sections, left to a process that reads it.
-        failed = failed_reads(payload.get("sections") or {})
-        fell_back = not degradations.keepable()
-        tracker_failed = (provenance or {}).get("tracker") == FAILED
-        if store and (diff_unread or failed or fell_back or tracker_failed):
-            logger.info(
-                "review_brief: PR %s served unstored (diff unread %s, failed reads %s, a read"
-                " fell back %s, tracker failed %s)",
-                pr_number,
-                diff_unread,
-                failed,
-                fell_back,
-                tracker_failed,
-            )
+        why = mark_held_back(payload)
+        if store and why:
+            logger.info("review_brief: PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False
         elif store:
             try:
@@ -1976,6 +1986,8 @@ async def build_for_open(
 
         sent = diff is not None
         diff_failed = ""  # why the diff was not read
+        if sent and changed_paths and not diff:
+            degradations.partial("code.review_brief", "diff_unread", NO_DIFF_POSTED)
         if not sent and not git_dir:
             diff = ""  # no mirror here to read it from
             if changed_paths:
@@ -2020,24 +2032,9 @@ async def build_for_open(
         payload["overlay"] = True
         payload["head_sha"] = head_sha
         payload["base_sha"] = base_sha
-        # Served, not stored, when it is partial: a stored partial brief would be served
-        # instead of the one a later request completes
-        failed = failed_reads(payload.get("sections") or {})
-        # an overlay that was off, left a changed file unreached or parsed another head; a
-        # file over the size cap, or a parse that failed or ran past its limits, comes out
-        # the same way again, so its brief is stored
-        overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
-        fell_back = not degradations.keepable()
-        if store and (failed or diff_unread or overlay_partial or fell_back):
-            logger.info(
-                "review_brief: open PR %s served unstored (diff unread %s, overlay off or"
-                " partial %s, failed reads %s, a read fell back %s)",
-                pr_number,
-                diff_unread,
-                overlay_partial,
-                failed,
-                fell_back,
-            )
+        why = mark_held_back(payload)
+        if store and why:
+            logger.info("review_brief: open PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False
         elif store:
             try:

@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CODE_CALLER,
     COPY_RULE_NS_EQ,
     CORRECTION_DECIDED,
     CORRECTION_IDS,
@@ -52,6 +53,7 @@ from server.erasure.store.predicates import (
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
+    session_pred,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
 from server.identity.domain.instance_map import DELETED_VERSION
@@ -128,6 +130,16 @@ async def tombstone_conversations_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     return await _conversations_scoped(org, UID, {"uid": user_id}, ch)
+
+
+async def tombstone_conversations_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """One session's turns, thread and embeddings; the session saga purges, so they are
+    deleted (`loom.conversations` by a lightweight delete, `LIGHTWEIGHT_PURGE_TABLES`)."""
+    return await _conversations_scoped(
+        org, session_pred("thread_id"), {"ns": namespace, "sid": session_id}, ch
+    )
 
 
 async def tombstone_context_blobs_by_namespace(
@@ -463,22 +475,22 @@ async def scrub_usage_labels_by_user(
     )
 
 
-_CODE_TRACE_TABLES_NS = ("loom.code_search_trace", "loom.code_search_outcome")
+_CODE_TRACE_TABLES = ("loom.code_search_trace", "loom.code_search_outcome")
 
 
 async def delete_code_search_trace_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(_CODE_TRACE_TABLES_NS, org, NS_EQ, {"ns": namespace}, ch)
+    return await _delete_many(_CODE_TRACE_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_code_search_trace_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    # code_search_outcome has no user axis; the trace row does.
-    return await delete_scoped(
-        "loom.code_search_trace", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
-    )
+    """The user's code traces and outcome rows: those filed under the user id and those
+    made with a token of any of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_CODE_TRACE_TABLES, org, CODE_CALLER, params, ch)
 
 
 # Knowledge gaps: a miss keeps the asker and the normalised query; a gap keeps counts.
@@ -754,36 +766,41 @@ async def delete_group_members_by_namespace(
     )
 
 
-async def delete_chunk_vector_state_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+async def delete_index_state_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
 ) -> int:
-    """The state of the namespace's document vector index: its method, its reset
-    requests and its build row (names, a method word, counters and a cursor that is a
-    copy of a `loom.chunks` key). A lightweight delete: the rows leave every read at
-    once, so no process reads the method of an erased namespace after the step."""
+    """The state of the namespace's vector index in `table` (the document index's, or
+    `loom.memory_vector_state`): its method, its reset and purge requests, its size and
+    its build row (names, a method word, counters and a cursor that is a copy of a
+    source key). A lightweight delete: the rows leave every read at once, so no process
+    reads the method of an erased namespace after the step."""
     ch = ch or _default_client()
     one = isinstance(namespace, str)
     where = "org = {org:String} AND " + (NS_EQ if one else NS_IN)
     params = {"org": org, "ns": namespace if one else namespaces_of(namespace)}
-    row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.chunk_vector_state WHERE {where}", params=params
-    )
+    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params=params)
     n = int(row["n"]) if row else 0
     if n:
-        await erasure_mutations.run_lightweight_delete(
-            "loom.chunk_vector_state", where=where, params=params, ch=ch
-        )
+        await erasure_mutations.run_lightweight_delete(table, where=where, params=params, ch=ch)
     return n
 
 
-async def delete_chunk_vector_build_row(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+async def delete_index_build_row(
+    org: str,
+    namespace: str,
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `build` row alone (a status word, counters and a cursor that is a
-    copy of a `loom.chunks` key). The slot is in the predicate, so a `method` or a
-    `reset` row written while the delete runs stays."""
+    """The namespace's `build` row alone in `table` (a status word, counters and a
+    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
+    or a `reset` row written while the delete runs stays."""
     await erasure_mutations.run_lightweight_delete(
-        "loom.chunk_vector_state",
+        table,
         where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
         params={"org": org, "ns": namespace},
         ch=ch,
@@ -1041,11 +1058,14 @@ async def delete_learnings_queue_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     """The user's supporter rows, which hold every word of theirs the learnings queue
-    keeps; then the bot-rule candidates left with no supporter
-    (`predicates.ORPHAN_LEARNINGS`). A pending one is deleted. A decided one keeps
-    its decision on a status row with the rule blanked, so a rejected rule never
-    comes back as pending; its rows that still hold the rule are deleted after the
-    blank row is written, so a retry finds whatever a failed step left.
+    keeps; then the candidates left without what they rest on
+    (`predicates.ORPHAN_LEARNINGS`): a bot rule with no supporter, and a curator's
+    draft that answers a missing-knowledge report the org no longer holds, which the
+    reports' step deleted before this one runs. A pending one is deleted. A decided
+    one keeps its decision on a status row with the text blanked, so a rejected rule
+    or draft never comes back as pending; its rows that still hold the text are
+    deleted after the blank row is written, so a retry finds whatever a failed step
+    left.
 
     Each delete is bounded to what was read, so a review landing after the read
     survives (holding the rule) and the census's residue reopens this step to blank
@@ -1059,11 +1079,14 @@ async def delete_learnings_queue_by_user(
     n = await delete_scoped(
         "loom.learnings_supporters", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
-    rows = await ch.query_all(
-        "SELECT DISTINCT candidate_id FROM loom.learnings_queue "
-        f"WHERE org = {{org:String}} AND {ORPHAN_LEARNINGS}",
-        params={"org": org},
-    )
+    # In sequence: on a replica behind an acknowledged report, the draft that answers it
+    # would read as an orphan and be deleted with its report still there.
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT candidate_id FROM loom.learnings_queue "
+            f"WHERE org = {{org:String}} AND {ORPHAN_LEARNINGS}",
+            params={"org": org},
+        )
     cids = [str(r["candidate_id"]) for r in rows]
     if not cids:
         return n

@@ -110,8 +110,10 @@ HTTP answers with a status and a `detail` body, MCP with a result that carries `
 `build_router()` in `server/transport/http.py` adds one `POST /v1/<op>` route per op.
 `BodyLimitMiddleware` refuses oversized bodies with 413. `LOOM_MAX_REQUEST_BYTES`
 (32 MiB) sets the global cap; 0 disables only that cap. Fixed cell administration
-caps remain. Each request then passes these phases in order (`_make_endpoint`).
-A refusal ends the request.
+caps remain. The same middleware admits each request to the process's pools of
+requests, held calls and body bytes, and answers 429 `SERVER_BUSY` past one
+([process admission](failure-and-recovery.md#process-admission)). Each request then
+passes these phases in order (`_make_endpoint`). A refusal ends the request.
 
 Refusals and handled operation errors retain the request id, schema version and any trace or rate-limit
 headers already established by admission. The error response also keeps its own
@@ -151,18 +153,29 @@ at most once a minute (`gates._fail_open`). Authentication and authorization fai
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
 name), and HTTP sets `X-Loom-Ignored-Args`. Both list first any field the op read but
 declined to apply, then the unread keys. HTTP percent-encodes each UTF-8 name before
-joining the header components with commas; the JSON names stay unchanged.
+joining the header components with commas; the JSON names stay unchanged. The names
+an operation takes are defined in `server/operations/arguments.py`, below the
+transports, so `skill.check` reports an example call by the same definition.
 A write op refuses a close match with 422
 `UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
 `traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
 of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_FAILED`
 naming its path), so a misspelt predicate cannot widen a filter.
 
-**After the handler.** The ledger row carries latency and the embedding and LLM spend of
-the call. The budget-violation row (over `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`),
-the audit row (when `op.audit`) and the idempotency row go in one round trip
-(`gather_best_effort`). Each is best effort. Every ClickHouse statement of the request
-carries `log_comment = "<op> <request_id>"` ([query attribution](clickhouse.md#query-attribution)).
+**After the handler.** The ledger row carries latency and the embedding and LLM spend of the
+call. Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
+request in `request_work.http_owner`) to the handler's return, so the middleware and the
+gates above count against the budget; `Server-Timing` carries it as `app` and the handler's
+part as `handler`. The budget judges Loom time (`budgets.loom_ms`): latency less the waits
+on model providers, which the provider clients note on the request
+(`request_work.provider_wait`) and `Server-Timing` carries as `provider`. A gate's wait that
+depends on the caller or the namespace rather than on the op ([the
+ledger](../features/observability/telemetry.md#the-ledger) lists them) is added to the
+budget (`budgets.judged_budget_ms`). The budget-violation row (Loom time over
+`budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`), the audit row (when `op.audit`) and the
+idempotency row go in one round trip (`gather_best_effort`). Each is best effort. Every
+ClickHouse statement of the request carries `log_comment = "<op> <request_id>"` ([query
+attribution](clickhouse.md#query-attribution)).
 
 ### MCP
 
@@ -358,12 +371,21 @@ The `lifespan` in `server/main.py` runs in every process, in this order (its ste
    `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; the workers child process adopts them too. A
    live setting's override is laid over the process's own `settings`, so code reads it as
    `settings.<field>` ([runtime settings](../operations/runtime-settings.md)).
-9. **Start the workers** in the leader, and the lease loop in `auto` (and in `on` under
-   the Postgres authority, where the cell gate starts and stops them).
-10. **Provider report.** Log the resolved LLM provider and probe the embedder's dimension.
-11. **Vector features.** Probe the quantized-codes read setting, patch parts and whether
+9. **Start the workers** in the leader.
+10. **Freeze the startup heap** (`boot.freeze_startup_heap`): `gc.collect()`, then
+    `gc.freeze()`, once the embedder is built (the local one imports its inference runtime
+    then) and the inline workers' modules are imported, and before any worker runs, so no
+    pass's state is frozen with startup's. A later full collection skips what startup built
+    and walks what requests, worker passes and the steps below allocate, so it stops the
+    event loop for tens of milliseconds, not hundreds. The workers child process freezes the
+    same way once its workers are built. A process that takes the lease later imports its
+    inline workers' modules after its freeze.
+11. **Start the lease loop** in `auto` (and in `on` under the Postgres authority, where the
+    cell gate starts and stops the workers).
+12. **Provider report.** Log the resolved LLM provider and probe the embedder's dimension.
+13. **Vector features.** Probe the quantized-codes read setting, patch parts and whether
     inserts can skip the vector-index build.
-12. **Calibrate** similarity thresholds from the embedder (`LOOM_ADAPTIVE_THRESHOLDS`). A
+14. **Calibrate** similarity thresholds from the embedder (`LOOM_ADAPTIVE_THRESHOLDS`). A
     failure never fails boot; the scalar settings apply.
 
 Shutdown reverses this: stop the loops, drain the workers (10 s), release the lease, drain
@@ -462,7 +484,15 @@ not atomic ([failure and recovery](failure-and-recovery.md)).
 ### The identity tuple
 
 Every memory row carries `(org, namespace, agent, user_id, session_id)`: the first three
-required, the rest default `'-'`. Every other tenant table carries at least
+required, the rest default `'-'`. An op that addresses a memory by its whole identity
+reads an empty `user_id` or `session_id` as `'-'`, so a write and the reads of its key
+address one row: the ops built on the shared identity model (`memory.set`, `memory.get`,
+`memory.list`, `memory.history` among them), `memory.promote`, and `memory.copy_to` for
+the source row's `from_user_id` and `from_session_id`. `memory.update` and
+`memory.amend` read an empty value as any user or session, and `memory.search` and
+`memory.changes` take the two as optional filters, so none of those four turns an empty
+value into `'-'`.
+Every other tenant table carries at least
 `(org, namespace)`. On memory writes the server stamps `actor` (`human:<subject>` /
 `process:<subject>`, `server.memory.app.provenance.writer_actor`) and `source_class`
 (`server.memory.domain.provenance.source_class_for`), never taken from the body except a declared downgrade to `derived`,
@@ -521,7 +551,7 @@ combinations of these. See [memory](../concepts/memory.md).
 | Operation declaration     | `server/operations/base.py` (`Operation`, `Role`); registry in `server/operations/registry.py`                       |
 | HTTP route and phases     | `server/transport/http.py` (`build_router`, `_make_endpoint`); `server/transport/post_rows.py` (`post_handler_rows`) |
 | Shared admission          | `server/transport/gates.py`                                                                                          |
-| Unknown arguments         | `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                                                  |
+| Unknown arguments         | `server/operations/arguments.py`, `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                |
 | Idempotency cache         | `server/core/idempotency.py`                                                                                         |
 | MCP dispatch and refusals | `server/transport/mcp.py`, `mcp_call.py` (`_call_tool`), `mcp_op.py`, `mcp_refusals.py`                              |
 | ClickHouse client         | `server/core/ch.py` (`get_client`, `set_query_tag`)                                                                  |

@@ -43,6 +43,7 @@ from typing import Any
 
 import httpx
 
+from server.core import org_registry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now
 from server.core.webhook_secrets import webhook_secret_org_prefix
@@ -369,7 +370,14 @@ async def deliver_once(
     def mine(hook: store.Hook) -> bool:
         return (not org or hook[0] == org) and (not namespace or hook[1] == namespace)
 
-    live = [h for h in await store.live_webhooks() if mine(_hook(h))]
+    # A webhook of an org that is not active on this cell sends nothing and marks nothing
+    # dead: its events wait. A shut cell gate takes none.
+    refused = await org_registry.work_refused()
+    live = [
+        h
+        for h in await store.live_webhooks()
+        if mine(_hook(h)) and org_registry.takes_work(str(h["org"]), refused)
+    ]
     secrets = {_hook(h): signed.read_secret(str(h["org"]), str(h["secret_ref"]), env) for h in live}
     urls = {_hook(h): str(h["url"]) for h in live}
     usable = {k: s for k, s in secrets.items() if s is not None}

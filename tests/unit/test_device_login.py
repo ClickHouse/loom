@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -94,7 +93,7 @@ def _world(monkeypatch):
         return roles
 
     monkeypatch.setattr(login, "refreshed_roles", active)
-    monkeypatch.setattr(device, "_last_polls", OrderedDict())
+    device._last_polls.clear()
     return {"store": store, "revoked": revoked, "expiries": expiries, "events": events}
 
 
@@ -602,6 +601,20 @@ def test_an_end_user_token_revokes_nothing_here(_world, monkeypatch) -> None:
     assert verify_token(token).subject == "user:u-1", "a token this deployment accepts"
     r = _client().post("/oauth/revoke", data={"token": token, "client_id": "loom-cli"})
     assert r.status_code == 200 and _world["revoked"] == []
+
+
+def test_an_end_user_issuer_cannot_claim_a_captured_plugin_origin(monkeypatch) -> None:
+    from server.auth.jwt import TokenError, verify_token
+    from server.settings import settings
+    from tests import end_user_issuer
+
+    private, public = end_user_issuer.new_key()
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(public)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=private, capture_origin="claude-code")
+    with pytest.raises(TokenError, match="capture_origin"):
+        verify_token(token)
 
 
 def test_revoking_garbage_is_a_quiet_200(_world) -> None:
@@ -2619,3 +2632,11 @@ def test_a_logout_whose_key_read_lags_still_ends_the_key(_world, token: str) -> 
     _lapse_the_row(_world["store"])  # asserts the key ended
     r = _refresh(c, tokens["refresh_token"])
     assert r.json()["error_description"] == "this session has ended; sign in again"
+
+
+def test_past_its_cap_a_recently_polled_device_is_still_slowed_down(monkeypatch) -> None:
+    monkeypatch.setattr(device._last_polls, "_maxsize", 2)
+    device._last_polls.clear()
+    assert [device._polled_too_soon(d) for d in ("a", "b", "c")] == [False] * 3
+    assert device._polled_too_soon("c") and device._polled_too_soon("b")
+    assert not device._polled_too_soon("a")  # the cap dropped the least recent poll

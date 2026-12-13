@@ -171,7 +171,7 @@ async def test_changes_projection_behind_503(monkeypatch: pytest.MonkeyPatch) ->
     delivered: list[tuple[str, list[str], int]] = []
     page_of = store._page
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -187,7 +187,7 @@ async def test_changes_projection_behind_503(monkeypatch: pytest.MonkeyPatch) ->
     assert [c.memory_key for c in out.changes] == ["k1", "k2", "k3", "k4"]
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)]
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _behind(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         raise ProjectionBehindError("the history is behind")
 
     store.queries = []

@@ -255,6 +255,7 @@ async def test_a_facet_link_closes_no_facet_edge(ch, org) -> None:
     # Fails when this build links a facet edge to a row, or when a row linked to one
     # (as a later build links it) closes the edge by a revision that stops naming it.
     from server.memory.app.projections import triple_row_link
+    from server.memory.domain.triples_follow_rows import SortKey
 
     facet = ("bot", "about", "travel")
     await _bulk_in(
@@ -269,7 +270,9 @@ async def test_a_facet_link_closes_no_facet_edge(ch, org) -> None:
     for key in ("trip", "visa"):
         assert await _links(ch, org, rows[key]["id"]) == []
     trip = rows["trip"]
-    link = triple_row_link(org, NS, trip["id"], trip["sha"], facet, user_id=USER)
+    link = triple_row_link(
+        org, NS, trip["id"], trip["sha"], facet, key=SortKey("bot", USER, "s1", "trip")
+    )
     await ch.insert("loom.entity_triple_rows", [link])
     assert await _linked_at(ch, org, trip["id"], "Notes on the spring trip") == {(facet, False)}
     # The linked row is revised to a value that names no topic.

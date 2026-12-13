@@ -1123,7 +1123,12 @@ def test_an_upload_is_admitted_as_an_op_is(
     refused 429 before the body is read."""
     from server.core import ratelimit, tenant_slots
 
-    settings_override(tenant_max_concurrent_requests=1, replica_count=1, web_workers=1)
+    settings_override(
+        tenant_max_concurrent_requests=1,
+        tenant_min_in_flight_per_process=1,
+        replica_count=1,
+        web_workers=1,
+    )
     monkeypatch.setitem(tenant_slots._IN_FLIGHT, "o", 1)
     r = _post(client, SQL)
     assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
@@ -1131,6 +1136,9 @@ def test_an_upload_is_admitted_as_an_op_is(
     monkeypatch.delitem(tenant_slots._IN_FLIGHT, "o")
 
     class _Empty:
+        def check_caller(self, *_: Any, **__: Any) -> None:
+            return None
+
         def check(self, namespace: str, op_name: str, **_: Any) -> Any:
             assert (namespace, op_name) == ("ns", "knowledge.add")
             return ratelimit.CheckResult(
@@ -1152,10 +1160,13 @@ def test_an_upload_is_admitted_when_the_limiter_fails_and_the_failure_is_counted
         def check(self, *a: Any, **k: Any) -> Any:
             raise RuntimeError("bucket table unreadable")
 
+        check_caller = check
+
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: _Broken())
     before = fail_open.counts().get("rate_limit", 0)
     assert _post(client, SQL).status_code == 201
-    assert fail_open.counts()["rate_limit"] == before + 1
+    # The early charge and the namespace tier each fail open and are each counted.
+    assert fail_open.counts()["rate_limit"] == before + 2
 
 
 def test_a_job_erased_while_it_runs_publishes_nothing_and_writes_no_row(
@@ -2411,7 +2422,9 @@ def test_under_postgres_the_two_queues_interleave_and_lead_in_turn(
     monkeypatch.setattr(ingest_jobs, "_passes", itertools.count())
 
     def ids() -> list[str]:
-        return [j["ingestion_id"] for j in asyncio.run(ingest_jobs.due(8, stale_after_s=1))]
+        return [
+            j["ingestion_id"] for j in asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
+        ]
 
     # ClickHouse's "b" is Postgres's too: offered once.
     assert ids() == ["a", "c", "b"]
@@ -2526,3 +2539,51 @@ def test_under_postgres_an_expired_job_is_not_projected_back_or_run(
     world.jobs = [r for r in world.jobs if r["ingestion_id"] != job_id]  # the TTL dropped it
     assert asyncio.run(ingest_run.take_and_run(held)) is None
     assert world.jobs == [] and world.held[job_id]["row"]["state"] == "pending"
+
+
+def test_an_ingest_job_held_by_a_suite_fails_before_chunking(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A required regression suite holds the job's text: the job fails `checks_required`
+    with the refusal's sentence, before a chunk is cut, the artifact stored or anything
+    embedded. The sentence names the address and the hash and no state of the suite: the
+    status op serves it to every reader of the job, a token narrowed below the namespace
+    among them. The same upload publishes once the suite holds passing results."""
+    from server.knowledge.app import suite_checks
+
+    state = {"state": "missing"}
+    asked: list[tuple[str, str]] = []
+
+    async def for_documents(org: str, ns: str, contents: Any, **kw: Any) -> dict[Any, Any]:
+        asked.extend(contents)
+        return {
+            pair: suite_checks.Checks("billing", 2, state["state"], 0, 0, 0, True)  # type: ignore[arg-type]
+            for pair in contents
+        }
+
+    async def no_head(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        return {}
+
+    def cut(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a held text was chunked")
+
+    monkeypatch.setattr(suite_checks, "for_documents", for_documents)
+    monkeypatch.setattr(ingest_run.documents_repo, "document_heads", no_head)
+    with monkeypatch.context() as held:
+        held.setattr(ingest_run, "chunk_artifact", cut)
+        job_id = _ingest(world, _upload(world))
+        assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "checks_required"
+    [(uri, sha)] = asked
+    message = job["error_message"]
+    assert uri == "repo://retention.sql" and f"'{uri}'" in message and sha in message
+    assert "'billing'" in message and "(revision 2)" in message
+    assert not any(word in message for word in ("missing", "failed", "outdated"))
+    assert world.documents == [] and world.chunks == [] and world.embedded == []
+    assert "artifact" not in world.log
+
+    state["state"] = "satisfied"
+    again = _ingest(world, _upload(world))
+    assert _run(world, again) == "ready"
+    assert [d["content_sha256"] for d in world.documents] == [sha]

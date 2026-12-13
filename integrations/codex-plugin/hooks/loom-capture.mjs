@@ -24,20 +24,21 @@
 // to this script.
 
 import fs from "node:fs";
+import path from "node:path";
 
 import {
   CODE_TRACED_TOOL_RE,
   MEMORY_SERVED_TOOL_RE,
   codeStashPath,
   followsCodeAnswer,
+  isErrorEvent,
   shouldObserve,
 } from "../lib/after-tool.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
-  commandText,
   envNumber,
   extractFiles,
   inferActionType,
-  normalizeToolName,
   planeEnabled,
   postFireAndForget,
   readStdinJson,
@@ -50,7 +51,9 @@ import {
   scheduleExit,
   truncate,
 } from "../lib/loom-client.mjs";
-import { appendRecalledStash, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
+import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const OBSERVE_OP = "observe.record";
@@ -93,14 +96,6 @@ export function decideDedupe(state, key, now, windowS = DEDUPE_WINDOW_S) {
   const keys = Object.keys(s);
   if (keys.length > 200) for (const k of keys.sort((a, b) => s[a] - s[b]).slice(0, keys.length - 200)) delete s[k];
   return { suppress: false, state: s };
-}
-
-function isErrorEvent(event, payload) {
-  if (event === "PostToolUseFailure") return true;
-  // Claude Code may report failures on PostToolUse via a status flag.
-  const r = payload.tool_response || {};
-  if (r && typeof r === "object" && (r.is_error || r.isError || r.error)) return true;
-  return false;
 }
 
 /** `value` as text with secrets redacted, then truncated. Each string is
@@ -181,6 +176,32 @@ function scrubbedEnds(value, max, head = 0, token = resolveToken()) {
   return truncate(text(safe), max);
 }
 
+// The server's limit on a call id, an agent id and an agent type.
+const HOST_ID_MAX = 200;
+
+/** The call's own identity and cost, as the host sent them: how long it took,
+ *  which call it was, and which subagent made it. A field the host leaves out,
+ *  or sends as the wrong kind, is left out here too. An id is redacted like any
+ *  other text the hook sends, and then sent whole or not at all: the server
+ *  takes 1 to 200 characters, and a cut id would equal every other id that
+ *  starts the same. */
+function hostCallFields(payload) {
+  const text = (v) => {
+    if (typeof v !== "string") return undefined;
+    // 201: room to see that the redacted id is over the limit.
+    const safe = redactHead(v, HOST_ID_MAX + 1);
+    return safe && safe.length <= HOST_ID_MAX ? safe : undefined;
+  };
+  const duration = typeof payload.duration_ms === "number" ? payload.duration_ms : NaN;
+  const fields = {
+    duration_ms: Number.isFinite(duration) && duration >= 0 ? Math.round(duration) : undefined,
+    tool_use_id: text(payload.tool_use_id),
+    agent_id: text(payload.agent_id),
+    agent_type: text(payload.agent_type),
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+}
+
 export function buildObservation(event, payload, scope) {
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
@@ -219,6 +240,7 @@ export function buildObservation(event, payload, scope) {
       ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
       ...(scope.relDir ? { rel_dir: scope.relDir } : {}),
       event,
+      ...hostCallFields(payload),
     },
     observed_at: new Date().toISOString(),
   };
@@ -389,6 +411,22 @@ async function main() {
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   if (resolvedEvent === "SessionEnd") removeFile(codeStashPath(payload.session_id));
+  // Off the record: no observation, no crystallize, no stash, no count.
+  if (offView(payload).off) {
+    scheduleExit(0);
+    return;
+  }
+  // Which store a call saved to, for the run's close. Codex starts this script
+  // itself after a tool call; under Claude Code loom-record counts the call.
+  if (
+    resolvedEvent === "PostToolUse" &&
+    hookClient() === "codex" &&
+    path.basename(process.argv[1] || "") === "loom-capture.mjs" &&
+    planeEnabled("ledger") &&
+    runLedgerEnabled()
+  ) {
+    (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
+  }
 
   const token = resolveToken();
   const serverUrl = resolveServerUrl();

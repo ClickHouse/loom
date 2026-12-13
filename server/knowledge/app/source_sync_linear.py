@@ -33,7 +33,7 @@ from typing import Any
 from server.clients import linear
 from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list
@@ -167,6 +167,8 @@ async def _fetch_and_write(
             ingested_format="markdown",
             permissions=f.get("access", access_list.UNREAD),
         )
+    except ChecksRequiredError as e:
+        return sync.hold_for_checks(f, result, e)
     except ValidationError as e:
         # The write refuses this document whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"

@@ -3,9 +3,9 @@ GOOGLE_API_KEY.
 
 Generative Language API: `:embedContent` for one text, `:batchEmbedContents`
 for a batch. The key rides the `x-goog-api-key` header, never the URL, so it
-stays out of request logs. Responses carry no usage block: billed tokens are
-always 0, and the token count is a cl100k estimate used only for the size
-guard and the cache-savings figure.
+stays out of request logs. Responses carry no usage block, so each call is
+reported (`report_embed`) at a cl100k count of what it sent, marked estimated;
+the same count is the size guard and the cache-savings figure.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from server.embedding._provider import (
     vector,
 )
 from server.llm import customer
+from server.observability.cost_accumulator import report_embed
 from server.observability.genai import embedding_span
 from server.observability.provider_health import recording
 
@@ -38,6 +39,8 @@ _HEALTH = "gemini:embeddings"
 
 
 class GeminiEmbedder:
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.embedding.gemini"
     # The most tokens one input may hold; a longer one is refused before the call.
     max_input_tokens: ClassVar[int] = _MAX_INPUT_TOKENS
     DEFAULT_DIMS: ClassVar[dict[str, int]] = {
@@ -100,6 +103,8 @@ class GeminiEmbedder:
         async for attempt in retrying():
             with attempt:
                 data = await self._post(self._endpoint, self._content_request(text), who)
+                # Billed once answered, whether or not the answer then parses.
+                report_embed(self.model_name, self._count_tokens(text), estimated=True)
                 return vector(data["embedding"]["values"], self.dim)
         raise RuntimeError("embedding retry loop exited without result")
 
@@ -149,6 +154,8 @@ class GeminiEmbedder:
                 async for attempt in retrying():
                     with attempt:
                         data = await self._post(self._batch_endpoint, payload, who)
+                        sent = sum(self._count_tokens(text) for _, text in batch)
+                        report_embed(self.model_name, sent, estimated=True)
                 # batchEmbedContents answers in request order with no per-entry
                 # index, so map by position; a short answer is a hard failure,
                 # never a silent misalignment.

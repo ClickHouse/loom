@@ -1,5 +1,5 @@
-// Health's Assistant row: who sees it for which readiness check, and the fix sentence
-// `/v1/health` attaches while the assistant's setup fails.
+// Health's Assistant row: who sees it for which readiness check, the reason readiness gives
+// for a failing setup, and the fix sentence `/v1/health` attaches while it fails.
 import { act, cleanup, render, waitFor } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
@@ -9,7 +9,7 @@ import { AssistantHealthRow } from "./AssistantHealthRow";
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-type Check = "ready" | "not_configured" | "failing" | "token_state" | "read_failed";
+type Check = "ready" | "not_configured" | "failing" | "failing_no_reason" | "token_state" | "read_failed";
 const FIX = "Configure the native assistant provider and credentials.";
 
 let check: Check = "ready";
@@ -17,7 +17,12 @@ let problem = false;
 
 function readiness(): Response {
   const reason = check === "token_state" ? "revocation_list_unready" : "provider_key_missing";
-  const a = check === "ready" ? { ok: true, required: false } : { ok: false, reason, required: false };
+  const a =
+    check === "ready"
+      ? { ok: true, required: false }
+      : check === "failing_no_reason"
+        ? { ok: false, required: false }
+        : { ok: false, reason, required: false };
   return json({ ready: check === "ready", checks: check === "not_configured" ? {} : { assistant: a } });
 }
 
@@ -56,7 +61,15 @@ beforeEach(() => {
         return json({
           status: "ok",
           problems: problem
-            ? [{ code: "assistant_service_failing", severity: "error", message: "setup failed", fix: FIX }]
+            ? [
+                {
+                  code: "assistant_service_failing",
+                  severity: "error",
+                  // An older answer than readiness's: the row names readiness's reason.
+                  message: "The assistant is unavailable: budget_required",
+                  fix: FIX,
+                },
+              ]
             : [],
         });
       return json({});
@@ -112,10 +125,22 @@ describe("the fix sentence", () => {
 });
 
 describe("what the row says", () => {
-  it("names a configuration failure as one", async () => {
+  it("says a failing check that gives no reason in general terms", async () => {
+    signIn(true);
+    check = "failing_no_reason";
+    expect(await shown()).toHaveTextContent(
+      "Assistant: The native assistant cannot answer. Check its provider configuration in Health.",
+    );
+  });
+
+  it("names a configuration failure by the reason readiness gives, not /v1/health's", async () => {
     signIn(true);
     check = "failing";
-    expect(await shown()).toHaveTextContent("Check its provider configuration in Health.");
+    problem = true;
+    const row = await shown();
+    expect(row).toHaveTextContent("Assistant: The native assistant cannot answer: provider_key_missing.");
+    await waitFor(() => expect(row).toHaveTextContent(FIX));
+    expect(row).not.toHaveTextContent("budget_required");
   });
 
   it("names a token state out of date as its own cause", async () => {

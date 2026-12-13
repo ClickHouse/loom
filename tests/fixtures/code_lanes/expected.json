@@ -3,6 +3,14 @@
   "cmake/CMakeLists.txt | includes | file": 2,
   "cmake/lib/CMakeLists.txt | uses_type | target": 1,
   "cmake/tests/CMakeLists.txt | uses_type | target": 1,
+  "csharp/ledger/Api/InvoicesController.cs | calls | class": 1,
+  "csharp/ledger/Api/InvoicesController.cs | calls | function": 5,
+  "csharp/ledger/Billing/Entity.cs | calls | function": 1,
+  "csharp/ledger/Billing/Invoice.cs | calls | function": 8,
+  "csharp/ledger/Billing/Invoice.cs | inherits | class": 1,
+  "csharp/ledger/Billing/Invoice.cs | inherits | interface": 1,
+  "csharp/ledger/Program.cs | calls | class": 1,
+  "csharp/ledger/Program.cs | calls | function": 2,
   "fbs/log.fbs | includes | file": 1,
   "fbs/log.fbs | uses_type | enum": 1,
   "fbs/log.fbs | uses_type | struct": 5,
@@ -39,6 +47,16 @@
   "js/constructs/src/cjs.js | calls | function": 1,
   "js/constructs/src/iife.js | calls | function": 1,
   "js/synthetic/lib/reply.js | calls | function": 3,
+  "kotlin/inventory/src/main/kotlin/Report.kt | calls | function": 2,
+  "kotlin/inventory/src/main/kotlin/Report.kt | includes | file": 2,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | calls | function": 6,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | includes | file": 2,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt | inherits | interface": 1,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | calls | class": 3,
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | inherits | class": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | class": 4,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | function": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | inherits | interface": 1,
   "lua/game/lib/vec.lua | calls | function": 1,
   "lua/game/scenes/menu.lua | calls | function": 4,
   "lua/game/scenes/menu.lua | includes | file": 1,
@@ -49,6 +67,19 @@
   "md/fences.md | reads | operator": 1,
   "md/glossary.md | reads | operator": 1,
   "md/glossary.md | reads | variable": 1,
+  "php/shop/app/Concerns/HasTotals.php | calls | function": 2,
+  "php/shop/app/Http/Controllers/OrderController.php | calls | class": 1,
+  "php/shop/app/Http/Controllers/OrderController.php | calls | function": 4,
+  "php/shop/app/Http/Controllers/OrderController.php | includes | file": 1,
+  "php/shop/app/Models/Order.php | calls | class": 1,
+  "php/shop/app/Models/Order.php | calls | function": 6,
+  "php/shop/app/Models/Order.php | includes | file": 1,
+  "php/shop/app/Models/Order.php | inherits | class": 1,
+  "php/shop/app/Models/Order.php | inherits | trait": 1,
+  "php/shop/bootstrap.php | calls | function": 3,
+  "php/shop/bootstrap.php | includes | file": 2,
+  "php/shop/resources/views/order.php | calls | function": 4,
+  "php/shop/routes/api.php | includes | file": 1,
   "prisma/langfuse/packages/shared/prisma/schema.prisma | uses_type | model": 4,
   "proto/acme/v1/common.proto | uses_type | enum": 1,
   "proto/acme/v1/common.proto | uses_type | struct": 1,
@@ -140,6 +171,17 @@
   "sql/views/rollup.sql | calls | column": 3,
   "sql/views/rollup.sql | calls | table": 4,
   "sql/views/rollup.sql | calls | view": 1,
+  "swift/notes/Sources/App/main.swift | calls | class": 1,
+  "swift/notes/Sources/App/main.swift | calls | function": 3,
+  "swift/notes/Sources/Notes/BaseStore.swift | calls | function": 1,
+  "swift/notes/Sources/Notes/Note.swift | calls | function": 2,
+  "swift/notes/Sources/Notes/Note.swift | inherits | interface": 1,
+  "swift/notes/Sources/Notes/Store.swift | calls | function": 3,
+  "swift/notes/Sources/Notes/Store.swift | calls | struct": 1,
+  "swift/notes/Sources/Notes/Store.swift | inherits | class": 1,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | class": 1,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | function": 2,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | struct": 1,
   "thrift/acme/machines.thrift | includes | file": 1,
   "thrift/acme/machines.thrift | inherits | interface": 1,
   "thrift/acme/machines.thrift | uses_type | enum": 2,
@@ -214,6 +256,53 @@
    "lang": "cmake",
    "symbols": {
     "target": 1
+   }
+  },
+  "csharp/ledger/Api/InvoicesController.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "class": 1,
+    "function": 5,
+    "interface": 1
+   }
+  },
+  "csharp/ledger/Billing/Entity.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "class": 1,
+    "function": 3
+   }
+  },
+  "csharp/ledger/Billing/IAuditable.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
+  "csharp/ledger/Billing/Invoice.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "class": 2,
+    "enum": 1,
+    "function": 11,
+    "struct": 1
+   }
+  },
+  "csharp/ledger/Program.cs": {
+   "facets": {},
+   "includes": [],
+   "lang": "csharp",
+   "symbols": {
+    "function": 2
    }
   },
   "fbs/header.fbs": {
@@ -580,6 +669,65 @@
     "function": 4
    }
   },
+  "kotlin/inventory/build.gradle.kts": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {}
+  },
+  "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 3
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/Report.kt": {
+   "facets": {},
+   "includes": [
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
+   "lang": "kotlin",
+   "symbols": {
+    "function": 1
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/Warehouse.kt": {
+   "facets": {},
+   "includes": [
+    "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 1,
+    "function": 5,
+    "interface": 1
+   }
+  },
+  "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 6,
+    "function": 8,
+    "interface": 1,
+    "type": 1
+   }
+  },
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt": {
+   "facets": {},
+   "includes": [],
+   "lang": "kotlin",
+   "symbols": {
+    "class": 2,
+    "function": 4
+   }
+  },
   "lua/game/lib/vec.lua": {
    "facets": {},
    "includes": [],
@@ -626,6 +774,79 @@
    "symbols": {
     "section": 2
    }
+  },
+  "php/shop/app/Concerns/HasTotals.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {
+    "function": 2,
+    "trait": 1
+   }
+  },
+  "php/shop/app/Http/Controllers/OrderController.php": {
+   "facets": {},
+   "includes": [
+    "php/shop/app/Models/Order.php"
+   ],
+   "lang": "php",
+   "symbols": {
+    "class": 1,
+    "function": 2
+   }
+  },
+  "php/shop/app/Models/Model.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {
+    "class": 1,
+    "function": 4
+   }
+  },
+  "php/shop/app/Models/Order.php": {
+   "facets": {},
+   "includes": [
+    "php/shop/app/Concerns/HasTotals.php"
+   ],
+   "lang": "php",
+   "symbols": {
+    "class": 1,
+    "enum": 1,
+    "function": 6,
+    "interface": 1
+   }
+  },
+  "php/shop/bootstrap.php": {
+   "facets": {},
+   "includes": [
+    "php/shop/lib/helpers.php",
+    "php/shop/app/Models/Model.php"
+   ],
+   "lang": "php",
+   "symbols": {}
+  },
+  "php/shop/lib/helpers.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {
+    "function": 2
+   }
+  },
+  "php/shop/resources/views/order.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {}
+  },
+  "php/shop/routes/api.php": {
+   "facets": {},
+   "includes": [
+    "php/shop/app/Http/Controllers/OrderController.php"
+   ],
+   "lang": "php",
+   "symbols": {}
   },
   "prisma/langfuse/packages/shared/prisma/schema.prisma": {
    "facets": {
@@ -1851,6 +2072,54 @@
     "view": 2
    }
   },
+  "swift/notes/Sources/App/main.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "function": 1
+   }
+  },
+  "swift/notes/Sources/Notes/BaseStore.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 4
+   }
+  },
+  "swift/notes/Sources/Notes/Note.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "enum": 1,
+    "function": 6,
+    "interface": 1,
+    "struct": 1,
+    "type": 1,
+    "type_extension": 1
+   }
+  },
+  "swift/notes/Sources/Notes/Store.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 7
+   }
+  },
+  "swift/notes/Tests/NotesTests/StoreTests.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 2
+   }
+  },
   "thrift/acme/machines.thrift": {
    "facets": {},
    "includes": [
@@ -2209,6 +2478,7 @@
   "go/sqlc/authors/postgresql/query.sql.go": 4,
   "java/src/main/java/com/acme/repo/CachedRepository.java": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java": 6,
+  "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": 1,
   "python/app/repository.py": 6,
   "python/imports/app/main.py": 4,
   "python/imports/pkg/impl.py": 1,

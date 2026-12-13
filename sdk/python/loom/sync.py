@@ -260,6 +260,7 @@ class SyncAgent:
         mentor_brief: bool | None = None,
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
+        declare_session_protection: bool = False,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -290,6 +291,7 @@ class SyncAgent:
                     mentor_brief=mentor_brief,
                     profile=profile,
                     session_protection=session_protection,
+                    declare_session_protection=declare_session_protection,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)

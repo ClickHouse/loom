@@ -66,6 +66,8 @@ def test_consolidation_reads_no_definition() -> None:
         "definition": DEFINITION,
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "ids": [],  # a preview's read: no id and no key named
+        "keys": [],
     }
     rows = run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
     assert [r["memory_key"] for r in rows] == ["arr_note"]
@@ -113,10 +115,10 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
         SimpleNamespace(memory_type="definition", memory_key=f"definition/t{i}") for i in range(3)
     ]
     entries.append(SimpleNamespace(memory_type="semantic", memory_key="arr_note"))
-    metas = [(e, "v", None, None, None) for e in entries]
+    metas = [(e, "v", [], None, None) for e in entries]
     pending = [(i, "text", "excerpt", "key text") for i in range(4)]
     out = await bulk_set._bulk_conflict_verdicts(
-        SimpleNamespace(org="o", namespace="n", agent="a", user_id="-"),
+        SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="-"),
         [{"memory_type": e.memory_type} for e in entries],
         metas,
         pending,
@@ -130,7 +132,7 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
     assert {out[i].verdict for i in range(3)} == {"clear"}
     # A batch of definitions alone answers each one clear.
     only = await bulk_set._bulk_conflict_verdicts(
-        SimpleNamespace(org="o", namespace="n", agent="a", user_id="-"),
+        SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="-"),
         [{"memory_type": e.memory_type} for e in entries[:3]],
         metas[:3],
         pending[:3],
@@ -142,7 +144,7 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
     assert {i: v.verdict for i, v in only.items()} == {0: "clear", 1: "clear", 2: "clear"}
     # At cap 0 nothing is checked, and the batch answers as one with no definition would.
     out = await bulk_set._bulk_conflict_verdicts(
-        SimpleNamespace(org="o", namespace="n", agent="a", user_id="-"),
+        SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="-"),
         [{"memory_type": e.memory_type} for e in entries],
         metas,
         pending,
@@ -189,8 +191,8 @@ def test_a_bulk_definition_never_folds_into_another_row_of_its_bytes() -> None:
     def folded(memory_type: str) -> dict[str, str]:
         state = _BulkWriteState()
         entry = SimpleNamespace(memory_key="definition/arr", memory_type=memory_type)
-        dupes = {"sha": ("arr_note", "mid-1")}  # the same bytes under another key
-        _bulk_skip_gate(entry, "sha", state, dupes)
+        dup = ("arr_note", "mid-1")  # the same bytes under another key
+        _bulk_skip_gate(entry, "sha", state, dup)
         return state.identity_duplicates
 
     assert folded("definition") == {}

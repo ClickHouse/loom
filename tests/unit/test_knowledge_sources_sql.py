@@ -40,6 +40,29 @@ async def test_every_source_of_the_namespaces_is_named_active_or_not() -> None:
     assert await store.sources_in("o", [], ch=ch) == []
 
 
+@pytest.mark.asyncio
+async def test_reads_through_finds_only_an_active_source_of_the_namespace() -> None:
+    def row(namespace: str, name: str, connection: str, active: bool, version: int) -> str:
+        return (
+            "INSERT INTO loom.knowledge_sources (org, namespace, name, kind, connection_id,"
+            f" active, version) VALUES ('o', '{namespace}', '{name}', 'mcp', '{connection}',"
+            f" {str(active).lower()}, {version})"
+        )
+
+    ch = LocalCH(
+        ddl("knowledge_sources"),
+        row("team-a", "handbook", "c-live", True, 1),
+        # Removed: its newest version is inactive.
+        row("team-a", "decks", "c-removed", True, 1),
+        row("team-a", "decks", "c-removed", False, 2),
+        row("team-b", "notes", "c-elsewhere", True, 1),
+    )
+    assert await store.reads_through("o", "team-a", ["c-none", "c-live"], ch=ch)
+    assert not await store.reads_through("o", "team-a", ["c-removed", "c-elsewhere"], ch=ch)
+    assert not await store.reads_through("other", "team-a", ["c-live"], ch=ch)
+    assert not await store.reads_through("o", "team-a", [], ch=ch)
+
+
 def _kinded(
     namespace: str,
     name: str,

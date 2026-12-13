@@ -76,6 +76,17 @@ one user: as `human:you` over HTTP from this machine, and as the user's agent,
 token that names a caller, so it opens no correction: the open answers 422 with
 `reason: "signed_out"`.
 
+The curator's scheduled pass opens corrections as the opener `process:curator`, each on
+a report and the fact it names
+([prepared corrections](curator.md#prepared-corrections)). It calls the functions behind
+the ops, with an idle limit of 900 s and a spend limit of 1 USD, or what the curator's
+share of the namespace's daily cost cap leaves when that is less. Each stage stores the
+cost the server metered, and the close submits a plan of one `revise` item. A token whose
+principal is spelled as a pipeline's actor opens no correction: the open answers it 422
+with `reason: "signed_out"`, as it answers a call no token names. It reads as no opener,
+so the namespace's admins are the readers of such a correction, and its plan is checked,
+reviewed and accepted as any other plan is.
+
 ## Who reads a correction
 
 The opener and the namespace's admins read a correction. Anyone else gets
@@ -192,11 +203,9 @@ A revision moves on every write of a record, including one that leaves its text 
 was, such as a rechunk of a document or a pin of a fact. `true` therefore says that the
 record was written again; compare the content to learn whether it differs.
 
-A memory row's revision is read from ClickHouse under either storage authority. Under
-the Postgres memory authority ClickHouse holds a version only after the publish delay,
-so for that moment `changed_since` reads `false` after a write, `true` for a row a stage
-read at a version ClickHouse does not hold yet, and `null` for a row it does not hold at
-all. It is a hint to look, never a gate.
+A memory row's revision is read from the store its read by id reads: Postgres under the
+Postgres memory authority, ClickHouse otherwise. A stage and a later reader of the
+correction therefore compare versions from the same store.
 
 A read issues one statement for the correction, one for all its reports, one for all its
 memory rows and one for all its documents, and one read for each run, gap and reflection,
@@ -335,7 +344,10 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
    refuses the plan with the write's own status and code. A text another key already
    states is 409 `already_stated` with that key, and a pinned row that holds or is close
-   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing. A `procedure`
+   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and it is judged as
+   the write of the person who will accept the plan: in a namespace whose
+   [review rule](security.md#the-review-rule) is on, a service account's plan is not
+   refused for revising a fact. A `procedure`
    item's dry run is the write a revision makes: the procedure's value with the proposed
    graph and its steps, under the row's hash, so the blacklist and the sensitivity gate
    judge the graph's texts before the plan is stored.
@@ -729,6 +741,11 @@ Each row carries `correction_id`, `version`, `state`, `result`, `plan_state`,
 page. A cursor reads back only for the org and the namespace it was issued for; any other
 value is refused with 422 `VALIDATION_FAILED`. An empty namespace and a filter nothing
 matches answer no items and an empty `next_cursor`.
+
+A correction that is interrupted, or whose change plan is `awaiting_review` or
+`partly_applied`, is also listed in
+[the namespace's worklist](../features/namespaces-and-sharing.md#corrections-in-the-worklist),
+to the same callers and oldest change first.
 
 ## States and `interrupted`
 

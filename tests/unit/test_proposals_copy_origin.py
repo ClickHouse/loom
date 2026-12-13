@@ -15,6 +15,7 @@ from server.memory.api.models_proposals import MemoryProposalsInput
 from server.memory.app import proposals, proposals_ops
 from server.memory.domain.proposal_policy import ProposalPolicy
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.proposal_history import no_text_history
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -72,6 +73,7 @@ async def origins(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, str]]
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "graded_counts", _none)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "_usage_counts", _none)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: LocalCH(*_SETUP))
     monkeypatch.setattr(proposals_ops, "request_scope", lambda: WHOLE_NAMESPACE)

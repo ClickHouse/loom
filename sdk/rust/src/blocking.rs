@@ -11,6 +11,10 @@ use tokio::sync::mpsc;
 #[path = "blocking_assistant.rs"]
 mod assistant;
 pub use assistant::{Assistant, AssistantStream};
+#[path = "blocking_run.rs"]
+mod run;
+pub use crate::{RunCompletion, RunFinishError, RunFinishOptions, RunStartError, RunState};
+pub use run::RunHandle;
 
 use crate::{
     CallFailure, CallOptions, CallResult, Capabilities, Error, RetryPolicy, RouteRequest,
@@ -18,6 +22,7 @@ use crate::{
 };
 
 type Job = Box<dyn FnOnce(crate::Client) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+type Reply<T> = std::sync::mpsc::Receiver<Result<T, CallFailure>>;
 
 struct Worker {
     sender: Option<mpsc::UnboundedSender<Job>>,
@@ -40,6 +45,7 @@ pub struct Client {
     worker: Arc<Worker>,
     retry: Option<RetryPolicy>,
     auth: Arc<crate::auth::Auth>,
+    template: crate::Client,
 }
 
 /// Endpoint, identity and retry settings for a synchronous client.
@@ -391,10 +397,50 @@ impl Client {
         Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
     {
         outside_runtime()?;
+        let permit = self.template.run_permit()?;
+        self.submit_with_permit(job, permit)
+    }
+
+    fn submit_lifecycle<T: Send + 'static, F, Fut>(&self, job: F) -> Result<T, CallFailure>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
+    {
+        outside_runtime()?;
+        self.submit_with_permit(job, None)
+    }
+
+    fn submit_with_permit<T: Send + 'static, F, Fut>(
+        &self,
+        job: F,
+        permit: Option<crate::run::RunPermit>,
+    ) -> Result<T, CallFailure>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
+    {
+        self.enqueue(job, permit)?
+            .recv()
+            .map_err(|_| worker_error())?
+    }
+
+    fn enqueue<T: Send + 'static, F, Fut>(
+        &self,
+        job: F,
+        permit: Option<crate::run::RunPermit>,
+    ) -> Result<Reply<T>, CallFailure>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
+    {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let retry = self.retry.clone();
-        let job: Job = Box::new(move |client| {
+        let template = self.template.clone();
+        let job: Job = Box::new(move |_base| {
             Box::pin(async move {
+                // Accepted work owns admission even if its receiver disappears.
+                let permit = permit;
+                let client = template.with_run_permit(permit.clone());
                 let result = async move {
                     let client = match retry {
                         Some(retry) => client.with_retry(retry)?,
@@ -403,6 +449,7 @@ impl Client {
                     job(client).await
                 }
                 .await;
+                drop(permit);
                 let _ = sender.send(result);
             })
         });
@@ -412,7 +459,7 @@ impl Client {
             .expect("live worker sender")
             .send(job)
             .map_err(|_| worker_error())?;
-        receiver.recv().map_err(|_| worker_error())?
+        Ok(receiver)
     }
 
     fn onboarding<T: Send + 'static, F, Fut>(&self, job: F) -> Result<T, Error>
@@ -497,7 +544,7 @@ impl ClientBuilder {
                             return;
                         }
                     };
-                    if ready.send(Ok(client.auth.clone())).is_err() {
+                    if ready.send(Ok(client.clone())).is_err() {
                         return;
                     }
                     while let Some(job) = receiver.recv().await {
@@ -509,13 +556,14 @@ impl ClientBuilder {
                 Error::Configuration(format!("cannot start blocking worker: {error}"))
             })?;
         match startup.recv() {
-            Ok(Ok(auth)) => Ok(Client {
+            Ok(Ok(template)) => Ok(Client {
                 worker: Arc::new(Worker {
                     sender: Some(sender),
                     thread: Some(worker),
                 }),
                 retry: None,
-                auth,
+                auth: template.auth.clone(),
+                template,
             }),
             result => {
                 drop(sender);

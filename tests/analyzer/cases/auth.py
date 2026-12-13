@@ -17,15 +17,16 @@ from tests.analyzer.corpus import Case, RecordingCH
 async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     import contextlib
 
-    from server.auth import claims, jit, revocation
+    from server.auth import claims, jit, revocation, service_accounts
     from server.core import grant_cache
 
     await grant_cache._read(ORG, "alice@x.io")
     await revocation._read_revocations(["alice"])
     await revocation.list_active()
-    await jit._registry_row(ORG, NS)
-    await jit._accounts_naming(ORG, "alice@x.io")
+    await jit.registry_row(ORG, NS)
+    await jit.accounts_naming(ORG, "alice@x.io")
     await jit._ever_granted(ORG, {"namespace": NS, "owner": "alice"})
+    await service_accounts.inheriting_tokens_of(ORG, "alice@x.io")
     # Sign-in state: a new key (its insert, then the undo of one whose read-back
     # never showed it), and a swap from a known value.
     with contextlib.suppress(claims.Busy):

@@ -14,6 +14,7 @@ import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import clickhouse_connect
 import pytest
@@ -23,6 +24,7 @@ from pydantic import ValidationError
 
 from server.core import ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
+from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
 
 
@@ -66,6 +68,44 @@ def test_chdb_takes_one_user_with_or_without_sign_in(
     assert s.effective_identity_provider() == identity
 
 
+def test_lite_keeps_the_copy_rule_schedule_at_its_interval() -> None:
+    """A pass with due rules left comes back after the worker's 900 seconds under chDB,
+    where requests and workers share one process; the variable still wins."""
+
+    def behind(**over: Any) -> int:
+        return Settings(_env_file=None, **over).copy_rule_runs_behind_interval_seconds  # type: ignore[call-arg]
+
+    assert behind() == 60
+    assert behind(storage="chdb") == 900
+    assert behind(storage="chdb", copy_rule_runs_behind_interval_seconds=120) == 120
+    # Above the worker's interval a behind mark would lengthen the wait.
+    with pytest.raises(ValidationError):
+        behind(copy_rule_runs_behind_interval_seconds=901)
+
+
+def test_lite_runs_no_compiler_tier() -> None:
+    s = Settings(_env_file=None, storage="chdb")  # type: ignore[call-arg]
+    assert not any(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+    assert s.code_ingest_enabled and s.code_crossref_enabled  # no indexer binary needed
+
+
+@pytest.mark.parametrize("overrides", [{}, {"storage_authority": "postgres"}])
+def test_a_server_keeps_every_compiler_tier_default(overrides: dict[str, Any]) -> None:
+    s = Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
+    assert all(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+
+
+def test_a_lite_user_turns_one_compiler_tier_back_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    def on(**over: Any) -> list[str]:
+        s = Settings(_env_file=None, storage="chdb", **over)  # type: ignore[call-arg]
+        return [switch for switch in COMPILER_TIER_SWITCHES if getattr(s, switch)]
+
+    monkeypatch.setenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED", "true")
+    assert on() == ["code_scip_py_delta_enabled"]
+    monkeypatch.delenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED")
+    assert on(code_scip_delta_enabled=True) == ["code_scip_delta_enabled"]
+
+
 def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
     options = chdb.prepare(tmp_path)
     system_sql = tmp_path / "metadata" / "system.sql"
@@ -75,6 +115,12 @@ def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
     assert "<query_log>" in Path(options["config-file"]).read_text()
     chdb.prepare(tmp_path)
     assert system_sql.read_text() == first
+
+
+def test_lite_sets_the_merge_and_schedule_pools_to_16(tmp_path: Path) -> None:
+    config = ElementTree.parse(chdb.prepare(tmp_path)["config-file"]).getroot()
+    assert config.findtext("background_pool_size") == "16"
+    assert config.findtext("background_schedule_pool_size") == "16"
 
 
 class _Engine:
@@ -527,6 +573,19 @@ async def _running(client: chdb.AsyncChdbClient, marker: str) -> list[tuple[Any,
 
 
 @_REAL_ENGINE
+def test_the_engine_runs_the_pools_its_config_sets(engine: Path) -> None:
+    rows = (
+        chdb.sync_client()
+        .query(
+            "SELECT name, value FROM system.server_settings "
+            "WHERE name IN ('background_pool_size', 'background_schedule_pool_size')"
+        )
+        .result_rows
+    )
+    assert dict(rows) == {"background_pool_size": "16", "background_schedule_pool_size": "16"}
+
+
+@_REAL_ENGINE
 async def test_async_client_round_trips_through_the_engine(engine: Path) -> None:
     client = chdb.AsyncChdbClient(size=2, client_settings={"session_timezone": "UTC"})
     try:
@@ -601,6 +660,24 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         assert result.result_rows == [(10, "fenced"), (11, "fenced")]
     finally:
         await client.close()
+
+
+def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
+    """Its type tells it apart in a log line; its code, status and detail are unchanged."""
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.ch_fake import server_error
+
+    late = ch.late_send(server_error(f"{ch.DEADLINE_MESSAGE}: while executing throwIf"), "w")
+    assert isinstance(late, ch.LateSendError) and isinstance(late, BackendUnavailableError)
+    assert late.status_code == 503
+    assert late.to_detail() == {
+        "code": "BACKEND_UNAVAILABLE",
+        "message": "w reached the server too late; retry",
+        "operation": "",
+        "outcome_unknown": False,
+        "retry_after_s": 1,
+    }
+    assert ch.late_send(server_error("another refusal: while executing throwIf"), "w") is None
 
 
 async def _until_none_running(client: chdb.AsyncChdbClient, marker: str) -> list[Any]:
@@ -813,3 +890,329 @@ def test_a_boot_copies_rows_a_rebuild_finds_in_the_old_layout(engine: Path, tmp_
     rows = ch.query("SELECT k, path, version FROM loom.rebuilt ORDER BY k, path").result_rows
     assert rows == [("a", "x", 1), ("a", "y", 1), ("b", "x", 2)]
     assert table_rebuild.live_layout(ch, "rebuilt_rebuild") is None
+
+
+@_REAL_ENGINE
+def test_the_embedding_dim_index_is_built_for_the_parts_lite_already_has(engine: Path) -> None:
+    """The migration's MATERIALIZE runs on the engine as the boot runs it, waited on in
+    system.mutations, and the stub read then skips the granules without a stub."""
+    from server.core.paths import MIGRATIONS_DIR
+    from server.core.schema import migrate
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    ch = migrate.client()
+    ch.command(
+        "CREATE TABLE loom.memory_embeddings (memory_key String, embedding_dim UInt16) "
+        "ENGINE = ReplacingMergeTree ORDER BY memory_key SETTINGS index_granularity = 1024"
+    )
+    try:
+        ch.command(
+            "INSERT INTO loom.memory_embeddings SELECT leftPad(toString(number), 6, '0'), "
+            "if(number % 20000 = 0, 0, 768) FROM numbers(100000)"
+        )
+        path = MIGRATIONS_DIR / "173_memory_embeddings_dim_index.sql"
+        migrate._run_file(
+            ch, path, nlp_ok=migrate._nlp_available(ch), coded=False, sync=migrate.sync_policy(ch)
+        )
+        done = ch.query(
+            "SELECT is_done FROM system.mutations WHERE database = 'loom' "
+            "AND table = 'memory_embeddings' AND command LIKE '%MATERIALIZE INDEX embedding_dim_minmax%'"
+        ).result_rows
+        assert done == [(1,)]
+        plan = ch.query(
+            "EXPLAIN indexes = 1 SELECT memory_key FROM loom.memory_embeddings "
+            "PREWHERE embedding_dim = 0"
+        ).result_rows
+        lines = [str(r[0]).strip() for r in plan]
+        after = lines[lines.index("Name: embedding_dim_minmax") :]
+        # The 5 stubs sit in 5 of the part's 98 granules.
+        assert next(x for x in after if x.startswith("Granules:")) == "Granules: 5/98", lines
+    finally:
+        ch.command("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")
+
+
+class _LiteReads:
+    """The reads the store functions make, over a client of the engine."""
+
+    def __init__(self, client: Any) -> None:
+        self.client = client
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        self.client.command(sql, parameters=params or {})
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return list(self.client.query(sql, parameters=params or {}).named_results())
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        rows = await self.query_all(sql, params)
+        return rows[0] if rows else None
+
+
+class _Recorded:
+    """Records the statement a store read sends, and answers no row."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.calls.append((sql, dict(params or {})))
+        return []
+
+
+@_REAL_ENGINE
+async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom Lite runs the walk of the entity extractor over loom.memory with the engine's
+    client: every unentitied key of three orgs is queued once, a slice at a time; a walk
+    resumed from a stored count finds its key again; and the slice range prunes the
+    primary index there too, on loom.memory_embeddings as well, whose sort key puts scope
+    and model before the memory key."""
+    from server.memory import store as memory_repo
+    from server.memory.domain.repair_walk import KeySlice
+    from server.memory.store import entities, key_slices
+    from server.memory.workers import entity_extractor
+    from server.workers import pass_context
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = _LiteReads(chdb.sync_client())
+    await client.execute(
+        "CREATE TABLE loom.memory (org String, namespace String, agent String, "
+        "user_id String, session_id String, memory_key String, memory_type String, "
+        "entities Array(String), sensitivity String, version UInt64, created_at DateTime, "
+        "tombstoned_at Nullable(DateTime64(3)), redacted_at Nullable(DateTime64(3))) "
+        "ENGINE = ReplacingMergeTree(version) "
+        "ORDER BY (org, namespace, agent, user_id, session_id, memory_key) "
+        "SETTINGS index_granularity = 16"
+    )
+    try:
+        await client.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, entities, version, created_at) SELECT concat('o', toString(number % 3)), "
+            "'n', 'a', '-', '-', leftPad(toString(number), 4, '0'), "
+            "if(number % 10 = 0, 'semantic', 'episodic'), [], 1, now() - INTERVAL 1 DAY "
+            "FROM numbers(600)"
+        )
+
+        async def next_org(after: str, **kw: Any) -> str | None:
+            return await key_slices.next_memory_org(after, ch=client, **kw)
+
+        async def slice_end(org: str, after: Any, **kw: Any) -> Any:
+            return await key_slices.slice_end(org, after, ch=client, **kw)
+
+        async def keys(**kw: Any) -> list[dict[str, Any]]:
+            return await entities.find_unentitied_keys(ch=client, **kw)
+
+        async def passed(*args: Any) -> int:
+            return await key_slices.agent_keys_through(*args, ch=client)
+
+        monkeypatch.setattr(memory_repo, "next_memory_org", next_org)
+        monkeypatch.setattr(memory_repo, "slice_end", slice_end)
+        monkeypatch.setattr(memory_repo, "find_unentitied_keys", keys)
+        monkeypatch.setattr(memory_repo, "agent_keys_through", passed)
+        monkeypatch.setattr(entity_extractor.settings, "repair_slice_rows", 70)
+        queued: list[tuple[str, str]] = []
+        cursor, steps = "", 0
+        while not cursor.startswith("[") or "," in cursor:  # `[started]`: the walk ended
+            ctx = pass_context.begin("entity_extractor", resume_cursor=cursor)
+            try:
+                await entity_extractor._fill_backlog(
+                    entity_extractor.EntityExtractorConfig(), frozenset()
+                )
+            finally:
+                cursor = ctx.cursor or cursor
+                pass_context.clear()
+            queued += [(k["org"], k["memory_key"]) for k in entity_extractor._backlog_keys]
+            entity_extractor._backlog_keys.clear()
+            steps += 1
+            assert steps < 50
+        expected = [(f"o{n % 3}", f"{n:04}") for n in range(0, 600, 10)]
+        assert sorted(queued) == sorted(expected)
+        assert steps == 3 * 3 + 1  # 200 rows an org: slices of 70, 70 and 60; then the end
+        # o1 holds the keys of n % 3 == 1: its 70th is 1 + 3 * 69
+        assert await key_slices.agent_key_at("o1", "n", "a", 70, ch=client) == (
+            "n",
+            "a",
+            "-",
+            "-",
+            "0208",
+        )
+        assert (
+            await key_slices.agent_keys_through("o1", None, ("n", "a", "-", "-", "0208"), ch=client)
+            == 70
+        )
+        assert await key_slices.agent_key_at("o1", "n", "a", 201, ch=client) is None
+
+        params: dict[str, Any] = {}
+        where = key_slices.slice_where(
+            KeySlice("o1", ("n", "a", "-", "-", "0100"), ("n", "a", "-", "-", "0300")),
+            params,
+        )
+        plan = await client.query_all(
+            f"EXPLAIN indexes = 1 SELECT memory_key FROM loom.memory WHERE 1{where}", params
+        )
+        lines = [str(next(iter(r.values()))).strip(" │├└─") for r in plan]
+        granules = lines[lines.index("PrimaryKey") :]
+        selected, total = (
+            next(x for x in granules if x.startswith("Granules:")).split()[1].split("/")
+        )
+        assert int(selected) < int(total) / 3, lines  # within one org's third of the table
+
+        # Two models' vectors of every key of o1, sorted by scope and model before the key:
+        # a slice of a tenth of the org's keys reads about a tenth of its granules.
+        await client.execute(
+            "CREATE TABLE loom.memory_embeddings (org String, namespace String, agent String, "
+            "user_id String, session_id String, scope String, embedding_model String, "
+            "memory_key String, version UInt64, tombstoned_at Nullable(DateTime64(3))) "
+            "ENGINE = ReplacingMergeTree(version) ORDER BY (org, namespace, agent, user_id, "
+            "session_id, scope, embedding_model, memory_key) SETTINGS index_granularity = 16"
+        )
+        await client.execute(
+            "INSERT INTO loom.memory_embeddings SELECT org, namespace, agent, user_id, "
+            "session_id, 'private', model, memory_key, 1, NULL FROM loom.memory "
+            "ARRAY JOIN ['m1', 'm2'] AS model WHERE org = 'o1'"
+        )
+        recording = _Recorded()
+        await memory_repo.find_orphans_in_slice(
+            batch_size=10,
+            key_slice=KeySlice("o1", ("n", "a", "-", "-", "0100"), ("n", "a", "-", "-", "0160")),
+            ch=recording,
+        )
+        sql, params = recording.calls[0]
+        # The embedding side on its own: in the join, the memory side's key range can carry
+        # across the equality conditions and hide a loose bound here.
+        inner = sql.split("LEFT ANTI JOIN (", 1)[1].split(") AS e", 1)[0]
+        plan = await client.query_all(f"EXPLAIN indexes = 1 {inner}", params)
+        lines = [str(next(iter(r.values()))).strip(" │├└─") for r in plan]
+        embeddings = lines[lines.index("ReadFromMergeTree (loom.memory_embeddings)") :]
+        granules = embeddings[embeddings.index("PrimaryKey") :]
+        selected, total = (
+            next(x for x in granules if x.startswith("Granules:")).split()[1].split("/")
+        )
+        assert int(selected) < int(total) / 3, lines
+    finally:
+        await client.execute("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")
+        await client.execute("DROP TABLE IF EXISTS loom.memory SYNC")
+        client.client.close()
+
+
+@_REAL_ENGINE
+async def test_the_sign_in_state_sweep_deletes_expired_keys_on_the_embedded_keeper(
+    engine: Path,
+) -> None:
+    """Loom Lite keeps sign-in state in the engine's own Keeper: the sweep's read and its
+    strict IN-list DELETEs work there, deleting the expired keys and keeping a fresh one."""
+    from server.auth import claims
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = _LiteReads(chdb.sync_client())
+    await client.execute(
+        "CREATE TABLE loom.signin_sweep (claim_key String, value String, expires_at UInt32) "
+        "ENGINE = KeeperMap('/loom/tests/signin_sweep', 1000) PRIMARY KEY claim_key"
+    )
+
+    class _OwnTable(_LiteReads):
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            await super().execute(
+                sql.replace("loom.oauth_signin_state", "loom.signin_sweep"), params
+            )
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            sql = sql.replace("loom.oauth_signin_state", "loom.signin_sweep")
+            return await super().query_all(sql, params)
+
+    try:
+        now = int(time.time())
+        await client.execute(
+            "INSERT INTO loom.signin_sweep SELECT concat('old:', toString(number)), 'x', "
+            f"{now - 60} FROM numbers(600)"
+        )
+        await client.execute(f"INSERT INTO loom.signin_sweep VALUES ('new:0', 'y', {now + 600})")
+        done = await claims.sweep_keys(_OwnTable(client.client), stop_at=time.monotonic() + 450)
+        assert done == claims.Swept(
+            expired_seen=600, batches_deleted=2, batches_voided=0, reads=1, stopped_short=0
+        )
+        rows = await client.query_all("SELECT claim_key FROM loom.signin_sweep")
+        assert [r["claim_key"] for r in rows] == ["new:0"]
+    finally:
+        await client.execute("DROP TABLE IF EXISTS loom.signin_sweep SYNC")
+        client.client.close()
+
+
+_KEY = "org String, namespace String, agent String, user_id String, session_id String"
+# The columns of each table the integrity census reads, in the tables' own sort order.
+_CENSUS_TABLES = {
+    "memory": f"{_KEY}, memory_key String, value String, version UInt64, "
+    "created_at DateTime DEFAULT now(), tombstoned_at Nullable(DateTime64(3)), "
+    "status String DEFAULT 'active', valid_to Nullable(DateTime64(3)), "
+    "sensitivity String DEFAULT '', entities Array(String), "
+    "memory_type String DEFAULT 'semantic') ENGINE = ReplacingMergeTree(version) "
+    "ORDER BY (org, namespace, agent, user_id, session_id, memory_key",
+    "memory_embeddings": f"{_KEY}, scope String DEFAULT 'private', embedding_model String, "
+    "memory_key String, embedding_dim UInt16, embedding Array(Float32), "
+    "entities Array(String), tombstoned_at Nullable(DateTime64(3)), version UInt64) "
+    "ENGINE = ReplacingMergeTree(version) ORDER BY (org, namespace, agent, user_id, "
+    "session_id, scope, embedding_model, memory_key",
+    "entity_edges": "org String, namespace String, entity_a String, entity_b String) "
+    "ENGINE = MergeTree ORDER BY (org, namespace, entity_a, entity_b",
+    "namespaces": "org String, namespace String, updated_at DateTime DEFAULT now()) "
+    "ENGINE = ReplacingMergeTree(updated_at) ORDER BY (org, namespace",
+    "chunks": "org String, namespace String, embedding_model String, source_uri String, "
+    "doc_version UInt32, doc_superseded_at Nullable(DateTime64(3))) "
+    "ENGINE = MergeTree ORDER BY (org, namespace, embedding_model, source_uri",
+    "chunk_supersessions": "org String, namespace String, embedding_model String, "
+    "source_uri String, doc_version UInt32) ENGINE = MergeTree ORDER BY (org, namespace",
+    "worker_status": "pass_id UUID, worker String, instance_label String, process String, "
+    "build_commit String, pass_started DateTime64(3), pass_finished DateTime64(3), "
+    "status String, interval_s Float32, detail String, version UInt64) "
+    "ENGINE = ReplacingMergeTree(version) ORDER BY (worker, instance_label, pass_started",
+}
+
+
+@_REAL_ENGINE
+def test_the_integrity_census_walks_every_org_on_the_engine(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom Lite runs the integrity census's walk with the engine's client: a breach in
+    each of two orgs, an org holding only entity edges, and the walk's state rows."""
+    from server.observability import integrity_census
+
+    client = chdb.sync_client()
+    client.command("CREATE DATABASE IF NOT EXISTS loom")
+    try:
+        for table, columns in _CENSUS_TABLES.items():
+            client.command(f"CREATE TABLE loom.{table} ({columns})")
+        client.command(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "value, version) VALUES ('o1', 'n', 'a', '-', '-', 'k1', 'v', 1), "
+            "('o1', 'n', 'a', '-', '-', 'k2', 'v', 1), ('o2', 'm', 'a', '-', '-', 'k', 'v', 1)"
+        )
+        client.command(
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, version) VALUES "
+            "('o1', 'n', 'a', '-', '-', 'gone', 'm1', 3, 1), "
+            "('o2', 'm', 'a', '-', '-', 'k', 'm1', 3, 1)"
+        )
+        client.command(
+            "INSERT INTO loom.entity_edges (org, namespace, entity_a, entity_b) "
+            "VALUES ('o3', 'g', 'x', 'y')"
+        )
+        client.command("INSERT INTO loom.namespaces (org, namespace) VALUES ('o2', 'm')")
+        monkeypatch.setattr(integrity_census.settings, "repair_slice_rows", 1)
+        integrity_census.forget()
+        walk = integrity_census.step(client)
+        for _ in range(30):
+            if walk is None or walk.org is None:
+                break
+            integrity_census.forget()  # every step from the stored row
+            walk = integrity_census.step(client)
+        assert walk is not None and walk.last is not None
+        assert walk.last["orphan_vectors"] == 1  # o1's vector of a gone key
+        assert walk.last["live_ns_unregistered"] == 1  # o1's namespace n
+        assert walk.last["live_rows_unregistered"] == 2
+        assert walk.last["orphan_graph_namespaces"] == 1  # o3's g
+        assert walk.last["embed_pending"] == 2  # o1's two keys
+    finally:
+        for table in _CENSUS_TABLES:
+            client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
+        client.close()

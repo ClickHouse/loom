@@ -28,6 +28,7 @@ from server.code.api.models_common import (
     _lead_first,
     _lead_namespaces,
     _LessonsOut,
+    _NamedNamespace,
     _PrPostImage,
     _ResultLessons,
     _trim_namespaces,
@@ -103,7 +104,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
 # ============================================================
 
 
-class CodeSymbolInput(_CodeIdentity):
+class CodeSymbolInput(_NamedNamespace):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
@@ -200,6 +201,10 @@ class CodeSymbolInput(_CodeIdentity):
     # branch. `namespaces` without `presence` is refused: the rank interleave is
     # code.search's shape, not a definition lookup's.
     namespaces: list[str] = Field(default_factory=list, max_length=8)
+    # A repository group (code.repo_group.list), with `presence` only: every indexed
+    # member, all of which the caller must read, up to 16 members. Exclusive with
+    # `namespaces`; `namespace`, when set, must be one of them.
+    repo_group: str = ""
     # Answer per namespace in `namespaces` whether the definition is there (the
     # `presence` / `summary` blocks) instead of returning definitions.
     presence: bool = False
@@ -335,10 +340,11 @@ class CodeSymbolOutput(BaseModel):
     # True when the served definitions carry more than one distinct name/signature pair,
     # not counting, for a `path:line`, a definition around another one in the same file.
     ambiguous: bool = False
-    # For a class / interface / enum definition, its type hierarchy from the `inherits`
-    # edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes":
-    # [...]} of {symbol, kind, via (extends | implements), tier, confidence, path,
-    # line}. Absent for functions and when the seed has no hierarchy edge.
+    # For a class / struct / interface / enum / trait definition or a Swift extension, its
+    # type hierarchy from the `inherits` edges of both tiers, folded by qualified name:
+    # {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends | implements),
+    # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
+    # edge.
     hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     # Source pointers when nothing resolved, or other hits outside a file-clue target.
     candidates: list[dict[str, Any]] = Field(default_factory=list)
@@ -578,16 +584,17 @@ class CodeCallersOutput(_LessonsOut):
     # was merged over the index (edges of tier `overlay` are the PR's own call sites; a
     # seed the PR adds has no index row); `overlay_head_sha` the head parsed;
     # `overlay_added` how many functions the PR adds in its parsed files; `overlay_note`
-    # why the overlay is off (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`)
-    # or how many changed files a live one did not fully read.
+    # why the overlay is off or how many changed files a live one did not fully read.
     overlay: bool = False
     # The PR head commit whose post-image was parsed; "" when there is no overlay.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files.
     overlay_added: int = 0
-    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
-    # when it is on, "" or how many changed files it did not fully read (a file over
-    # `code_ingest_max_file_bytes` only when a brief would place its added lines).
+    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
+    # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
+    # read failed or its load raised, which `degraded` names; when it is on, "" or how many
+    # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
+    # a brief would place its added lines).
     overlay_note: str = ""
     # How a read-side name spelling bound —
     # `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a
@@ -637,9 +644,10 @@ class CodeCallersOutput(_LessonsOut):
     # (static dispatch only). Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
-    # constructor seed with no edge in an index that predates constructor
+    # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a compiler-tier edge
-    # served from a file changed since that tier last ran, or one it skipped, or a seed
+    # served from a file changed since that tier last ran, or one it skipped; a seed in
+    # such a file; for callees past one hop, a symbol the walk expanded that is defined
     # in such a file; for callers, any file the namespace holds marked skipped),
     # truncated (the walk stopped short of the graph)}.
     epistemic: str = "lower_bound"
@@ -785,7 +793,7 @@ class CodeImpactOutput(_LessonsOut):
     # (static dispatch only). Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
-    # constructor seed with no edge in an index that predates constructor
+    # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a file the namespace holds
     # marked skipped may hold a caller), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
@@ -835,9 +843,11 @@ class CodeImpactOutput(_LessonsOut):
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files, each a `touched_symbols` seed.
     overlay_added: int = 0
-    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
-    # when it is on, "" or how many changed files it did not fully read (a file over
-    # `code_ingest_max_file_bytes` only when a brief would place its added lines).
+    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
+    # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
+    # read failed or its load raised, which `degraded` names; when it is on, "" or how many
+    # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
+    # a brief would place its added lines).
     overlay_note: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

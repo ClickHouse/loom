@@ -16,8 +16,10 @@ import {
   promptPointersMode,
   promptPointersSetting,
   promptRecallMode,
+  recordSessions,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { LISTED, runSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -80,9 +82,11 @@ const MEMORY = [
   "collection.list",
   "context.pack",
   "conversation.append",
+  "conflicts.list",
   "memory.for_file",
   "memory.set_from_messages",
   "namespace.audit",
+  "namespace.get",
   "observe.crystallize",
   "observe.record",
   "session.brief_save",
@@ -91,8 +95,13 @@ const MEMORY = [
 ];
 
 test("a session sends its mode's ops and no other: prompt, read, grep, edit, test run, stop, session end", async () => {
+  // The code run's rules offer would print from local state alone, and start
+  // no refresh: the memory plane is off, so neither happens.
+  const armed = { pending: { n: 3, target: "AGENTS.md", at: Date.now() } };
   const [both, unset, memory, code] = await Promise.all(
-    ["both", undefined, "memory", "code"].map((mode) => runSession({ mode })),
+    ["both", undefined, "memory", "code"].map((mode) =>
+      runSession({ mode, ...(mode === "code" ? { offerState: armed } : {}) }),
+    ),
   );
   assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(unset.ops, both.ops, "the default is both");
@@ -107,14 +116,16 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // and its session is told the tag.
   // The scope line is redundant there but may come when the headers helper's note
   // arrives after SessionStart's short wait for it (the helper waits for the
-  // context SessionStart publishes).
+  // context SessionStart publishes). A session with the memory plane also
+  // hears the switches.
+  const scopeLine =
+    /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n\n?/;
   for (const s of [both, unset, code]) {
     assert.equal(s.promptContext, "");
-    const scopeLine =
-      /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n$/;
-    assert.ok(s.startText === "" || scopeLine.test(s.startText), s.startText);
+    assert.equal(s.startText.replace(scopeLine, ""), s === code ? "" : `${SWITCHES_LINE}\n`, s.startText);
   }
-  assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
+  const tagLine = /^# Loom memory primer: Save memory about this repository[^\n]*\n\n/;
+  assert.equal(memory.startText.replace(tagLine, ""), `${SWITCHES_LINE}\n`, memory.startText);
   assert.equal(memory.promptContext, "");
 });
 
@@ -192,12 +203,31 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
 });
 
-/** The memory rows the session's hooks read by key, each as its key names it under the repository. */
+test("record_sessions: LOOM_RECORD_SESSIONS, then the plugin option, then ~/.loom/config.json; off when none is set", () => {
+  const option = (v) => ({ CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS: v });
+  const file = { record_sessions: true };
+  assert.equal(recordSessions({}, {}), false);
+  assert.equal(recordSessions({}, file), true);
+  // Only a JSON true in the file turns it on.
+  assert.equal(recordSessions({}, { record_sessions: "true" }), false);
+  assert.equal(recordSessions(option("true"), {}), true);
+  assert.equal(recordSessions(option("false"), file), false);
+  // `loom install --record-sessions` writes the variable, which outranks the option's default.
+  assert.equal(recordSessions({ ...option("false"), LOOM_RECORD_SESSIONS: "true" }, {}), true);
+  assert.equal(recordSessions({ ...option("true"), LOOM_RECORD_SESSIONS: "off" }, file), false);
+  // A blank variable is unset and leaves the option in force.
+  assert.equal(recordSessions({ ...option("true"), LOOM_RECORD_SESSIONS: " " }, {}), true);
+});
+
+/** The memory rows the session's hooks read by key, each as its key names it under the repository, sorted: the reads start together. */
 const rowReads = (s) =>
-  s.requests.filter((r) => r.op === "memory.get").map((r) => JSON.parse(r.raw).memory_key.replace(/^repo:\w+\//, ""));
+  s.requests
+    .filter((r) => r.op === "memory.get")
+    .map((r) => JSON.parse(r.raw).memory_key.replace(/^repo:\w+\//, ""))
+    .sort();
 // What a bug report reads in a session with no test report: the command
-// conventions row, on a POSIX host only.
-const CONVENTIONS = process.platform === "win32" ? [] : ["command-flags/shell"];
+// cost row and the command conventions row, on a POSIX host only.
+const CONVENTIONS = process.platform === "win32" ? [] : ["command-cost/shell", "command-flags/shell"];
 
 test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out, and a bug report reads the conventions row unless code mode or the prompt's context switched off rules it out", async () => {
   const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([

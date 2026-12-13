@@ -10,8 +10,11 @@ from __future__ import annotations
 from server.code.store.index.answers import AnswersMixin
 from server.code.store.index.cards import CardsMixin
 from server.code.store.index.code_repos import CodeReposMixin
+from server.code.store.index.commit_cache import CommitCacheMixin
+from server.code.store.index.contracts import ContractsMixin
 from server.code.store.index.coverage import CoverageMixin
 from server.code.store.index.crossref import CrossrefMixin
+from server.code.store.index.diagram import DiagramReadsMixin
 from server.code.store.index.edges import EdgesMixin
 from server.code.store.index.embed_queue import EmbedQueueMixin
 from server.code.store.index.facets import FacetsMixin
@@ -35,12 +38,14 @@ class CodeRepo(
     EdgesMixin,
     SearchMixin,
     SearchMemoMixin,
+    CommitCacheMixin,
     GrepMixin,
     PrHistoryMixin,
     GhItemsMixin,
     ReviewsMixin,
     CardsMixin,
     FacetsMixin,
+    ContractsMixin,
     GraphStatsMixin,
     ScipStagingMixin,
     StatusMixin,
@@ -48,5 +53,6 @@ class CodeRepo(
     CodeReposMixin,
     CoverageMixin,
     CrossrefMixin,
+    DiagramReadsMixin,
 ):
     """Every loom.code_* read and write: `CodeRepo(ch).method(...)`."""

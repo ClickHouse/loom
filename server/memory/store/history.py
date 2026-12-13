@@ -63,6 +63,8 @@ class HistoryVersion:
     valid_to: Any = None
     temporal_anchor: Any = None
     invalid_at: Any = None
+    # The reason `memory.reject` or a rejected proposal stored; '' when none.
+    rejection_reason: str = ""
     # The next version of the key the history lists; None for the newest.
     next_version: int | None = None
 
@@ -100,6 +102,7 @@ class HistoryVersion:
             valid_to=r.get("valid_to"),
             temporal_anchor=r.get("temporal_anchor"),
             invalid_at=r.get("invalid_at"),
+            rejection_reason=str(r.get("rejection_reason") or ""),
             # leadInFrame answers 0 past the last row
             next_version=int(r.get("_next") or 0) or None,
         )
@@ -163,10 +166,14 @@ async def list_history(
     after_ns: int | None = None,
     through_ns: int | None = None,
     below: int | None = None,
+    without: Sequence[tuple[str, int]] = (),
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out.
+
+    `without` names (memory_id, version) pairs read as if they were never stored: no
+    version is compared with one, and none is another's `next_version`.
 
     `after_ns` and `through_ns` keep the versions above the one and at or below the
     other, and `below` those under a version a page before ended at. The three apply
@@ -200,7 +207,7 @@ async def list_history(
                actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
                sensitivity, verified_at, verified_by, verified_sha256,
                lock_mode, lock_reason, lock_until,
-               valid_at, valid_to, temporal_anchor, invalid_at"""
+               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
     params = {
         "org": identity.org,
         "ns": identity.namespace,
@@ -212,6 +219,9 @@ async def list_history(
     }
     # A wildcard-agent history spans writers, never users outside the read scope.
     ident_where += scope_and(scope, params)
+    if without:
+        ident_where += " AND (memory_id, version) NOT IN {without:Array(Tuple(UUID, UInt64))}"
+        params["without"] = [(m, int(v)) for m, v in without]
     page = ""
     for name, test, bound in (
         ("after_ns", "version > {after_ns:UInt64}", after_ns),
@@ -331,7 +341,7 @@ async def find_history_target(
 # the same instant, the one its handler refused an earlier `as_of` against.
 _WINDOW_END = "created_at + INTERVAL {days:UInt32} DAY"
 _WINDOW_NOW = "toDateTime({now_s:UInt32}, 'UTC')"
-_RETAINED = f" AND {_WINDOW_END} > {_WINDOW_NOW}"
+RETAINED_SQL = f" AND {_WINDOW_END} > {_WINDOW_NOW}"
 
 
 async def rollback_change_rows(
@@ -369,7 +379,7 @@ async def rollback_change_rows(
         # version. A key with no head reads as `version_now` 0 and stays in the plan.
         kept = f""" AND NOT ({_WINDOW_END} <= {_WINDOW_NOW}
               AND (version_at = 0 OR version_now BETWEEN 1 AND {{v:UInt64}}))"""
-        retained = _RETAINED
+        retained = RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
     return await ch.query_all(
         f"""
@@ -416,10 +426,12 @@ async def fetch_version_rows(
     ch = ch or _default_client()
     settings = _SEQUENTIAL if sequential and read_your_writes_enabled() else ""
     # Bound a slice at a time: one parameter holds as many pairs as a form field does.
+    # `value_json` as JSON text, the form the insert of a re-emitted row parses: the
+    # client decodes the bare JSON column into a dict.
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT * FROM loom.memory_versions FINAL
+        SELECT * REPLACE (toString(value_json) AS value_json) FROM loom.memory_versions FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
         {settings}
@@ -487,7 +499,7 @@ async def earliest_version_in_namespace(
     params: dict[str, Any] = {"org": org, "ns": namespace}
     where = scope_and(scope, params) + fenced_and(fenced_users, params)
     if retention_days:
-        where += _RETAINED
+        where += RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
     row = await ch.query_one(
         f"""

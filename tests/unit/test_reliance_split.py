@@ -1,7 +1,6 @@
 """The reliance signal is split at its source, the
-counters ride the hit when asked, a hit says why it was served, the consumer
-view shows tagged against untagged per token identity, and a daily gauge
-counts the labels agents wrote. Stub ClickHouse, no network."""
+counters ride the hit when asked, a hit says why it was served, and the consumer
+view shows tagged against untagged per token identity. Stub ClickHouse, no network."""
 
 from __future__ import annotations
 
@@ -48,11 +47,6 @@ def _fresh_fold_state(monkeypatch: pytest.MonkeyPatch):
 
 def test_event_kinds_keep_the_self_credit_apart() -> None:
     assert usage.USED_EVENT == "used" and usage.USED_CITED_EVENT == "used_cited"
-    # The agent-label set never names memory.ask's own credit or the server's
-    # recall / evidence / contradicted writes.
-    assert set(usage.AGENT_LABEL_EVENT_TYPES) == {"used", "acted", "harm"}
-    assert "used_cited" not in usage.AGENT_LABEL_EVENT_TYPES
-    assert "recall" not in usage.AGENT_LABEL_EVENT_TYPES
 
 
 @pytest.mark.asyncio
@@ -569,58 +563,6 @@ def test_admin_consumers_window_carries_the_tagging_rows(monkeypatch: pytest.Mon
     monkeypatch.setattr(admin_repo, "consumer_tagging", _boom)
     body = client.post("/v1/admin/consumers", json={"windows_seconds": [86400]}).json()
     assert body["windows"][0]["tagging"] == []  # additive: a failed read leaves the window intact
-
-
-# ---------------------------------------------------------------- the gauge
-
-
-def test_agent_labels_series_is_per_namespace_and_kind() -> None:
-    from server.observability import otel_probes
-
-    series = otel_probes._agent_labels_series_from_rows(
-        [
-            ("clickhouse", "demo-full2", "used", 12),
-            ("clickhouse", "demo-full2", "acted", 3),
-            ("dev", "n", "harm", 1),
-        ]
-    )
-    rows = series["agent_labels_24h"]  # the at-pace count rides beside it
-    assert [(v, a["loom.namespace"], a["loom.kind"]) for v, a in rows] == [
-        (12.0, "demo-full2", "used"),
-        (3.0, "demo-full2", "acted"),
-        (1.0, "n", "harm"),
-    ]
-    assert "used_cited" not in otel_probes._AGENT_LABELS_SQL  # kinds are a parameter
-    assert "{kinds:Array(String)}" in otel_probes._AGENT_LABELS_SQL
-
-
-def test_agent_labels_gauge_registered_and_silent_without_a_probe() -> None:
-    import time
-
-    from server.observability import metrics_gauges
-    from tests.unit.test_code_state_gauges import _Meter
-
-    meter = _Meter()
-    metrics_gauges.register_state_gauges(meter, ch_probe=dict)
-    assert "loom.memory.agent_labels_24h" not in meter.gauges
-
-    series = {
-        "agent_labels_24h": [(12.0, {"loom.org": "o", "loom.namespace": "n", "loom.kind": "used"})]
-    }
-    meter = _Meter()
-    metrics_gauges.register_state_gauges(meter, ch_probe=dict, agent_labels_probe=lambda: series)
-    assert "loom.memory.agent_labels_24h" in meter.gauges
-    # The TTL cache produces in a background thread: the first read is empty
-    # (no observation, never 0) and the value lands within the deadline —
-    # bounded by time, not iterations, for a slow CI runner.
-    obs: list[Any] = meter.gauges["loom.memory.agent_labels_24h"](None)
-    assert obs == []
-    deadline = time.monotonic() + 15.0
-    while not obs and time.monotonic() < deadline:
-        time.sleep(0.02)
-        obs = meter.gauges["loom.memory.agent_labels_24h"](None)
-    (o,) = obs
-    assert o.value == 12.0 and o.attributes["loom.kind"] == "used"
 
 
 # ---------------------------------------------------------------- the SDK payload builder

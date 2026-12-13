@@ -253,7 +253,7 @@ def test_each_process_is_checked_on_its_own_before_registering(monkeypatch) -> N
     ]
     for beats, why in (
         ([], "start the cell first"),
-        ([_beat("i-1", None)], "no readable heartbeat row"),
+        ([_beat("i-1", None)], "no readable heartbeat row.* under the ClickHouse authority"),
         ([_beat("i-1", mine, on="eu-2")], "another LOOM_CELL"),
         ([cell_prepare._Beat("i-1", "eu-1", {"v": 99, "fields": mine}, "")], "cannot read"),
         ([_beat("i-1", {**mine, "deployment_id": "dep-2"})], "another deployment id"),

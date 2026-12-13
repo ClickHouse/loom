@@ -19,6 +19,7 @@ import time
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, TypedDict
 
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_knowledge import (
@@ -367,6 +368,9 @@ async def list_repo_docs(
                     namespace=ns,
                     limit=max(1, min(int(limit), 50)),
                     fields=["source_uri", "title", "description"],
+                    # The documents made from the repository's files are found by
+                    # search; this lists the ones people attached.
+                    tags_none=[KIND_TAG],
                 )
             )
             plan = await prepare(org, list(request.namespaces))

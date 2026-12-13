@@ -3,10 +3,11 @@
  *
  * Not memory: a code namespace is one repo@branch, read-only, machine-built,
  * pinned to a commit, with a health pipeline behind it. So it gets a section
- * of its own instead of a slot in the namespace picker. Repos list → one repo
- * with four tabs: Health (watermarks, lag, workers, CI breadcrumb), Explore
- * (search/symbol/callers — the same ops agents call), PR packs (precomputed
- * per-PR context), Access (who can read it, how tokens get the claim).
+ * of its own instead of a slot in the namespace picker. Repos list, with the
+ * org's repository groups and trackers below it → one repo with four tabs:
+ * Health (watermarks, lag, workers, CI breadcrumb), Explore (search/symbol/
+ * callers — the same ops agents call), PR packs (precomputed per-PR context),
+ * Access (who can read it, how tokens get the claim).
  */
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -28,7 +29,8 @@ import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
-import { fmtInt, relativeTime, listTime, parseChTime } from "../lib/format";
+import { fmtInt, relativeTime, listTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
@@ -92,17 +94,18 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
-import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
-import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
+import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
 import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "../lib/repositoryCard";
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
+import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
 import {
   Alert,
   Chip,
@@ -262,7 +265,7 @@ function useJoinActions(onChanged: () => void) {
   const leave = async (r: CodeRepoSummary) => {
     setBusy(r.namespace);
     try {
-      if (await leaveTarget(branchTarget(r))) onChanged();
+      if (await leaveTarget(branchTarget(r), branchState(r) === "held")) onChanged();
     } finally {
       setBusy(null);
     }
@@ -319,8 +322,8 @@ function useJoinActions(onChanged: () => void) {
     setBusy(null);
     onChanged();
   };
-  const joinAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "open" || branchState(b) === "approval");
+  // `targets`: the card's joinable branches (`CodeFacet.joinable`).
+  const joinAll = async (targets: CodeRepoSummary[]) => {
     if (targets.length === 0) return;
     const asks = targets.filter((b) => branchState(b) === "approval").length;
     if (
@@ -343,7 +346,11 @@ function useJoinActions(onChanged: () => void) {
     if (
       !(await confirmAction({
         title: `Leave all ${targets.length} branches of ${targets[0].repo}?`,
-        message: `${targets.map((b) => b.branch).join(", ")}. You stop seeing these indexes and new tokens no longer include them. You can join again any time.`,
+        message: `${targets.map((b) => b.branch).join(", ")}. ${
+          targets.every((b) => branchState(b) === "held")
+            ? LEAVE_HELD
+            : "You stop seeing the indexes you read and new tokens no longer include them. You can join again any time."
+        }`,
         confirmLabel: "Leave all",
         danger: true,
       }))
@@ -419,6 +426,11 @@ function RepositoriesHome({
   const actions = useJoinActions(onChanged);
   const phone = useMedia(PHONE_QUERY);
   const [requesting, setRequesting] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
+  // The one join dialog, opened from a card's branch or a repository group's member.
+  const requestJoin = useCallback(
+    (repo: CodeRepoSummary, role: RepoRole = "viewer") => setRequesting({ repo, role }),
+    [],
+  );
   const [reindexing, setReindexing] = useState<CodeRepoSummary | null>(null);
   const [adding, setAdding] = useState(false);
   const { problem: sandbox, recheck: recheckSandbox } = useSandboxProblem();
@@ -439,7 +451,12 @@ function RepositoriesHome({
   // once here and joined onto the cards by repository.
   const tracker = useTrackerSources(org);
   const record = useRecordActions(org, tracker.refresh);
-  const cards = useMemo(() => buildCards(repos ?? [], tracker.sources), [repos, tracker.sources]);
+  const delegated = useStore((s) => !!s.whoami?.delegated);
+  const claim = useStore((s) => s.whoami?.namespaces);
+  const cards = useMemo(
+    () => buildCards(repos ?? [], tracker.sources, delegated, claim),
+    [repos, tracker.sources, delegated, claim],
+  );
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
   const listQuery = useDeferredValue(query).trim();
@@ -573,7 +590,7 @@ function RepositoriesHome({
     () => ({
       onOpen: (b) => handlers.current.onOpen(b.namespace),
       onJoin: (b) => void handlers.current.actions.join(b),
-      onRequest: (b, role) => setRequesting({ repo: b, role: role ?? "viewer" }),
+      onRequest: requestJoin,
       onCancel: (b) => void handlers.current.actions.cancel(b),
       onLeave: (b) => void handlers.current.actions.leave(b),
       onJoinAll: (bs) => void handlers.current.actions.joinAll(bs),
@@ -586,10 +603,11 @@ function RepositoriesHome({
       onSetAccess: (g, classification, join_policy, opening) =>
         void handlers.current.setAccess(g, classification, join_policy, opening),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
+      onDocumentsChanged: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
-    [canAdd, tracker.sources, tracker.selfService],
+    [canAdd, tracker.sources, tracker.selfService, requestJoin],
   );
   const cardRecord = useMemo<RecordActionProps>(
     () => ({
@@ -757,6 +775,10 @@ function RepositoriesHome({
       {loaded && cards.length > 0 && visible.length === 0 && (
         <ListState kind="filtered" things="repositories or branches" filter={listQuery} onClear={() => setQuery("")} />
       )}
+
+      {/* A group's members are code namespaces the caller reads or may request, all of them
+          listed here: with none listed, no group can be shown either. */}
+      {loaded && repos.length > 0 && <RepoGroupsPanel org={org} repos={repos} onRequest={requestJoin} />}
 
       {(tracker.status.kind === "ready" || tracker.status.kind === "loading") && loaded && (
         <TrackersPanel
@@ -950,7 +972,9 @@ function JoinDialog({
 // Choose branches: one checklist for a whole repository. Each row is a branch with where
 // you stand; the checkbox means "I read this". Ticking a branch you do not read joins it
 // (or requests it, said inline); unticking one you read leaves it; unticking a request
-// withdraws it. The footer counts what Apply will do, so nothing happens by surprise.
+// withdraws it. A grant of your own that admits no read (a delegated token's own, which its
+// gate does not count there) starts ticked too, and unticking it leaves it. The footer counts what
+// Apply will do, so nothing happens by surprise.
 // ---------------------------------------------------------------------------
 
 function BranchesDialog({
@@ -968,30 +992,31 @@ function BranchesDialog({
     if (group)
       setWant(
         new Set(
-          group.branches
-            .filter((b) => branchState(b) === "member" || branchState(b) === "pending")
-            .map((b) => b.namespace),
+          group.branches.filter((b) => ["member", "pending", "held"].includes(branchState(b))).map((b) => b.namespace),
         ),
       );
   }, [group]);
   if (!group) return null;
   const rows = group.branches;
+  // A delegated token's states: no join off a restricted branch (`joinsThroughCreator`).
+  const stateOf = (b: CodeRepoSummary) => branchState(b, group.delegated);
   // Read through a role held with no grant of one's own (an inheriting service account's
-  // creator's): ticked, and not one a leave could end.
-  const inherited = rows.filter((b) => branchState(b) === "member" && !leavable(b));
+  // or a delegated token's creator's): ticked, and not one a leave could end.
+  const inherited = rows.filter((b) => stateOf(b) === "member" && !leavable(b));
   const plan = {
-    join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
+    join: rows.filter((b) => want.has(b.namespace) && (stateOf(b) === "open" || stateOf(b) === "approval")),
     leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
-    withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
+    withdraw: rows.filter((b) => !want.has(b.namespace) && stateOf(b) === "pending"),
   };
-  const requests = plan.join.filter((b) => branchState(b) === "approval").length;
+  const requests = plan.join.filter((b) => stateOf(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => branchState(b) !== "closed" && !inherited.includes(b));
+  const selectable = rows.filter((b) => stateOf(b) !== "closed" && !inherited.includes(b));
   const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
-    const st = branchState(b);
+    const st = stateOf(b);
     const on = want.has(b.namespace);
     if (st === "member") return on ? "reading" : "will leave";
+    if (st === "held") return on ? "joined, not readable" : "will leave";
     if (st === "pending") return on ? "requested" : "will withdraw";
     if (st === "open") return on ? "will join" : "not joined";
     if (st === "approval") return on ? "will request" : "not joined · needs approval";
@@ -1026,10 +1051,11 @@ function BranchesDialog({
       <div role="group" aria-label="Branches">
         <div className="rounded-xl border border-border divide-y divide-border">
           {rows.map((b) => {
-            const st = branchState(b);
+            const st = stateOf(b);
             const on = want.has(b.namespace);
             const changed =
-              (st === "member" && !on) || (st === "pending" && !on) || ((st === "open" || st === "approval") && on);
+              ((st === "member" || st === "pending" || st === "held") && !on) ||
+              ((st === "open" || st === "approval") && on);
             return (
               <div key={b.namespace} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1">
@@ -1263,8 +1289,15 @@ export function AddRepositoryDialog({
       const skipped = out.skipped?.length
         ? `; ${out.skipped.length} branch${out.skipped.length === 1 ? "" : "es"} refused: ${out.skipped.map((x) => x.branch).join(", ")}`
         : "";
+      // A name taken back keeps the restriction and a closed rule it had, whatever was asked.
+      const kept =
+        out.join_policy === "closed"
+          ? "; restricted and closed to joins, as its namespace was"
+          : out.classification === "restricted" && rule !== "restricted"
+            ? "; restricted, as its namespace was"
+            : "";
       toast(
-        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${skipped}`,
+        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`,
         "ok",
       );
       onOpenChange(false);

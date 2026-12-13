@@ -32,12 +32,15 @@ def test_liveness_is_decided_in_one_place() -> None:
     names it. One more statement does: a restore's fill of the index table copies
     retired ingestions that no erasure stamped, which the liveness predicate cannot
     select. So do the reads of a document's revisions, for the same reason: a retired
-    ingestion is one of them unless an erasure stamped it."""
+    ingestion is one of them unless an erasure stamped it. So does the select of the
+    postings view: it leaves out only a chunk an erasure stamped, so an ingestion
+    retired later keeps its postings and a restore writes none."""
     allowed = {
         "server/knowledge/domain/live_chunks.py",
         "server/erasure/store/steps_memory.py",
         "server/knowledge/store/vector_index.py",
         "server/knowledge/store/past_time.py",
+        "server/knowledge/domain/chunk_terms.py",
     }
     hits = []
     for p in _server_py():
@@ -65,6 +68,9 @@ def test_predicate_shape() -> None:
     assert live_chunk_sql(namespaces="nss", model="model") == (
         scoped + " IN {nss:Array(String)} AND embedding_model = {model:String})"
     )
+    assert live_chunk_sql(namespace_set="cands") == (
+        head + " WHERE org = {org:String} AND has(cands, namespace))"
+    )
     assert live_chunk_sql(namespace="ns", alias="c").startswith(
         "c.doc_superseded_at IS NULL AND (c.org, c.namespace,"
     )
@@ -72,11 +78,14 @@ def test_predicate_shape() -> None:
 
 def test_a_scoped_predicate_names_exactly_one_namespace_form() -> None:
     """Fails when a statement can ask for the predicate without a namespace, which
-    would read every namespace's retired ingestions, or with both forms."""
-    with pytest.raises(ValueError, match="one of namespace and namespaces"):
+    would read every namespace's retired ingestions, or with two forms."""
+    one_of = "one of namespace, namespaces and namespace_set"
+    with pytest.raises(ValueError, match=one_of):
         live_chunk_sql()
-    with pytest.raises(ValueError, match="one of namespace and namespaces"):
+    with pytest.raises(ValueError, match=one_of):
         live_chunk_sql(namespace="ns", namespaces="nss")
+    with pytest.raises(ValueError, match=one_of):
+        live_chunk_sql(namespaces="nss", namespace_set="cands")
 
 
 def test_every_chunk_writer_stamps_its_ingestion() -> None:

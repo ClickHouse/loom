@@ -81,6 +81,7 @@ M_HOT = "maxIf(n, op_class = 'set')"
 M_PREFIX = "AS top_prefix_sets"
 M_NSLEDGER = "AS conflict_ops"
 M_NSROWS = "AS coord_keys"
+M_CONFLICT_BACKLOG = "GROUP BY judgement, provenance"
 M_DOCS = "FROM loom.documents"
 M_RECS = "FROM loom.memory_records"
 # The agent-scoped shape read: documents and checkpoints this agent wrote.
@@ -389,14 +390,13 @@ def test_every_other_rule_fires_on_its_fact_and_the_profile_keeps_eight(
         "checkpoints_as_memory",
         "documents_as_memories",
         "records_for_identities",
-        "conflicts_pending",
         "facts_graph_unused",
         "bisect_available",
         "runs_unused",
         "no_session_pack",
+        "conflicts_pending",
     }
-    # Nine rules fire (the blame calls are code.* calls, so the code index is not
-    # "unused"); the profile keeps the eight that matter most, warnings first.
+    # The full evaluation includes conflict guidance; the profile keeps eight hints.
     assert len(p.hints) == mentor_rules.PROFILE_MAX_HINTS
     assert codes <= expected
     assert {h.code for h in p.hints if h.severity == "warning"} == {
@@ -577,7 +577,9 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
+@pytest.mark.parametrize(
+    "name", ["test-cost-wire.json", "command-flags-wire.json", "command-cost-wire.json"]
+)
 def test_a_hooks_write_of_its_row_is_not_a_write_about_tests(name: str) -> None:
     """The session-end hook stores each row under the session's agent, with the tags of the
     fixture the plugin's tests hold it to. A tag the plugin changes to one the mentor reads
@@ -1291,7 +1293,16 @@ def test_mentor_brief_returns_the_profile_planes_and_adoption(
     async def _p(*a: Any, **k: Any) -> Any:
         return prof
 
+    async def _backlog(org: str, namespace: str, **kw: Any) -> dict[str, dict[str, int]]:
+        assert (org, namespace, kw["op"]) == ("o", "ns", "mentor.brief")
+        return {
+            "pending_judgement": {"plugin_captured": 0, "caller_written": 1, "unknown": 2},
+            "resolver_judged": {"plugin_captured": 0, "caller_written": 0, "unknown": 3},
+            "cosine_only": {"plugin_captured": 0, "caller_written": 0, "unknown": 4},
+        }
+
     monkeypatch.setattr(m, "mentor_profile", _p)
+    monkeypatch.setattr("server.memory.app.conflicts_ops.conflict_backlog", _backlog)
     ch = _CH(
         {
             "args['out_hint_code'] != ''": [
@@ -1322,6 +1333,9 @@ def test_mentor_brief_returns_the_profile_planes_and_adoption(
     assert planes["claims"].calls == 12 and planes["code index"].available is True
     assert planes["documents"].available is False and planes["tracker"].available is None
     assert planes["erasure"].mentored is False and planes["code index"].mentored is True
+    assert out.conflict_backlog["pending_judgement"]["unknown"] == 2
+    assert out.conflict_backlog["resolver_judged"]["unknown"] == 3
+    assert out.conflict_backlog["cosine_only"]["unknown"] == 4
     # A named agent is used as given; the writers list rode along (empty here).
     assert out.agent == "a" and out.agent_defaulted is False
     adoption = {a.code: (a.shown_sessions, a.followed_sessions) for a in out.adoption}
@@ -1337,7 +1351,7 @@ def test_mentor_brief_returns_the_profile_planes_and_adoption(
 
 
 M_EVIDENCE = "AS returned_hits"
-M_INDEXED = "FROM loom.memory_embeddings FINAL"
+M_INDEXED = "SELECT uniqExact(user_id, session_id, memory_key) AS n"
 M_RETENTION = "FROM loom.namespaces FINAL"
 M_REPORTED = "SELECT uniqExact(k) AS n FROM ("
 M_GRADED = "SELECT count() AS n FROM loom.agent_runs FINAL"
@@ -2386,6 +2400,28 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
     for sql, params in zip(ch.sqls, ch.params, strict=True):
         assert "consumer NOT IN {inspectors:Array(String)}" in sql
         assert params["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
+
+
+def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
+    from server.memory.app.conflicts_ops import conflict_backlog
+
+    ch = _CH(
+        {
+            M_CONFLICT_BACKLOG: [
+                {"judgement": "pending_judgement", "provenance": "unknown", "n": 5},
+                {"judgement": "resolver_judged", "provenance": "caller_written", "n": 2},
+                {"judgement": "cosine_only", "provenance": "plugin_captured", "n": 3},
+            ]
+        }
+    )
+    out = asyncio.run(conflict_backlog("org-x", "ns-y", ch=ch))
+    assert out is not None
+    assert out["pending_judgement"]["unknown"] == 5
+    assert out["resolver_judged"]["caller_written"] == 2
+    assert out["cosine_only"]["plugin_captured"] == 3
+    assert ch.params[0] == {"org": "org-x", "ns": "ns-y"}
+    # A failed read leaves the split out and the brief still answers.
+    assert asyncio.run(conflict_backlog("o", "n", ch=_CH({M_CONFLICT_BACKLOG: OSError()}))) is None
 
 
 def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(

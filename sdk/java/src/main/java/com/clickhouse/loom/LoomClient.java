@@ -69,7 +69,13 @@ public final class LoomClient {
           Map.entry("namespace.guide_get", List.of("known_as_of")),
           Map.entry("skill.get", List.of("known_as_of")),
           Map.entry("knowledge.get", List.of("known_as_of", "revision")),
-          Map.entry("knowledge.search", List.of("known_as_of")));
+          Map.entry("knowledge.search", List.of("known_as_of")),
+          Map.entry("memory.record.query", List.of("known_as_of", "as_of")),
+          Map.entry("memory.definitions.list", List.of("known_as_of")),
+          Map.entry("facts.list", List.of("as_of")),
+          Map.entry("facts.related", List.of("as_of")),
+          Map.entry("facts.traverse", List.of("as_of")),
+          Map.entry("facts.path", List.of("as_of")));
 
   private final URI baseUrl;
   private final String token;
@@ -278,8 +284,10 @@ public final class LoomClient {
   }
 
   /**
-   * Soft-delete a thread: its messages, its thread row and their embeddings. Needs the {@code
-   * admin} role. The call sends {@code confirm_thread_id} equal to {@code threadId}.
+   * Delete a session for good: every agent's turns, its thread row, their embeddings and the turns
+   * kept for memory extraction; memories learned from it stay. An admin of the namespace may delete
+   * any session, any other writer only one they wrote all of (403 when they wrote part of it, 404
+   * when none). The call sends {@code confirm_thread_id} equal to {@code threadId}.
    */
   public ConversationDeleteResult conversationDelete(String threadId) {
     return conversationDelete(threadId, Map.of());

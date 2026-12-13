@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -27,18 +28,23 @@ from server.code.api.models_status import (
     CodeRecentCommitRow,
     CodeRecentCommitsInput,
     CodeRecentCommitsOutput,
+    CodeTextLanguage,
     CodeTierCoverage,
     CodeTierHealth,
     CodeWorkerStatus,
 )
+from server.code.app import groups
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
+from server.code.domain.event_coverage import coverage_cause, coverage_for
+from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_SOURCE_LANGUAGES
+from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, counts_kept_s
 from server.core.background import create_deferred_task
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -130,10 +136,13 @@ _SNAPSHOT_EXCLUDE = frozenset(
     {"ops", "request_fields", "op_maturity", "op_reach", "op_toolsets", "files", "lang", "workers"}
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
-# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage); the
-# rest of the map is code.index_status's, which never reads a published row. Slim rows that
-# kept the whole map were still ~10 KiB each.
-_SNAPSHOT_STATE_KEYS = frozenset({"git_head", "bootstrap_stage", "clone_head"})
+# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
+# repository's file documents option and what its last pass left); the rest of the map is
+# code.index_status's, which never reads a published row. Slim rows that kept the whole
+# map were still ~10 KiB each.
+_SNAPSHOT_STATE_KEYS = frozenset(
+    {"git_head", "bootstrap_stage", "clone_head", repo_documents.STATE_KEY, repo_documents.HEAD_KEY}
+)
 
 
 def slim_status_snapshot_json(st: CodeIndexStatusOutput) -> str:
@@ -217,10 +226,11 @@ def reset_repo_status_cache() -> None:
 # The count of first-parent commits between two fixed shas never changes, so it is
 # remembered per (clone, since, until); the ledger answer is one per process per
 # `code_status_ledger_passes_ttl_s`.
-_lag_cache: dict[tuple[str, str, str], int] = {}
-_LAG_CACHE_MAX = 4096
+_lag_cache: TtlCache[tuple[str, str, str], int] = TtlCache(
+    math.inf, name="code.lag_between", maxsize=4096
+)
 _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
-    lambda: settings.code_status_ledger_passes_ttl_s, maxsize=16
+    lambda: settings.code_status_ledger_passes_ttl_s, name="code.ledger_passes", maxsize=16
 )
 
 
@@ -236,7 +246,7 @@ async def _commit_missing(gitrepo: Any, git_dir: str, shas: tuple[str, ...]) -> 
     return False
 
 
-async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
+async def lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
     """`commit_count_between`, remembered: the pair is immutable history."""
     key = (git_dir, since, until)
     hit = _lag_cache.get(key)
@@ -248,9 +258,7 @@ async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> in
         if not await _commit_missing(gitrepo, git_dir, (since, until)):
             degradations.partial("git_mirror", "lag_unknown", e)
         return -1
-    if len(_lag_cache) >= _LAG_CACHE_MAX:
-        _lag_cache.clear()
-    _lag_cache[key] = n
+    _lag_cache.put(key, n)
     return n
 
 
@@ -274,7 +282,7 @@ async def _clone_lags(
         # remembered per sha pair — a warm status costs one git call.
         marks = [(k, val(k)) for k in lags if val(k)]
         lag_counts = await asyncio.gather(
-            *(_lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
+            *(lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
         )
         for (name, _), n in zip(marks, lag_counts, strict=True):
             lags[name] = n
@@ -287,16 +295,20 @@ async def _clone_lags(
 
 def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHealth]:
     """Each recorded tier's health, with the lag of the watermark the tier advances
-    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own)."""
+    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own),
+    leaving out a tier switched off on Lite (`switched_off_tiers`)."""
     from dataclasses import asdict
 
+    from server.code.app.index.tier_health import switched_off_tiers
     from server.code.domain.index import tier_health
 
+    off = switched_off_tiers()
     return [
         CodeTierHealth(
             **asdict(h), lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1)
         )
         for tier, h in tier_health.from_state(state).items()
+        if tier not in off
     ]
 
 
@@ -502,6 +514,7 @@ async def _index_quality(
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
     from server.code.domain.index.repos import externally_indexed
+    from server.workers.registry import enabled_worker_names
 
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
@@ -524,16 +537,59 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    # code_scip_apply moves a tier's watermark when it applies an upload for it
+    applies_uploads = "code_scip_apply" in enabled_worker_names()
+    switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec is None or value(spec.watermark_key):
+        if spec is None:
+            continue
+        if value(spec.watermark_key):
+            # while uploads are applied, a watermark counts as fed
+            if producer in switched_off and not applies_uploads:
+                warnings.append(switched_off[producer])
             continue
         if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
             warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
+        elif producer in switched_off:
+            # with uploads applied, no watermark means no upload has been applied yet
+            warnings.append(switched_off[producer])
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
+
+
+def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
+    """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
+    With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
+    it names code.scip_ingest and code.scip_status beside the switch."""
+    from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
+    from server.code.domain.index.compiler_tiers import TIERS
+
+    off = switched_off_tiers()
+    if not off:
+        return {}
+    notes = {}
+    for spec in TIERS:
+        tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
+        if off.issuperset(tiers):
+            names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
+            them = "them" if len(tiers) > 1 else "it"
+            if applies_uploads:
+                switch = "the switches" if len(tiers) > 1 else "the switch"
+                notes[spec.producer] = (
+                    f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
+                    "uploaded through code.scip_ingest has been applied yet; upload one "
+                    "(code.scip_status shows a batch already sent) "
+                    f"or set {switch} to true where {spec.tool} is installed."
+                )
+            else:
+                notes[spec.producer] = (
+                    f"{spec.tool} is switched off here ({names}); "
+                    f"set {them} to true where {spec.tool} is installed."
+                )
+    return notes
 
 
 def published_clone_head(state: IndexState, branch: str) -> str:
@@ -692,6 +748,14 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     st.unit_risk_rows, st.unit_risk_at = await unit_risk_summary_cached(
         org, ns, published=state.get("unit_risk_summary")
     )
+    if entry is not None:
+        # per call, from the settings now and this call's head: the status is cached
+        has_head = bool(state_value(state, "git_head") or st.git_head)
+        st.event_coverage = coverage_for(entry, coverage_cause(entry, has_head=has_head))
+    try:
+        st.groups = await groups.holding(org, ns)
+    except Exception as e:  # noqa: BLE001 — a group read must not fail the status
+        degradations.partial("code_index", "groups_unread", e)
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields
@@ -729,9 +793,15 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     return st
 
 
-# (when read, rows, stamp, the failed read's kind or "")
-_SYMBOL_STATS_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
-_UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
+# (org, ns) -> (read at, rows, stamp, the failed read's kind or ""). The TTL is live, so a
+# reader checks the age too.
+_Summary = tuple[float, int, str, str]
+_SYMBOL_STATS_CACHE: TtlCache[tuple[str, str], _Summary] = TtlCache(
+    lambda: settings.code_status_symbol_stats_ttl_s, name="code.symbol_stats", maxsize=256
+)
+_UNIT_RISK_CACHE: TtlCache[tuple[str, str], _Summary] = TtlCache(
+    lambda: settings.code_status_symbol_stats_ttl_s, name="code.unit_risk", maxsize=256
+)
 # "the caller never looked for a published row" — distinct from None, "looked, none
 # there": only the latter computes AND publishes.
 _NOT_LOOKED_UP: Any = object()
@@ -815,7 +885,7 @@ async def unit_risk_summary_cached(
 
 
 async def _table_summary_cached(
-    cache: dict[tuple[str, str], tuple[float, int, str, str]],
+    cache: TtlCache[tuple[str, str], _Summary],
     org: str,
     ns: str,
     read: Callable[[Any], Awaitable[tuple[int, datetime | None]]],
@@ -848,12 +918,8 @@ async def _table_summary_cached(
     if row is None and hit is not None and fresh:
         degradations.partial("code_index", effect, hit[3])
         return hit[1], hit[2]
-    # A poll that finds its own kept failure returned above; a write past 256 entries, for
-    # any namespace, clears the memo, kept failures included.
-    if len(cache) > 256:
-        cache.clear()
     if row is not None:
-        cache[cache_key] = (now, row[0], row[1], "")
+        cache.put(cache_key, (now, row[0], row[1], ""), ttl_s=max_age_s)
         return row
     rows, at = 0, ""
     try:
@@ -862,14 +928,16 @@ async def _table_summary_cached(
     except Exception as e:  # noqa: BLE001 — the status names the failure and is not published
         degradations.partial("code_index", effect, e)
         logger.debug("code status: %s summary unavailable for %s: %s", what, ns, e)
-        cache[cache_key] = (now, rows, at, caller_text(e))
+        cache.put(
+            cache_key, (now, rows, at, caller_text(e)), ttl_s=min(max_age_s, PROBE_ERROR_TTL_S)
+        )
         return rows, at
     if key and published is None:
         try:
             await CodeRepo().publish_summary(org, ns, key, rows, at)
         except Exception as e:  # noqa: BLE001 — a failed publish keeps the answer
             logger.debug("code status: %s summary not published for %s: %s", what, ns, e)
-    cache[cache_key] = (now, rows, at, "")
+    cache.put(cache_key, (now, rows, at, ""), ttl_s=max_age_s)
     return rows, at
 
 
@@ -923,7 +991,7 @@ async def handle_code_index_errors(input: CodeIndexErrorsInput) -> CodeIndexErro
 
 
 _recent_commits_cache: TtlCache[tuple[str, str, int], list[dict[str, Any]]] = TtlCache(
-    lambda: settings.code_status_recent_commits_ttl_s, maxsize=256
+    lambda: settings.code_status_recent_commits_ttl_s, name="code.recent_commits", maxsize=256
 )
 
 
@@ -1009,10 +1077,12 @@ def gaps_from_counts(model: Any, c: dict[str, int]) -> Any:
     )
 
 
-# (fingerprint, read_at, coverage, gap counts or None when their read failed, that
-# failure's text when this process saw it or "")
+# (org, ns) -> (fingerprint, read at, coverage, gap counts or None when their read failed,
+# that failure's text or ""). A failed gap read is kept `PROBE_ERROR_TTL_S`.
 _CoverageEntry = tuple[str, float, dict[str, Any], dict[str, int] | None, str]
-_coverage_cache: dict[tuple[str, str], _CoverageEntry] = {}
+_coverage_cache: TtlCache[tuple[str, str], _CoverageEntry] = TtlCache(
+    counts_kept_s, name="code.coverage", maxsize=256
+)
 
 
 async def _coverage_cached(
@@ -1059,10 +1129,52 @@ async def _coverage_cached(
             # the page renders without its gaps row
             failure = caller_text(failed)
             degradations.partial("code_index", "coverage_gaps_unread", failure)
-    if len(_coverage_cache) > 256:
-        _coverage_cache.clear()
-    _coverage_cache[key] = (fp, now, cov, gap_counts, failure)
+    entry = (fp, now, cov, gap_counts, failure)
+    if gap_counts is None:
+        _coverage_cache.put(key, entry, ttl_s=min(_counts_max_age_s(state), PROBE_ERROR_TTL_S))
+    else:
+        _coverage_cache.put(key, entry)
     return cov, gap_counts
+
+
+def _language_tier(row: CodeLanguageCoverage, fast_langs: frozenset[str]) -> str:
+    """How far the index reads the language of `row`: '' for the row of chunks outside
+    code_files, whatever symbols it holds, `compiler` once it holds compiler-tier symbols,
+    `fast` when this build parses it (`fast_langs`), `text_search_only` otherwise."""
+    if not row.lang:
+        return ""
+    if row.symbols_scip:
+        return "compiler"
+    return "fast" if row.lang in fast_langs else "text_search_only"
+
+
+def _text_languages(
+    text_exts: list[dict[str, Any]], fast_langs: frozenset[str], org: str, ns: str
+) -> list[CodeTextLanguage]:
+    """The source languages `org`/`ns` holds only as text, from the published text rows per
+    extension, most files first. A lane this build parses (`fast_langs`) names its rows from
+    before the lane "(not re-read yet)", with the command that re-reads them; an extension
+    that names no source language is not listed."""
+    by_name: dict[str, CodeTextLanguage] = {}
+    for r in text_exts:
+        ext = str(r.get("ext") or "")
+        lane_id, lane_name = LANE_EXTENSIONS.get(ext, ("", ""))
+        if lane_id in fast_langs:
+            name = f"{lane_name} (not re-read yet)"
+            # --embed: the re-read chunks are new, and a chunk written without it has no vector
+            next_step = (
+                f"loom code backfill --org {org} --namespace {ns} --languages {lane_id} --embed"
+            )
+        elif ext in TEXT_SOURCE_LANGUAGES:
+            name, next_step = TEXT_SOURCE_LANGUAGES[ext], ""
+        else:
+            continue
+        t = by_name.setdefault(
+            name, CodeTextLanguage(name=name, extensions=[], next_step=next_step)
+        )
+        t.extensions.append(ext)
+        t.files += int(r.get("files") or 0)
+    return sorted(by_name.values(), key=lambda t: (-t.files, t.name))
 
 
 async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
@@ -1107,6 +1219,11 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
         else:
             row.symbols_treesitter, row.symbols_treesitter_last_at = n, at
 
+    from server.code.app.index.ingest_parse import fast_tier_langs
+
+    fast_langs = fast_tier_langs()
+    for row in langs.values():
+        row.tier = _language_tier(row, fast_langs)
     misc = cov["misc"]
     set_code_span_attributes(
         results=len(langs),
@@ -1118,6 +1235,7 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
         namespace=ns,
         as_of_commit=head,
         languages=sorted(langs.values(), key=lambda x: (-x.files, x.lang)),
+        text_languages=_text_languages(cov["text_exts"], fast_langs, org, ns),
         gaps=gaps,
         tiers=[
             CodeTierCoverage(

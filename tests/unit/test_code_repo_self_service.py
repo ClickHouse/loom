@@ -11,6 +11,7 @@ import pwd
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,7 +25,7 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoRemoteBranchesInput,
 )
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, RepoQuotaError, ValidationError
 from server.operations.base import Role
 
 # The scalar code repository these tests model (none is configured by default).
@@ -371,11 +372,44 @@ async def test_code_repo_add_refusals_are_sentences(plane, monkeypatch: pytest.M
     monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
     monkeypatch.setattr(reg, "remote_branches", no_remote_job)
     for branch in ("main", ""):  # a blank branch would ask the remote for its default
-        with pytest.raises(ValidationError) as ei:
+        with pytest.raises(RepoQuotaError) as quota:
             await admin.handle_code_repo_add(
                 CodeRepoAddInput(org=ORG, repo="acme/fourth", branch=branch, branches=["dev"])
             )
-        assert ei.value.to_detail()["code"] == "REPO_QUOTA"
+        assert quota.value.to_detail()["code"] == "REPO_QUOTA"
+
+
+@pytest.mark.asyncio
+async def test_an_orgs_own_repo_limit_replaces_the_cap_and_is_checked_again_before_the_register(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/v1/admin/tenant_quota.set` (unit `code_repos`) lifts one org past
+    `code_self_service_max_repos`; another add that takes the last place while this one
+    asks the remote leaves it refused, with nothing registered."""
+    from server.core import org_quota
+
+    org_quota.reset()
+    org_quota.set_limit(ORG, org_quota.CODE_REPOS, 4)
+    plane.ch.count = 3
+    real_remote = reg.remote_has_branch
+    asked: list[int] = []
+
+    async def another_add_lands(*a: Any, **kw: Any) -> str:
+        asked.append(plane.ch.count)  # 3 of 4: past the first check
+        plane.ch.count = 4
+        return await real_remote(*a, **kw)
+
+    monkeypatch.setattr(reg, "remote_has_branch", another_add_lands)
+    try:
+        with pytest.raises(RepoQuotaError) as quota:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo="acme/fourth", branch="main")
+            )
+        assert quota.value.status_code == 409 and quota.value.extra["limit"] == 4
+        assert asked == [3]
+        assert not [t for t, _ in plane.ch.inserted if t == "loom.code_repos"]
+    finally:
+        org_quota.reset()
 
 
 @pytest.mark.asyncio
@@ -1221,6 +1255,51 @@ async def test_an_extra_branch_past_the_quota_runs_no_remote_job(
     )
     assert asked == ["main"]
     assert out.skipped == [{"branch": "dev", "reason": "the org's repository quota is reached"}]
+
+
+@pytest.mark.asyncio
+async def test_an_add_taking_back_a_restricted_name_registers_its_other_branches_restricted(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other branches take the rule the first one was registered with, as
+    `code.repo.add_branch` gives a branch of a restricted repository."""
+    from datetime import datetime
+
+    import server.identity.app.namespace_classification as nc
+
+    first, other = (
+        reg.namespace_for("acme/widgets", "main"),
+        reg.namespace_for("acme/widgets", "dev"),
+    )
+    deleted = {
+        "org": ORG,
+        "namespace": first,
+        "kind": "code",
+        "active": False,
+        "classification": "restricted",
+        "join_policy": "approval",
+        "updated_at": datetime(2026, 1, 1),
+    }
+
+    async def _row(org: str, namespace: str, **_: Any) -> dict[str, Any] | None:
+        return deleted if namespace == first else None
+
+    monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    try:
+        out = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"])
+        )
+    finally:  # the take-back notes the names restricted in this process's snapshot
+        nc.reset()
+    assert [a["branch"] for a in out.also] == ["dev"]
+    entries = {
+        r["namespace"]: (r["classification"], r["join_policy"])
+        for t, rows in plane.ch.inserted
+        if t == "loom.code_repos"
+        for r in rows
+    }
+    assert entries == {first: ("restricted", "approval"), other: ("restricted", "approval")}
 
 
 @pytest.mark.asyncio

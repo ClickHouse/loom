@@ -127,7 +127,6 @@ def test_http_internal_error_detail_carries_no_exception_text(
     import server.transport.http as http
 
     monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
-    monkeypatch.setattr(http, "_record_failure", lambda *a, **k: None)
 
     async def _boom(inp: Any) -> _Out:
         raise RuntimeError(LEAK)

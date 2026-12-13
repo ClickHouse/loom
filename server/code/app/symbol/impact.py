@@ -25,7 +25,7 @@ from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
-    _coverage_and_marks,
+    _coverage_marks_and_stale,
     _declined_safe,
     _env_fields,
     _graph_paths,
@@ -57,7 +57,6 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.extractor_stamp import (
     extractor_stamp,
     heal_families,
@@ -88,6 +87,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
 from server.core.errors import NotFoundError, caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -241,7 +241,9 @@ class SymbolStage(NamedTuple):
 # not a setting: the five minutes the docs promise a stage read and a held rebuild
 STAGE_READ_TTL_S = 300.0
 # Per namespace, what its state says of its rows' symbol extraction.
-_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(STAGE_READ_TTL_S)
+_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(
+    STAGE_READ_TTL_S, name="code.symbol_stage"
+)
 
 
 def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
@@ -650,7 +652,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         (
             (impacted, capped),
             (unresolved_n, ambiguous_n),
-            (scip_paths, marked),
+            (scip_paths, marked, stale),
             unindexed,
             dispatch_missing,
             (linked_rows, links),
@@ -666,7 +668,9 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
                 overlay=overlay,
             ),
             _declined_safe(repo, org, ns, seeds),
-            _coverage_and_marks(repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds),
+            _coverage_marks_and_stale(
+                repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds
+            ),
             _unindexed_paths(repo, org, ns, bare_paths),
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
@@ -705,7 +709,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
-        scip_stale=bool(marked),
+        scip_stale=bool(marked or stale),
         truncated=truncated,
     )
     if unplaced:

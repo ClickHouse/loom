@@ -118,6 +118,17 @@ class Space:
         assert result["decided"], result
         return result
 
+    def oldest_first(self) -> list[str]:
+        """The keys of the pending proposals in the order `order="oldest"` lists them: by
+        first write, to the second, then by id, which is random."""
+        rows = self.ch.query(
+            "SELECT memory_key FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND status = 'proposed'"
+            " AND tombstoned_at IS NULL ORDER BY created_at, memory_id",
+            parameters={"org": self.org, "ns": self.ns},
+        ).result_rows
+        return [str(r[0]) for r in rows]
+
     def stored(self, key: str) -> list[tuple[str, str, str, str, str]]:
         """`(status, grounding, evidence, actor, source_class)` of the live row of `key`."""
         rows = self.ch.query(
@@ -420,9 +431,13 @@ async def test_a_proposal_named_by_key_is_checked_on_a_page_past_the_budget(spac
     for n in range(6):
         await space.propose(f"rule_{n}", cited)
     page = await space.listed(order="oldest")
-    assert list(page) == [f"rule_{n}" for n in range(6)]
+    order = space.oldest_first()
+    assert sorted(order) == [f"rule_{n}" for n in range(6)]
+    assert list(page) == order
     assert [p["citation_check"]["checked"] for p in page.values()] == [True] * 5 + [False]
-    assert page["rule_5"]["citation_check"] == {
+    # The check takes the page's rows in order: the one it does not reach is the last.
+    last = order[-1]
+    assert page[last]["citation_check"] == {
         "checked": False,
         "reason": "over_budget",
         "verdict_counts": {},
@@ -430,7 +445,7 @@ async def test_a_proposal_named_by_key_is_checked_on_a_page_past_the_budget(spac
         "note": "",
         "documents": [],
     }
-    alone = (await space.listed(memory_keys=["rule_5"]))["rule_5"]["citation_check"]
+    alone = (await space.listed(memory_keys=[last]))[last]["citation_check"]
     assert alone["checked"] is True
     assert alone["verdict_counts"] == {**NO_COUNTS, "found": 10}
 
@@ -447,7 +462,9 @@ async def test_a_page_holding_more_citations_than_one_check_takes_makes_one_call
     assert space.document_reads("memory.proposals") == 0
 
     page = await space.listed(order="oldest", limit=100)
-    assert list(page) == [f"rule_{n:02d}" for n in range(60)]
+    order = space.oldest_first()
+    assert sorted(order) == [f"rule_{n:02d}" for n in range(60)]
+    assert list(page) == order
     checks = [p["citation_check"] for p in page.values()]
     assert [c["checked"] for c in checks] == [True] * 5 + [False] * 55
     assert all(c["verdict_counts"] == {**NO_COUNTS, "found": 10} for c in checks[:5])

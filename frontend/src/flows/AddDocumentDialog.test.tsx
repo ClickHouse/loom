@@ -44,6 +44,8 @@ import {
 import { ingestClock } from "../lib/fileIngest";
 import { ApiError } from "../lib/errors";
 import { MAX_READ } from "../lib/folderUpload";
+import { useStore } from "../lib/state";
+import { axeViolations } from "../test/axe";
 import { AddDocumentDialog } from "./AddDocumentDialog";
 
 const realSleep = ingestClock.sleep;
@@ -118,6 +120,7 @@ describe("AddDocumentDialog", () => {
     cleanup();
     vi.resetAllMocks();
     ingestClock.sleep = realSleep;
+    useStore.setState({ whoami: null });
   });
 
   it("badges the file, uploads its bytes, ingests and follows the job until it publishes", async () => {
@@ -184,6 +187,172 @@ describe("AddDocumentDialog", () => {
     );
     expect(within(dialog).queryByRole("status")).toBeNull(); // said once, in the alert
     expect(onAdded).not.toHaveBeenCalled();
+  });
+
+  it("a refused document keeps the form and shows the suite and the hash", async () => {
+    const sha = "51".repeat(32);
+    const message = `'docs/refunds.md' is held by required regression suite 'finance' (revision 3, failed).`;
+    const held = {
+      source_uri: "docs/refunds.md",
+      suite: "finance",
+      revision: 3,
+      state: "failed",
+      passed: 4,
+      failed: 2,
+      unavailable: 0,
+      content_sha256: sha,
+    };
+    const refusal = new ApiError({
+      status: 409,
+      code: "CHECKS_REQUIRED",
+      message,
+      detail: { held: [held], held_total: 1 },
+    });
+    vi.mocked(addKnowledge).mockRejectedValueOnce(refusal);
+    const { dialog, onAdded, onOpenChange } = mount();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Paste text" }));
+    await user.type(screen.getByLabelText("Content"), "Refunds go to the lead.");
+    await user.type(screen.getByLabelText(/^Source URI/), "docs/refunds.md");
+    await user.type(screen.getByLabelText(/^Title/), "Refunds");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    const notice = await within(dialog).findByRole("alert");
+    expect(notice).toHaveTextContent("Held by a required regression suite");
+    expect(notice).toHaveTextContent("docs/refunds.md");
+    expect(notice).toHaveTextContent("Suite finance, revision 3");
+    expect(notice).toHaveTextContent("2 failed");
+    expect(notice).toHaveTextContent(`Content hash${sha}`);
+    expect(within(notice).getByRole("button", { name: "Copy hash" })).toBeInTheDocument();
+    // A reader who does not administer the place reads who records results, and gets no link.
+    expect(notice).toHaveTextContent(
+      "An administrator of the namespace records passing results for this hash. Then add again.",
+    );
+    expect(within(notice).queryByRole("link")).toBeNull();
+    // The notice is the only word on it: no toast, no error line, and the form as typed.
+    expect(within(dialog).getAllByRole("alert")).toHaveLength(1);
+    expect(toast).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Content")).toHaveValue("Refunds go to the lead.");
+    expect(screen.getByLabelText(/^Source URI/)).toHaveValue("docs/refunds.md");
+    expect(screen.getByLabelText(/^Title/)).toHaveValue("Refunds");
+    expect(await axeViolations(dialog)).toEqual([]);
+    // Typing leaves the notice; an administrator of the place is offered the suite's page.
+    await user.type(screen.getByLabelText(/^Title/), " policy");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(sha);
+    act(() => useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Record passing results for this hash from a runner, under the document's address, then add again.",
+    );
+    expect(within(dialog).getByRole("link", { name: "Open suite finance" })).toBeInTheDocument();
+    // A later Add that fails for another reason clears the notice and shows that error.
+    vi.mocked(addKnowledge).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "INVALID_REQUEST", message: "the title is too long" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("the title is too long"));
+    expect(dialog).not.toHaveTextContent("Held by a required regression suite");
+    expect(onOpenChange).not.toHaveBeenCalled();
+    // Held again, then stored once results exist: the dialog closes as after any Add.
+    vi.mocked(addKnowledge)
+      .mockRejectedValueOnce(refusal)
+      .mockResolvedValueOnce({} as never);
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent(sha));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onAdded).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(addKnowledge).mock.calls.at(-1)?.[1]).toMatchObject({
+      source_uri: "docs/refunds.md",
+      title: "Refunds policy",
+      content: "Refunds go to the lead.",
+    });
+  });
+
+  describe("a suite's hold and the error line", () => {
+    const refusal = new ApiError({
+      status: 409,
+      code: "CHECKS_REQUIRED",
+      message: "'a.md' is held by required regression suite 'finance' (revision 3, failed).",
+      detail: {
+        held: [{ source_uri: "a.md", suite: "finance", revision: 3, state: "failed", content_sha256: "51".repeat(32) }],
+        held_total: 1,
+      },
+    });
+
+    // The Paste tab after a suite refused its text: the notice is the one alert.
+    async function refusedPaste() {
+      vi.mocked(addKnowledge).mockRejectedValueOnce(refusal);
+      const { dialog } = mount();
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("tab", { name: "Paste text" }));
+      await user.type(screen.getByLabelText("Content"), "Text");
+      await user.type(screen.getByLabelText(/^Source URI/), "a.md");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(`Content hash${"51".repeat(32)}`);
+      return { dialog, user };
+    }
+
+    it("a link refused before sending takes the hold's place, and the next Add starts with neither", async () => {
+      const { dialog, user } = await refusedPaste();
+      const link = within(dialog).getByLabelText(/^Source link/);
+      await user.type(link, "http://a.io");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(/^Source link: an https link/);
+      expect(addKnowledge).toHaveBeenCalledTimes(1);
+      // While the next Add is on its way neither is drawn, so a second refusal is a new alert.
+      let answer: (e: unknown) => void = () => {};
+      vi.mocked(addKnowledge).mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            answer = reject;
+          }),
+      );
+      await user.clear(link);
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(addKnowledge).toHaveBeenCalledTimes(2));
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+      await act(async () => answer(refusal));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(`Content hash${"51".repeat(32)}`);
+    });
+
+    it("an error the other tab left is drawn without the hold", async () => {
+      const { dialog, user } = await refusedPaste();
+      await user.click(screen.getByRole("tab", { name: "Upload a file" }));
+      fireEvent.drop(within(dialog).getByTestId("add-doc-drop"), {
+        dataTransfer: {
+          types: ["Files"],
+          items: [{ kind: "file", webkitGetAsEntry: () => ({ isDirectory: true }), getAsFile: () => null }],
+          files: [],
+        },
+      });
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Folders are not taken here");
+      await user.click(screen.getByRole("tab", { name: "Paste text" }));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Folders are not taken here");
+    });
+  });
+
+  it("a held file's job says a suite holds it", async () => {
+    const sentence =
+      "'spec.pdf' is held by required regression suite 'finance' (revision 3): an administrator of the namespace " +
+      `records passing results for content hash ${"51".repeat(32)} with knowledge.suites.submit_results ` +
+      "(source_uri), then send the same write again.";
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+      status("failed", { error_code: "checks_required", error_message: sentence }),
+    );
+    const { dialog, onAdded, onOpenChange } = mount();
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const user = await pick("spec.pdf");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    const line = await within(dialog).findByRole("alert");
+    expect(line).toHaveTextContent(`spec.pdf: Held by a required regression suite: ${sentence}`);
+    expect(line).not.toHaveTextContent("Failed");
+    // The file stays chosen and the dialog open, as after any job that did not publish.
+    expect(within(dialog).getByRole("button", { name: "Choose another file" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Upload" })).toBeEnabled();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 
   it("says a partial publish is partial", async () => {

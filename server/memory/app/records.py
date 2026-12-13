@@ -11,7 +11,8 @@ from typing import Any, Literal
 from fastapi import HTTPException
 
 from server.core.ch import CHClient, caller_shaped, get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, utc_now
+from server.core.past_time import resolve_instants
 from server.memory.api.models_records import (
     MemoryRecordConflictRow,
     MemoryRecordConflictsInput,
@@ -34,6 +35,7 @@ from server.memory.api.models_records import (
     SchemaFieldInput,
     SchemaFieldOutput,
 )
+from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
@@ -657,6 +659,9 @@ async def _records_by_ids(
 async def handle_memory_record_query(
     input: MemoryRecordQueryInput,
 ) -> MemoryRecordQueryOutput:
+    instants = resolve_instants(known_as_of=input.known_as_of, as_of=input.as_of, now=utc_now())
+    if instants is not None:
+        return await query_at(input, instants)
     sql, params = _build_record_query(input)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped():

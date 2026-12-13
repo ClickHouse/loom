@@ -105,6 +105,20 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of the Schema checks tab loses the states it is filtered to (boot
+  // rebuilds the address from the view's own keys), a link to the filtered tab drops them,
+  // or they ride into another page's address.
+  it("the review queue keeps check_state in its address", () => {
+    setLocation("/admin/review_queue?tab=schema_checks&check_state=drift%2Cunable&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe(
+      "/admin/review_queue?tab=schema_checks&check_state=drift%2Cunable",
+    );
+    expect(navigationHref("admin:review_queue", { tab: "schema_checks", check_state: "missing" })).toBe(
+      "/admin/review_queue?tab=schema_checks&check_state=missing",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {
@@ -256,6 +270,16 @@ describe("the object a page shows is in its URL", () => {
     expect(navigationHref("memories")).toBe("/memories?namespace=team&memory=k");
     useStore.getState().bootView("runs");
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
+  });
+
+  // Fails when boot drops the two times: a reload of a read of the past would show today.
+  it("boot keeps the times of a read of the past, and a navigation starts on today", () => {
+    setLocation("/memories?known_as_of=2030-03-01T10%3A00%3A00Z&as_of=2030-02-25&other=1");
+    useStore.getState().bootView("memories");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/memories?namespace=team&known_as_of=2030-03-01T10%3A00%3A00Z&as_of=2030-02-25",
+    );
+    expect(navigationHref("knowledge")).toBe("/library?namespace=team");
   });
 
   it("inspecting on Memories writes ?memory= into the entry, without a new one; closing drops it", () => {
@@ -618,6 +642,18 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(carried(navigationHref("memories"))).toBeNull();
     useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
     expect(window.location.search).toBe("?namespace=other");
+  });
+
+  // Fails when the Sources section of another namespace says how a connection in the
+  // namespace left ended: the word stays in the address while no Sources list is drawn
+  // (All documents, a namespace the link's reader cannot open) and the next list reads it.
+  it("a namespace switch drops how a worker account's connection ended", () => {
+    useStore.setState({ view: "knowledge", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/library?place=all&worker_account=connected");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    expect(left.get("worker_account")).toBeNull();
+    expect(left.get("namespace")).toBe("other");
   });
 
   it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {

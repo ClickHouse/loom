@@ -44,10 +44,11 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    An MCP-only client has no hooks and skips this step.
 2. **Server, token, auth, grant.** `sh "<root>/bin/loom-node" "<root>/bin/loom-client-status.mjs"`
    prints JSON whose `checks` come in this order: `server`, `server version`
-   (only when the server is older), `token`, `source`, `auth`, `namespace`,
-   `flush`, `instructions`, `pointers`, `prompt recall` (unknown value only)
-   (`ok` is false when `server`, `token`, `auth` or `namespace` fails).
-   `source` names the lookup that supplied the token.
+   (only for an older server), `token`, `source`, `auth`, `namespace`,
+   `flush`, `instructions`, `pointers`, `prompt recall` (unknown value only),
+   `native memory` (`ok` is false when `server`, `token`, `auth` or
+   `namespace` fails).
+   `source` names where the token was found.
    In Claude Code the server checked is the one the MCP entry calls: the
    plugin's install URL when a session saved it, else `LOOM_BASE_URL`, else
    localhost. In Codex, whose entry lives in its own config, it is the
@@ -57,7 +58,7 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    permission, not proof a write landed. If `loom` is already
    on PATH, `loom doctor --client --json` adds deeper checks.
 3. **Plugin registration.** `claude plugin list` (or `codex plugin list`)
-   shows the `loom` plugin enabled; `/mcp` in the session (or `codex mcp list`)
+   shows `clickhouse-loom` enabled (Codex: `loom`); `/mcp` in a session (or `codex mcp list`)
    shows the `loom` server connected. A missing entry is the cause even when
    every check above passed.
 4. **Stranded captures.** The client check's `flush` line (WARN only).
@@ -69,4 +70,6 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
 One cause — the first failing step — and one next action from
 [reference.md](reference.md). Do not guess at causes no check reported. If
 everything passes, ask what the user expected to find: the memory may never
-have been written.
+have been written. Or `memory.get` shows it reads `stage=undecided`: an idea
+nobody decided, left out of session start. The user decides it by saying so
+in a session, which the capture adopts, or by pinning it.

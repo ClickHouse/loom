@@ -23,6 +23,8 @@ from server.memory.api.models_bulk import (
     CHECKS_REQUIRED,
     LOCKED,
     PINNED,
+    REJECTED_BEFORE,
+    REVIEW_REQUIRED,
     UNCHECKED,
     MemoryBulkSetInput,
     _BulkSetResult,
@@ -32,9 +34,10 @@ from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdic
 from server.memory.app.projections import (
     resolved_entity_list,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
+from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
@@ -47,6 +50,8 @@ from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from server.memory.app.search.clock import StageClock
 
 log = logging.getLogger(__name__)
@@ -63,7 +68,7 @@ def _with_sensitivity_tag(tags: list[str], level: str) -> list[str]:
         return list(tags)
 
 
-def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
+def _with_attribute_tags(tags: Any, value: str) -> list[str]:
     """Append `attribute:<class>` labels to a batch row's tags; counts each label. Never
     raises: a label must not fail a write."""
     base = [str(t) for t in (tags or [])]
@@ -71,7 +76,7 @@ def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
         from server.memory.domain.sensitivity import attribute_tags
 
         extra = attribute_tags(value, base)
-        count_attribute_tags(namespace, extra)
+        count_attribute_tags(extra)
         return [*base, *extra]
     except Exception:  # noqa: BLE001 — tagging is optional; base tags
         return base
@@ -149,6 +154,8 @@ class _BulkWriteState:
     reinforce: bool = True
     # Entries the conflict check reaches; None reads bulk_conflict_check_max_entries.
     conflict_check_cap: int | None = None
+    # Memory key -> {entity: accepted type}, the types an extraction gave each entry.
+    entity_types: dict[str, dict[str, str]] = field(default_factory=dict)
     existing_ids: dict[str, str] = field(default_factory=dict)
     # Ids minted for keys with no row yet: a key written twice in one batch is one row.
     new_ids: dict[str, str] = field(default_factory=dict)
@@ -175,6 +182,9 @@ class _BulkWriteState:
     # The namespace's write-time conflict columns, read once by the verdicts; None when not
     # read or the read failed (each step then reads its own).
     namespace_row: dict[str, Any] | None = None
+    # Memory key -> the vector of the live value a revision replaces, from the batch's one
+    # embed request: the restate probe's (`restates.bulk_retired_texts`).
+    retired_vectors: dict[str, list[float]] = field(default_factory=dict)
     # A commit whose publication is left to the delivery worker: raised once the batch's
     # follow-ups ran.
     unpublished: PublicationPending | None = None
@@ -228,6 +238,21 @@ class _BulkWriteState:
     vectorless_keys: set[str] = field(default_factory=set)
     # A distinct occurrence batch may neither skip an entry nor revise an existing key.
     strict_append: bool = False
+    # The namespace's review rule decides this batch (a writer who is not a person, the
+    # namespace-wide scope, the rule on): each entry lands as a proposal, but for one
+    # over a key of `fact_keys`, the batch's keys that hold an accepted fact under any
+    # identity of the namespace, which is skipped and listed, in order.
+    review: bool = False
+    fact_keys: set[str] = field(default_factory=set)
+    skipped_review_required: list[str] = field(default_factory=list)
+    # A capture its writer reviews (`MemoryBulkSetInput._propose`): `review` is set too,
+    # and the content hashes of the batch that writer dropped in review before, read
+    # once a pass, are refused (`rejected_before`).
+    capture: bool = False
+    rejected_shas: set[str] = field(default_factory=set)
+    # A capture's sibling key -> the held rows its proposal replaces
+    # (`MemoryBulkSetInput._replaces`), stored in the proposal's `conflict_with`.
+    replaced: dict[str, list[str]] = field(default_factory=dict)
 
 
 # Columns a bulk version row sets from the live row under its key before the rest of
@@ -305,8 +330,14 @@ def _full_version_row(
 
     live = state.existing_rows.get(str(memory_row["memory_key"]))
     if live is not None:
-        return memory_repo.build_revision_row(live, memory_row)
-    return memory_repo.build_first_version_row(memory_row, now=now)
+        return memory_repo.build_revision_row(
+            live,
+            memory_row,
+            capture_origin=revision_capture_origin(
+                str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
+    return memory_repo.build_first_version_row(memory_row, now=now, capture_origin=capture_origin())
 
 
 def _bulk_locked(state: _BulkWriteState, memory_key: str, action: _lock.LockAction) -> bool:
@@ -358,17 +389,33 @@ def _refuse_checks_required(state: _BulkWriteState, memory_key: str, entry_sha: 
     return True
 
 
+def _refuse_in_review(state: _BulkWriteState, memory_key: str, entry_sha: str) -> bool:
+    """Whether a batch stored as proposals leaves the entry out: its key holds an accepted
+    fact, which the entry does not change, as memory.set's 409 does not
+    (`review_required`); or its writer dropped this exact text in review before, so it is
+    not proposed again (`rejected_before`). Only a batch under review fills either set."""
+    if memory_key in state.fact_keys:
+        state.skipped_review_required.append(memory_key)
+        verdict = REVIEW_REQUIRED
+    elif entry_sha in state.rejected_shas:
+        verdict = REJECTED_BEFORE
+    else:
+        return False
+    state.results.append(_BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=verdict))
+    return True
+
+
 def _bulk_skip_gate(
     entry: Any,
     entry_sha: str,
     state: _BulkWriteState,
-    identity_dupes: dict[str, tuple[str, str]],
+    dup: tuple[str, str] | None,
 ) -> bool:
     """Phase 4a, per entry: True when the entry writes nothing — an unchanged
-    restatement, an identity duplicate, a value-locked or a pinned target, or, last, a
-    text a required regression suite holds, so an entry is reported under the first
-    refusal a point write would give it. Each still gets a version-0 result row so the
-    response shape is unchanged."""
+    restatement, an identity duplicate (`dup`, the keeper of its bytes and scope key), a
+    value-locked or a pinned target, or, last, a text a required regression suite holds,
+    so an entry is reported under the first refusal a point write would give it. Each
+    still gets a version-0 result row so the response shape is unchanged."""
     # Repeating an earlier entry exactly is unchanged only if that entry lands:
     # `settle_steps` gives it the earlier entry's outcome after the verdicts. An entry
     # that repeats the value with other labels builds its own row.
@@ -396,23 +443,22 @@ def _bulk_skip_gate(
     # The same bytes already live under this identity, in another session or under another
     # key. Reinforce the keeper (an `evidence` event the usage fold turns into
     # reinforcement_count), write nothing, and tell the caller which key holds the fact.
-    _dup = identity_dupes.get(entry_sha)
     # Dedup only stops a new key from repeating a stored fact: a key that already has a row
     # here is being revised. A keeper the batch has built a row over may no longer hold the
     # bytes (a row of its key is a version of the keeper only in the keeper's own session).
-    keeper = state.built.get(_dup[0]) if _dup is not None else None
+    keeper = state.built.get(dup[0]) if dup is not None else None
     if (
-        _dup is not None
+        dup is not None
         # A definition never folds into another row of its bytes: its key is its identity,
         # and another session's row of that key is that session's copy.
         and not is_definition(entry)
         and entry.memory_key not in state.existing_sha
         and entry.memory_key not in state.built
-        and (keeper is None or keeper.row["memory_id"] != _dup[1])
+        and (keeper is None or keeper.row["memory_id"] != dup[1])
     ):
-        state.identity_duplicates[entry.memory_key] = _dup[0]
-        if _dup[1] not in state.identity_dup_ids:
-            state.identity_dup_ids.append(_dup[1])
+        state.identity_duplicates[entry.memory_key] = dup[0]
+        if dup[1] not in state.identity_dup_ids:
+            state.identity_dup_ids.append(dup[1])
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
         return True
     # Pin is a write-time invariant. The point path 409s on a conflicting
@@ -450,8 +496,13 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     `set_commit._only_reinforces` compares, status among them, are not checked: a replayed
     extraction must not revive a row a later write retired. An entry that does change one
     of the three writes the row as active, as memory.set does. Only a level the entry names
-    counts: an extracted fact names none, and keeps the stored one."""
+    counts: an extracted fact names none, and keeps the stored one. The same bytes under
+    another scope key are a revision: the user restated the fact with another limit."""
     live = state.existing_rows.get(entry.memory_key)
+    if live is not None and fact_scope.scope_key(
+        entry.tags or (), live.session_id
+    ) != fact_scope.scope_key(live.tags, live.session_id):
+        return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
     adds_pin = bool(getattr(entry, "pinned", False)) and not state.existing_pinned.get(
@@ -759,10 +810,15 @@ def _row_id(state: _BulkWriteState, memory_key: str) -> str:
     )
 
 
+# content hash and scope key -> (keeper key, keeper memory_id): a keeper of an entry's
+# exact bytes holds them under the entry's scope key (`bulk_set._bulk_identity_dupes`).
+IdentityDupes = dict[tuple[str, tuple[str, ...]], tuple[str, str]]
+
+
 async def _bulk_build_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
-    identity_dupes: dict[str, tuple[str, str]],
+    identity_dupes: IdentityDupes,
     entity_resolution: dict[str, str],
 ) -> None:
     """Phase 4: walk the entries in order — skip gate, TTL and retention,
@@ -779,7 +835,10 @@ async def _bulk_build_rows(
             _refuse_entry(state, entry.memory_key, UNCHECKED)
             continue
         entry_sha = _content_sha256(entry.value)
-        if _bulk_skip_gate(entry, entry_sha, state, identity_dupes):
+        dup = identity_dupes.get(
+            (entry_sha, fact_scope.scope_key(entry.tags or (), input.session_id))
+        )
+        if _bulk_skip_gate(entry, entry_sha, state, dup):
             continue
         version = next_version()
         head = state.existing_rows.get(entry.memory_key) or state.deleted_heads.get(
@@ -827,6 +886,9 @@ async def _bulk_build_rows(
         # the offending entry + logs, rather than failing the whole batch.
         if await _blacklisted(input, state, entry.memory_key, serialized_value):
             continue
+        # After the refusals a direct write meets first: no row is built for the entry.
+        if _refuse_in_review(state, entry.memory_key, entry_sha):
+            continue
         original_entry = entry  # what a later restatement is compared with
         entry = _retyped(state, entry)
         entry_tags = list(entry.tags or [])
@@ -834,7 +896,7 @@ async def _bulk_build_rows(
         entry_entities = resolved_entity_list(entry.entities or [], entity_resolution)
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
-        base_tags = _with_attribute_tags(entry_tags, decoded_value, input.namespace)
+        base_tags = _with_attribute_tags(entry_tags, decoded_value)
         row_tags = _with_sensitivity_tag(base_tags, entry_sensitivity)
         state.entry_metas.append((entry, serialized_value, row_tags, entry_entities, expires_at))
         memory_row = {
@@ -998,8 +1060,11 @@ async def _bulk_embed_rows(
     embedder: Any,
     entity_resolution: dict[str, str],
     clock: StageClock,
+    *,
+    retired: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[int], list[list[float]], dict[str, list[float]]]:
-    """Phase 6: ONE embed call for the value, key and entity texts; one
+    """Phase 6: ONE embed call for the value, key, entity and retired texts (`retired`:
+    (memory key, the replaced value's text), into `state.retired_vectors`); one
     full-column embedding row per pending item appended to
     `state.embedding_rows`. Returns (memory-row index of each embedding row,
     the value vectors, entity -> vector)."""
@@ -1027,14 +1092,22 @@ async def _bulk_embed_rows(
         # (on overwrite) replaces a prior real key vector with the default [].
         value_texts = [embed_text for _, embed_text, _, _ in state.pending]
         key_texts = [key_text for _, _, _, key_text in state.pending if key_text]
+        retired_texts = [text for _, text in retired]
         clock.mark("prepare")
-        batch_vectors = await embedder.embed_many(value_texts + key_texts + entity_texts)
+        batch_vectors = await embedder.embed_many(
+            value_texts + key_texts + entity_texts + retired_texts
+        )
         clock.mark("embed")
         value_vectors = [list(v) for v in batch_vectors[: len(value_texts)]]
         _n_vk = len(value_texts) + len(key_texts)
+        _n_vke = _n_vk + len(entity_texts)
         key_vector_iter = iter(batch_vectors[len(value_texts) : _n_vk])
         entity_embeddings = {
-            ent: list(vec) for ent, vec in zip(entity_texts, batch_vectors[_n_vk:], strict=False)
+            ent: list(vec)
+            for ent, vec in zip(entity_texts, batch_vectors[_n_vk:_n_vke], strict=False)
+        }
+        state.retired_vectors = {
+            key: list(vec) for (key, _), vec in zip(retired, batch_vectors[_n_vke:], strict=True)
         }
         for (idx, _embed_text, excerpt, key_text), embedding in zip(
             state.pending, batch_vectors[: len(value_texts)], strict=True

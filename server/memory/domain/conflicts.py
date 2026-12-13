@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.memory.domain.memory_types import DEFINITION
 
 
@@ -33,6 +34,26 @@ class ConflictPeer:
     # retires the peer only if this is not later than the new row's own valid_at —
     # arrival order is the clock only when the calendar cannot tell.
     valid_at: datetime | None = None
+    # The peer reads undecided (`memory_stage`): an idea nobody decided is no rule to
+    # contradict, so a write's verdict and its resolver mark leave it out.
+    undecided: bool = False
+
+
+def conflict_peer(row: Any) -> ConflictPeer:
+    """A stored row as the peer a retirement names (`conflicts.apply_refines`): its id,
+    key, embedding identity and pin. A peer named by a decision, not by a similarity
+    search, so its similarity is 1."""
+    return ConflictPeer(
+        memory_id=str(row.memory_id),
+        memory_key=str(row.memory_key),
+        similarity=1.0,
+        pinned=bool(row.pinned),
+        canonical="",
+        agent=str(row.agent),
+        user_id=str(row.user_id),
+        session_id=str(row.session_id),
+        run_id=str(getattr(row, "run_id", "-") or "-"),
+    )
 
 
 @dataclass(frozen=True)
@@ -363,17 +384,34 @@ def query_max_distance(threshold: float) -> float:
 
 
 def _as_datetime(v: Any) -> datetime | None:
-    if isinstance(v, datetime):
-        return v.replace(tzinfo=None) if v.tzinfo is not None else v
-    return None
+    """`v` as naive UTC, the form stored peers' dates come in; None when not a datetime."""
+    return to_naive_utc(v) if isinstance(v, datetime) else None
+
+
+def conflict_date(
+    valid_at: datetime | None, valid_to: datetime | None, *, arrived: datetime | None = None
+) -> datetime | None:
+    """The date a new fact is ordered against its peers by: its start; else, for a fact
+    with an end and no start, a second before that end, so a peer that starts at or after
+    the end (the fact that replaced it, or a later plan) is later: `later_valid_peers`
+    lists it, and the substitution check keeps it as a conflict. The triple interval
+    repair passes the time the fact `arrived`, since the date it returns is the start the
+    repair closes older values at: there a fact whose end was still to come has no date
+    and starts at its arrival, and as the repair compares start days, it never closes a
+    value that starts on a later day."""
+    if valid_at is not None or valid_to is None:
+        return valid_at
+    if arrived is not None and as_aware_utc(valid_to) > as_aware_utc(arrived):
+        return None
+    return valid_to - timedelta(seconds=1)
 
 
 def later_valid_peers(
     peers: list[ConflictPeer], new_valid_at: datetime | None
 ) -> list[ConflictPeer]:
-    """The contradicted peers whose fact is dated AFTER the new row's.
-    Both dates must be known; a peer or a new row without a `valid_at` falls back to
-    arrival order and is never in this list."""
+    """The contradicted peers whose fact is dated AFTER the new row's (`conflict_date`).
+    Both dates must be known; a peer without a `valid_at`, or a new row with no date,
+    falls back to arrival order and is never in this list."""
     if new_valid_at is None:
         return []
     ref = _as_datetime(new_valid_at)

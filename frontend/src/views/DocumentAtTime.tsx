@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { type DocumentRevision, documentRevisions, type Identity, type KnowledgeDocument } from "../api";
-import { SINCE } from "../components/PastTimeControl";
+import { SINCE } from "../lib/pastTimeWords";
 import { ListTime } from "../components/ui/ListTime";
 import { humanizeError } from "../lib/errorWords";
 

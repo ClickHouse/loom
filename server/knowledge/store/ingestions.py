@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.core import org_registry
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
@@ -256,7 +258,7 @@ async def get_ingestion(
 
 
 async def due(
-    limit: int, *, stale_after_s: float, ch: _CHClient | None = None
+    limit: int, *, stale_after_s: float, refused: Sequence[str], ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The worker's queue across tenants.
 
@@ -271,11 +273,15 @@ async def due(
     Fair across namespaces: each offers one due candidate, a stale processing
     job first, and the namespace served longest ago (its latest job change
     other than a queued job, within a day; or never) comes first, so one
-    namespace's backlog takes turns with every other's."""
+    namespace's backlog takes turns with every other's. The `refused` orgs
+    (`org_registry.work_refused`) offer none, so a suspended org's backlog takes no
+    turn."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"stale": int(stale_after_s * 1000), "lim": int(limit)}
+    left_out = org_registry.ch_refused_sql("org", refused, params)
     rows = await ch.query_all(
         "SELECT c.* FROM (SELECT h.* FROM ("
-        f"{_SELECT} WHERE state IN ('pending', 'processing') AND {UNEXPIRED}"
+        f"{_SELECT} WHERE state IN ('pending', 'processing') AND {UNEXPIRED}{left_out}"
         " ORDER BY created_at, toString(ingestion_id) LIMIT 1 BY org, namespace, source_uri) AS h"
         " WHERE (h.state = 'pending' AND h.next_attempt_at <= now64(3))"
         " OR (h.state = 'processing'"
@@ -289,7 +295,7 @@ async def due(
         # ifNull: with join_use_nulls a namespace never served reads NULL, which sorts last.
         " ORDER BY ifNull(s.last_served, toDateTime64(0, 3)), c.next_attempt_at"
         " LIMIT {lim:UInt32}",
-        params={"stale": int(stale_after_s * 1000), "lim": int(limit)},
+        params=params,
     )
     return [_job(r) for r in rows]
 

@@ -162,7 +162,7 @@ def test_the_erasure_reads_each_named_namespace_once_with_an_idle_limit_for_it(
     conn = _ErasureConn()
 
     @contextlib.asynccontextmanager
-    async def dedicated() -> Any:
+    async def dedicated(**_: Any) -> Any:
         yield conn
 
     async def evidence(org: str, namespaces: Any, user_id: Any, **_: Any) -> Any:
@@ -221,7 +221,7 @@ def test_the_knowledge_erasure_deletes_the_scope_s_dataset_catalog_rows_last(
             yield
 
     @contextlib.asynccontextmanager
-    async def dedicated() -> Any:
+    async def dedicated(**_: Any) -> Any:
         yield _Conn()
 
     async def evidence(*a: Any, **k: Any) -> Any:

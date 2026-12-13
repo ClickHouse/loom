@@ -1,13 +1,15 @@
 """The saga steps that run after the memory steps.
 Statement shapes through a stub client — keyed on (org, namespace) with the
 list form under a namespace_list saga, the user axis where the table has
-one, no FINAL on a plain MergeTree. CH-free; the learnings queue's step runs on
-clickhouse-local in test_erasure_learnings_step.py."""
+one, no FINAL on a plain MergeTree. CH-free, but for the user census of code calls, which
+runs on clickhouse-local; the learnings queue's step runs on clickhouse-local in
+test_erasure_learnings_step.py."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +19,7 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import predicates
 from server.erasure.store import steps_ledgers as ledger_steps
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.definition_queue_fake import install
 
 
@@ -196,10 +199,50 @@ def test_context_blobs_are_tombstoned_in_both_scopes() -> None:
     )
 
 
+def test_a_users_code_telemetry_is_what_they_filed_or_made_under_any_spelling() -> None:
+    """The trace and outcome rows filed under the user id or stamped with a principal of
+    any of the user's spellings. The step deletes every one it finds; each table's census
+    row counts the same callers up to the second the erasure was recorded in."""
+    ch = _StubCH(count=2)
+    spellings = ["alice@example.com", "alice"]
+    n = asyncio.run(ledger_steps.delete_code_search_trace_by_user("o", "Alice", spellings, ch=ch))
+    tables = ["loom.code_search_trace", "loom.code_search_outcome"]
+    assert n == 2 * len(tables)
+    assert _tables(ch) == tables
+    census = {s.table: s for s in erasure_census._CENSUS}
+    assert predicates.CODE_CALLER in predicates.CODE_CALLER_UP_TO
+    for table, (sql, params) in zip(tables, ch.commands, strict=True):
+        assert " DELETE" in sql and f"org = {{org:String}} AND {predicates.CODE_CALLER}" in sql
+        assert "recorded_at" not in sql and "recorded_at" not in params
+        row = census[table]
+        assert row.user_pred == predicates.CODE_CALLER_UP_TO
+        assert (row.ns_step, row.user_step) == ("code_search_trace.delete",) * 2
+        assert (params["org"], params["uid"]) == ("o", "Alice")
+        assert params["label_actors"] == predicates.label_actors(spellings)
+        assert params["label_actors"] == sorted(params["label_actors"])
+        assert {"human:alice", "human:user:alice", "process:alice"} <= set(params["label_actors"])
+
+
+def test_the_users_code_telemetry_step_reads_the_users_spellings(monkeypatch) -> None:
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return ["alice", user_id.lower()]
+
+    async def delete(org: str, user_id: str, spellings: list[str], *, ch: Any = None) -> int:
+        calls.append((org, user_id, spellings))
+        return 1
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(ledger_steps, "delete_code_search_trace_by_user", delete)
+    assert dict(saga_steps.USER_STEPS)["code_search_trace.delete"] is (
+        saga_steps._step_delete_code_search_trace_by_user
+    )
+    assert asyncio.run(saga_steps._step_delete_code_search_trace_by_user("o", "Al")) == 1
+    assert calls == [("o", "Al", ["alice", "al"])]
+
+
 def test_user_scope_delete_steps_skip_the_tables_without_a_user_axis() -> None:
-    ch = _StubCH()
-    asyncio.run(ledger_steps.delete_code_search_trace_by_user("o", "alice", ch=ch))
-    assert _tables(ch) == ["loom.code_search_trace"]  # code_search_outcome has no user_id
     for fn in (
         ledger_steps.delete_memory_exposures_by_user,
         ledger_steps.delete_events_by_user,
@@ -349,6 +392,51 @@ def test_a_users_census_counts_the_receipts_up_to_the_second_the_erasure_was_rec
     assert "recorded_at" not in sql and "recorded_at" not in params
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_users_census_counts_their_code_calls_up_to_the_second_the_erasure_was_recorded_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A user who asked to be erased keeps making code calls, each stamped with the user's
+    actor: the census counts the trace and outcome rows up to the second the erasure was
+    recorded in, so a call made while the saga runs does not fail it. That second counts."""
+
+    async def no_copies(*args: Any, **kwargs: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(erasure_census, "copy_residue", no_copies)
+    tables = ("loom.code_search_trace", "loom.code_search_outcome")
+    # Within the tables' 180-day TTL, which a merge on clickhouse-local would apply.
+    second = datetime.now(UTC).replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    # (offset from the recorded second, user_id, actor): the user's calls under the user id
+    # and under the token, before, in and after that second, and another caller's.
+    calls = ((-1, "alice", ""), (0, "-", "human:alice"), (1, "alice", ""), (1, "-", "human:alice"))
+    calls += ((-5, "-", "human:bob"),)
+    values = ", ".join(
+        f"('{second + timedelta(seconds=s)}', 'o', 'n', '{uid}', '{actor}')"
+        for s, uid, actor in calls
+    )
+    inserts = [
+        f"INSERT INTO {t} (ts, org, namespace, user_id, actor) VALUES {values}" for t in tables
+    ]
+    run([ddl(t.removeprefix("loom.")) for t in tables] + inserts, "SELECT 1", path=tmp_path)
+
+    class _Local(_StubCH):
+        """Counts the two tables on clickhouse-local; every other table holds none."""
+
+        async def query_one(self, sql, params=None):
+            if not any(f"FROM {t} " in sql for t in tables):
+                return {"n": 0}
+            return run([], sql, params, path=tmp_path)[0]
+
+    with erasure_mutations.recorded_scope(second.replace(microsecond=890000, tzinfo=UTC)):
+        out = asyncio.run(
+            erasure_census.table_residue(
+                "o", "user_id", "alice", ch=_Local(count=0), spellings=["alice"]
+            )
+        )
+    assert {t: out[t] for t in tables} == dict.fromkeys(tables, 2)
+
+
 class _DeadlineCH(_StubCH):
     """A stub that finds no row and keeps the deadline each table's count was sent under."""
 
@@ -431,9 +519,10 @@ def test_a_purge_turns_the_conversation_tombstones_into_deletes() -> None:
     with erasure_mutations.purge_scope(True):
         asyncio.run(ledger_steps.tombstone_conversations_by_namespace("o", ["a"], ch=ch))
     assert all("DELETE" in sql and "tombstoned_at IS NULL" not in sql for sql, _ in ch.commands)
-    # conversation_embeddings is on the lightweight list: DELETE FROM, not ALTER
-    lw = [sql for sql, _ in ch.commands if sql.lstrip().startswith("DELETE FROM")]
-    assert len(lw) == 1 and "loom.conversation_embeddings" in lw[0]
+    # conversations and conversation_embeddings are on the lightweight list: DELETE FROM,
+    # not ALTER
+    lw = [sql.split()[2] for sql, _ in ch.commands if sql.lstrip().startswith("DELETE FROM")]
+    assert sorted(lw) == ["loom.conversation_embeddings", "loom.conversations"]
 
 
 def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it() -> None:

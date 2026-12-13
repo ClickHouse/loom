@@ -6,7 +6,9 @@ with the state of its code on the branch read."""
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,6 +23,7 @@ from server.identity.domain.read_scope import (
 from server.memory.app import code_plane_reads
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
 class _CH:
@@ -60,7 +63,7 @@ async def test_user_file_dirs_read_only_the_callers_namespaces(
         return ["ns1"]
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", _mine)
-    monkeypatch.setattr(handler, "_RECENT_DIR_CACHE", {})
+    handler._RECENT_DIR_CACHE.clear()
     with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
         assert await handler._user_recent_dirs("o", "u") == ["a"]
     ((sql, params),) = ch.calls
@@ -80,7 +83,7 @@ def _recent_dirs_setup(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _CH]:
         return ["ns1"]
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", _mine)
-    monkeypatch.setattr(handler, "_RECENT_DIR_CACHE", {})
+    handler._RECENT_DIR_CACHE.clear()
     return handler, ch
 
 
@@ -1164,3 +1167,51 @@ async def test_history_reads_past_the_deadline_are_named_in_degraded(monkeypatch
     out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
     assert not any(out.values())
     assert degradations.current() == ["use_guidance: code_state_unknown (TimeoutError)"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_undecided_rows_left_out(tmp_path: Path) -> None:
+    """A lesson shown on a symbol is standing guidance: an idea nobody decided is no
+    lesson, and a pinned one prints the option alone."""
+    from server.memory.store.code_plane_reads import served_excerpts
+
+    ids = {
+        "idea": "11111111-0000-0000-0000-000000000001",
+        "pinned": "11111111-0000-0000-0000-000000000002",
+    }
+    tags = "['source:claude-code', 'source_role:assistant']"
+    hedged = json.dumps("Pin exact versions — floated by the assistant")
+    ch = KeptCH(tmp_path, ddl("memory"))
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, pinned) VALUES "
+        + ", ".join(
+            f"('o', 'ns', 'a', '-', '-', '{key}', '{mid}', 'preference', '{hedged}', 1, {tags}, "
+            f"{int(key == 'pinned')})"
+            for key, mid in ids.items()
+        )
+    )
+    linked = [("ns", "a", "-", "-", key, mid) for key, mid in ids.items()]
+    rows = await served_excerpts("o", ["ns"], linked, limit=5, ch=ch)
+    assert [r["memory_key"] for r in rows] == ["pinned"]
+
+
+@pytest.mark.asyncio
+async def test_symbol_lesson_keep_after_event_clears_recheck(monkeypatch) -> None:
+    """A lesson whose memory a merged PR made out of date asks for a recheck until its
+    writer keeps the text after the merge: the lesson's row carries `verified_at`."""
+    from tests.unit.event_ref_fakes import MERGED_AT, WIDGETS_TAG, pr_12_merged
+
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    for verified_at, recheck in ((datetime(2026, 12, 8), True), (datetime(2026, 12, 10), False)):
+        assert (verified_at < MERGED_AT) is recheck
+        row = _excerpt("m1", "auth") | {
+            "tags": [WIDGETS_TAG],
+            "status_text": "active",
+            "verified_by": "human:ana",
+            "verified_sha256": "a" * 64,
+            "verified_at": verified_at,
+        }
+        pr_12_merged(monkeypatch, [row], cns="code-a")
+        (lesson,) = await _lessons(monkeypatch, [_link("m1")], [row], definitions)
+        assert ("event_recheck_needed" in lesson["use_guidance"]["reasons"]) is recheck

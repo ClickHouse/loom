@@ -17,7 +17,7 @@ from server.knowledge.store.pg_worker_row_lock import (
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
     from uuid import UUID
 
     from asyncpg import Connection, Record
@@ -109,6 +109,9 @@ SELECT pg_advisory_xact_lock(hashtextextended(
     jsonb_build_array('mcp_worker_account'::text, $1::text, $2::uuid)::text, 0))
 """
 
+# The row of a person's link in flight (`open_link`) is activated only by the consume
+# of its own generation while its deadline is ahead; any other row needs the same
+# resource space and a strictly newer generation.
 _CONSUME = f"""
 WITH claimed AS (
     UPDATE loom.mcp_worker_enrollment_challenges
@@ -129,12 +132,17 @@ WITH claimed AS (
     ON CONFLICT (org, connection_id) DO UPDATE SET
         generation = EXCLUDED.generation, active = true, updated_at = clock_timestamp(),
         agent = EXCLUDED.agent, session_id = EXCLUDED.session_id,
-        actor = EXCLUDED.actor, source_class = EXCLUDED.source_class
+        actor = EXCLUDED.actor, source_class = EXCLUDED.source_class,
+        resource_space = EXCLUDED.resource_space, link_until = NULL
     WHERE account.namespace = EXCLUDED.namespace AND account.subject = EXCLUDED.subject
       AND account.worker_id = EXCLUDED.worker_id
       AND account.profile_digest = EXCLUDED.profile_digest
-      AND account.resource_space IS NOT DISTINCT FROM EXCLUDED.resource_space
-      AND account.generation < EXCLUDED.generation
+      AND ((account.link_until IS NULL
+            AND account.resource_space IS NOT DISTINCT FROM EXCLUDED.resource_space
+            AND account.generation < EXCLUDED.generation)
+        OR (account.link_until IS NOT NULL AND NOT account.active
+            AND account.generation = EXCLUDED.generation
+            AND account.link_until > extract(epoch FROM statement_timestamp())))
     RETURNING true
 )
 SELECT EXISTS (SELECT FROM written) OR EXISTS (
@@ -151,6 +159,54 @@ SELECT profile_digest, generation, active, resource_space FROM loom.mcp_worker_a
 WHERE org = $1 AND namespace = $2 AND subject = $3 AND worker_id = $4 AND connection_id = $5
 """
 
+# One owner's accounts on one profile of a collection, active ones first and then the
+# latest written; the index on (subject, org, namespace) serves it. The row of a link
+# in flight is not an account yet.
+_ACCOUNTS_OF = """
+SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
+WHERE subject = $1 AND org = $2 AND namespace = $3 AND worker_id = $4 AND profile_digest = $5
+  AND link_until IS NULL
+ORDER BY active DESC, updated_at DESC, connection_id LIMIT $6
+"""
+
+# The row of a person's link, written before the worker is sent the code: generation 1,
+# inactive, with the deadline of the link on the Postgres clock. A second attempt of the
+# same link finds its own row and keeps its deadline.
+_OPEN_LINK = f"""
+WITH written AS (
+    INSERT INTO loom.mcp_worker_accounts
+        (org, namespace, subject, worker_id, profile_digest, connection_id,
+         generation, agent, session_id, actor, source_class, active, link_until)
+    VALUES ($1::text, $2::text, $3::text, $4::uuid, $5::text, $6::uuid,
+            1, $7::text, $8::text, $9::text, $10::text, false,
+            extract(epoch FROM statement_timestamp())::bigint + $11::bigint)
+    ON CONFLICT (org, connection_id) DO NOTHING
+    RETURNING true
+)
+SELECT EXISTS (SELECT FROM written) OR EXISTS (
+    SELECT FROM loom.mcp_worker_accounts
+    WHERE {_ACCOUNT_SCOPE} AND generation = 1 AND NOT active
+      AND link_until > extract(epoch FROM statement_timestamp())
+)
+"""
+
+# Only the row of a link nothing activated: an account, linked or disconnected, stays.
+_DROP_LINK = f"""
+DELETE FROM loom.mcp_worker_accounts
+WHERE {_ACCOUNT_SCOPE} AND link_until IS NOT NULL AND NOT active
+RETURNING true
+"""
+
+# The links of every org whose deadline has passed, oldest first; the partial index on
+# (link_until) serves it.
+_EXPIRED_LINKS = """
+SELECT org, namespace, subject, worker_id, profile_digest, connection_id,
+       agent, session_id, actor, source_class
+FROM loom.mcp_worker_accounts
+WHERE link_until IS NOT NULL AND link_until <= extract(epoch FROM statement_timestamp())
+ORDER BY link_until, org, connection_id LIMIT $1
+"""
+
 _REVOKE = f"""
 UPDATE loom.mcp_worker_accounts
 SET active = false, updated_at = clock_timestamp(),
@@ -158,6 +214,46 @@ SET active = false, updated_at = clock_timestamp(),
 WHERE {_ACCOUNT_SCOPE} AND generation = $7 AND active
 RETURNING true
 """
+
+# The accounts an owner erasure may delete, a page in connection order: exactly the rows
+# the cutoff rule lets `erase_subject` delete. The index on (subject, org, namespace)
+# serves it.
+_ACCOUNTS_OF_OWNER = """
+SELECT namespace, subject, worker_id, profile_digest, connection_id, generation
+FROM loom.mcp_worker_accounts
+WHERE subject = $1 AND org = $2
+  AND ($3::bigint IS NULL OR extract(epoch FROM updated_at) < $3)
+  AND ($4::uuid IS NULL OR connection_id > $4)
+ORDER BY connection_id LIMIT $5
+"""
+
+# The accounts of the named collections, a page in connection order; the index on
+# (org, namespace) serves it.
+_ACCOUNTS_IN = """
+SELECT namespace, subject, worker_id, profile_digest, connection_id, generation
+FROM loom.mcp_worker_accounts
+WHERE org = $1 AND namespace = ANY($2::text[])
+  AND ($3::uuid IS NULL OR connection_id > $3)
+ORDER BY connection_id LIMIT $4
+"""
+
+_ACCOUNT_NAMESPACES = """
+SELECT DISTINCT namespace FROM loom.mcp_worker_accounts
+WHERE org = $1 AND connection_id = ANY($2::uuid[]) ORDER BY namespace
+"""
+
+_DELETE_ACCOUNTS = """
+WITH gone AS (
+    DELETE FROM loom.mcp_worker_accounts
+    WHERE org = $1 AND connection_id = ANY($2::uuid[])
+      AND ($3::bigint IS NULL OR extract(epoch FROM updated_at) < $3)
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+
+# not a setting: one page of an erasure's worker pass
+ACCOUNT_PAGE = 200
 
 
 # The tables keyed by a canonical sign-in subject, each with a row's unix-seconds time
@@ -293,6 +389,52 @@ def _reader_account(row: Record | None) -> tuple[str, AccountState] | None:
     )
 
 
+async def accounts_of(
+    conn: Connection,
+    org: str,
+    namespace: str,
+    subject: str,
+    worker_id: UUID,
+    profile_digest: str,
+    *,
+    limit: int,
+) -> list[tuple[UUID, int, bool]]:
+    """The connection, generation and standing of up to `limit` accounts `subject` holds
+    on one profile of a collection, active ones first."""
+    rows = await conn.fetch(_ACCOUNTS_OF, subject, org, namespace, worker_id, profile_digest, limit)
+    return [(row["connection_id"], row["generation"], row["active"]) for row in rows]
+
+
+async def open_link(
+    conn: Connection, account: AccountKey, origin: WriteOrigin, *, seconds: int
+) -> bool:
+    """Write the row of `account`'s link in flight, to be activated within `seconds`, or
+    find the one this link wrote. False when the connection holds any other row: an
+    account, linked or disconnected, or a link whose deadline has passed."""
+    await lock_account(conn, account)
+    args = (*_account_args(account), *_origin_args(origin), seconds)
+    return (await conn.fetchval(_OPEN_LINK, *args)) is True
+
+
+async def drop_link(conn: Connection, account: AccountKey) -> bool:
+    """Delete the row of `account`'s link that nothing activated; false when the
+    connection holds no such row."""
+    await lock_account(conn, account)
+    return (await conn.fetchval(_DROP_LINK, *_account_args(account))) is True
+
+
+async def expired_links(*, limit: int) -> list[tuple[AccountKey, WriteOrigin]]:
+    """Up to `limit` links, of every org, whose deadline has passed, oldest first, each
+    with the provenance its row was written with."""
+    return [
+        (
+            _account_key(row["org"], row),
+            WriteOrigin(row["agent"], row["session_id"], row["actor"], row["source_class"]),
+        )
+        for row in await pg.fetch(_EXPIRED_LINKS, limit)
+    ]
+
+
 async def revoke_account(
     conn: Connection, account: AccountKey, *, generation: int, origin: WriteOrigin
 ) -> bool:
@@ -301,6 +443,60 @@ async def revoke_account(
     return (
         await conn.fetchval(_REVOKE, *_account_args(account), generation, *_origin_args(origin))
     ) is True
+
+
+def _account_key(org: str, row: Record) -> AccountKey:
+    return AccountKey(
+        org,
+        row["namespace"],
+        row["subject"],
+        row["worker_id"],
+        row["profile_digest"],
+        row["connection_id"],
+    )
+
+
+def _erasable(org: str, rows: list[Record]) -> list[tuple[AccountKey, int]]:
+    return [(_account_key(org, row), row["generation"]) for row in rows]
+
+
+async def accounts_of_owner(
+    org: str, subject: str, *, before: int | None, after: UUID | None, limit: int = ACCOUNT_PAGE
+) -> list[tuple[AccountKey, int]]:
+    """A page of the accounts `subject` holds in any collection of the org, each with its
+    generation, past the connection `after`; with `before` (unix seconds), only the
+    rows last written earlier, as `erase_subject` deletes them."""
+    if pg.unstorable((org, subject)):
+        return []
+    return _erasable(org, await pg.fetch(_ACCOUNTS_OF_OWNER, subject, org, before, after, limit))
+
+
+async def accounts_in(
+    org: str, namespaces: Sequence[str], *, after: UUID | None, limit: int = ACCOUNT_PAGE
+) -> list[tuple[AccountKey, int]]:
+    """A page of the accounts of the named collections, each with its generation, past
+    the connection `after`."""
+    names = [namespace for namespace in namespaces if not pg.unstorable(namespace)]
+    if pg.unstorable(org) or not names:
+        return []
+    return _erasable(org, await pg.fetch(_ACCOUNTS_IN, org, names, after, limit))
+
+
+async def delete_accounts(
+    org: str, connection_ids: Sequence[UUID], *, before: int | None = None
+) -> int:
+    """Delete the accounts of these connections in the org, and with `before` (unix
+    seconds) only those last written earlier; the number deleted. Each namespace
+    holding one is locked first, in sorted order, as `erase_subject` locks it."""
+    if pg.unstorable(org) or not connection_ids:
+        return 0
+    connections = list(connection_ids)
+    async with pg.transaction() as conn:
+        for row in await conn.fetch(_ACCOUNT_NAMESPACES, org, connections):
+            await conn.execute(
+                f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, row["namespace"]
+            )
+        return int(await conn.fetchval(_DELETE_ACCOUNTS, org, connections, before))
 
 
 async def owners(subjects: list[str], *, org: str | None = None) -> list[tuple[str, str]]:

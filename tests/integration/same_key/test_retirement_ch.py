@@ -793,7 +793,7 @@ async def test_failures_a_retry_would_leave_pending_hold_no_place_in_the_scan(
     await ch.insert("loom.memory_projection_failures", rows, settings={"async_insert": 0})
     try:
         scan = _OnlyOrgs(ch, [erasing, young, other])
-        scanned = await scan_active_projection_failures(limit=3, ch=scan)
+        scanned = await scan_active_projection_failures(limit=3, ch=scan, exclude_orgs=frozenset())
         assert [f.org for f in scanned] == [other]
     finally:
         await ch.execute(

@@ -29,7 +29,6 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport import mcp_op
-from server.transport.mcp_config import INVALID_PARAMS
 from server.transport.mcp_tools import _tools_descriptor
 
 
@@ -316,18 +315,42 @@ def test_the_other_kinds_key_sent_empty_is_no_stray_key() -> None:
             _call("memory.list", {"prefix": "a"}, query=empty), toolset=None, auth=None
         )
         assert early is None and rewritten["params"]["arguments"] == {"prefix": "a"}
-        _, early = mcp_op.route(_call("help", empty, query="memory"), toolset=None, auth=None)
+        req = _call("help", query="memory")
+        req["params"]["arguments"]["arguments"] = empty
+        _, early = mcp_op.route(req, toolset=None, auth=None)
         assert early is not None and early["result"]["isError"] is False
 
 
 @pytest.mark.parametrize("raw", ['{"namespace": "team"}', 4, ["team"]])
-def test_a_non_object_arguments_is_invalid_params(raw: Any) -> None:
+def test_a_non_object_arguments_is_refused_and_nothing_runs(
+    raw: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Dropped, the op would run on its defaults: a model that sends the object as a JSON
-    # string would read the caller's own namespace as the one it named.
+    # string would read the caller's own namespace as the one it named. The model wrote
+    # the value, so the refusal is a tool result it reads, not a JSON-RPC error frame.
+    ledgered: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        mcp_op,
+        "emit_token_refusal",
+        lambda name, auth, error_code: ledgered.append((name, error_code)),
+    )
     req = _call("memory.list")
     req["params"]["arguments"]["arguments"] = raw
     _, early = mcp_op.route(req, toolset=None, auth=None)
-    assert early is not None and early["error"]["code"] == INVALID_PARAMS
+    assert early is not None and early["result"]["isError"]
+    sc = early["result"]["structuredContent"]
+    assert sc["code"] == "VALIDATION_FAILED" and '"arguments": {' in sc["hint"]
+    assert sc["op"] == "memory.list" and "prefix" in sc["optional"]
+    assert ledgered == [("memory.list", "VALIDATION_FAILED")]
+
+
+@pytest.mark.parametrize("raw", [None, "", {}, [], 0, False])
+def test_an_empty_arguments_is_no_arguments(raw: Any) -> None:
+    # As for a listed tool: an empty value carries no argument to drop.
+    req = _call("memory.list")
+    req["params"]["arguments"]["arguments"] = raw
+    rewritten, early = mcp_op.route(req, toolset=None, auth=None)
+    assert early is None and rewritten["params"]["arguments"] == {}
 
 
 @pytest.mark.parametrize("key", ["x" * 2048, "\ud800"])

@@ -181,7 +181,7 @@ async def test_merged_prs_since_filters_the_base_branch_and_reads_files_in_utc()
     # 14:28:29+01:00 is 13:28:29 UTC, stored naive.
     assert pr.merged_at == datetime(2026, 11, 26, 13, 28, 29)
     assert pr.files == ["docs/contributor/customization.md"]
-    assert pr.target_branch == "next"
+    assert pr.target_branch == "next" and pr.head_ref == "feature/locale-loading"
     assert pr.author == "bob" and pr.assignees == ["alice"]
     assert [p.updated_at for p in prs] == sorted(p.updated_at for p in prs)
     first = calls[0]
@@ -329,6 +329,7 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
     row = next(x for x in rows if x["pr_number"] == 2231)
     assert row["files"] == ["docs/contributor/customization.md"]
     assert row["target_branch"] == "next" and row["namespace"] == "code-w"
+    assert row["head_ref"] == "feature/locale-loading"
     assert {q.url.path.rsplit("/", 1)[-1] for q in calls} <= {"pulls", "files"}
     assert all(str(q.url).startswith(API) for q in calls)
     newest = max(forgejo._parse_dt(p["updated_at"]) or datetime.min for p in pulls if p["merged"])

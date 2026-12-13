@@ -265,10 +265,10 @@ def test_session_judging_and_contrasts_record_no_failure_when_held(monkeypatch, 
     llm = SimpleNamespace(complete=_raise(error))
     result = so.DistillResult()
     ch = _CH([{"org": "acme", "namespace": "n", "session_id": "s", "summary_text": "x"}])
-    asyncio.run(so.label_sessions(ch, llm, so.DistillConfig(), result))
+    asyncio.run(so.label_sessions(ch, llm, so.DistillConfig(), result, refused=()))
     assert result.failures == [] and ch.inserted == []
     monkeypatch.setattr(so, "_contrast_pair", _raise(error))
-    asyncio.run(so.distil_contrasts(ch, llm, so.DistillConfig(), result))
+    asyncio.run(so.distil_contrasts(ch, llm, so.DistillConfig(), result, refused=()))
     assert result.failures == [] and result.reflections_written == 0
 
 
@@ -522,14 +522,20 @@ def test_a_bulk_write_answers_a_held_conflict_check(monkeypatch, error) -> None:
     monkeypatch.setattr(cf, "_resolve_threshold", threshold)
     entry = SimpleNamespace(memory_type="semantic", memory_key="k", valid_at=None)
     put = SimpleNamespace(
-        org="acme", namespace="n", agent="a", user_id="-", run_id="-", valid_at=None
+        org="acme",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        run_id="-",
+        valid_at=None,
     )
     with pytest.raises(type(error)):  # not "unchecked": the org's write is held
         asyncio.run(
             bulk_set._bulk_conflict_verdicts(
                 put,
                 [{}],
-                [(entry, "v", None, None, None)],
+                [(entry, "v", [], None, None)],
                 [(0, None, None, None)],
                 [[0.1]],
                 floors={},

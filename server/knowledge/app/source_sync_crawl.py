@@ -19,6 +19,7 @@ from server.knowledge.app import source_sync_mirror as mirror_sync
 from server.knowledge.domain import access_list
 from server.knowledge.domain.source_crawl import Expansion, File, Union, UnionTooLarge
 from server.knowledge.domain.sources import (
+    CUT_TIME,
     KnowledgeSource,
     home,
     json_object,
@@ -156,7 +157,7 @@ async def turn(
     except TimeoutError:
         # The pass ran out before every person was listed: nothing is published and the
         # next pass lists again.
-        result.mark(sync.TurnMark.PASS_BOUND)
+        result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return result
     except VendorError as e:
         # A rate limit or refused credential reads as the folder turn reports it.
@@ -277,7 +278,7 @@ async def _publish(
             ):
                 break
     if run.budget.exhausted():
-        result.mark(sync.TurnMark.PASS_BOUND)
+        result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return
     if not result.complete or result.status != "ok":
         return
@@ -287,8 +288,8 @@ async def _publish(
     for copy in copies if expansion.people else ():
         if copy["source_uri"] in listed:
             continue
-        if run.spent():
-            result.mark(sync.TurnMark.PASS_BOUND)
+        if bound := run.cut_by():
+            result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             break
         run.left -= 1
         gone = await _gone(authority, expansion, observations, copy["file_id"], result, run)
@@ -328,7 +329,7 @@ async def _gone(
     absence, within the pass's time. None when the pass ran out of time first."""
     for person in expansion.people:
         if run.budget.exhausted():
-            result.mark(sync.TurnMark.PASS_BOUND)
+            result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
             return None
         token = await authority.drive(person)
         gone = await sync.file_gone(token, file_id, observations[person.id], result)

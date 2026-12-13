@@ -31,6 +31,7 @@ from server.auth.self_signup import (
     AGENT_DESCRIPTION,
     AGENT_DESCRIPTION_UNCLAIMED,
 )
+from server.core import write_deadline
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import (
@@ -147,6 +148,7 @@ async def agent_claim(request: Request) -> Response:
     from server.auth import tenancy
     from server.core.errors import ORG_REFUSED, OrgSuspendedError, WrongCellError
 
+    write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.ensure_held(org, None)
     except WrongCellError:
@@ -391,7 +393,7 @@ async def _write(row: dict[str, Any], password_hash: str) -> None:
     description = str(row["description"])
     if description == AGENT_DESCRIPTION_UNCLAIMED:
         description = AGENT_DESCRIPTION
-    with identity_write():
+    with identity_write(row["org"]):
         await get_client().insert(
             "loom.namespaces",
             [namespaces.claimed_row(row, password_hash, CLAIMED_TAG, description, now)],

@@ -31,27 +31,42 @@ the string, and the work bound counts hash calls, a long run as several. The pol
 still scan the scope's literal rows, so their cost grows with the values the scope
 deleted.
 
+Under Postgres a long literal stored without its mark also has a hint row: the literal's
+own row with kind `unmarked`. Builds before the mark recorded long literals without one,
+and an import can copy such a row; neither can add the mark, which needs the deleted text.
+A Postgres migration writes the hints for the rows already stored, and every Postgres
+writer of `memory_refusals` adds one beside each unmarked long literal it inserts
+(`hint_unmarked` in `server/memory/store/refusals.py`). A hint carries only the literal's
+key and digest and refuses nothing on its own; it records which long lengths of a scope
+must be looked for at every position. An instance export leaves hints out, since the
+importer writes its own. A hint can outlive its literal's unmarked state, when the mark
+is stored later, and then only widens that scope's scan by one length.
+
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
-records refusal under the exact head's write fence. Every publisher takes one admission
-stripe of its organization, namespace and user. Erasure drains every stripe of its scope
-before capture, and a user erasure every organization stripe as well; it drains admitted
-sends before deleting content. Postgres stores policy beside canonical memory. Native
-writers share the organization policy lock before namespace, user, generation and head
-locks. Erasure takes its scope's lock exclusively; a user erasure also takes the
-organization lock exclusively, and a namespace erasure shares it, including when it spans
-several namespaces. Under Postgres, once the erasure has waited out the publishers of the
-deliveries it removed, its next step captures the scope's memory rows and search documents
-again, so a send that lands after the first capture is refused too.
+records refusal under the exact head's write fence and every admission stripe of its user,
+or of its namespace when the user id is `'-'`, the default shared across namespaces. Every
+publisher takes one admission stripe of its organization, namespace and user. Erasure
+drains every stripe of its scope before capture, and a user erasure every organization
+stripe as well; it drains admitted sends before deleting content. Postgres stores policy
+beside canonical memory. Native writers share the organization policy lock before namespace,
+user, generation and head locks. Erasure takes its scope's lock exclusively; a user erasure
+also takes the organization lock exclusively, and a namespace erasure shares it, including
+when it spans several namespaces. Under Postgres, once the erasure has waited out the
+publishers of the deliveries it removed, its next step captures the scope's memory rows and
+search documents again, so a send that lands after the first capture is refused too.
 
 An unfinished erasure blocks the new intake it may reach until it completes or is
 abandoned. A namespace erasure blocks writes to its own namespaces. A user erasure
 blocks every namespace of the organization: its refusals also bind the writers of
-derived copies, which its capture finds only as it runs. The policy read leaves out
-erasures of other single namespaces; a scope it cannot parse, or a full page of 100 of
-the remaining unfinished erasures, blocks the organization too. A failed policy read
-refuses intake. Raw evidence, deferred extraction, canonical writes, embeddings and
-shared promotion use the same policy. A delayed projection rechecks its source under
-admission before publishing.
+derived copies, which its capture finds only as it runs. A session erasure blocks only
+intake of its own session's rows. The policy read leaves out erasures of other single
+namespaces and other namespaces' sessions; a scope it cannot parse, or a full page of 100
+of the remaining unfinished erasures, blocks the organization too. It filters the
+organization and scope in `PREWHERE`, before `FINAL`, so a write reads its organization's
+ledger rows and only the `org` column of the others. A failed policy read refuses
+intake. Raw evidence, deferred extraction, canonical writes, embeddings and shared
+promotion use the same policy. A delayed projection rechecks its source under admission
+before publishing.
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent
@@ -115,8 +130,9 @@ collision cannot turn a different fact into the target of permanent refusal.
 
 Vector maintenance reports only acknowledged replacements. A legacy vector without a
 source hash stays held when its complete source cannot be proved; `--delete-old` keeps
-that organization's old vectors. Run `memory.reindex` with `force=true` to rebuild such
-vectors from the complete authoritative values.
+that organization's old vectors. Run `memory.reindex` with `force=true`, passing each
+call's `next_cursor` back until it is null, to rebuild such vectors from the complete
+authoritative values.
 
 Permanent refusal also applies to `memory.restore` and snapshot restoration. Automatic
 retirement can still be undone when the content has not been refused. Keeping the

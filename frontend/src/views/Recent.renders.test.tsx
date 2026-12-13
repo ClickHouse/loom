@@ -105,9 +105,7 @@ describe("Recent card renders", () => {
     const box = screen.getByLabelText("Search memories");
     fireEvent.change(box, { target: { value: "milk" } });
     // Both rows show a "Why this result": the keyword row and the ranked one.
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2));
     renders.count = 0;
     // The next search waits out its debounce; until then the results on screen stand.
     act(() => {
@@ -121,9 +119,7 @@ describe("Recent card renders", () => {
     await screen.findByText("coffee_pref");
     const box = screen.getByLabelText("Search memories");
     fireEvent.change(box, { target: { value: "milk" } });
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2));
     renders.count = 0;
     // The cards stay on screen until the typed filter is read: a list that unmounted them
     // would render no card either.
@@ -197,5 +193,62 @@ describe("Expire by filter on the Memories page", () => {
     act(() => useStore.setState({ identity: { org: "dev", namespace: "bob", agent: "loom-ui" } }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expire by filter" })).not.toHaveAttribute("aria-disabled");
+  });
+});
+
+// The selection bar's Expire and Delete open the review of the ticked rows.
+describe("The selection's review on the Memories page", () => {
+  const fetchMock = vi.fn(async (_path: string) => Response.json({}));
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    vi.stubGlobal("fetch", fetchMock);
+    useStore.setState({
+      authed: true,
+      whoami: { ...admin, roles: ["USER"] },
+      myNamespaces: [{ ...row, role: "writer" }],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+      inspectedMemoryKey: null,
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+  const toolbar = () => screen.getByLabelText("Search and filters");
+  const tick = async (key: string) => {
+    render(<Recent />);
+    await screen.findByText(key);
+    fireEvent.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
+  };
+
+  // Fails when the selection bar deletes the ticked rows itself, one call a row.
+  it("the bulk delete opens the review dialog", async () => {
+    await tick("coffee_pref");
+    fireEvent.click(within(toolbar()).getByRole("button", { name: "Delete…" }));
+    expect(await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([path]) => path.startsWith("/v1/memory.delete"))).toEqual([]);
+    expect(toolbar()).toHaveTextContent("1 selected");
+  });
+
+  // Fails when a selection can be deleted but not expired, or when either action shows
+  // with no row ticked.
+  it("expire is offered beside delete for selected rows", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    expect(within(toolbar()).queryByRole("button", { name: "Expire…" })).toBeNull();
+    expect(within(toolbar()).queryByRole("button", { name: "Delete…" })).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select coffee_pref" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select tea_pref" }));
+    const actions = within(toolbar())
+      .getAllByRole("button")
+      .map((b) => b.textContent)
+      .filter((name) => ["Pin", "Expire…", "Delete…"].includes(name ?? ""));
+    expect(actions).toEqual(["Pin", "Expire…", "Delete…"]);
+    fireEvent.click(within(toolbar()).getByRole("button", { name: "Expire…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Expire 2 memories" }, { timeout: 5000 });
+    expect(within(dialog).getByText("1 day")).toBeInTheDocument();
   });
 });

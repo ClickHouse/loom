@@ -13,7 +13,6 @@ from typing import Any
 
 from server.core import tenant_slots
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
@@ -62,9 +61,8 @@ async def fetch_derived_aggregate(
     object_canonical_expanded: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
-    expand_synonyms: bool = True,
+    verbs: list[str] | None = None,
     max_items: int = 200,
-    on_llm_call: Any = None,
     agent: str = "*",
     user_id: str | None = None,
     session_id: str | None = None,
@@ -79,16 +77,19 @@ async def fetch_derived_aggregate(
         {count, sum, avg, first_at, last_at, span_days,
          items: [{object, numeric_value, unit, occurred_at}, ...]}
 
-    `predicate` is widened through `expand_verb_synonyms`. The match key is
+    `predicate` matches `verbs` (the caller's synonym set, which includes the
+    canonical verb), else its canonical verb alone; the canonical verb's
+    predicate class is always added. The match key is
     (org, namespace, subject, predicate, category); any of
     subject/predicate/category/object_like/date-window may be omitted.
 
     `*_canonical_expanded` are the query mention run through
     `lookup_canonical_entities` (self-canonical floor + namespace-local
     aliases); when supplied they replace equality with a canonical `IN (...)`
-    so "bike" matches stored "bike gear". The object IN-list fires only when
-    the map contributed a REAL alias (len>1) — the self-form floor alone would
-    silently narrow the substring match to exact and drop multi-token objects.
+    so "bike" matches stored "bike gear". The object IN-list replaces the
+    substring match only when the map contributed a REAL alias — the self-form
+    floor alone would silently narrow the substring match to exact and drop
+    multi-token objects, so the term's own spellings join the substring match.
 
     `agent` / `user_id` / `session_id` / `session_ids` bound the rows the way
     the fact leg's `_build_where` bounds its own: `*` / `-` read across
@@ -105,7 +106,7 @@ async def fetch_derived_aggregate(
     open on any error, the liveness test's included: a count that may include
     deleted memories is never served.
     """
-    from server.memory.domain.graph_quality import canonical_entity_text
+    from server.memory.domain.graph_quality import canonical_entity_text, entity_spellings
     from server.memory.domain.search_text import canonicalize_verb
 
     where = ["org = {org:String}", "namespace = {ns:String}"]
@@ -132,11 +133,8 @@ async def fetch_derived_aggregate(
         params["subject"] = canonical_entity_text(subject) or subject
     if predicate:
         verb = canonicalize_verb(predicate)
-        verbs = (
-            await expand_verb_synonyms(verb, on_llm_call=on_llm_call) if expand_synonyms else [verb]
-        )
         # Deterministic predicate-class floor under the LLM synonym set.
-        verb_set = {v for v in verbs if v} | expand_predicate_class(verb)
+        verb_set = {v for v in (verbs or [verb]) if v} | expand_predicate_class(verb)
         where.append("predicate IN {verbs:Array(String)}")
         params["verbs"] = sorted(verb_set)
     if category_canonical_expanded or category:
@@ -161,9 +159,19 @@ async def fetch_derived_aggregate(
             _cat_clauses.append("hasAny(splitByChar(' ', category), {cat_tokens:Array(String)})")
             params["cat_tokens"] = _cat_tokens
         where.append("(" + " OR ".join(_cat_clauses) + ")")
+    # Another spelling of the object term itself ("repo" for "repos") is no alias: it
+    # joins the substring match instead of replacing it with an exact one.
     if object_canonical_expanded and len(object_canonical_expanded) > 1:
-        where.append("object IN {objects_expanded:Array(String)}")
         params["objects_expanded"] = object_canonical_expanded
+        own = set(entity_spellings(object_like)) if object_like else set()
+        if set(object_canonical_expanded) <= own:
+            where.append(
+                "(positionCaseInsensitive(object, {obj:String}) > 0"
+                " OR object IN {objects_expanded:Array(String)})"
+            )
+            params["obj"] = object_like
+        else:
+            where.append("object IN {objects_expanded:Array(String)}")
     elif object_like:
         where.append("positionCaseInsensitive(object, {obj:String}) > 0")
         params["obj"] = object_like
@@ -299,7 +307,7 @@ async def _resolve_operand_event_date(
           {run_sql}
         ORDER BY distance ASC
         LIMIT 3
-        {vector_search_settings(table="loom.memory_embeddings")}
+        {vector_search_settings(limit=3, table="loom.memory_embeddings")}
     """
     params = {
         "q": operand_vec,
@@ -422,7 +430,7 @@ async def fetch_current_state_observation(
         -- plane, so that trade stands.
         ORDER BY distance ASC
         LIMIT 1
-        {vector_search_settings(table="loom.memory_embeddings")}
+        {vector_search_settings(limit=1, table="loom.memory_embeddings")}
     """
     try:
         # On the request's vector-scan slot; a refusal fails the leg open, as any error.

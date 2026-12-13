@@ -64,7 +64,7 @@ async def handle_memory_owner_report(input: MemoryOwnerReportInput) -> MemoryOwn
         if not await row_in_scope(input.org, input.namespace, Role.VIEWER):
             refused = f"namespace {input.namespace!r} is not readable by this token"
             noted = await wielding_admits_read(auth, Role.VIEWER, input.org, input.namespace)
-            raise PermissionError(unwielded_note(refused, noted))
+            raise PermissionError(unwielded_note(refused, noted, auth))
         scope = namespace_scope([input.namespace])
     elif auth is None or ("*" in auth.namespaces and not auth.has_ns_roles() and not auth.creator):
         # Auth off, or a flat `*` token: every namespace the gate lets it read.

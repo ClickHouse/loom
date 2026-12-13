@@ -7,7 +7,6 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
-from server.core.errors import ValidationError
 from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_keys import KEY_NAMES, environment_provider_key
 from server.embedding.embedder import provider_for
@@ -20,7 +19,11 @@ from server.insights.app.provider_runtime import (
 )
 from server.insights.app.provider_validation import validate_providers
 from server.insights.domain.provider_rebuild import unpublishable_refusal
-from server.insights.domain.provider_setup import committed_configuration, pending_configuration
+from server.insights.domain.provider_setup import (
+    committed_configuration,
+    pending_configuration,
+    pending_refusal,
+)
 from server.insights.store.provider_configuration import configurations, write_configuration
 from server.insights.store.provider_lock import ConfigurationLockUnavailable, configuration_lock
 from server.insights.store.provider_rebuild import (
@@ -30,18 +33,9 @@ from server.insights.store.provider_rebuild import (
 )
 from server.settings import settings
 
-LOCAL_EMBEDDING_NOT_SAVED = (
-    "A local embedding model is chosen with LOOM_EMBEDDING_MODEL for now: "
-    "a replica on the previous build cannot read one saved here."
-)
-
 
 async def save_configuration(setup: ProviderSetupInput) -> ProviderSaveResult:
     """Revalidate on save, then compare the revision under a cross-process lock."""
-    if setup.embedding.provider == "local":
-        # The previous build reads no saved `local` embedder: it could not boot or open a
-        # pending switch on this configuration. The next release removes this refusal.
-        raise ValidationError(LOCAL_EMBEDDING_NOT_SAVED)
     rows = await configurations()
     active = committed_configuration(rows)
     if setup.expected_version != (str(active["version"]) if active else "0"):
@@ -115,8 +109,9 @@ async def _save_locked(setup: ProviderSetupInput) -> ProviderSaveResult:
         # The check the settings run at load; applied, it would be refused too.
         raise HTTPException(422, refusal)
     rows = await configurations()
-    if pending_configuration(rows) is not None:
-        raise HTTPException(409, "Another model configuration is being applied")
+    pending = pending_configuration(rows)
+    if pending is not None:
+        raise HTTPException(409, pending_refusal(pending))
     active = committed_configuration(rows)
     version = str(active["version"]) if active else "0"
     if setup.expected_version != version:

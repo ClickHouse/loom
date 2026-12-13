@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -48,12 +49,12 @@ from server.code.app.common import (
 from server.code.app.index import gitrepo, history_bound, merge_shas, mirrors
 from server.code.app.index.bootstrap import history_enabled
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.store.index import CodeRepo
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
@@ -65,17 +66,18 @@ _RELEASE_BASIS = "branch-cut tags (v<minor>.1.1-new dates); backport titles"
 # (git_dir, kind, key...) -> value; blame text, window graphs and branch points,
 # each `code_blame_cache_ttl_s`
 _CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(
-    lambda: settings.code_blame_cache_ttl_s, maxsize=512
+    lambda: settings.code_blame_cache_ttl_s, name="code.blame", maxsize=512
 )
 
 
 # (git_dir, base sha) -> (tip, the `base..tip` graph): the widest window read so
 # far for that base. History does not change, so a narrower window is derived from
 # it in memory (`br.subgraph`) and a newer tip adds only its own commits.
-_WIDE: dict[tuple[str, str], tuple[str, br.WindowGraph]] = {}
-# Bases held at once (each a graph of up to `code_blame_max_graph_commits` commits); a caller's
-# good_version picks the base, so the least recently used one is dropped.
-_WIDE_MAX = 4
+# Four bases are held at once (each a graph of up to `code_blame_max_graph_commits` commits);
+# a caller's good_version picks the base, so the least recently used one is dropped.
+_WIDE: TtlCache[tuple[str, str], tuple[str, br.WindowGraph]] = TtlCache(
+    math.inf, name="code.blame_wide", maxsize=4
+)
 # One build per (git_dir, base) at a time: concurrent ranges of one bisect (same
 # base, same parent) wait for the first instead of each walking history.
 _WIDE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
@@ -208,7 +210,9 @@ async def _resolve_ref(
     if kind == "sha":
         try:
             out = await gitrepo.run(git_dir, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
-        except gitrepo.GitError:
+        except gitrepo.GitError as e:
+            if e.returncode != 1:  # 1: no such commit
+                degradations.partial("git_mirror", "window_unread", e)
             return "", ""
         return (out.strip(), "sha") if await view.holds(out.strip()) else ("", "")
     if kind == "minor":
@@ -225,7 +229,8 @@ async def _resolve_ref(
         return "", ""
     try:
         text_out = await gitrepo.run(git_dir, "for-each-ref", "--format=%(objectname)", *patterns)
-    except gitrepo.GitError:
+    except gitrepo.GitError as e:
+        degradations.partial("git_mirror", "window_unread", e)
         return "", ""
     for sha in (line.strip() for line in text_out.splitlines()):
         if sha and await view.holds(sha):
@@ -233,7 +238,8 @@ async def _resolve_ref(
     return "", ""
 
 
-async def _branch_points(git_dir: str) -> list[tuple[str, int, str]]:
+async def _branch_points(git_dir: str, effect: str) -> list[tuple[str, int, str]]:
+    """The release cuts, oldest first; a failed read notes `git_mirror: <effect>`."""
     key = (git_dir, "branch_points")
     hit = _CACHE.get(key)
     if hit is not None:
@@ -247,6 +253,7 @@ async def _branch_points(git_dir: str) -> list[tuple[str, int, str]]:
         )
     except gitrepo.GitError as e:
         logger.info("blame_range: branch points unread: %s", e)
+        degradations.partial("git_mirror", effect, e)
         return []
     points = br.parse_branch_points(text)
     _CACHE.put(key, points)
@@ -275,10 +282,11 @@ async def _resolve_window(
         w.sources["to"] = "namespace_head"
         if not w.to_sha:  # nothing indexed yet: the mirror's branch
             try:
-                w.to_sha = await gitrepo.head_sha(git_dir, cfg.git_branch)
+                w.to_sha = await gitrepo.branch_tip(git_dir, cfg.git_branch)
+            except gitrepo.GitError as e:
+                degradations.partial("git_mirror", "window_unread", e)
+            if w.to_sha:
                 w.sources["to"] = "mirror_ref"
-            except gitrepo.GitError:
-                w.to_sha = ""
     if not w.to_sha:
         w.error = f"to did not resolve: {w.to_ref or '(namespace head)'}"
         return w
@@ -286,7 +294,7 @@ async def _resolve_window(
         w.from_sha, src = await _resolve_ref(repo, org, git_dir, siblings, w.from_ref, view)
         w.sources["from"] = src
     else:
-        points = await _branch_points(git_dir)
+        points = await _branch_points(git_dir, "window_unread")
         # The default start is a cut of this namespace's own history: one later than
         # its head is no start for a window that ends at the head.
         if points and not await history_bound.contains(git_dir, await view.head(), points[0][2]):
@@ -298,13 +306,17 @@ async def _resolve_window(
         w.error = f"from did not resolve: {w.from_ref or '(no release cut known)'}"
         return w
     try:
-        w.base_sha = (await gitrepo.run(git_dir, "merge-base", w.from_sha, w.to_sha)).strip()
+        w.base_sha = await gitrepo.merge_base(git_dir, w.from_sha, w.to_sha)
+        if not w.base_sha:
+            w.error = "from and to share no history"
+            return w
         times = await gitrepo.run(
             git_dir, "log", "--no-walk", "--format=%H %ct", w.base_sha, w.to_sha
         )
     except gitrepo.GitError as e:
         # git's stderr can name the mirror's path on this host: logged, not returned.
         logger.info("blame window commits unread: %s", e)
+        degradations.partial("git_mirror", "window_unread", e)
         w.error = "window commits unread"
         return w
     pairs = [ln.split() for ln in times.splitlines()]
@@ -334,9 +346,8 @@ async def _graph(git_dir: str, w: Window) -> br.WindowGraph:
 async def _window_graph(git_dir: str, w: Window, wide_key: tuple[str, str]) -> br.WindowGraph:
     """`base..to` from the widest graph held for `base` when it holds `to` or its tip
     is an ancestor of `to` (then only `^tip to` is read); a full read otherwise."""
-    held = _WIDE.pop(wide_key, None)
+    held = _WIDE.get(wide_key)
     if held is not None:
-        _WIDE[wide_key] = held  # most recently used last
         tip, wide = held
         sub = br.subgraph(wide, w.to_sha)
         if sub is not None:
@@ -347,19 +358,12 @@ async def _window_graph(git_dir: str, w: Window, wide_key: tuple[str, str]) -> b
             )
             grown = br.merge_graphs(wide, newer, w.to_sha)
             if not grown.truncated:
-                _hold(wide_key, w.to_sha, grown)
+                _WIDE.put(wide_key, (w.to_sha, grown))
             return grown
     g = br.parse_graph(await _rev_list(git_dir, f"{w.base_sha}..{w.to_sha}"), w.to_sha)
     if not g.truncated and (held is None or len(g.parents) > len(held[1].parents)):
-        _hold(wide_key, w.to_sha, g)
+        _WIDE.put(wide_key, (w.to_sha, g))
     return g
-
-
-def _hold(wide_key: tuple[str, str], tip: str, graph: br.WindowGraph) -> None:
-    _WIDE.pop(wide_key, None)
-    _WIDE[wide_key] = (tip, graph)
-    while len(_WIDE) > _WIDE_MAX:
-        _WIDE.pop(next(iter(_WIDE)))
 
 
 async def _rev_list(git_dir: str, *revs: str) -> str:
@@ -422,8 +426,13 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
         msg = str(e)
         if "no such path" in msg:
             leg.error = "no_such_path"
-        else:
-            leg.error = "timeout" if "timed out" in msg else "git_error"
+        elif "has only" in msg:  # git's answer: the range starts past the file's end
+            leg.error = "range_past_end"
+        elif isinstance(e, gitrepo.GitTimedOut):  # a limit: the same blame runs out again
+            leg.error = "timeout"
+        else:  # the blame or its window graph
+            leg.error = "git_error"
+            degradations.partial("git_mirror", "blame_unread", e)
         logger.info("blame_range: blame leg failed (%s): %s", leg.error, msg[:200])
     leg.ms = int((time.monotonic() - t0) * 1000)
     return leg
@@ -499,6 +508,7 @@ async def _tracker_side(
         )
     except TrackerUnavailable as e:
         logger.info("blame_range: qa unavailable on %s (%s)", tracker_ns, e)
+        degradations.partial("tracker", "blame_facts_unread", e)
         return {}, [], tracker_ns, False
     return facts, edges, tracker_ns, True
 
@@ -611,7 +621,7 @@ async def diff_kind(
     """(classify_diff of the PR's change to `path` (one path, or the tuple of paths a bisect
     candidate is judged on), whether its hunks land in the function named by `frames`,
     whether a git call ran): one `git diff -w -U0 <sha>^1 <sha> -- <paths>`, cached; a
-    failing call marks nothing."""
+    failing call marks nothing, and a failed read that is not a timeout is noted."""
     paths = (path,) if isinstance(path, str) else tuple(path)
     key = (git_dir, "diff", sha, paths)
     text: str | None = _CACHE.get(key)
@@ -631,6 +641,8 @@ async def diff_kind(
                 timeout_s=settings.code_blame_introduced_diff_timeout_s,
             )
         except gitrepo.GitError as e:
+            if not isinstance(e, gitrepo.GitTimedOut):
+                degradations.partial("git_mirror", "change_diff_unread", e)
             logger.info("blame_range: diff of %s failed: %s", sha[:12], str(e)[:160])
             return "", None, True
         _CACHE.put(key, text)
@@ -798,7 +810,7 @@ async def handle_code_blame_range(input: Any) -> Any:
             _ledger_leg(repo, org, ns, siblings, path, w),
             _blame_leg(git_dir, path, w, start, end),
             _indexed(repo, org, ns, path),
-            _branch_points(git_dir),
+            _branch_points(git_dir, "release_points_unread"),
             _symbol_and_comments(repo, org, ns, path, start, end) if introduced else _no_symbol(),
         )
     stage_leg.comments = comments

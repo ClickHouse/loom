@@ -1,4 +1,4 @@
-"""`cell_scan.LOG_TABLES` against the schema: every table with an `org` column is a log
+"""`cell_ch.LOG_TABLES` against the schema: every table with an `org` column is a log
 table or one of `_DATA_TABLES` below, so a new one is judged the day it lands, and a table a
 view fills from a log table is a log table too. CH-free."""
 
@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from server.cli.cell_scan import LOG_TABLES
+from server.core.cell_ch import LOG_TABLES
 from tests.log_tables import LOGGED, closure
 from tests.unit import schema_ddl
 
@@ -26,6 +26,7 @@ _DATA_TABLES = frozenset(
         "loom.categories",
         "loom.chunk_supersessions",
         "loom.chunk_term_freq",
+        "loom.chunk_terms",
         "loom.chunk_vector_state",
         "loom.chunk_vectors",
         "loom.chunks",
@@ -35,7 +36,9 @@ _DATA_TABLES = frozenset(
         "loom.code_caller_guards",
         "loom.code_chunks",
         "loom.code_chunks_prefix",
+        "loom.code_commit_cache",
         "loom.code_context_packs",
+        "loom.code_contract_facets",
         "loom.code_coverage_files",
         "loom.code_coverage_watches",
         "loom.code_doc_stats",
@@ -45,6 +48,7 @@ _DATA_TABLES = frozenset(
         "loom.code_index_state",
         "loom.code_pr_history",
         "loom.code_pr_reviews",
+        "loom.code_repo_groups",
         "loom.code_repos",
         "loom.code_review_briefs",
         "loom.code_scip_batches",
@@ -88,6 +92,7 @@ _DATA_TABLES = frozenset(
         "loom.entity_triple_memories",
         "loom.entity_triple_rows",
         "loom.entity_triples",
+        "loom.entity_type_rows",
         "loom.entity_vectors",
         "loom.erasure_requests",
         "loom.erasure_reversals",
@@ -125,10 +130,12 @@ _DATA_TABLES = frozenset(
         "loom.memory_doc_stats",
         "loom.memory_drops",
         "loom.memory_embeddings",
+        "loom.memory_event_refs",
         "loom.memory_evidence",
         "loom.memory_exposure_breadth_hourly",
         "loom.memory_exposures",
         "loom.memory_extraction_queue",
+        "loom.memory_instruction_refs",
         "loom.memory_projection_failures",
         "loom.memory_record_conflicts",
         "loom.memory_record_fields",
@@ -141,6 +148,8 @@ _DATA_TABLES = frozenset(
         "loom.memory_term_freq",
         "loom.memory_usage_events",
         "loom.memory_usage_totals",
+        "loom.memory_vector_state",
+        "loom.memory_vectors",
         "loom.memory_versions",
         "loom.memory_webhook_outbox",
         "loom.memory_webhooks",
@@ -158,7 +167,11 @@ _DATA_TABLES = frozenset(
         "loom.namespaces",
         "loom.oauth_state",
         "loom.operator_edges",
+        "loom.org_admins",
+        "loom.org_directory",
         "loom.org_model_calls",
+        "loom.org_retention",
+        "loom.org_usage",
         "loom.policy_decisions",
         "loom.principal_groups",
         "loom.procedure_runs",
@@ -172,6 +185,7 @@ _DATA_TABLES = frozenset(
         "loom.query_nodes",
         "loom.query_history_sources",
         "loom.read_receipts",
+        "loom.retention_restamps",
         "loom.search_misses",
         "loom.search_trace_log",
         "loom.service_accounts",
@@ -179,7 +193,9 @@ _DATA_TABLES = frozenset(
         "loom.session_briefs",
         "loom.session_outcomes_by_user",
         "loom.session_summaries",
+        "loom.session_term_freq",
         "loom.shared",
+        "loom.shared_versions",
         "loom.skills",
         "loom.sql_access",
         "loom.sso_links",
@@ -217,8 +233,7 @@ def test_every_table_with_an_org_column_is_judged() -> None:
     assert not LOG_TABLES & _DATA_TABLES, LOG_TABLES & _DATA_TABLES
     unjudged = sorted(tables - LOG_TABLES - _DATA_TABLES)
     assert not unjudged, (
-        "tables with an org column in neither cell_scan.LOG_TABLES nor _DATA_TABLES here: "
-        f"{unjudged}"
+        f"tables with an org column in neither cell_ch.LOG_TABLES nor _DATA_TABLES here: {unjudged}"
     )
     assert not (LOG_TABLES | _DATA_TABLES) - tables, (LOG_TABLES | _DATA_TABLES) - tables
 

@@ -242,7 +242,6 @@ def test_http_and_mcp_carry_the_same_detail_for_a_loom_error() -> None:
     )
     mp = pytest.MonkeyPatch()
     mp.setattr(http_mod, "_emit_event", lambda *a, **k: None)
-    mp.setattr(http_mod, "_record_failure", lambda *a, **k: None)
     try:
         with pytest.raises(_HTTPException) as got:
             asyncio.run(

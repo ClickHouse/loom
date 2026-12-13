@@ -1,15 +1,7 @@
-"""The statements of a namespace's document vector index: its state rows in
-`loom.chunk_vector_state` and the rows a write copies into `loom.chunk_vectors`.
-
-Every state row is written by an `INSERT ... SELECT` that names its version: the later
-of `now64(3)`, the clock of the replica that runs the statement, and one millisecond
-after the slot's newest row, which the statement reads with sequential consistency. A
-slot's rows therefore order as they were written, whichever replica wrote each, and the
-statement's block differs from the last one's. The order holds where that read sees
-every acknowledged insert: on a self-hosted replicated cluster it can miss a row another
-replica wrote, and `loom doctor`'s `replica_consistency` line warns. A row left to the
-column's default is dropped as a duplicate when the same fact is written twice (the
-table deduplicates identical inserted blocks), and a second reset must land.
+"""The chunk statements of a namespace's document vector index: the rows a write copies
+into `loom.chunk_vectors`, and what the index build (`server/core/vectors/index/build.py`)
+sends on `loom.chunks` and the index table. The module is the build's `IndexStore`. The
+statements on `loom.chunk_vector_state` are core's (`server/core/vectors/index/state.py`).
 
 Every insert into `loom.chunk_vectors` carries `materialize_skip_indexes_on_insert = 0`:
 the part is written without its graph, so the statement costs what the chunk insert
@@ -25,25 +17,15 @@ from typing import Any, Protocol
 from server.core.ch import statement_timeout
 from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient, _default_client
-from server.core.schema import preflight, vector_index_ddl
-from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.domain.vector_index import (
-    BUILD,
-    BUILD_TIMES,
-    DROP_PENDING,
-    FILL_STARTED_AT,
+from server.core.schema import preflight
+from server.core.vectors.index.domain import (
+    COUNT_NAMES,
     FILL_TIME_LIMIT_SECONDS,
-    HNSW,
-    INDEX_COLUMNS,
     METHOD,
-    READY,
-    READY_AT,
     RESCORED_ROWS_PER_GRAPH,
-    RESET,
-    RESET_ERASURE,
-    IndexState,
-    index_state,
 )
+from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
 from server.knowledge.store.chunks import SERVED_SQL
 
 
@@ -66,87 +48,6 @@ INDEX_INSERT_SETTINGS: dict[str, Any] = {
     "wait_for_async_insert": 1,
     "materialize_skip_indexes_on_insert": 0,
 }
-
-# The newest row of every slot of the org's namespaces: at most three per namespace
-# whose method was ever set.
-STATE = (
-    "SELECT namespace, slot, value, detail, written_at FROM loom.chunk_vector_state FINAL "
-    "WHERE org = {org:String}"
-)
-
-_STATE_COLUMNS = "(org, namespace, slot, value, detail, actor, written_at)"
-# An erasure's reset whose partition drop is still to come, by its `detail`.
-_PENDING_DETAIL = (
-    f"JSONExtractString(detail, 'reason') = '{RESET_ERASURE}' "
-    f"AND JSONExtractString(detail, 'drop') = '{DROP_PENDING}'"
-)
-# A reset whose newest row is an erasure's with its partition drop to come.
-_DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
-# A reset's version, never older than the slot's newest row: `newest` is that row's
-# time, and the epoch for a namespace that holds no reset. A reset run on a replica
-# whose clock is behind the one that wrote the row before it still replaces that row.
-_NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
-# The statement's read of the slot's newest row sees a row another replica wrote.
-STATE_WRITE_SETTINGS: dict[str, Any] = {"select_sequential_consistency": 1}
-# The namespace's `method` row, newer than the one it holds. Its writer writes a
-# `reset` of the namespace before a row that says `hnsw`.
-WRITE_METHOD = (
-    f"INSERT INTO loom.chunk_vector_state {_STATE_COLUMNS} "
-    f"SELECT {{org:String}}, {{ns:String}}, '{METHOD}', {{value:String}}, '{{}}', "
-    f"{{actor:String}}, {_NEXT_VERSION} "
-    "FROM (SELECT max(written_at) AS newest FROM loom.chunk_vector_state FINAL "
-    f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{METHOD}')"
-)
-# One row for each namespace. Only an erasure's own request (it carries `drop`) is
-# written over a drop that is still to come: that erasure writes a later reset, and its
-# resume finds the namespace by the row left here.
-WRITE_RESET = (
-    f"INSERT INTO loom.chunk_vector_state {_STATE_COLUMNS} "
-    f"SELECT {{org:String}}, ns, '{RESET}', '', {{detail:String}}, {{actor:String}}, "
-    f"{_NEXT_VERSION} "
-    "FROM (SELECT arrayJoin({ns:Array(String)}) AS ns) AS asked LEFT JOIN ("
-    f"SELECT namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
-    "FROM loom.chunk_vector_state FINAL "
-    f"WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} AND slot = '{RESET}'"
-    ") AS held ON held.namespace = asked.ns "
-    "WHERE JSONHas({detail:String}, 'drop') OR NOT pending"
-)
-# Every namespace of the deployment whose method is `hnsw`: an embedding rebuild
-# replaces every index at once. Not over a drop that is still to come, as above.
-WRITE_RESET_EVERY_INDEX = (
-    f"INSERT INTO loom.chunk_vector_state {_STATE_COLUMNS} "
-    f"SELECT indexed.org, indexed.namespace, '{RESET}', '', {{detail:String}}, "
-    f"{{actor:String}}, {_NEXT_VERSION} "
-    "FROM (SELECT org, namespace FROM loom.chunk_vector_state FINAL "
-    f"WHERE slot = '{METHOD}' AND value = '{HNSW}') AS indexed LEFT JOIN ("
-    f"SELECT org, namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
-    f"FROM loom.chunk_vector_state FINAL WHERE slot = '{RESET}'"
-    ") AS held ON held.org = indexed.org AND held.namespace = indexed.namespace "
-    "WHERE NOT pending"
-)
-
-# The namespaces of the org whose newest reset is an erasure's with its drop to come.
-PENDING_DROPS = (
-    "SELECT namespace FROM loom.chunk_vector_state FINAL "
-    f"WHERE org = {{org:String}} AND {_DROP_PENDING} ORDER BY namespace"
-)
-
-# What is left of a fill statement's time limit since the newest fill start a `build`
-# row of these namespaces recorded, in milliseconds, on ClickHouse's clock. A fill
-# start that cannot be read waits the whole limit.
-_LIMIT_MS = FILL_TIME_LIMIT_SECONDS * 1000
-_FILL_WAIT = (
-    "WITH parseDateTime64BestEffortOrNull("
-    f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
-    f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
-    f"started IS NULL, {_LIMIT_MS}, least({_LIMIT_MS}, greatest(0, {_LIMIT_MS} - "
-    "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
-    f"FROM loom.chunk_vector_state FINAL WHERE org = {{org:String}}<of> AND slot = '{BUILD}'"
-)
-FILL_WAIT = _FILL_WAIT.replace("<of>", " AND namespace IN {ns:Array(String)}")
-# The same over every namespace of the org: a fill statement of a namespace that holds
-# no row of an erased user yet may have read that user's chunks.
-FILL_WAIT_ORG = _FILL_WAIT.replace("<of>", "")
 
 _INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
 # Rows of another model, or of another width than the index's, get no index row: a
@@ -187,62 +88,12 @@ FILL_VERSIONS = (
     "LIMIT 1 BY chunk_idx, doc_version"
 )
 
-# --- The index build (`server/knowledge/app/vector_index_build.py`) ---
+# --- The index build (`server/core/vectors/index/build.py`) ---
 #
 # It issues two kinds of statement on `loom.chunk_vectors`: the `INSERT` below and the
 # erasure step's `DROP PARTITION ID`. No row leaves the table one by one, and no
 # statement asks for a merge.
 
-
-def _age_ms(key: str) -> str:
-    """Milliseconds since the time a `build` row's `detail` holds under `key`."""
-    return (
-        "dateDiff('millisecond', parseDateTime64BestEffortOrNull("
-        f"JSONExtractString(detail, '{key}'), 3, 'UTC'), now64(3, 'UTC'))"
-    )
-
-
-# One row per namespace that holds a state row: the newest row of each slot, and every
-# age the build decides on, computed from ClickHouse's own clock.
-_BUILD_STATE = (
-    "SELECT org, namespace, "
-    f"anyIf(value, slot = '{METHOD}') AS method, "
-    f"anyIf(age_ms, slot = '{METHOD}') AS method_age_ms, "
-    f"anyIf(toUnixTimestamp64Milli(written_at), slot = '{RESET}') AS reset, "
-    f"anyIf({_PENDING_DETAIL}, slot = '{RESET}') AS reset_pending, "
-    f"anyIf(value, slot = '{BUILD}') AS build, "
-    f"anyIf(detail, slot = '{BUILD}') AS build_detail, "
-    f"anyIf(age_ms, slot = '{BUILD}') AS build_age_ms, "
-    f"anyIf(written_at, slot = '{BUILD}') AS build_written_at, "
-    + ", ".join(f"anyIf({_age_ms(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES)
-    + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
-    "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
-    "FROM loom.chunk_vector_state FINAL<where>) GROUP BY org, namespace ORDER BY org, namespace"
-)
-# Every namespace of the deployment: the build is one worker for every org.
-BUILD_STATES = _BUILD_STATE.replace("<where>", "")
-BUILD_STATE = _BUILD_STATE.replace(
-    "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
-)
-# Every namespace of one org: what a search reads before it trusts an index.
-ORG_BUILD_STATES = _BUILD_STATE.replace("<where>", " WHERE org = {org:String}")
-# A `build` row. Its `detail` is three layers, the later over the earlier: the times
-# named in `keep` as the row it replaces holds them, the writer's `detail`, and
-# ClickHouse's own clock under each key of `stamp`. So the start of a fill statement
-# is the time of the replica that runs the insert, and no writer loses a time another
-# writer stamped: the statement reads the held row itself, with sequential consistency.
-WRITE_BUILD = (
-    f"INSERT INTO loom.chunk_vector_state {_STATE_COLUMNS} "
-    f"SELECT {{org:String}}, {{ns:String}}, '{BUILD}', {{value:String}}, "
-    "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
-    "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), {keep:Array(String)})))), "
-    "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
-    "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
-    f"{{actor:String}}, {_NEXT_VERSION} "
-    "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
-    "FROM loom.chunk_vector_state FINAL "
-    f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{BUILD}')"
-)
 
 _OF_INDEX = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
 _KEY = "source_uri, chunk_idx, doc_version"
@@ -296,7 +147,6 @@ COUNTS = _counts(_RANGE)
 # Past the last address that holds a chunk the range has no end: the rows of documents
 # whose chunks are gone lie there too.
 COUNTS_TAIL = _counts("source_uri > {after:String}")
-COUNT_NAMES = ("n", "keys", "dead")
 COUNTS_SETTINGS: dict[str, Any] = {"max_execution_time": FILL_TIME_LIMIT_SECONDS}
 PARTITION_IDS = (
     "SELECT DISTINCT _partition_id AS partition_id FROM loom.chunk_vectors "
@@ -313,23 +163,8 @@ PARTS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)}"
 )
-INDEX_CACHE = (
-    "SELECT toUInt64OrZero(value) AS bytes FROM system.server_settings "
-    "WHERE name = 'vector_similarity_index_cache_size'"
-)
 # The namespace's live chunk rows of the serving model: what an index of it would hold.
 LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE}"
-# The graph bytes the builds recorded for every other namespace of the deployment whose
-# method is `hnsw` and whose index is ready, or has been and is catching up: the room
-# they take in ClickHouse's index cache. One sum, so no caller reads another namespace.
-OTHER_GRAPH_BYTES = (
-    "SELECT sum(JSONExtractUInt(detail, 'graph_bytes')) AS bytes "
-    "FROM loom.chunk_vector_state FINAL "
-    f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
-    "AND (org, namespace) != ({org:String}, {ns:String}) AND (org, namespace) IN ("
-    "SELECT org, namespace FROM loom.chunk_vector_state FINAL "
-    f"WHERE slot = '{METHOD}' AND value = '{HNSW}')"
-)
 _SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
 # The key of one stored vector, and of a spread of them.
 SAMPLE_ONE = f"{_SAMPLE} LIMIT 1"
@@ -405,70 +240,6 @@ ORPHANS = (
 _HEX = re.compile(r"[0-9a-f]+")
 
 
-async def read_state(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The newest row of every slot of the org's namespaces."""
-    return await (ch or _default_client()).query_all(STATE, params={"org": org})
-
-
-async def declared_width(*, ch: _CHClient | None = None) -> int:
-    """The vector width the index of `loom.chunk_vectors` is declared for; 0 when the
-    table holds no such index."""
-    row = await (ch or _default_client()).query_one(
-        vector_index_ddl.DECLARED,
-        {"table": vector_index_ddl.INDEX_TABLE, "name": vector_index_ddl.INDEX_NAME},
-    )
-    return vector_index_ddl.declared_width(str(row["type_full"])) if row else 0
-
-
-async def write_reset(
-    org: str,
-    namespaces: Sequence[str],
-    *,
-    detail: str,
-    actor: str,
-    ch: _CHClient | None = None,
-) -> None:
-    """One `reset` row for each namespace, newer than the reset the namespace holds."""
-    if not namespaces:
-        return
-    await (ch or _default_client()).execute(
-        WRITE_RESET,
-        params={"org": org, "ns": list(namespaces), "detail": detail, "actor": actor},
-        settings=STATE_WRITE_SETTINGS,
-    )
-
-
-async def write_reset_every_index(*, detail: str, actor: str, ch: _CHClient | None = None) -> None:
-    """One `reset` row for every namespace of the deployment whose method is `hnsw`."""
-    await (ch or _default_client()).execute(
-        WRITE_RESET_EVERY_INDEX,
-        params={"detail": detail, "actor": actor},
-        settings=STATE_WRITE_SETTINGS,
-    )
-
-
-async def pending_drops(org: str, *, ch: _CHClient | None = None) -> list[str]:
-    """The org's namespaces whose newest reset is an erasure's with its drop to come."""
-    rows = await (ch or _default_client()).query_all(PENDING_DROPS, params={"org": org})
-    return [str(r["namespace"]) for r in rows]
-
-
-async def fill_wait_seconds(
-    org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
-) -> float:
-    """How long until no fill statement of these namespaces' builds can still commit,
-    or of every namespace of the org for None; 0.0 with no `build` row or none that
-    filled inside the limit."""
-    client = ch or _default_client()
-    if namespaces is None:
-        row = await client.query_one(FILL_WAIT_ORG, params={"org": org})
-    elif namespaces:
-        row = await client.query_one(FILL_WAIT, params={"org": org, "ns": list(namespaces)})
-    else:
-        return 0.0
-    return int((row or {}).get("wait_ms") or 0) / 1000
-
-
 async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """The index rows of a chunk batch."""
     if not rows:
@@ -535,56 +306,6 @@ async def fill_versions(
             "dim": dim,
         },
         settings=INDEX_INSERT_SETTINGS,
-    )
-
-
-async def build_states(*, ch: _CHClient | None = None) -> list[IndexState]:
-    """What the state table holds for every namespace of the deployment."""
-    rows = await (ch or _default_client()).query_all(BUILD_STATES)
-    return [index_state(row) for row in rows]
-
-
-async def build_state(org: str, namespace: str, *, ch: _CHClient | None = None) -> IndexState:
-    """What the state table holds for one namespace now; every slot empty when it
-    holds no row of it."""
-    rows = await (ch or _default_client()).query_all(
-        BUILD_STATE, params={"org": org, "ns": namespace}
-    )
-    return index_state(rows[0] if rows else {"org": org, "namespace": namespace})
-
-
-async def org_build_states(org: str, *, ch: _CHClient | None = None) -> list[IndexState]:
-    """What the state table holds for every namespace of the org."""
-    rows = await (ch or _default_client()).query_all(ORG_BUILD_STATES, params={"org": org})
-    return [index_state(row) for row in rows]
-
-
-async def write_build(
-    org: str,
-    namespace: str,
-    value: str,
-    *,
-    detail: str,
-    keep: Sequence[str] = (),
-    stamp: Sequence[str] = (),
-    actor: str,
-    ch: _CHClient | None = None,
-) -> None:
-    """The namespace's `build` row, newer than the one it holds: `detail`, over the
-    times of the held row named in `keep`, with ClickHouse's clock under each key of
-    `stamp`."""
-    await (ch or _default_client()).execute(
-        WRITE_BUILD,
-        params={
-            "org": org,
-            "ns": namespace,
-            "value": value,
-            "detail": detail,
-            "keep": list(keep),
-            "stamp": list(stamp),
-            "actor": actor,
-        },
-        settings=STATE_WRITE_SETTINGS,
     )
 
 
@@ -691,28 +412,11 @@ async def parts(
         return dict.fromkeys(names, 0)
     row = await ch.query_one(
         PARTS,
-        {"table": vector_index_ddl.INDEX_TABLE, "ids": ids, "graph_rows": RESCORED_ROWS_PER_GRAPH},
+        {"table": DOCUMENT_INDEX.index_name, "ids": ids, "graph_rows": RESCORED_ROWS_PER_GRAPH},
     )
     if row is None:
         raise ValueError("system.parts returned no row for loom.chunk_vectors")
     return {name: int(row[name] or 0) for name in names}
-
-
-async def index_cache_bytes(*, ch: _CHClient | None = None) -> int:
-    """ClickHouse's `vector_similarity_index_cache_size`; 0 when it reports none."""
-    row = await (ch or _default_client()).query_one(INDEX_CACHE)
-    return int((row or {}).get("bytes") or 0)
-
-
-async def write_method(
-    org: str, namespace: str, value: str, *, actor: str, ch: _CHClient | None = None
-) -> None:
-    """The namespace's `method` row, newer than the one it holds."""
-    await (ch or _default_client()).execute(
-        WRITE_METHOD,
-        params={"org": org, "ns": namespace, "value": value, "actor": actor},
-        settings=STATE_WRITE_SETTINGS,
-    )
 
 
 async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
@@ -721,14 +425,6 @@ async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | N
         LIVE_CHUNKS, {"org": org, "ns": namespace, "model": model}
     )
     return int((row or {}).get("n") or 0)
-
-
-async def other_graph_bytes(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The graph bytes of the deployment's ready indexes, this namespace's left out."""
-    row = await (ch or _default_client()).query_one(
-        OTHER_GRAPH_BYTES, {"org": org, "ns": namespace}
-    )
-    return int((row or {}).get("bytes") or 0)
 
 
 async def oldest_clickhouse_version(*, ch: _CHClient | None = None) -> str:

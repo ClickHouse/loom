@@ -158,7 +158,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -194,7 +194,7 @@ jobs:
       - name: Start Postgres with a synchronous standby
         run: bash dev/ci_start_postgres.sh
       - name: Apply migrations
-        run: .venv/bin/python -m server.core.schema.migrate
+        run: .venv/bin/python -m server.cli migrate
       - name: Prepare the worker, its upstreams and the routes file
         run: |
           "$RUNNER_TEMP/source-worker/bin/python" -I bench/source_worker_copies_fixture.py prepare \

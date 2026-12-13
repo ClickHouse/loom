@@ -23,7 +23,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import source_push, source_sync
 from server.knowledge.app import source_requests as requests
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
+from server.knowledge.domain.sources import CUT_DOCUMENTS, KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as store
 from server.knowledge.store.source_requests import page as scan
 from server.settings import settings
@@ -65,7 +65,7 @@ class _Turns:
         if self.status != "ok":
             turn.fail(self.status, "the provider refused")
         if self.cut:
-            turn.mark(source_sync.TurnMark.PASS_BOUND)
+            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
         return turn
 
 

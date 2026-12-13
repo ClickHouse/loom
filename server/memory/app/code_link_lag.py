@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 # first saw the indexed head past it, on time.monotonic()). None until the first read,
 # and while nothing follows the links.
 _TRAILING: dict[tuple[str, str], tuple[str, float]] | None = None
+# How many indexed code namespaces the link pass follows, as of the last read.
+_FOLLOWED = 0
 
 
 async def refresh(ch: Any | None = None) -> None:
@@ -37,14 +39,15 @@ async def refresh(ch: Any | None = None) -> None:
     the links, by configuration, and nothing is reported; with no repository configured
     nothing is read. Until the registry is first read the snapshot stays as it was.
     Never raises: a failed read keeps the last snapshot."""
-    global _TRAILING
+    global _TRAILING, _FOLLOWED
     if not settings.memory_code_links_enabled:
         _TRAILING = None
         return
     if registry_unread():
         return
-    if not code.code_namespaces():
-        _TRAILING = {}  # no repository is indexed: nothing to read
+    followed = len(code.code_namespaces())
+    if not followed:
+        _TRAILING, _FOLLOWED = {}, 0  # no repository is indexed: nothing to read
         return
     try:
         unchecked = await code.unchecked_heads(ch)
@@ -53,6 +56,7 @@ async def refresh(ch: Any | None = None) -> None:
         log.warning("memory links: lag not re-read: %s", e)
         return
     seen, now = _TRAILING or {}, time.monotonic()
+    _FOLLOWED = followed
     _TRAILING = {
         entry: (at, seen[entry][1] if entry in seen and seen[entry][0] == at else now)
         for entry, at in unchecked.items()
@@ -73,6 +77,12 @@ def behind() -> int | None:
     return sum(1 for _, since in _TRAILING.values() if now - since > grace)
 
 
+def followed() -> int | None:
+    """How many indexed code namespaces the link pass follows (an upper bound of the
+    repositories holding a live link); None when `behind` is."""
+    return None if _TRAILING is None else _FOLLOWED
+
+
 def reset_for_tests() -> None:
-    global _TRAILING
-    _TRAILING = None
+    global _TRAILING, _FOLLOWED
+    _TRAILING, _FOLLOWED = None, 0

@@ -30,7 +30,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from server.auth import agents, claims, machines, scim, scim_people, sso_links
+from server.auth import agents, claims, machines, org_host, scim, scim_people, sso_links
 from server.auth.attempts import Attempts, Busy, address_key, admit, client_address, slot
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.oauth_store import (
@@ -46,8 +46,14 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import shielded
-from server.core.errors import BackendUnavailableError, GrantBusyError
+from server.auth.public_url import on_own_host
+from server.core import admission, shielded, write_deadline
+from server.core.errors import (
+    BackendUnavailableError,
+    GrantBusyError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+)
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.observability import audit
 from server.settings import Settings, settings
@@ -118,12 +124,49 @@ def verify_pkce_s256(verifier: str, challenge: str) -> bool:
     return secrets.compare_digest(expected, challenge)
 
 
-def issuer(request: Request) -> str:
+def own_issuer(request: Request) -> str:
     """LOOM_OAUTH_ISSUER, else the address every other client-facing URL uses
     (LOOM_PUBLIC_BASE_URL, then the proxy's forwarded scheme and host)."""
     from server.auth.public_url import public_base_url
 
     return settings.oauth_issuer.rstrip("/") or public_base_url(request)
+
+
+def issuer(request: Request) -> str:
+    """The issuer of this request's host: an org host's own origin where it signs in
+    itself (`org_host.is_issuer`), else `own_issuer`."""
+    org = org_host.current()
+    if org and org_host.is_issuer(org):
+        return org_host.origin(org)
+    return own_issuer(request)
+
+
+def resource_base(request: Request) -> str:
+    """The base of this host's MCP resource and its protected-resource metadata: an org
+    host's own origin, whichever host signs in for it, so the resource a client is told
+    is the URL it called (RFC 9728 3.3); elsewhere `issuer`."""
+    org = org_host.current()
+    return org_host.origin(org) if org else issuer(request)
+
+
+def handed_off(request: Request) -> JSONResponse | None:
+    """The 404 an org host answers on a sign-in step it hands to the deployment's own
+    host (an issuer's metadata, authorize, device start), naming that host's issuer; None
+    where this host signs in itself. /oauth/token and /oauth/revoke are never handed off:
+    a grant carries no host, so a session keeps refreshing where it signed in."""
+    org = org_host.current()
+    if not org or org_host.is_issuer(org):
+        return None
+    own = own_issuer(request)
+    return JSONResponse(
+        {
+            "error": "sign_in_elsewhere",
+            "error_description": f"{org_host.origin(org)} hands sign-in to {own}",
+            "authorization_server": own,
+        },
+        status_code=404,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def form_body(request: Request) -> dict[str, str]:
@@ -219,13 +262,13 @@ def protected_resource_metadata(issuer: str, resource: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 @router.get("/.well-known/oauth-authorization-server")
 async def as_metadata(request: Request) -> JSONResponse:
-    return JSONResponse(authorization_server_metadata(issuer(request)))
+    return handed_off(request) or JSONResponse(authorization_server_metadata(issuer(request)))
 
 
 @connect_router.get("/.well-known/oauth-protected-resource")
 async def prm_metadata(request: Request) -> JSONResponse:
-    iss = issuer(request)
-    return JSONResponse(protected_resource_metadata(iss, f"{iss}/mcp"))
+    resource = f"{resource_base(request)}/mcp"
+    return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
 _MAX_REDIRECT_URIS = 10
@@ -274,7 +317,7 @@ def valid_redirect_uri(uri: str) -> bool:
 @connect_router.post("/oauth/register")
 async def register(request: Request) -> JSONResponse:
     try:
-        body = await request.json()
+        body = await admission.json_body(request)
     except ValueError as e:  # JSONDecodeError and UnicodeDecodeError both are
         raise OAuthError(
             "invalid_client_metadata", description="the registration body must be a JSON object"
@@ -335,6 +378,8 @@ async def authorize_form(
     scope: str = "",
     resource: str = "",
 ) -> Response:
+    if refused := handed_off(request):
+        return refused
     if response_type != "code":
         raise OAuthError("unsupported_response_type")
     client = await _validate_authorize_params(
@@ -384,7 +429,9 @@ After you sign in, Loom sends the authorization to <b>{destination}</b>.</p>
 
 
 @connect_router.post("/oauth/authorize")
-async def authorize_submit(request: Request) -> RedirectResponse:
+async def authorize_submit(request: Request) -> Response:
+    if refused := handed_off(request):
+        return refused
     f = await form_body(request)
     client_id = f.get("client_id", "")
     redirect_uri = f.get("redirect_uri", "")
@@ -533,7 +580,7 @@ async def start_oidc_login(kind: str, address: str, **data: str) -> Response:
         state=oidc_state,
         nonce=nonce,
         code_challenge=_b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
-        offline=kind != "dashboard",  # the dashboard's token never refreshes
+        offline=kind not in ("dashboard", "org_claim"),  # neither ever refreshes
     )
     response = RedirectResponse(url=url, status_code=302)
     response.set_cookie(
@@ -579,6 +626,9 @@ async def dashboard_sso(request: Request) -> Response:
     """The dashboard's "Sign in with SSO" button."""
     if settings.oauth_login_provider != "oidc":
         raise OAuthError("sso_not_configured", 404)
+    if org_host.current():
+        # The IdP's callback and its cookie live on the own host: start there.
+        return RedirectResponse(on_own_host(request), status_code=303)
     tab_nonce = _tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
     return await start_oidc_login("dashboard", client_address(request), **data)
@@ -629,6 +679,8 @@ def _restart_url(pending: dict[str, Any]) -> str:
         return "/me?sign_in=sso"
     if pending["kind"] == "device":
         return "/oauth/device?" + urlencode({"user_code": pending["user_code"]})
+    if pending["kind"] == "org_claim":
+        return "/org/claim"  # the claim is posted again, never put in a link
     return "/oauth/authorize?" + urlencode(
         {
             "response_type": "code",
@@ -794,6 +846,10 @@ async def _finish_oidc_login(request: Request) -> Response:
         await oidc.revoke(upstream)
         return _expired_sign_in()
     email = oidc.verified_email(id_claims)
+    if kind == "org_claim":
+        from server.auth import org_claims
+
+        return await org_claims.finish_oidc(pending, email, upstream)
     resolved = await _account_for(email, pending, upstream) if email else None
     if isinstance(resolved, Response):
         return resolved
@@ -1231,6 +1287,7 @@ async def _dashboard_signed_in(
     identity: Identity, pending: dict[str, Any], *, verified_email: str = "", upstream: str = ""
 ) -> Response:
     """Deliver a short-lived token at `/me`, which never redirects to another origin."""
+    from server.auth.login import roles_at_issue
     from server.auth.revocation import subjects_revoked
 
     subject, org, namespaces, roles = identity
@@ -1238,7 +1295,9 @@ async def _dashboard_signed_in(
         subject, pending, upstream, org=org, verified_email=verified_email
     ):
         return refused
-    issued_at = int(time.time())  # before the read: a revocation after it postdates the token
+    # The identity was resolved before any issue time: its org_admin is read again after
+    # one, as the revocations are, so a removal either read misses postdates the token.
+    roles, issued_at = await roles_at_issue(subject, org, roles)
     try:
         revoked = await subjects_revoked([subject], issued_at=issued_at)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
@@ -1287,6 +1346,28 @@ def _ended_session_error() -> OAuthError:
     return _invalid_grant("this session has ended; sign in again")
 
 
+class OrgSuspendedGrantError(OAuthError):
+    """A grant of a suspended org mints nothing. Not invalid_grant: a refresh puts its token
+    back, so the session refreshes again once the org is active."""
+
+    def __init__(self, org: str) -> None:
+        super().__init__("access_denied", 403, description=f"org {org!r} is suspended")
+
+
+async def _refuse_unadmitted_org(org: str) -> None:
+    """Refuse a grant in an org the registry does not admit: `OrgSuspendedGrantError`, or
+    invalid_grant for one missing where it is required."""
+    from server.auth import tenancy
+
+    write_deadline.start()  # before the check that admits the org
+    try:
+        await tenancy.check_registry(org)
+    except OrgSuspendedError:
+        raise OrgSuspendedGrantError(org) from None
+    except OrgNotFoundError:
+        raise _invalid_grant(f"org {org!r} is not registered here") from None
+
+
 async def issue_tokens(
     grant: Grant | Device, client_id: str, since: int, generation: int = 0
 ) -> dict[str, Any]:
@@ -1296,22 +1377,31 @@ async def issue_tokens(
     its access token. A subject revoked since `since` (when the grant was
     issued) gets nothing; that is read from ClickHouse, not this process's
     snapshot, and a failed read raises so the caller puts the credential back.
-    `generation` is the refresh token's place in its session's rotations."""
+    `generation` is the refresh token's place in its session's rotations. An org the
+    registry does not admit gets nothing (`_refuse_unadmitted_org`): these grants mint with
+    no call the gate checks."""
     from server.auth.device import DEVICE_CLIENT_ID
+    from server.auth.login import roles_at_issue
     from server.auth.revocation import subjects_revoked
 
+    await _refuse_unadmitted_org(grant["org"])
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
-    issued_at = int(time.time())  # before the read: a revocation after it postdates the tokens
+    # Before the reads: a revocation after them postdates the tokens. The grant's roles were
+    # read by an earlier request (an authorize, a device sign-in, the last refresh), so
+    # org_admin is read again here. A failed read raises, as a failed revocation read does.
+    roles, issued_at = await roles_at_issue(
+        grant["subject"], grant["org"], list(grant["roles"]), read_must_answer=True
+    )
     if await subjects_revoked([grant["subject"]], issued_at=since):
         raise _invalid_grant("this account's tokens are revoked")
     access = mint_token(
         subject=grant["subject"],
         org=grant["org"],
         namespaces=list(grant["namespaces"]),
-        roles=list(grant["roles"]),
+        roles=roles,
         ttl_seconds=settings.oauth_access_token_ttl_seconds,
         is_service_account=False,
         session_id=grant["family"] or None,
@@ -1337,7 +1427,7 @@ async def issue_tokens(
             "subject": grant["subject"],
             "org": grant["org"],
             "namespaces": list(grant["namespaces"]),
-            "roles": list(grant["roles"]),
+            "roles": roles,
             "exp": issued_at + _REFRESH_TTL,
             "family": grant["family"],
             "generation": generation,
@@ -1670,10 +1760,10 @@ async def _revoke_upstream(grant: Grant | Device) -> None:
 
 
 # A first issue's provisioning decision may take its whole budget and still leave
-# _ISSUE_READS_S for the issue's own reads and writes (subjects_revoked, the grant row,
-# the key swap). A refresh or a first issue runs for at most _REFRESH_DEADLINE_S, a
-# failed one's put-back for _PUT_BACK_S more, each with one undo (claims.UNDO_S): 55 s,
-# inside the SDK's 60-second wait and _ABANDONED_S.
+# _ISSUE_READS_S for the issue's own reads and writes (an org admin's row,
+# subjects_revoked, the grant row, the key swap). A refresh or a first issue runs for at
+# most _REFRESH_DEADLINE_S, a failed one's put-back for _PUT_BACK_S more, each with one
+# undo (claims.UNDO_S): 55 s, inside the SDK's 60-second wait and _ABANDONED_S.
 # not a setting: _REFRESH_DEADLINE_S is derived from it and must stay inside the SDK's wait
 _ISSUE_READS_S = 5.0
 _REFRESH_DEADLINE_S = scim_people.SCIM_DECISION_S + _ISSUE_READS_S
@@ -1705,6 +1795,9 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     try:
         async with asyncio.timeout_at(deadline):
             return await _refresh_session(grant, refresh_token)
+    except OrgSuspendedGrantError:  # kept for reactivation, with any IdP token it rotated
+        await put_back(store.save_refresh(refresh_token, grant))
+        raise
     except OAuthError as e:
         if e.status_code != 503:  # refused for good: no token replaces this one
             await store.retire_refresh(grant)
@@ -1735,6 +1828,8 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
+    # Before the IdP call: a suspended org's refresh rotates no IdP token.
+    await _refuse_unadmitted_org(grant["org"])
     id_token = access_token = ""
     if settings.oauth_login_provider == "oidc":
         grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
@@ -1745,7 +1840,8 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         raise _invalid_grant("single sign-on is off here; sign in again")
     # The grant is a sign-in snapshot; each refresh re-checks the account
     # is still active and re-derives its roles, so neither a released
-    # account nor a removed host rides a rolling 30-day chain.
+    # account nor a removed host rides a rolling 30-day chain (org_admin:
+    # `issue_tokens`).
     roles = await refreshed_roles(grant["subject"], grant["org"], list(grant["roles"]))
     if roles is None:
         await end_session(grant, "account no longer active")

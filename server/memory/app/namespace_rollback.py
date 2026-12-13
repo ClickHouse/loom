@@ -17,7 +17,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.memory.app import suite_holds, webhooks
+from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.suite_gate import Held
@@ -39,7 +39,7 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     from server.memory.app.search import pg_validation
 
     owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
-    await pg_validation.admit(org, [namespace], owed=owed)
+    await pg_validation.admit(org, [namespace], owed=owed, stamps=False)
 
 
 async def earliest_version(
@@ -394,6 +394,8 @@ async def _write(
             policy=policy,
             on_commit=answer.mark_committed,
         )
+        # Each row holds the pairs of the value it went back to.
+        graph_write_marks.note_rows(p.row for p in batch)
 
 
 async def _reinstated(

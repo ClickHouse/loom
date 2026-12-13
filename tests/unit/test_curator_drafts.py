@@ -1,6 +1,8 @@
 """The draft step of an `assist` pass: what ends a question and with which code, what a
 pass remembers of a question it decided, when no call is made, and that nothing is
-written unless every check passed.
+written unless every check passed. A question that is a missing-knowledge report is
+read again before its draft is stored, and its candidate names the report and holds
+none of its words.
 
 The step runs over seams the test answers: the walk's `draftable` questions with their
 passages, a scripted model, the citation check, the dry run of `memory.set`, the review
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,7 +22,10 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import lease_writes
+from server.knowledge.app import report_questions
 from server.knowledge.app.gap_drafts import BuiltGap
+from server.knowledge.app.report_questions import ReportQuestion
+from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.gaps import gap_id
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import (
@@ -60,6 +66,12 @@ def _gap(n: int = 1) -> BuiltGap:
     return BuiltGap(gap_id(ORG, NS, head), head, ())
 
 
+def _report(n: int = 1, problem: str = "") -> ReportQuestion:
+    """An open missing-knowledge report as the walk read it."""
+    text = problem or f"report {n}: nothing says how long a customer may return an order"
+    return ReportQuestion(f"rep-{n:04d}", text, datetime(2030, 2, n, tzinfo=UTC))
+
+
 def _hit(content: str = PASSAGE, *, uri: str = DOC, revision: int = 3, idx: int = 0) -> Any:
     return SimpleNamespace(
         source_uri=uri, revision=revision, chunk_idx=idx, content=content, context="Handbook"
@@ -92,6 +104,11 @@ class _World:
         self.found = True
         self.cited: list[Any] = []
         self.eligibility = ""
+        # How each read of step 8 was asked to count: marked askers alone, or everyone.
+        self.marked_only: list[bool] = []
+        # What the second read of a report answers, or raises, and the reports it read.
+        self.still_open: str | Exception = report_questions.OPEN
+        self.reread: list[str] = []
         # What the dry run answers or raises, and the writes it was sent.
         self.dry_run: Any = MemorySetOutput(
             version=0, memory_key="k", conflict_verdict="clear", noop=True, dry_run=True
@@ -104,13 +121,23 @@ class _World:
         self.clock = 0.0
         self.failures: list[str] = []
 
-    def walk(self, *questions: tuple[BuiltGap, list[Any]]) -> curator_questions.Walk:
+    def walk(
+        self, *questions: tuple[BuiltGap | ReportQuestion, list[Any]]
+    ) -> curator_questions.Walk:
+        """The walk that counted each gap or report of `questions` as `draftable`."""
+        asked = [
+            (
+                curator_questions.of_gap(q)
+                if isinstance(q, BuiltGap)
+                else curator_questions.of_report(q),
+                passages,
+            )
+            for q, passages in questions
+        ]
         return curator_questions.Walk(
-            decided=[
-                (curator_questions.question_hash(g.gap_id), "draftable") for g, _ in questions
-            ],
+            decided=[(question.hash, "draftable") for question, _ in asked],
             built_s=STARTED - 3600,
-            draftable=list(questions),
+            draftable=asked,
         )
 
     async def step(
@@ -170,14 +197,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         verdict = "found" if w.found else "not_in_cited_revision"
         return SimpleNamespace(
             citations=[
-                SimpleNamespace(verdict=verdict, recheck=f"{n}:20:{'a' * 64}", text_sha256="b" * 64)
+                SimpleNamespace(
+                    verdict=verdict,
+                    recheck=f"{n}:20:{'a' * 64}",
+                    text_sha256="b" * 64,
+                    _doc_sha256="c" * 64,
+                )
                 for n, _ in enumerate(citations)
             ]
         )
 
-    async def eligibility(org: str, namespace: str, gap: BuiltGap, built_s: int) -> str:
+    async def eligibility(
+        org: str, namespace: str, gap: BuiltGap, built_s: int, *, marked_only: bool = False
+    ) -> str:
         assert built_s == STARTED - 3600
+        w.marked_only.append(marked_only)
         return w.eligibility
+
+    async def still_open(org: str, namespace: str, report_id: str) -> str:
+        assert (org, namespace) == (ORG, NS)
+        w.reread.append(report_id)
+        if isinstance(w.still_open, Exception):
+            raise w.still_open
+        return w.still_open
 
     async def handle_memory_set(input: MemorySetInput) -> MemorySetOutput:
         w.dry_runs.append(input)
@@ -214,6 +256,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(d.llm_client, "get_llm_client", lambda: w.model())
     monkeypatch.setattr(d, "check_citations", check_citations)
     monkeypatch.setattr(d.questions, "eligibility", eligibility)
+    monkeypatch.setattr(d.report_questions, "still_open", still_open)
     monkeypatch.setattr(d, "handle_memory_set", handle_memory_set)
     monkeypatch.setattr(d.leases, "holding", holding)
     monkeypatch.setattr(d.learnings, "find_candidate", find_candidate)
@@ -251,10 +294,13 @@ async def test_a_draft_is_one_pending_candidate_with_a_pointer_and_no_quote(worl
     assert row["rationale"] == "Drafted from a shared document; requires admin review."
     assert json.loads(row["evidence"]) == {
         "kind": "document",
+        "namespace": NS,
         "key": DOC,
         "version": 3,
         "sha256": "b" * 64,
+        "doc_sha256": "c" * 64,
         "recheck": [f"0:20:{'a' * 64}"],
+        "missed": 0,
         "run_id": pass_run_id(STARTED),
     }
     assert QUOTE not in json.dumps(row, default=str).replace(json.dumps(VALUE), "")
@@ -273,6 +319,29 @@ async def test_a_draft_is_one_pending_candidate_with_a_pointer_and_no_quote(worl
     assert stored["counts"] == {"draftable": 0, "drafted": 1}
     assert list(stored["shown"]) == [question] and len(stored["shown"][question]) == 12
     assert DOC not in json.dumps(stored) and "Returns" not in json.dumps(stored)
+
+
+async def test_a_new_drafts_pointer_carries_the_document_hash(world: _World) -> None:
+    """Fails when the pointer lacks `namespace`, `missed` or `doc_sha256`, loses
+    `run_id`, or is not what the accepted fact keeps as its reference: the document
+    row's hash is what a later read compares the document with."""
+    second = "The prepaid label is valid for fourteen days after it is printed."
+    quotes = [{"passage": 1, "text": QUOTE}, {"passage": 2, "text": second}]
+    world.answers = [_answer(quotes=quotes)]
+    walked = world.walk((_gap(), [_hit(), _hit(second, idx=1)]))
+    await world.step(walked)
+
+    assert _codes(walked) == ["drafted"]
+    (row,) = world.queue.values()
+    pointer = json.loads(row["evidence"])
+    assert (pointer["namespace"], pointer["missed"], pointer["doc_sha256"]) == (NS, 0, "c" * 64)
+    assert pointer["run_id"] == pass_run_id(STARTED)
+    # Two quotes of one revision are one reference with a token each.
+    assert pointer["recheck"] == [f"0:20:{'a' * 64}", f"1:20:{'a' * 64}"]
+    # The accepted fact is graded `cited` and keeps the pointer less the pass.
+    fact = curator_draft_review.fact(ORG, NS, row)
+    (reference,) = citation_pointer.parse(fact._grounding, fact._evidence, NS)
+    assert reference == {k: v for k, v in pointer.items() if k != "run_id"}
 
 
 BAD_OUTPUTS = {
@@ -810,6 +879,29 @@ async def test_a_gap_an_erasure_reached_is_not_drafted_from(world: _World) -> No
     assert walked.shown == {}
 
 
+async def test_step_eight_counts_the_askers_the_walk_counted(world: _World) -> None:
+    """Fails when the draft step counts every asker in a namespace where the walk
+    counted marked askers alone, when it counts marked askers alone in any other, or
+    when a gap whose marked askers fell under the floor since the walk is drafted or
+    remembered."""
+    plain = world.walk((_gap(1), [_hit()]))
+    await world.step(plain)
+    assert world.marked_only == [False] and _codes(plain) == ["drafted"]
+
+    world.marked_only.clear()
+    mirrored = world.walk((_gap(2), [_hit()]))
+    mirrored.marked_only = True
+    await world.step(mirrored)
+    assert world.marked_only == [True] and _codes(mirrored) == ["drafted"]
+
+    world.eligibility = "older_misses"
+    waiting = world.walk((_gap(3), [_hit()]))
+    waiting.marked_only = True
+    await world.step(waiting)
+    assert _codes(waiting) == ["older_misses"] and waiting.shown == {}
+    assert len(world.queue) == 2 and len(world.dry_runs) == 2
+
+
 async def test_only_passages_of_one_revision_of_one_document_are_shown(world: _World) -> None:
     """Fails when a call is shown passages of two documents, which one pointer cannot
     cite, or of a document that records no revision, which no quote can cite."""
@@ -825,6 +917,79 @@ async def test_only_passages_of_one_revision_of_one_document_are_shown(world: _W
     walked = world.walk((_gap(2), [_hit(revision=0)]))
     await world.step(walked)
     assert world.prompts == [] and _codes(walked) == ["no_evidence"] and walked.shown == {}
+
+
+async def test_a_report_s_draft_names_the_report_and_holds_none_of_its_words(world: _World) -> None:
+    """Fails when a column of the candidate holds a word of the report, so the
+    reporter's text would outlive the report in the review queue; when the candidate
+    names a gap or another report; or when the pass row keeps the report's id."""
+    report = _report(1, "MARKER-XYZ nothing says how long a customer may return an order")
+    walked = world.walk((report, [_hit()]))
+    await world.step(walked)
+
+    assert _codes(walked) == ["drafted"]
+    (row,) = world.queue.values()
+    source = "report:rep-0001"
+    assert (row["source_kind"], row["source_resource_id"]) == (CURATOR_DRAFT_KIND, source)
+    assert row["candidate_id"] == curator_drafts.candidate_id(ORG, NS, CURATOR_DRAFT_KIND, source)
+    assert row["memory_key"] == curator_questions.report_draft_key(report.report_id)
+    assert row["memory_key"].startswith("curator/report/")
+    assert (row["status"], row["agent"]) == ("pending", PASS_AGENT)
+    assert json.loads(row["proposed_value"]) == VALUE
+    stored = json.dumps(row, default=str)
+    assert "MARKER-XYZ" not in stored and "nothing says" not in stored
+    # The model was shown the report's text, inside the question's fence.
+    ((_, user, _),) = world.prompts
+    assert user.startswith("QUESTION:\n<<memory question ") and report.problem in user
+    # The report was read again before the write, and no asker was counted for it.
+    assert (world.reread, world.marked_only) == ([report.report_id], [])
+    # The row every viewer reads holds a keyed hash: no report id, no word and no key.
+    kept = json.dumps(walked.metadata())
+    question = curator_questions.report_question_hash(report.report_id)
+    assert list(walked.metadata()["questions"]["by_hash"]) == [question]
+    for private in ("MARKER-XYZ", report.report_id, source, row["memory_key"].split("/")[-1]):
+        assert private not in kept
+    # The accepted fact is the one any draft becomes.
+    fact = curator_draft_review.fact(ORG, NS, row)
+    assert (fact.source_class, fact.source_trace) == ("derived", f"curator:{row['candidate_id']}")
+    assert (fact.memory_key, fact.agent) == (row["memory_key"], PASS_AGENT)
+
+
+async def test_a_report_erased_during_the_pass_gets_no_draft(world: _World) -> None:
+    """Fails when a report an erasure deleted between the walk and the write still gets
+    its draft, or when the question is remembered as decided: the code is `erasure`."""
+    world.still_open = report_questions.GONE
+    walked = world.walk((_report(), [_hit()]))
+    await world.step(walked)
+    assert _codes(walked) == ["erasure"] and walked.shown == {}
+    assert world.queue == {} and world.dry_runs == [] and world.reread == ["rep-0001"]
+
+
+async def test_a_report_closed_during_the_pass_gets_no_draft(world: _World) -> None:
+    """Fails when a report that was resolved, dismissed or sent back for evidence
+    between the walk and the write still gets its draft: the code is `report_closed`,
+    and no hash is kept, since a closed report is not read again."""
+    world.still_open = report_questions.CLOSED
+    walked = world.walk((_report(), [_hit()]), (_gap(), [_hit()]))
+    await world.step(walked)
+    # The gap after it is drafted as ever.
+    assert _codes(walked) == ["report_closed", "drafted"]
+    assert list(walked.shown) == [curator_questions.question_hash(_gap().gap_id)]
+    assert len(world.queue) == 1 and len(world.dry_runs) == 1
+    assert codes.QUESTION_REPORT_CLOSED not in codes.DRAFT_DECIDED
+    assert codes.QUESTION_SENSITIVE_REPORT not in codes.DRAFT_DECIDED
+
+
+async def test_a_second_read_that_fails_stores_no_draft(world: _World) -> None:
+    """Fails when a report that could not be read again is drafted anyway: an erased or
+    closed report would then get a draft. The code is `store_busy`, so the next pass
+    takes the report up again."""
+    world.still_open = ConnectionError("no answer")
+    walked = world.walk((_report(), [_hit()]))
+    await world.step(walked)
+    assert _codes(walked) == ["store_busy"] and walked.shown == {}
+    assert world.queue == {} and world.dry_runs == []
+    assert world.failures == ["draft: no answer"]
 
 
 async def test_every_code_of_the_step_has_a_title_and_one_group() -> None:

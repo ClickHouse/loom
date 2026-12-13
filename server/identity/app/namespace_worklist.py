@@ -25,7 +25,7 @@ from server.identity.api.models_worklist import (
 from server.identity.app.request_scope import request_scope
 from server.memory.app import worklist
 from server.memory.app.search import pg_validation
-from server.memory.domain.worklist import SERVED_COVERS, Caller
+from server.memory.domain.worklist import GRADED_COVERS, SERVED_COVERS, Caller
 from server.operations.base import Role
 from server.settings import settings
 
@@ -83,6 +83,11 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         entries=[WorklistEntry(**vars(entry)) for entry in found.entries],
         not_listed=[WorklistNotListed(**vars(kind)) for kind in found.not_listed],
         unknown_kinds=found.unknown_kinds,
-        served_recorded=found.served_recorded,
+        served_recorded=found.served_total > 0,
         served_covers=SERVED_COVERS,
+        served_total=found.served_total,
+        runs_evidence=found.runs_evidence,
+        graded_covers=GRADED_COVERS,
+        fallback_steward=found.fallback_steward,
+        fallback_problem=found.fallback_problem,
     )

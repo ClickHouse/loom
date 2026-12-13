@@ -47,6 +47,7 @@ TARGETED_MEMORY = {
     "memory.evidence",
     "memory.reject",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "consolidations.list",
     "memory.agents_list",
     "memory.health",

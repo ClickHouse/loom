@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from server.code.app.index import erasing
 from server.code.app.index.coverage_import import CoverageImportResult, import_from_settings
+from server.core import org_registry
 from server.workers import pass_context
 
 log = logging.getLogger("loom.workers.code_coverage_import")
@@ -29,7 +30,13 @@ async def run_pass() -> CoverageImportPass:
 
     wanted = settings.code_coverage_namespace_set()
     out = CoverageImportPass()
-    repos = [cfg for cfg in configured_repos() if cfg.namespace in wanted]
+    # An org that is not active on this cell waits; a shut cell gate takes no entry.
+    refused = await org_registry.work_refused()
+    repos = [
+        cfg
+        for cfg in configured_repos()
+        if cfg.namespace in wanted and org_registry.takes_work(cfg.org, refused)
+    ]
     if not repos:
         pass_context.mark_idle()
         return out

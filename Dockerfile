@@ -259,6 +259,7 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=900s --retries=3 \
 # The web tier: scripts/serve.sh says how it starts and stops. On SIGTERM Loom
 # answers not-ready for LOOM_SHUTDOWN_READY_DELAY_S (15 s) while it serves, uvicorn
 # then waits at most LOOM_GRACEFUL_SHUTDOWN_S (10 s) for in-flight requests, the
-# lifespan drains take at most 40 s (server/boot.py SHUTDOWN_DRAIN_BUDGET_S), and
-# participant retirement runs last: compose's stop_grace_period is 75 s.
+# lifespan drains take at most 40 s (server/core/instances.py
+# SHUTDOWN_DRAIN_BUDGET_S), and participant retirement runs last: compose's
+# stop_grace_period is 75 s.
 CMD ["/app/scripts/serve.sh"]

@@ -26,7 +26,9 @@ from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.repos import registry_unread
+from server.core.datetimes import utc_now
 from server.core.llm_free import reads_llm_free
+from server.core.past_time import KindCoverage, todays_coverage
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -133,7 +135,7 @@ async def execute_duplicate_check(plan: DuplicateCheckPlan) -> TrackerDuplicateC
         try:
             inputs = [input.model_copy(update={"namespace": ns}) for ns in plan.targets] or [input]
             out = await _checked(inputs, wall, int(input.top_k))
-            return await _with_links(
+            out = await _with_links(
                 out,
                 input.org,
                 inputs[0].namespace,
@@ -143,10 +145,29 @@ async def execute_duplicate_check(plan: DuplicateCheckPlan) -> TrackerDuplicateC
                 title,
                 cache=plan.cache,
             )
+            return out if wall is None else _walled(out, wall, str(input.namespace or ""))
         finally:
             dl.end_deadline(deadline)
             if pr_task is not None and not pr_task.done():
                 pr_task.cancel()
+
+
+# Why a walled answer is at `identified`, not `exact`.
+_WALLED = "which items existed and whether each was closed are as of the instant"
+
+
+def _walled(out: Any, wall: datetime, namespace: str) -> Any:
+    """`out` with the coverage block of a replay walled at `wall`: the candidates are the
+    items created before it, each with its open or closed state then, and their titles,
+    texts, vectors and the thresholds are today's. On a copy: `out` may be remembered."""
+    block = todays_coverage(
+        wall,
+        namespace=namespace,
+        kind=KindCoverage(kind="tracker", level="identified", reason=_WALLED),
+        todays=["ranking", "vectors", "access", "title"],
+        now=utc_now(),
+    )
+    return out.model_copy(update={"coverage": block})
 
 
 def _start_pr_check(org: str, code_ns: str, title: str, body: str) -> Any:

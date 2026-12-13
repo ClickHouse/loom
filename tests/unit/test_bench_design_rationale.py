@@ -28,7 +28,7 @@ from bench.design_rationale.llm import (
 )
 from bench.design_rationale.loom import EXTRACT_TIMEOUT_S, PRE_EDIT_BUDGET, Loom
 from bench.design_rationale.taskset import Document, TaskSetError, load, parse_key, parse_sample
-from server.knowledge.app.writes import _chunk_text
+from server.knowledge.app.writes import chunk_text
 from server.memory.app.decision_extract import _windows
 from server.memory.app.for_file import render_block
 from server.memory.domain import decision_extract as dx
@@ -497,7 +497,7 @@ def test_the_extraction_estimate_covers_every_window_the_extractor_reads():
     body = "\n\n".join(f"Paragraph {i} " + "word " * 60 for i in range(80))
     doc = Document("long", "u", "Long", f"# Title\n\n{body}\n\n## Tail\n\n" + "end " * 300)
     for window_chars in (500, 1000, 2900, 6000):
-        chunks = [CorpusChunk("u", c.idx, c.text, c.section_path) for c in _chunk_text(doc.content)]
+        chunks = [CorpusChunk("u", c.idx, c.text, c.section_path) for c in chunk_text(doc.content)]
         read = len(_windows(chunks, set(), window_chars))
         calls, tin, tout = run.extraction_estimate(doc, window_chars)
         # Per window: two reads (a window read again) and one support check.
@@ -1920,3 +1920,17 @@ def test_citation_recall_counts_the_claims_of_a_and_d_and_no_other_kind():
     out = score.arm_summary(rows)
     assert out["citation_recall"] == round((3 + 1) / (4 + 6), 4)
     assert out["citation_precision"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Past-session turns (quotes, not current facts; ...)\n  - [session:s-1#4 2026-12-01] hi",
+        "Past-session turns: No past-session turn matched.",
+    ],
+)
+def test_the_memory_section_ends_where_the_past_session_turns_start(tail):
+    from bench.design_rationale.loom import memory_section
+
+    text = f"5 memory hits\nMemory hits:\n  - deploy_rule: retry once\n{tail}"
+    assert memory_section(text) == "5 memory hits\nMemory hits:\n  - deploy_rule: retry once"

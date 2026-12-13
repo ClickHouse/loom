@@ -23,13 +23,16 @@ import httpx
 import pytest
 
 from server.core.ch import get_client
+from server.core.vectors.index import build as engine
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
-from server.knowledge.app import vector_index_state
-from server.knowledge.domain import vector_index as vi
-from server.knowledge.store import vector_index as repo
-from tests.integration import _vector_index
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+
+pytestmark = pytest.mark.oldest_clickhouse
 
 NS = "docs"
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
@@ -126,21 +129,22 @@ async def _turned_off(org: str) -> str:
     every search of the test has read the method by the time this runs, and the fill
     statements of its build ran in this process and have returned."""
 
-    async def no_fill_runs(org: str, namespaces: Any) -> float:
+    async def no_fill_runs(spec: vi.IndexSpec, org: str, namespaces: Any) -> float:
         return 0.0
 
     ch = get_client()
     await ch.connect()
-    whole_after_ms, build.whole_after_ms = build.whole_after_ms, lambda: 0
-    unread_after_ms, build.unread_after_ms = build.unread_after_ms, lambda: 0
-    fill_wait = vector_index_state.fill_wait_seconds
-    vector_index_state.fill_wait_seconds = no_fill_runs
+    whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
+    unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
+    fill_wait = index_state.fill_wait_seconds
+    index_state.fill_wait_seconds = no_fill_runs
     try:
-        return await build.turn_off(await repo.build_state(org, NS))
+        state = await index_state.build_state(DOCUMENT_INDEX, org, NS)
+        return await engine.turn_off(build.DOCUMENTS, state)
     finally:
-        build.whole_after_ms = whole_after_ms
-        build.unread_after_ms = unread_after_ms
-        vector_index_state.fill_wait_seconds = fill_wait
+        engine.whole_after_ms = whole_after_ms
+        engine.unread_after_ms = unread_after_ms
+        index_state.fill_wait_seconds = fill_wait
         await ch.disconnect()
 
 
@@ -174,7 +178,8 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     assert (again["changed"], again["state"]) == (False, "building"), again
 
     # The build copies the documents the namespace held before the set.
-    state = await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
+    async with _in_process.stores():
+        state = await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
     assert state.detail["rows"] == chunks, state.detail
     through = await ns.ranked_by(query, "hnsw")
     assert through["vector_index_skipped"] == [] and "degraded" not in through

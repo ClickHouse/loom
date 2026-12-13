@@ -84,6 +84,7 @@ _VIEWER_WRITES = (
     "code.outcome",
     "code.coverage.watch",
     "namespace.mark_seen",
+    "memory.instructions_sync",
 )
 
 

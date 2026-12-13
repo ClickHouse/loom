@@ -372,6 +372,7 @@ _SEQUENTIAL_TABLES = (
     "documents",
     "skills",
     "chunk_vector_state",
+    "audit_log",
 )
 
 
@@ -383,9 +384,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     retry, a ready-event check, the document bucket's walk or user erasure, a
     knowledge delete's read after a restore, a knowledge head's check, an erasure's
     evidence read, the originals sweep's read, a skill save's compare-and-set and
-    per-namespace bounds, a skill fetch's archive gate, a vector index reset or the
-    state read of a write an erasure overtook on one replica can miss another's
-    write. SharedMergeTree and one server are exact."""
+    per-namespace bounds, a skill fetch's archive gate, a vector index reset, the
+    state read of a write an erasure overtook or an audit verifier pass on one replica
+    can miss another's write. SharedMergeTree and one server are exact."""
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
         "AND table IN {tables:Array(String)} AND total_replicas > 1 AND table IN ("
@@ -408,9 +409,37 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         "coverage ready event, the document bucket's walk or user erasure, a knowledge "
         "delete's read after a restore, a knowledge head's check, an erasure's evidence "
         "read, the originals sweep's read, a skill save's compare-and-set and "
-        "per-namespace bounds, a skill fetch's archive gate, a vector index reset or the "
-        "state read of a write an erasure overtook on one replica can miss another's "
-        "write. Send every Loom process to one replica.",
+        "per-namespace bounds, a skill fetch's archive gate, a vector index reset, the "
+        "state read of a write an erasure overtook or an audit verifier pass on one "
+        "replica can miss another's write. Send every Loom process to one replica.",
+    )
+
+
+def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
+    """The `block_number_columns` doctor line: WARN naming each table a migration set
+    the block-number columns on that exists without them. Either a migration is pending,
+    or a ClickHouse that sets them only at creation refused the migration's ALTER on a
+    table that held rows (`server/core/schema/block_columns.py`)."""
+    from server.core.schema import block_columns
+
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            block_columns.LACKING_SQL + " FORMAT JSONEachRow",
+            {"db": database(), "tables": block_columns.declared_tables()},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("block_number_columns", WARN, f"could not read system.tables: {e}")
+    if not rows:
+        return ("block_number_columns", PASS, "every table a migration sets them on carries them")
+    tables = ", ".join(f"loom.{r['name']}" for r in rows)
+    return (
+        "block_number_columns",
+        WARN,
+        f"{tables}: without the block-number columns. `loom migrate` sets them where a "
+        "migration is pending. On a ClickHouse that sets them only at creation, a table "
+        "that held rows keeps its layout: a retention restamp of it runs as an ALTER UPDATE "
+        "mutation, as on a server without lightweight updates, and no action is needed.",
     )
 
 
@@ -426,6 +455,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "trusted_proxies",
                 "keeper",
                 "replica_consistency",
+                "block_number_columns",
             )
         ]
     return [
@@ -434,6 +464,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
+        _doctor_block_columns_check(settings),
     ]
 
 
@@ -480,12 +511,14 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
 def _doctor_tier_failures() -> tuple[Any, ...] | None:
     """The failing code-index tiers as `/v1/health` reports them, read once from
     ClickHouse; None when they cannot be read (ClickHouse down or slow past 5 s, or the
-    registry unread): the doctor then says nothing of them."""
+    registry unread): the doctor then says nothing of them. The same read fills the
+    out-of-date coverage gaps (`event_coverage_gaps.gaps`)."""
     import asyncio
 
     from server.code.app.index import repo_registry, tier_health
     from server.core import settings_overrides
     from server.core.ch import get_client
+    from server.memory.app import event_coverage_gaps
     from server.settings import settings
 
     if not settings.code_intel_enabled or not settings.ch_host:
@@ -499,6 +532,7 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
                 return None  # which entries are configured is unknown: say nothing
             await settings_overrides.refresh()  # the thresholds `/v1/health` grades with
             await tier_health.refresh_failing()
+            await event_coverage_gaps.refresh()
             return tier_health.problem_rows()
         finally:
             first = sys.exception()
@@ -548,14 +582,16 @@ def _read_code_registry() -> None:
 
 def _doctor_problems() -> list[Any]:
     """The shared problem list as the doctor sees it: settings, and the failing
-    code-index tiers read once from ClickHouse — no probed dim, breaker, lease or
-    ledger before boot. When that read runs (code intelligence on, ClickHouse and the
+    code-index tiers and out-of-date coverage gaps read once from ClickHouse, with
+    their repositories and forge hosts named — no probed dim, breaker, lease or ledger
+    before boot. When that read runs (code intelligence on, ClickHouse and the
     registry read) it first adopts the deployment's runtime setting overrides, so every
     problem is graded as the server grades it; otherwise the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
         from server.code.domain.index.repos import known_repo_count
+        from server.memory.app import event_coverage_gaps
         from server.observability.problems import HealthState, Problem, collect_problems
         from server.settings import settings
 
@@ -574,6 +610,8 @@ def _doctor_problems() -> list[Any]:
                 ch_reader_error=detail if status == "failing" else "",
                 code_tier_failures=tiers,
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
+                out_of_date_gaps=event_coverage_gaps.gaps(),
+                out_of_date_names=True,  # only the operator runs the doctor
             ),
         )
         if status == "not_probed" and detail:

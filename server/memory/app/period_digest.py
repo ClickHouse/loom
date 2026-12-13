@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.embedding.documents import document_vector
@@ -312,11 +312,13 @@ async def _fetch_namespaces(ch: Any, cfg: PeriodDigestConfig) -> list[dict[str, 
     if cfg.namespace_filter is not None:
         scope += " AND s.namespace = {ns_f:String}"
         params["ns_f"] = cfg.namespace_filter
-    # A switched-off org's sessions wait unpicked, leaving the pass's slots to others.
-    off = await customer.switched_off_orgs()
-    if off:
-        scope += " AND NOT has({off:Array(String)}, s.org)"
-        params["off"] = sorted(off)
+    # A switched-off org's sessions wait unpicked, leaving the pass's slots to others, and
+    # so do those of an org that is not active on this cell.
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return []
+    off = await customer.switched_off_orgs() | set(refused)
+    scope += org_registry.ch_refused_sql("s.org", sorted(off), params, "off")
     opt_in = (
         """
         INNER JOIN loom.namespaces AS n FINAL

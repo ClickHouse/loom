@@ -114,6 +114,11 @@ An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
 It marks tools the listing carries and adds none: on the listing of code tools
 alone, a named tool outside the code tools is not listed.
 
+The entries of `loom_code_read` and `loom_op` set `_meta["anthropic/maxResultSizeChars"]`
+to 100,000, on every listing that carries them: a client that saves a long text
+result to a file and hands the model its path (Claude Code past 50,000 characters)
+shows a long reply of these tools inline.
+
 Compact coding connections list grep's main inputs for reading enclosing
 definitions. Use `mode: "files"` to list matching paths. Where `loom_op` is
 listed, use it with `{"op": "help", "query": "code.grep"}` to find controls for
@@ -412,11 +417,11 @@ listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by
 A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
 of every listing, callable by name:
 
-| Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                 |
-| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                           |
-| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments. A key either form does not read (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT` and runs nothing, and a non-object `arguments` is `INVALID_PARAMS`, as for a listed tool. |
+| Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                            |
+| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
 
 `loom_search` is the registry's `search.query` operation (`POST /v1/search.query`
 over HTTP, the same sections without the text summary). Over MCP it runs the same
@@ -427,6 +432,26 @@ own listed schema, its lenient options (an out-of-range `top_k` or an unknown
 result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
+
+`reviewed_only: true` keeps only the memory rows a person other than their writer
+verified. The answer's text counts the memory hits as verified by another person and
+names what was not searched,
+`Not searched (reviewed_only): knowledge, profile, conversations, tracker`
+([reviewed rows only](../features/unified-search.md#reviewed-rows-only)). The
+`loom_context_pack` tool takes the same argument, and the last line of its text names
+the sections left out
+([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+
+The text prints the other definitions of a disputed definition under it, each as an
+item with its own writer and a lead that prefers none, and the first such item names
+`memory.definitions.disputes`, the read that lists every definition of the name. When
+a disputed definition's dispute object reads `incomplete`, the last printed of the
+definitions that share a key with it ends with
+`(disputed: the definitions of this name may not all be shown in full)`
+([reading the memory section](../features/unified-search.md#reading-the-memory-section)).
+The structured result keeps the hit's `use_guidance.definition_dispute`, as the
+`loom_context_pack` result keeps it in its `use_guidance` list, whose `rendered` prints
+the same items.
 
 **Hidden ops** (`_MCP_HIDDEN_OPS` in `server/operations/toolsets.py`) are neither
 listed nor callable over MCP: the per-store searches `loom_search` replaces

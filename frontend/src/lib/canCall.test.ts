@@ -17,9 +17,10 @@ vi.mock("../api", async (importOriginal) => ({
 const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@example.com", org: "dev", roles });
 
 describe("canCall", () => {
-  it("proposal decisions require an administrator", () => {
+  it("a writer reaches proposal decisions: in its own namespace it decides its session memories", () => {
     expect(canCall("memory.proposal_decide", "admin", user(["ADMIN"]))).toBe(true);
-    expect(canCall("memory.proposal_decide", "writer", user(["WRITER"]))).toBe(false);
+    expect(canCall("memory.proposal_decide", "writer", user(["WRITER"]))).toBe(true);
+    expect(canCall("memory.proposal_decide", "viewer", user(["VIEWER"]))).toBe(false);
   });
   it("an unknown role never sends a request — the token-only principal's case", () => {
     expect(canCall("conflicts.list", null, user(["VIEWER"]))).toBe(false);
@@ -113,6 +114,14 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.source.rotate", viewer, token(["ADMIN"], ["*"]))).toBe(true);
     const pending = row({ my_status: "pending" });
     expect(canCallOn("knowledge.add", pending, token(["WRITER"], ["code-x"]))).toBe(false);
+  });
+
+  it("a delegated token: the role its gate admits (`my_role`) alone, whatever its claim", () => {
+    const delegated = (namespaces: string[]): WhoAmI => ({ ...token(["ADMIN"], namespaces), delegated: true });
+    expect(canCallOn("knowledge.add", row(), delegated(["*"]))).toBe(false);
+    expect(canCallOn("knowledge.add", row({ my_role: "viewer" }), delegated(["code-x"]))).toBe(false);
+    expect(canCallOn("knowledge.add", row({ my_role: "writer" }), delegated(["code-x"]))).toBe(true);
+    expect(canCallOn("knowledge.add", row({ my_role: "viewer" }), token(["ADMIN"], ["*"]))).toBe(true);
   });
 
   it("a platform_admin the token does not wield claims writer on a namespace it covers", () => {

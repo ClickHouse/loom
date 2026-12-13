@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from server.core import rmt_carry
 from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -31,6 +32,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_sql,
 )
 from server.knowledge.domain.section_value import is_noise
+from server.knowledge.store import chunk_terms
 
 # Liveness for a statement of this module, which reads the one namespace it binds as
 # `ns`; the second form is for a statement that also fixes the model it binds as `em`.
@@ -464,6 +466,7 @@ async def copy_revision(
     to_namespace: str,
     to_version: int,
     to_revision: int,
+    stamp: tuple[int, int, int],
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of the source's `revision`, of any version up to
@@ -481,20 +484,26 @@ async def copy_revision(
         "to_ns": to_namespace,
         "to_v": to_version,
         "to_rev": to_revision,
+        "rd": stamp[0],
+        "ord": stamp[1],
+        "wd": stamp[2],
     }
     picked = f"namespace = {{ns:String}} AND {SERVED_SQL}"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them.
+    # against for a later move of them. `stamp` is the target's retention stamps
+    # (`retention_days`, `org_retention_days`, `warm_days`), never the source's.
+    # The copies' postings are written by the view (`mirrored_insert_settings`).
     await ch.execute(
         "INSERT INTO loom.chunks SELECT * REPLACE ({to_ns:String} AS namespace,"
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
-        " now() AS created_at)"
+        " now() AS created_at, {rd:UInt16} AS retention_days,"
+        " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days)"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {picked})",
         params=params,
-        settings={"async_insert": 0},
+        settings=mirrored_insert_settings(),
     )
     row = await ch.query_one(
         "SELECT countIf(namespace = {ns:String}) AS here,"
@@ -598,7 +607,7 @@ async def delete_versions(
 ) -> None:
     """Delete the chunk rows of these (source, version) pairs: a write's own chunks of a
     document an erasure removed since it was read, so its text and author do not outlive
-    the erasure as retired rows."""
+    the erasure as retired rows. Their postings follow them (`chunk_terms.delete_versions`)."""
     if not versions:
         return
     ch = ch or _default_client()
@@ -608,6 +617,7 @@ async def delete_versions(
         "SETTINGS lightweight_deletes_sync = 2",
         params={"org": org, "ns": namespace, "rows": [(u, int(v)) for u, v in versions]},
     )
+    await chunk_terms.delete_versions(org, namespace, versions, ch=ch)
 
 
 async def retire_versions(
@@ -842,8 +852,10 @@ async def insert_chunks(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Bulk insert. async_insert=0 so chunks are immediately visible to
-    the next search.
+    """Bulk insert, committed before it returns, so chunks are immediately visible to
+    the next search. The view `loom.chunk_terms_mv` writes each chunk's postings inside
+    the insert, so it is sent with `mirrored_insert_settings`: a retry of the batch is
+    dropped on loom.chunks and still completes a view write that failed.
     """
     ch = ch or _default_client()
     if not rows:
@@ -851,7 +863,7 @@ async def insert_chunks(
     await ch.insert(
         "loom.chunks",
         cast(list[dict[str, Any]], rows),
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
+        settings=mirrored_insert_settings(),
     )
     return len(rows)
 

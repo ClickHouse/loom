@@ -167,17 +167,109 @@ def test_an_op_the_base_does_not_serve_takes_no_bar() -> None:
 
 def test_the_plan_sends_the_new_op_last_on_keys_of_its_own() -> None:
     # Fails when adding memory.amend changes a call of the slots before it, or an amend
-    # names a key another call deleted or revised.
+    # names a key another call deleted or revised. Only the redactions follow it.
     steps = write_parity.plan(5000, 10)
     slots = [slot for slot, _c, _calls in steps]
-    assert slots[-2:] == ["memory.amend/sequential", "memory.amend/concurrent"]
-    assert slots[-3] == "knowledge.restore/sequential"
-    amended = [c["n"] for _s, _c, calls in steps[-2:] for c in calls]
-    earlier = {c["n"] for _s, _c, calls in steps[:-2] for c in calls if "n" in c}
+    assert slots[-5:-3] == ["memory.amend/sequential", "memory.amend/concurrent"]
+    assert slots[-6] == "knowledge.restore/sequential"
+    amended = [c["n"] for _s, _c, calls in steps[-5:-3] for c in calls]
+    earlier = {c["n"] for _s, _c, calls in steps[:-5] for c in calls if "n" in c}
     assert len(amended) == len(set(amended)) == 200 and not earlier & set(amended)
-    body = write_parity.request_body(steps[-1][2][0], {})
+    body = write_parity.request_body(steps[-4][2][0], {})
     assert body["memory_key"] == f"k/{amended[100]}" and body["valid_from"] < body["valid_to"]
     assert steps == write_parity.plan(5000, 10), "the plan is not the same in every round"
+
+
+def test_the_plan_ends_with_the_redactions() -> None:
+    # Fails when a redaction names a key another call wrote, when a promoted version is
+    # redacted while it is still its key's head, or when the redactions change a call
+    # before them.
+    steps = write_parity.plan(5000, 10)
+    by_slot = {slot: calls for slot, _c, calls in steps}
+    assert [slot for slot, _c, _calls in steps[-3:]] == [
+        "memory.redact/sequential",
+        write_parity.REWRITE,
+        "memory.redact/promoted",
+    ]
+    assert [c for _s, c, _calls in steps[-3:]] == [1, 1, 1]
+    stored = [c["n"] for c in by_slot["memory.redact/sequential"]]
+    earlier = {c["n"] for _s, _c, calls in steps[:-3] for c in calls if "n" in c}
+    assert len(stored) == len(set(stored)) == 20 and not earlier & set(stored)
+    promoted = [c["n"] for c in by_slot["memory.promote/sequential"]]
+    rewritten = by_slot[write_parity.REWRITE]
+    assert [c["n"] for c in rewritten] == promoted[:10]
+    assert {c["op"] for c in rewritten} == {"memory.update"}
+    assert [c["n"] for c in by_slot["memory.redact/promoted"]] == promoted[:10]
+    # The whole plan sends the brief's counts.
+    whole = {slot: len(calls) for slot, _c, calls in write_parity.plan(250_000, 1)}
+    assert (whole["memory.redact/sequential"], whole["memory.redact/promoted"]) == (200, 100)
+    # A redaction names the memory and the version, the version as a string.
+    key = f"k/{stored[0]}"
+    body = write_parity.request_body(
+        by_slot["memory.redact/sequential"][0], {key: "id-1"}, {key: 1_796_819_007_320_121_708}
+    )
+    assert body == {
+        "org": write_parity.scale_load.SINGLE_ORG,
+        "memory_id": "id-1",
+        "version": "1796819007320121708",
+    }
+
+
+def _both(
+    redact: tuple[float, float], promoted: tuple[float, float], p99: float | None = None
+) -> dict[str, Any]:
+    """A round of the two redaction slots, each with its p50 and p95. The promoted
+    slot's 100 calls have that p50 and p95 and, when given, that p99."""
+    p50, p95 = promoted
+    slow = [p95] * 6 if p99 is None else [p95] * 4 + [p99] * 2
+    return {
+        "memory.redact/sequential": _round(*redact)[SLOT],
+        "memory.redact/promoted": {**_round(p50, p95)[SLOT], "ms": [p50] * 94 + slow},
+    }
+
+
+def test_a_redaction_of_a_promoted_version_is_held_to_the_budget() -> None:
+    # Fails when the promoted slot is held to a ratio bar or a noise limit, when a
+    # build B whose p99 is over the op's budget passes on a p50 and a p95 inside it, or
+    # when memory.redact of a version never promoted is held to the hot-path bar.
+    budget = float(write_parity.OP_BUDGETS_P99_MS["memory.redact"])
+    slot = "memory.redact/promoted"
+    quiet = _both((100.0, 120.0), (100.0, 120.0))
+    # The promoted slot is three times slower on B and noisy on A: neither fails it.
+    a = [quiet] * 11 + [_both((100.0, 120.0), (160.0, 200.0))]
+    b = [_both((120.0, 140.0), (300.0, 360.0), budget - 50)] * 6
+    report = compare(_Rounds(a, b))
+    part = report["comparison"]
+    assert report["noise"]["valid"] is True and report["exit_code"] == 0
+    assert list(part["verdicts"]) == ["memory.redact/sequential"] and slot not in part["ratios"]
+    assert part["verdicts"]["memory.redact/sequential"]["bar"] == "administrative act"
+    assert part["budgeted"][slot] == {
+        "budget_ms": budget,
+        "builds": {"A": {"p50": 100.0, "p95": 120.0}, "B": {"p50": 300.0, "p95": 360.0}},
+        "p99_ms": budget - 50,
+        "verdict": "pass",
+    }
+    lines = write_parity.verdict_lines(report, "clickhouse")
+    assert any(
+        line.startswith(f"comparison {slot} clickhouse: budget {budget:.0f} ms")
+        and f"build B p50 300.000 ms, p95 360.000 ms; build B p99 {budget - 50:.3f} ms: pass"
+        in line
+        for line in lines
+    )
+    # The budget is a p99: a p95 under it does not pass calls whose p99 is over it.
+    over = [_both((120.0, 140.0), (300.0, budget - 20), budget + 200)] * 6
+    report = compare(_Rounds([quiet] * 12, over))
+    assert report["comparison"]["budgeted"][slot]["p99_ms"] == budget + 200
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "fail"
+    assert report["exit_code"] == 1
+    # The p99 is of build B's calls pooled over its rounds: one slow round in six is 2
+    # calls in 600, under the 1% a p99 leaves out, and four slow rounds are over it.
+    inside = _both((120.0, 140.0), (300.0, 360.0))
+    slow = _both((120.0, 140.0), (300.0, 360.0), budget + 200)
+    report = compare(_Rounds([quiet] * 12, [slow] + [inside] * 5))
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "pass"
+    report = compare(_Rounds([quiet] * 12, [slow, slow, inside] * 2))
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "fail"
 
 
 def _statement(shape: str, **settings: str) -> dict[str, Any]:

@@ -1,10 +1,11 @@
-"""Session-content admission uses global durable state before reading payloads."""
+"""Session-content admission uses global durable state before a payload is checked,
+validated or kept."""
 
 from __future__ import annotations
 
 import asyncio
 from functools import partial
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
@@ -567,15 +568,22 @@ async def test_cancellation_during_durable_repair_is_not_an_admission(monkeypatc
             await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
 
 
+# What a body carries that an undeclared request must leave nowhere.
+_PRIVATE_BODY = {"malformed": "private-canary"}
+
+
 @pytest.mark.parametrize("declared", [False, True])
-async def test_http_protection_runs_after_authentication_before_body_or_validation(
+async def test_http_protection_runs_after_the_early_charge_before_body_checks_or_validation(
     monkeypatch, declared
 ):
+    """Fails when protection runs before the token is verified and the early rate charge
+    is drawn from the parsed body (the charge precedes every gate that reads a store), or
+    when the body of an undeclared request reaches its checks or its answer."""
     from fastapi import HTTPException, Request, Response
 
     from server.transport import http
 
-    class ReachedBody(Exception):
+    class ReachedChecks(Exception):
         pass
 
     phases = []
@@ -584,23 +592,42 @@ async def test_http_protection_runs_after_authentication_before_body_or_validati
         phases.append("authenticated")
         return None
 
-    async def body(*args):
-        phases.append("body")
-        raise ReachedBody()
+    async def parsed(*args):
+        phases.append("parsed")
+        return _PRIVATE_BODY
+
+    charge, protection = http._charge, gates.session_content
+
+    def charged(*args):
+        phases.append("charged")
+        return charge(*args)
+
+    async def protected(op, auth):
+        phases.append("protection")
+        await protection(op, auth)
+
+    def checks(*args):
+        phases.append("checks")
+        raise ReachedChecks()
 
     monkeypatch.setattr(http, "_extract_auth", authenticate)
-    monkeypatch.setattr(http, "_read_body", body)
+    monkeypatch.setattr(http, "_parse_body", parsed)
+    monkeypatch.setattr(http, "_charge", charged)
+    monkeypatch.setattr(gates, "session_content", protected)
+    monkeypatch.setattr(http, "_checked_body", checks)
     monkeypatch.setattr(mirror_latch, "enabled", AsyncMock(return_value=True))
     scope = {"type": "http", "headers": []}
     endpoint = http._make_endpoint(OPERATIONS_BY_NAME["conversation.create"])
     headers = [(b"x-loom-session-protection", b"v1")] if declared else []
     with request_declaration({"headers": headers}):
-        with pytest.raises(ReachedBody if declared else HTTPException) as refused:
+        with pytest.raises(ReachedChecks if declared else HTTPException) as refused:
             await endpoint(Request(scope), Response())
     if not declared:
         assert refused.value.status_code == 409
         assert refused.value.detail["code"] == "SESSION_PROTECTION_REQUIRED"
-    assert phases == (["authenticated", "body"] if declared else ["authenticated"])
+        assert "private" not in str(refused.value.detail)
+    admitted = ["authenticated", "parsed", "charged", "protection"]
+    assert phases == ([*admitted, "checks"] if declared else admitted)
 
 
 async def test_http_authentication_refusal_precedes_the_deployment_read(monkeypatch):
@@ -703,32 +730,49 @@ async def test_unit_store_seam_runs_real_absence_proofs_and_observes_later_enabl
         assert world.counts["barrier"] == 3 and not world.leases
 
 
-async def test_unit_store_unreadability_refuses_before_http_body(monkeypatch, mirror_latch_world):
+def _private_http_body(monkeypatch):
+    """An endpoint whose parsed body is `_PRIVATE_BODY`: the mock that stands for the
+    body's checks, and the mock that stands for the ledger."""
+    from server.transport import http
+
+    monkeypatch.setattr(http, "_extract_auth", AsyncMock(return_value=None))
+    monkeypatch.setattr(http, "_parse_body", AsyncMock(return_value=_PRIVATE_BODY))
+    checks = Mock(side_effect=AssertionError("private body must not be checked"))
+    monkeypatch.setattr(http, "_checked_body", checks)
+    ledger = Mock()
+    monkeypatch.setattr(http, "_emit_event", ledger)
+    return checks, ledger
+
+
+async def test_unit_store_unreadability_refuses_before_the_http_body_is_checked(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when the endpoint checks or ledgers the parsed body of a request whose
+    proof distrusted the store, or answers with any of it."""
     from fastapi import HTTPException, Request, Response
 
     from server.transport import http
 
     world = mirror_latch_world
     world.fault = "wrong_engine"
-    monkeypatch.setattr(http, "_extract_auth", AsyncMock(return_value=None))
-    body = AsyncMock(side_effect=AssertionError("private body must not be read"))
-    monkeypatch.setattr(http, "_read_body", body)
+    checks, ledger = _private_http_body(monkeypatch)
     endpoint = http._make_endpoint(OPERATIONS_BY_NAME["conversation.create"])
     with request_declaration({"headers": []}):
         with pytest.raises(HTTPException) as refused:
             await endpoint(Request({"type": "http", "headers": []}), Response())
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "SESSION_PROTECTION_REQUIRED"
-    body.assert_not_awaited()
+    checks.assert_not_called()
+    assert "private" not in str(refused.value.detail) + str(ledger.call_args_list)
     # The proof that distrusted the engines, and the one more the request was due.
     assert world.calls == ["head", "head"]
 
 
-async def test_an_unreadable_proof_answers_503_before_the_http_body(
+async def test_an_unreadable_proof_answers_503_before_the_http_body_is_checked(
     monkeypatch, mirror_latch_world
 ):
-    """Fails when the endpoint reads the body of a request whose proof was not read, or
-    answers it with the 409 of a set latch."""
+    """Fails when the endpoint checks or ledgers the parsed body of a request whose
+    proof was not read, or answers it with the 409 of a set latch."""
     from fastapi import HTTPException, Request, Response
 
     from server.transport import http
@@ -737,9 +781,7 @@ async def test_an_unreadable_proof_answers_503_before_the_http_body(
     monkeypatch.setattr(
         world, "query_one", AsyncMock(side_effect=TimeoutError("private-backend detail"))
     )
-    monkeypatch.setattr(http, "_extract_auth", AsyncMock(return_value=None))
-    body = AsyncMock(side_effect=AssertionError("private body must not be read"))
-    monkeypatch.setattr(http, "_read_body", body)
+    checks, ledger = _private_http_body(monkeypatch)
     endpoint = http._make_endpoint(OPERATIONS_BY_NAME["memory.set_from_messages"])
     with request_declaration({"headers": []}):
         with pytest.raises(HTTPException) as refused:
@@ -747,8 +789,8 @@ async def test_an_unreadable_proof_answers_503_before_the_http_body(
     assert refused.value.status_code == 503
     assert classified(refused.value.detail, 503) == UNREADABLE
     assert refused.value.headers["Retry-After"] == "5"
-    body.assert_not_awaited()
-    assert "private" not in str(refused.value.detail)
+    checks.assert_not_called()
+    assert "private" not in str(refused.value.detail) + str(ledger.call_args_list)
 
 
 async def test_declared_switch_on_client_reasserts_the_real_latch_before_admission(

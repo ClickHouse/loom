@@ -1,6 +1,6 @@
 ---
 type: tool_used
-tool: mcp__plugin_loom_loom__loom_op
+tool: mcp__plugin_clickhouse-loom_loom__loom_op
 input_match: '"op"\s*:\s*"(?!(?:help|memory\.record\.query|task\.get|task\.list)")[^"]+"'
 min: 0
 max: 0

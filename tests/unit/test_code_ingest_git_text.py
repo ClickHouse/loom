@@ -206,9 +206,9 @@ def test_a_registry_empty_for_an_oversize_root_manifest_is_cached(tmp_path) -> N
 
 
 def test_the_manifest_cache_is_bounded_by_the_characters_it_holds() -> None:
-    from server.code.app.ttl_cache import TtlCache
+    from server.core.ttl_cache import TtlCache
 
-    cache: TtlCache[str, str] = TtlCache(60, maxsize=100, weigh=len, maxweight=10)
+    cache: TtlCache[str, str] = TtlCache(60, name="test", maxsize=100, weigh=len, maxweight=10)
     for key in "abcd":
         cache.put(key, "xxxx")
     assert cache.weight == 8 and [k for k in "abcd" if k in cache] == ["c", "d"]

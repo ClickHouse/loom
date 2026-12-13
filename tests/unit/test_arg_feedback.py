@@ -18,6 +18,7 @@ import pytest
 
 import server.transport.mcp_call as mcp_call
 from server.memory.api.models_apply import ApplyTarget
+from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check, mcp_op
 from server.transport._common import validation_errors
@@ -237,7 +238,7 @@ def test_hidden_and_filled_identity_fields_are_never_named() -> None:
     for op in OPERATIONS_BY_NAME.values():
         names = set(required_args(op)) | set(optional_args(op))
         asked = {"namespace"} if arg_check.asks_namespace(op.name) else set()
-        assert not names & (arg_check.IDENTITY_KEYS - asked), op.name
+        assert not names & (IDENTITY_KEYS - asked), op.name
         for n in names:
             extra = op.input_model.model_fields[n].json_schema_extra
             assert not (isinstance(extra, dict) and extra.get("x-mcp-hidden")), (op.name, n)

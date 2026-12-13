@@ -130,6 +130,13 @@ class HealthState:
     # link pass may take (`server.memory.app.code_link_lag.behind`): None = not read
     # here, or linking is off.
     memory_links_behind: int | None = None
+    # Why out-of-date checks do not run for the repositories whose memories name a PR or
+    # issue, one row per cause (`server.memory.app.event_coverage_gaps.gaps`): cause, word,
+    # reason (with `{host}` unfilled), hosts, setting, action, names. None = not read here.
+    out_of_date_gaps: tuple[Mapping[str, Any], ...] | None = None
+    # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
+    # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
+    out_of_date_names: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -934,8 +941,9 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
-    memory.aggregate, memory.record.query, run.reliance, run.revision_runs) run as the
-    reader user, so they all fail while ClickHouse refuses it."""
+    memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
+    run.compare_revisions) run as the reader user, so they all fail while ClickHouse
+    refuses it."""
     if state.ch_reader_ok is not False:
         return []
     user = settings.ch_reader_user
@@ -957,7 +965,8 @@ def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
             "error",
             f"A read as LOOM_CH_READER_USER={user} failed (the boot probe, or `loom doctor`): "
             "code.grep, code.search with a pattern or globs, memory.aggregate, "
-            "memory.record.query, run.reliance and run.revision_runs fail while it does.",
+            "memory.record.query, run.reliance, run.revision_runs and run.compare_revisions "
+            "fail while it does.",
             fix,
             source="runtime",
         )
@@ -974,8 +983,22 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "assistant_service_failing",
             "warn",
             f"The assistant is unavailable: {state.assistant_error}",
-            "Check the native assistant provider, model price and credentials. With auth "
-            "off, revocation_list_unready clears once this process next reads "
+            "Check what the reason names: LOOM_ASSISTANT_PROVIDER and LOOM_ASSISTANT_MODEL "
+            "(provider_required, model_required); the model's price, or "
+            "LOOM_ASSISTANT_PRICE_MODEL for a route alias (model_price_unknown); a "
+            "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero (budget_required); the provider's "
+            "credentials, and for Bedrock LOOM_BEDROCK_REGION and botocore "
+            "(provider_key_missing, bedrock_configuration_missing). Bedrock and Vertex are "
+            "refused while LOOM_INFERENCE_GATEWAY_REQUIRED, LOOM_INFERENCE_TOKEN_URL or "
+            "LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer routes model calls through the gateway "
+            "(bedrock_requires_direct_route, vertex_requires_direct_route): to use Bedrock or "
+            "Vertex directly, unset those three settings (and LOOM_INFERENCE_TOKEN_AUDIENCE "
+            "with the token URL), which cover every model call, not only the assistant's; or "
+            "set LOOM_ASSISTANT_PROVIDER to anthropic or openai, or to local with "
+            "LOOM_LOCAL_LLM_BASE_URL at a host LOOM_INFERENCE_GATEWAY_HOSTS lists "
+            "(local_requires_gateway_host while it is not) and a price for that billed route "
+            "(LOOM_ASSISTANT_PRICE_MODEL), to answer through the gateway. "
+            "With auth off, revocation_list_unready clears once this process next reads "
             "loom.revoked_tokens from ClickHouse, and signing_keyring_unready once it reads "
             "loom.signing_keys. No database deletion or service restart is needed to inspect "
             "configuration.",
@@ -1156,11 +1179,55 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
             "a failed leg names the repository, `skipped` names one whose git mirror is "
             "not on the worker's host and why, and a pass cut at its deadline needs a "
-            "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS "
-            "(loom.memory.code_link_lag_commits says how far each repository trails).",
+            "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS.",
             source="workers",
         )
     ]
+
+
+# How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names.
+_OUT_OF_DATE_NAMED = 5
+
+
+def _first_few(items: tuple[str, ...]) -> str:
+    """Up to `_OUT_OF_DATE_NAMED` items joined with commas, then `, …` for the rest."""
+    more = ", …" if len(items) > _OUT_OF_DATE_NAMED else ""
+    return ", ".join(items[:_OUT_OF_DATE_NAMED]) + more
+
+
+def _out_of_date_problems(st: HealthState) -> list[Problem]:
+    """One `out_of_date_checks_<cause>` problem per row of the coverage gaps. Every one is
+    `info`: a coverage switch left off is a configuration choice, and `warn` would put a
+    banner on every signed-in user's dashboard. `/v1/health` answers anyone, so only the
+    doctor (`out_of_date_names`) names the repositories and forge hosts; elsewhere
+    `{host}` reads `their`, after the count it refers to. The doctor grades `info` as
+    PASS, so its message starts `(optional) `, which keeps a line that starts
+    `unavailable:` from reading as working."""
+    named = st.out_of_date_names
+    problems = []
+    for row in st.out_of_date_gaps or ():
+        names, hosts = tuple(row["names"]), tuple(row["hosts"])
+        reason = str(row["reason"]).replace(
+            "{host}", _first_few(hosts) if named and hosts else "their"
+        )
+        if names:
+            noun = "repository" if len(names) == 1 else "repositories"
+            message = (
+                f"{row['word']}: out-of-date checks — {len(names)} {noun} whose memories "
+                f"name a PR or issue: {reason}"
+            )
+        else:  # the link worker is off: no repository is read
+            message = f"{row['word']}: out-of-date checks — {reason}, so no memory is checked"
+        if named:
+            message = f"(optional) {message}" + (f" ({_first_few(names)})" if names else "")
+        if row["setting"]:
+            fix = f"set {row['setting']}" if named else f"the Loom operator sets {row['setting']}"
+        else:
+            fix = str(row["action"])
+        problems.append(
+            Problem(f"out_of_date_checks_{row['cause']}", "info", message, fix, source="workers")
+        )
+    return problems
 
 
 # Problems about the data a deployment holds, not the deployment: they are listed, and
@@ -1194,6 +1261,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _out_of_date_problems(st)
     )
     # within a severity, the deployment's own problems first
     return sorted(

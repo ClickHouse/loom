@@ -46,10 +46,10 @@ from server.code.app.symbol import (
     _resolve_claim_symbol,
     bfs_callees,
 )
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.call_guards import callee_tag, guard_names, site_guards_of
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,9 @@ CAUSE_NOT_INDEXED = "guards_not_indexed"
 CAUSE_INDEXING = "guards_indexing"
 CAUSE_NO_SITE = "hop_without_site"
 # (org, ns) -> (converged, failed read's text or "")
-_GUARD_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.0)
+_GUARD_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(
+    300.0, name="code.guard_stage"
+)
 
 
 async def _guard_stage_converged(repo: Any, org: str, ns: str) -> bool:

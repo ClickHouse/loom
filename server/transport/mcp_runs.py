@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
-from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -14,6 +14,7 @@ from typing import Any
 from server.core.background import TaskSet
 from server.core.ch import quota_key_var, set_query_tag, set_quota_key
 from server.core.naming import present
+from server.core.ttl_cache import TtlCache
 from server.tasks.domain.session_runs import ledger_subject, session_run_id
 
 log = logging.getLogger(__name__)
@@ -122,11 +123,15 @@ class SessionRun:
     begin_task: asyncio.Task[None] | None = None
 
 
-# Keyed by run id (two callers sending one session id hold two runs), least
-# recently used first.
-_RUNS: OrderedDict[str, SessionRun] = OrderedDict()
-# Run id -> when its first begin failed, oldest first; capped like _RUNS.
-_BEGIN_FAILED_AT: dict[str, float] = {}
+# Keyed by run id (two callers sending one session id hold two runs). A run the cap
+# drops begins again on its session's next call here, which joins the run.
+_RUNS: TtlCache[str, SessionRun] = TtlCache(
+    math.inf, name="transport.mcp_runs", maxsize=SESSION_RUN_CAP, fresh_s=CHECK_INTERVAL_S
+)
+# Run id -> when its first begin failed; capped like _RUNS.
+_BEGIN_FAILED_AT: TtlCache[str, float] = TtlCache(
+    math.inf, name="transport.mcp_begin_failed", maxsize=SESSION_RUN_CAP, fresh_s=CHECK_INTERVAL_S
+)
 _PENDING = TaskSet()  # in-flight begins and checks
 
 
@@ -238,7 +243,6 @@ async def ensure(
         return None
     run = _RUNS.get(run_id)
     if run is not None:
-        _RUNS.move_to_end(run_id)
         if now - run.checked_at >= CHECK_INTERVAL_S:
             # A DELETE or the idle sweep may have closed it since: re-open it if so.
             run.checked_at = now
@@ -246,9 +250,6 @@ async def ensure(
                 _begin(run, now=now, first=False), name=f"mcp-run-check:{run_id}", detached=True
             )
         return run
-    if len(_RUNS) >= SESSION_RUN_CAP:
-        # A cap, not a sign the session ended: its next call here joins the run.
-        _RUNS.popitem(last=False)
     from server.core.datetimes import naive_utc_now
 
     # Begun in the background: an awaited insert would hold the session's first
@@ -264,8 +265,8 @@ async def ensure(
         checked_at=now,
         quota_key=quota_key_var.get(),
     )
-    _RUNS[run_id] = run
-    _BEGIN_FAILED_AT.pop(run_id, None)
+    _RUNS.put(run_id, run)
+    _BEGIN_FAILED_AT.pop(run_id)
     run.begin_task = _PENDING.spawn(
         _begin(run, now=now, first=True), name=f"mcp-run-begin:{run_id}", detached=True
     )
@@ -313,10 +314,8 @@ async def _begin(run: SessionRun, *, now: float, first: bool) -> None:
         log.warning("mcp session run: run.begin failed for %s (non-fatal): %s", run.run_id, e)
         if first:
             if _RUNS.get(run.run_id) is run:
-                _RUNS.pop(run.run_id, None)
-            if len(_BEGIN_FAILED_AT) >= SESSION_RUN_CAP:
-                _BEGIN_FAILED_AT.pop(next(iter(_BEGIN_FAILED_AT)))
-            _BEGIN_FAILED_AT[run.run_id] = now
+                _RUNS.pop(run.run_id)
+            _BEGIN_FAILED_AT.put(run.run_id, now)
 
 
 async def row_written(run_id: str, timeout_s: float) -> bool:

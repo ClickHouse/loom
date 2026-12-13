@@ -89,10 +89,18 @@ function mb(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** Whether a job ended because a required regression suite holds its text. Nothing is
+ *  wrong with the file: once results are recorded for the hash, the same file is stored. */
+export function heldBySuite(status: Pick<KnowledgeIngestStatus, "state" | "error_code">): boolean {
+  return status.state === "failed" && status.error_code === "checks_required";
+}
+
 /** One line on where a job is, for a person watching it. */
 export function ingestStep(
   status: Pick<KnowledgeIngestStatus, "state" | "stage" | "revision" | "chunks" | "error_code" | "error_message">,
 ): string {
+  // The server's sentence names the address, the suite and the hash to record results for.
+  if (heldBySuite(status)) return `Held by a required regression suite: ${status.error_message}`;
   switch (status.state) {
     case "pending":
       return status.error_code === "retrying" ? "Waiting to try again…" : "Queued…";

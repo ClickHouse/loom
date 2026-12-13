@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import OrderedDict
 from datetime import timedelta
 from typing import Any
 
@@ -125,7 +124,7 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
-    monkeypatch.setattr(disputes, "_kept", OrderedDict())
+    disputes._kept.clear()
     monkeypatch.setattr(disputes, "definition_exceptions", exceptions)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
@@ -948,7 +947,7 @@ async def test_a_located_head_with_no_names_row_reads_unknown_and_keeps_nothing(
     _put(namespace, (A, THIRTY), (B, NINETY))
     namespace["unnamed"] = {B}
     assert await _dispute_of(A) == "unknown"
-    assert disputes._kept == {}
+    assert len(disputes._kept) == 0
     namespace["unnamed"] = set()
     assert await _dispute_of(A) == "unresolved"
     assert namespace["order"].count("names") == 2 and len(disputes._kept) == 1
@@ -992,13 +991,14 @@ async def test_two_read_scopes_of_one_namespace_keep_separate_names(
 
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
-    monkeypatch.setattr(disputes, "_kept", OrderedDict())
+    disputes._kept.clear()
     for scope in (WHOLE_NAMESPACE, one_user, WHOLE_NAMESPACE, one_user):
         monkeypatch.setattr(disputes, "request_scope", lambda scope=scope: scope)
         found = await disputes._locate_once("o", "n", NOW, 1.0)
         assert set(found.held) == ({A, B} if scope == WHOLE_NAMESPACE else set())
     assert [s for name, s in ran if name == "names"] == [WHOLE_NAMESPACE, one_user]
-    assert list(disputes._kept) == [("o", "n", WHOLE_NAMESPACE), ("o", "n", one_user)]
+    assert len(disputes._kept) == 2
+    assert ("o", "n", WHOLE_NAMESPACE) in disputes._kept and ("o", "n", one_user) in disputes._kept
 
 
 async def test_the_kept_names_evict_the_least_recently_used_past_their_bound(
@@ -1018,13 +1018,18 @@ async def test_the_kept_names_evict_the_least_recently_used_past_their_bound(
 
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
-    monkeypatch.setattr(disputes, "_kept", OrderedDict())
-    monkeypatch.setattr(disputes, "_KEPT_NAMESPACES", 2)
+    disputes._kept.clear()
+    monkeypatch.setattr(disputes._kept, "_maxsize", 2)
     for ns in ("one", "two", "one", "three", "one", "two"):
         await disputes._locate_once("o", ns, NOW, 1.0)
     # `one` was read again before `three` came, so `two` left and is read once more.
     assert read == ["one", "two", "three", "two"]
-    assert [ns for _, ns, _ in disputes._kept] == ["one", "two"]
+    scope = disputes.request_scope()
+    assert [("o", ns, scope) in disputes._kept for ns in ("one", "two", "three")] == [
+        True,
+        True,
+        False,
+    ]
 
 
 async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_unknown(
@@ -1039,7 +1044,7 @@ async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_u
     assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
     for _ in range(5):
         await asyncio.sleep(0)
-    assert disputes._kept == {} and disputes._locating == {}
+    assert len(disputes._kept) == 0 and disputes._locating == {}
     namespace["hold_names"] = None
     assert await _dispute_of(A) == "unresolved"
     assert namespace["order"].count("names") == 2
@@ -1058,3 +1063,85 @@ def test_with_dispute_keeps_a_conflicted_row_unresolved() -> None:
     assert settled.dispute == "none" and "dispute_unknown" not in settled.reasons
     assert with_dispute(active, "unresolved", None).next_step == "clarify_dispute"
     assert "definition_dispute" not in settled.model_dump()
+
+
+# ---- the review rule on other claims
+
+
+def _reviewed_input() -> MemorySearchInput:
+    return MemorySearchInput(org="o", namespace="n", query="active user", reviewed_only=True)
+
+
+def _claim_value(days: int) -> dict[str, str]:
+    return {"term": "Active user", "body": f"Signed in during the last {days} days."}
+
+
+def _attested(namespace: dict[str, Any], key: str, days: int, writer: str, by: str) -> None:
+    """A claim written by `writer` whose current content `by` attested ('' for none)."""
+    digest = served_content_sha256(_claim_value(days))
+    _put(
+        namespace,
+        (key, _claim_value(days)),
+        actor=writer,
+        content_sha256=digest,
+        verified_by=by,
+        verified_sha256=digest if by else "",
+    )
+
+
+async def test_a_reviewed_only_read_serves_no_unreviewed_claim_body(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a search that keeps reviewed rows only serves the text of a claim its
+    writer attested, a process attested or nobody attested, when such a claim is not
+    listed, when the object does not read `incomplete`, or when a claim another person
+    attested loses its body. Fails too when a later page of such a search, whose own
+    call need not repeat the field, serves an unreviewed body."""
+    _put(namespace, (A, THIRTY))
+    _attested(namespace, B, 60, "human:b", "human:b")
+    _attested(namespace, "definition/c", 90, "agent:c", "process:nightly")
+    _attested(namespace, "definition/d", 120, "agent:d", "")
+    [hit] = await _attach(_hit(A), input=_reviewed_input())
+    assert hit.use_guidance is not None
+    detail = hit.use_guidance.definition_dispute
+    assert detail is not None and detail.incomplete
+    assert [(o.memory_key, o.body) for o in detail.others] == [
+        (B, None),
+        ("definition/c", None),
+        ("definition/d", None),
+    ]
+    assert hit.use_guidance.dispute == "unresolved"
+    # The same read without the field carries each text.
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert [o.body for o in hit.use_guidance.definition_dispute.others] == [
+        _claim_value(60)["body"],
+        _claim_value(90)["body"],
+        _claim_value(120)["body"],
+    ]
+
+    for key in (B, "definition/c", "definition/d"):
+        del namespace["heads"][key]
+    _attested(namespace, B, 60, "agent:b", "human:reviewer")
+    [hit] = await _attach(_hit(A), input=_reviewed_input())
+    assert hit.use_guidance is not None
+    detail = hit.use_guidance.definition_dispute
+    assert detail is not None and not detail.incomplete
+    assert [(o.memory_key, o.body) for o in detail.others] == [(B, _claim_value(60)["body"])]
+    # An attestation bound to an earlier text is no review of this one.
+    _put(
+        namespace,
+        (B, _claim_value(45)),
+        version=2,
+        content_sha256=served_content_sha256(_claim_value(45)),
+        verified_by="human:reviewer",
+        verified_sha256=served_content_sha256(_claim_value(60)),
+    )
+    [hit] = await _attach(_hit(A), input=_reviewed_input())
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert [o.body for o in hit.use_guidance.definition_dispute.others] == [None]
+    # A later page of a filtered search: the page decides, whatever its call sends.
+    [hit] = await _attach(_hit(A), reviewed_only=True)
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert [o.body for o in hit.use_guidance.definition_dispute.others] == [None]
+    assert hit.use_guidance.definition_dispute.incomplete

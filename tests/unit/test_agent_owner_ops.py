@@ -296,7 +296,7 @@ def served(grants, _unbound, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return None
 
     # What an admitted call leaves in the store, and a subject's first contact: no gate.
-    monkeypatch.setattr(gates, "_admitted", nothing)
+    monkeypatch.setattr(gates, "admitted", nothing)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", nothing)
     app = FastAPI()
     app.include_router(http_mod.build_router())

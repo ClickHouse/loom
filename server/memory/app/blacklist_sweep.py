@@ -162,7 +162,9 @@ async def sweep_pattern(
     where, params = sweep_where(pattern_type, scope, namespace)
     params.update({"org": org, "pat": pattern, "lim": int(limit) + 1})
     scoped = namespace if scope == "namespace" else None
-    await pg_validation.admit(org, None if scoped is None else [scoped], owed=pg_memory.MEMORY_ROW)
+    await pg_validation.admit(
+        org, None if scoped is None else [scoped], owed=pg_memory.MEMORY_ROW, stamps=False
+    )
     try:
         # Under Postgres every head the authority holds is judged by ClickHouse's match.
         matches = _matcher(pattern, pattern_type) if authority else None

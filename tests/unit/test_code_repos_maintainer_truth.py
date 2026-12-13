@@ -187,12 +187,17 @@ async def test_token_naming_the_restricted_namespace_is_not_token_scope(plane) -
 
 @pytest.mark.asyncio
 async def test_failed_grants_read_fails_open_to_maintained(plane) -> None:
+    """With the caller's grants unread, a refused row names no reason: the listing does
+    not know whether the caller holds a grant."""
     from server.code.api.models_repos import CodeReposInput
 
     plane["maintained"] = None
+    plane["roles"].clear()
+    plane["standing"].clear()
     set_current_auth(_login_token())
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     assert out.repos and all(r.has_maintainer for r in out.repos)
+    assert [r.unreadable_reason for r in out.repos if not r.readable] == ["", ""]
 
 
 @pytest.mark.asyncio
@@ -450,12 +455,13 @@ def _wire_inheriting_account(
 
     class _CH:
         async def query_all(self, sql, params=None):
-            # The caller's grants: writer on BRANCH, a request on MASTER, viewer on LOWER.
+            # The account's grants: writer on BRANCH, a request on MASTER, viewer on LOWER.
             if "lower(subject)) IN" in sql:
+                held = [(BRANCH, "active", "writer"), (MASTER, "pending", "writer")]
+                held.append((LOWER, "active", "viewer"))
                 return [
-                    {"org": ORG, "namespace": BRANCH, "status": "active", "role": "writer"},
-                    {"org": ORG, "namespace": MASTER, "status": "pending", "role": "writer"},
-                    {"org": ORG, "namespace": LOWER, "status": "active", "role": "viewer"},
+                    {"org": ORG, "namespace": ns, "status": st, "role": r, "spelling": "sa:bot"}
+                    for ns, st, r in held
                 ]
             if "FROM loom.namespaces FINAL" in sql:  # PRIVATE's row restricts it
                 restricted = {"join_policy": "approval", "classification": "restricted"}
@@ -566,6 +572,112 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
             token, Role.VIEWER, org=ORG, namespace=MASTER, known_grant=None
         )
     assert await repos_mod._listing_gate(token, _cfg(MASTER), state) is True
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_token_lists_its_own_standing_and_the_role_its_gate_admits(
+    monkeypatch,
+) -> None:
+    """A delegated token's gate reads its creator's live grant within the token's own claim
+    (`authz._check_delegated`), and a leave or a withdraw acts on the token's own rows. So
+    `my_status` is the token's own standing and `my_role` the creator's role within the
+    claim, while the creator's rows are what the gate is handed and what lists an entry to
+    the token. Its own grant counts only on a restricted entry its claim names."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    from server.auth import aliases as _al
+
+    monkeypatch.setattr(
+        repos, "configured_repos", lambda: [_cfg(ns) for ns in (MASTER, BRANCH, LOWER, PRIVATE)]
+    )
+    snapshot: set[str] = set()  # what the gate's classification restricts
+    monkeypatch.setattr(nc, "is_restricted_cached", lambda _org, ns: ns in snapshot)
+    held = {
+        "ann": [
+            (MASTER, "active", "admin"),
+            (BRANCH, "pending", "writer"),
+            (PRIVATE, "active", "admin"),
+        ],
+        "sa:child": [(LOWER, "active", "viewer"), (PRIVATE, "active", "viewer")],
+    }
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "lower(subject)) IN" in sql:
+                subs = {s for _org, s in params["subs"]}
+                return [
+                    {"org": ORG, "namespace": ns, "status": st, "role": role, "spelling": who}
+                    for who, rows in held.items()
+                    if who in subs
+                    for ns, st, role in rows
+                ]
+            if "FROM loom.namespaces FINAL" in sql:
+                return [
+                    {
+                        "org": ORG,
+                        "namespace": PRIVATE,
+                        "visibility": "private",
+                        "requires_approval": 1,
+                        "kind": "code",
+                        "join_policy": "approval",
+                        "classification": "restricted",
+                    }
+                ]
+            return []
+
+    _al._CACHE.clear()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    token = _sa_token(
+        subject="sa:child", creator="ann", namespaces=("*", PRIVATE), roles=(Role.WRITER,)
+    )
+    state = await repos_mod._repo_directory_state(token)
+    assert state.roles == {(ORG, MASTER): "admin", (ORG, PRIVATE): "admin"}
+    assert state.standing == {
+        (ORG, MASTER): "member",
+        (ORG, BRANCH): "pending",
+        (ORG, PRIVATE): "member",
+    }
+
+    def listed(key: str, auth: AuthInfo = token) -> tuple[str, str]:
+        k = (ORG, key)
+        return repos_mod._my_status(auth, state, k), repos_mod._my_role(
+            auth, state, k, readable=True
+        )
+
+    # The creator's admin, within a writer claim; no grant of the token's own to leave.
+    assert listed(MASTER) == ("none", "writer")
+    # Where the gate refused the read (it may refuse before reading the classification,
+    # whose snapshot is then cold), it admits the token at no role.
+    assert repos_mod._my_role(token, state, (ORG, MASTER), readable=False) == ""
+    assert listed(BRANCH) == ("none", "")
+    # The token's own grant, which a leave ends, admits nothing where the creator holds none.
+    assert listed(LOWER) == ("member", "")
+    # The directory row restricts PRIVATE before the gate's snapshot does: the gate admits
+    # the creator's grant within the claim, and so does the role.
+    assert listed(PRIVATE) == ("member", "writer")
+    # A restricted entry the claim names: the creator's grant and its own, the lower.
+    snapshot.add(PRIVATE)
+    assert listed(PRIVATE) == ("member", "viewer")
+    unnamed = replace(token, namespaces=("*",))
+    assert listed(PRIVATE, unnamed) == ("member", "")
+
+    # A refused closed entry is listed where the token holds its own row, so its leave
+    # reaches that row; hidden where neither it nor its creator holds one.
+    async def _refused(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("no grant")
+
+    monkeypatch.setattr(authz, "check_authorized", _refused)
+    closed = state._replace(policies={(ORG, LOWER): "closed", (ORG, MASTER + "-x"): "closed"})
+    assert await repos_mod._listing_gate(token, _cfg(LOWER), closed) is False
+    assert await repos_mod._listing_gate(token, _cfg(MASTER + "-x"), closed) is None
+
+    # A token minted for its creator's own subject: each row counts as the creator's and
+    # as the token's own.
+    _al._CACHE.clear()
+    own = replace(token, subject="ann")
+    state = await repos_mod._repo_directory_state(own)
+    assert state.roles == state.own_roles == {(ORG, MASTER): "admin", (ORG, PRIVATE): "admin"}
+    assert listed(MASTER, auth=own) == ("member", "writer")
 
 
 @pytest.mark.asyncio

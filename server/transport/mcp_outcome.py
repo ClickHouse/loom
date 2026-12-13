@@ -1,4 +1,4 @@
-"""The outcome of an MCP `tools/call` once the handler ran: OTel and
+"""The outcome of an MCP `tools/call` once the handler ran: span scope and
 retrieval-quality telemetry, the success response and its
 post-handler rows, the failure answer, and the mentor's hint.
 """
@@ -26,30 +26,19 @@ if TYPE_CHECKING:
 log = logging.getLogger("server.transport.mcp")
 
 
-def _record_success_telemetry(call: _AdmittedCall, result: Any, elapsed_ms: int) -> None:
-    """Phase 8 of `_call_tool` (success path): the OTel op tick, span scope
-    and retrieval-quality metrics. Never raises — telemetry must not break a
-    tool call."""
+def _record_success_telemetry(call: _AdmittedCall, result: Any) -> None:
+    """Phase 8 of `_call_tool` (success path): span scope and retrieval-quality
+    metrics (the request tick is the ledger row's). Never raises — telemetry must
+    not break a tool call."""
     op, input_obj, auth, request_id = call.op, call.input_obj, call.auth, call.request_id
     mcp_session_id, rl_ns, rl_org = call.mcp_session_id, call.rl_ns, call.rl_org
-    # OTel metrics + retrieval quality, at parity with the HTTP transport.
-    # This path is how agents reach Loom through MCP clients, and it calls
-    # `op.handler` directly rather than
-    # going through `transport/http.py`, so without this block every `loom.*`
-    # metric and Langfuse trace would describe only the dashboard's HTTP
-    # traffic. Emitting the same signals here makes a namespace's retrieval
-    # health mean the same thing regardless of how it was called.
+    # Retrieval quality, at parity with the HTTP transport: MCP calls `op.handler`
+    # directly, so without this block every `loom.search.*` metric and Langfuse trace
+    # would describe only the dashboard's HTTP traffic.
     try:
         from server.observability import metrics as _metrics
         from server.observability import otel as _otel
 
-        _otel.record_op(
-            op.name,
-            namespace=rl_ns or "-",
-            success=True,
-            duration_ms=elapsed_ms,
-            transport="mcp",
-        )
         # Scope the span before anything stamps loom.search.* onto it, so MCP
         # search spans carry loom.namespace and loom.operation and the
         # documented click-through (namespace + abstain) finds them.
@@ -97,18 +86,51 @@ def _coerce_bigints(o: Any) -> Any:
     return o
 
 
+def _hits(section: Any) -> list[Any] | None:
+    """The hits of one section of a search answer; None for a shape that holds no list
+    of them."""
+    results = section.get("results") if isinstance(section, dict) else None
+    return results if isinstance(results, list) else None
+
+
+def found_nothing_usable(answer: Any) -> bool:
+    """Whether a `loom_search` answered nothing its caller can rely on, which is when its
+    result shows the request id of the call: a report with no target names that id
+    (`knowledge.reports.submit`, `search`), and an MCP client reads no response header.
+
+    Neither the memory section (no hit, or it abstains) nor the knowledge section holds a
+    usable hit; or the memory section's retrieval risk is high; or the answer is
+    degraded. An answer whose shape is not the search's is false: a result with usable
+    hits pays no token for it."""
+    if not isinstance(answer, dict):
+        return False
+    memory = answer.get("memory")
+    memory_hits, knowledge_hits = _hits(memory), _hits(answer.get("knowledge"))
+    if not isinstance(memory, dict) or memory_hits is None or knowledge_hits is None:
+        return False
+    degraded = answer.get("degraded")
+    if memory.get("retrieval_risk") == "high" or (isinstance(degraded, list) and degraded):
+        return True
+    return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
+
+
 def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     """The `loom_search` tool's result: a text summary and the lean sections,
     rendered from the payload as the handler assembled it (its timestamps
-    unconverted), for the namespace the call addressed."""
+    unconverted), for the namespace the call addressed. An answer that found
+    nothing usable ends with the call's request id, as a text line and as a key."""
     from server.transport.mcp_tools import search_answer
 
     answer = search_answer(result.model_dump(), call.arguments, call.rl_ns, call.mcp_session_id)
     structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
-    answer["structuredContent"] = request_work.flag_response(structured)
     if notes := structured.get("degraded"):
         # The text summary a client reads first says so too.
         answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
+    if found_nothing_usable(structured):
+        # Both channels: a client may be served the text or the structure alone.
+        answer["content"][0]["text"] += f"\nRequest id: {call.request_id}"
+        structured = {**structured, "request_id": call.request_id}
+    answer["structuredContent"] = request_work.flag_response(structured)
     if request_work.mirror_marked():
         answer["content"] = [
             {"type": "text", "text": json.dumps({"mirrored": True})},
@@ -150,7 +172,11 @@ async def _success_response(
         # else the plane default a code.* / tracker.* op was admitted under.
         org=rl_org or "-",
         namespace=rl_ns or "-",
-        agent=str(getattr(input_obj, "agent", "-") or "-"),
+        # The agent of the call's op ledger row, as HTTP records it: the one the
+        # arguments name, whether or not the op's input has an agent field. A call
+        # that names none, or an empty one (a `memory.update` on a connection with
+        # an agent default), writes "-".
+        agent=ledger_identity(arguments)["agent"] or "-",
         actor=op_audit_actor(auth),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
@@ -207,8 +233,8 @@ def _handler_failed(
 ) -> dict[str, Any]:
     """The handler raised. A 4xx refusal (LOCKED, PINNED,
     a task state, BLACKLISTED, NOT_FOUND, 429 — not 401) is an `isError`
-    result carrying its structured body, recorded under its own code. A 5xx the
-    server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
+    result carrying its structured body, recorded under its own code. A 401 or a 5xx
+    the server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
     HTTPException whose detail has a code) stays a JSON-RPC error that carries
     HTTP's body and is recorded under its code. An unexpected exception is
     logged with its traceback and returns guidance tied to the request id."""
@@ -220,12 +246,12 @@ def _handler_failed(
     failure = server_failure(e) if refused is None else None
     if failure is not None:
         status = failure["status"]
-        failure = handler_failure_detail(classified(failure, status), status, op.idempotent)
+        failure = classified(handler_failure_detail(failure, status, op.idempotent), status)
     if refused is not None:
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
-    elif failure is not None:  # the raiser logged its cause; no traceback for a named 5xx
-        log.warning("mcp.unavailable %s request_id=%s: %s", op.name, request_id, failure["code"])
+    elif failure is not None:  # the raiser logged its cause; no traceback for a named failure
+        log.warning("mcp.failed %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
         # The exception can include SQL or credentials. Keep it in the server log.
         log.exception("mcp.internal_error %s request_id=%s: %s", op.name, request_id, e)
@@ -239,20 +265,9 @@ def _handler_failed(
         request_id=request_id,
         error=e,
     )
-    # Failures must reach the same counter as successes, or the
-    # `success=false` series is permanently empty for MCP and every error
-    # dashboard reads clean while agents are failing.
     try:
         from server.observability import otel as _otel
 
-        _otel.record_op(
-            op.name,
-            namespace=rl_ns or "-",
-            success=False,
-            duration_ms=elapsed_ms,
-            transport="mcp",
-            error_code=error_code,
-        )
         # Scope the FAILING span too, so MCP errors filter by tenant.
         _otel.set_loom_attributes(
             **_span_identity(
@@ -388,18 +403,22 @@ def _span_identity(
     a code.* / tracker.* op's plane default), as HTTP's span and capture
     consent read them; the input's own fields only when none is given.
     `agent`, `user_id` and `session_id` are the validated input's. A field the
-    input lacks (`knowledge.get`'s has none of the three) is the one the call's
-    op ledger row names (`ledger_identity`): what `arguments` name, and for the
-    bound token (`current_auth()`, one object with `auth` in a call) pinned to a
-    user that user, whatever they name.
-    An empty or "-" user falls back to `auth.subject`, as in transport/http.py —
-    that fallback exists so federated tokens still tag traces with the real user;
-    without it every MCP request from a federated-JWT agent would carry no
-    `enduser.id`, and per-user trace filtering would cover HTTP traffic only.
+    input lacks (`knowledge.get`'s has none of the three), and a user the input
+    leaves empty or "-", is the one the call's op ledger row names
+    (`ledger_identity`): what `arguments` name, and for the bound token
+    (`current_auth()`, one object with `auth` in a call) pinned to a user that
+    user, whatever they name.
+    A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
+    in transport/http.py — that fallback exists so federated tokens still tag
+    traces with the real user; without it every MCP request from a federated-JWT
+    agent would carry no `enduser.id`, and per-user trace filtering would cover
+    HTTP traffic only.
     """
     # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
     filed = ledger_identity(arguments)
-    uid = str(getattr(input_obj, "user_id", filed["user_id"]) or "")
+    uid = str(getattr(input_obj, "user_id", None) or "")
+    if not uid or uid == "-":
+        uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
         uid = str(getattr(auth, "subject", "") or "")
     # The conversation session the caller sent. "-" is the unset sentinel and must

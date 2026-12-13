@@ -150,8 +150,9 @@ def test_with_the_stop_switch_a_failed_document_fails_the_run(tmp_path: Path, ti
     head = _commit(w.repo, "edit a")
     _write_index(w.index, [w.path("a")])
     raw = w.index.read_bytes()
-    # same length, so every length prefix holds; python-protobuf refuses the path
-    w.index.write_bytes(raw.replace(b"src/a.", b"src/\xff."))
+    assert raw.count(b"m/f0(") == 1
+    # same length, so every length prefix holds; python-protobuf refuses the symbol
+    w.index.write_bytes(raw.replace(b"m/f0(", b"m/\xff0("))
     proc = subprocess.run(
         ["bash", str(w.script), str(w.repo), w.base, head],
         env={**w.env, "SCIP_STOP_ON_FAILED_DOCUMENT": "1"},

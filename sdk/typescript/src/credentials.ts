@@ -637,10 +637,14 @@ function oauthField(r: Answer, field: "error" | "error_description"): string {
 
 /** The typed SDK error for a refused sign-in request, as the Python SDK maps it. */
 function failed(r: Answer, doing: string): LoomError {
-  const error = oauthField(r, "error") || `HTTP ${r.status}`;
-  const opts = { status: r.status, code: oauthField(r, "error") };
+  const code = oauthField(r, "error");
+  const why = oauthField(r, "error_description");
+  const error = (code || `HTTP ${r.status}`) + (why ? ` (${why})` : "");
+  const opts = { status: r.status, code };
   if (r.status === 429 || r.status >= 500) return busy(`${doing}: ${error}; retry`, opts);
-  if (r.status === 401 || r.status === 403 || error === "invalid_grant")
+  // Refused while it lasts, such as a suspended org: signing in again is refused too.
+  if (r.status === 403 && code === "access_denied") return new AuthError(`${doing}: ${error}`, opts);
+  if (r.status === 401 || r.status === 403 || code === "invalid_grant")
     return new AuthError(`${doing}: ${error}; run \`loom login\` again`, opts);
   return new LoomError(`${doing}: ${error}`, opts);
 }
@@ -657,6 +661,18 @@ async function endpoints(
   const r = await exchange(f, `${server}/.well-known/oauth-authorization-server`, {}, timeoutMs);
   if (r.status !== 200 && r.status !== 404) throw failed(r, "reading the server's sign-in endpoints");
   const meta = r.status === 200 ? json(r) : {};
+  const own = handedTo(r);
+  if (own) {
+    // An org host whose sign-in runs at the deployment's own host still serves its token
+    // and revocation endpoints, so a session signed in here keeps them.
+    if (signedIn)
+      return {
+        device_authorization_endpoint: "",
+        token_endpoint: `${server}/oauth/token`,
+        revocation_endpoint: `${server}/oauth/revoke`,
+      };
+    throw new LoomError(`sign in at ${own}: ${server} hands sign-in to it`);
+  }
   if (!("device_authorization_endpoint" in meta)) {
     // It signed this session in, so a previous build answered: ask again later.
     if (signedIn)
@@ -674,6 +690,18 @@ async function endpoints(
     out[name] = url;
   }
   return out as Endpoints;
+}
+
+/**
+ * The issuer a 404 for the sign-in metadata names (`authorization_server`): an org host
+ * that hands sign-in to its deployment's own host. "" for any other answer.
+ */
+function handedTo(r: Answer): string {
+  if (r.status !== 404) return "";
+  const body = parsed(r);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "";
+  const own = (body as Record<string, unknown>).authorization_server;
+  return typeof own === "string" ? own : "";
 }
 
 function hex(n: NodeModules, bytes: number): string {
@@ -775,7 +803,13 @@ async function poll(
       interval += 5; // RFC 8628 §3.5
       continue;
     }
-    if (error === "access_denied") throw new AuthError("the sign-in was denied", { status: r.status, code: error });
+    if (error === "access_denied") {
+      const why = oauthField(r, "error_description");
+      throw new AuthError(why ? `the sign-in was refused: ${why}` : "the sign-in was denied", {
+        status: r.status,
+        code: error,
+      });
+    }
     if (error === "expired_token") break;
     throw failed(r, "sign-in failed");
   }
@@ -911,7 +945,7 @@ export async function logout(profile?: string, opts: CredentialOptions = {}): Pr
 /** End a stored session at the server it signed in to; whether it confirmed. */
 async function endSession(f: FetchFn | undefined, entry: Entry): Promise<boolean> {
   try {
-    const meta = await endpoints(f, entry.server);
+    const meta = await endpoints(f, entry.server, true);
     const r = await exchange(f, meta.revocation_endpoint, {
       form: { token: entry.refresh_token || entry.access_token, client_id: CLIENT_ID },
     });

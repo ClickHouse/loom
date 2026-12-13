@@ -92,6 +92,25 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   hour). Do not roll back a deploy because of it; contact ClickHouse Cloud support if it
   persists.
 
+### Requests fail with SERVER_BUSY
+
+- **Cause:** the process that took the request was at one of its in-flight limits, and
+  ran nothing: 429 `SERVER_BUSY` with `Retry-After` of 1 to 3 s. The Python, TypeScript,
+  Go, Rust and Ruby SDKs wait it out and resend an op, an upload or a download; the Java and
+  .NET SDKs raise it with `retry_after`, and an assistant answer refused this way reaches
+  the caller. `detail.reason` names the limit: `requests` (`LOOM_MAX_IN_FLIGHT_REQUESTS`,
+  512), `held` (`LOOM_MAX_IN_FLIGHT_HELD`, 1024: `task.watch` streams, assistant answers,
+  downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
+  bodies counted at their parsed size), `upload_bytes` or `uploads`
+  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
+  than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts.
+- **Check:** `loom.admission.in_use` by pool and `loom.admission.refused_total` by reason;
+  the [process admission](../architecture/failure-and-recovery.md#process-admission) page
+  says what each pool counts.
+- **Fix:** more web processes or replicas for sustained refusals. Raise a limit live
+  (`loom settings set max_in_flight_requests <n>`) only where the process has the memory:
+  the server warns at startup when the two byte pools exceed half of a process's share.
+
 ### Requests fail with BACKEND_TIMEOUT or OVERLOADED
 
 - **Cause:** a ClickHouse statement ran past its class deadline (504 `BACKEND_TIMEOUT`), or
@@ -106,9 +125,11 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
   mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
   (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
-  ClickHouse's line, once per 5 s). From `conversation.delete` or `conversation.compact`,
-  `OVERLOADED` can also mean writes to the thread's embeddings kept landing for 8 reconcile
-  rounds; resend once the thread's writes settle.
+  ClickHouse's line, once per 5 s). From `conversation.compact`, `OVERLOADED` can also
+  mean writes to the thread's embeddings kept landing for 8 reconcile rounds; resend once
+  the thread's writes settle. From `conversation.delete`, it means a replica still runs a
+  build without session erasure (30 s) or the caller has three session deletes unfinished
+  (60 s).
 - **Check:** the slowest sources in `system.query_log` by `log_comment`
   ([monitoring](./monitoring.md#logs-traces-and-query-attribution)); `ops.health` for part
   pressure; for memory, the statements of `system.query_log` with `exception_code = 241`
@@ -144,7 +165,7 @@ lists the checks that prove a call reached the intended provider.
   `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) on both of its attempts by default (one
   retry, `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES`). A query whose vector is in the
   embedding cache still answers.
-- **Check:** the server log's `query embed exceeded …s (attempt n/m)` warnings, and
+- **Check:** the server log's `search embed exceeded …s (attempt n/m)` warnings, and
   `loom.agent_events` rows with `error_code = 'EMBED_TIMEOUT'`. A provider that hangs
   sets no health flag; `/v1/health` shows `provider_failing:<name>` only when it also
   answers errors. Also check the provider's status page.
@@ -583,10 +604,11 @@ lists the checks that prove a call reached the intended provider.
   misspelling with 422 `UNKNOWN_ARGUMENT`
   ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
 - **429 `RATE_LIMITED`.** See the buckets in
-  [monitoring](./monitoring.md#rate-limits-and-traffic-classes), the per-org cap on requests
-  in flight (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`,
-  [configuration](../reference/configuration.md#ratelimit)) and the one on requests scanning
-  memory vectors ([search cost per
+  [monitoring](./monitoring.md#rate-limits-and-traffic-classes), the per-org caps on
+  requests in flight and on held calls (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`,
+  `LOOM_TENANT_MAX_CONCURRENT_HELD`,
+  [tenant slots](../architecture/failure-and-recovery.md#tenant-slots)) and the one on
+  requests scanning memory vectors ([search cost per
   tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)); `Retry-After`
   says when.
 

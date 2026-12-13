@@ -22,8 +22,8 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 
-from server.code.app.ttl_cache import TtlCache
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -41,12 +41,12 @@ _SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38})/(?!\.{1,2}$)[a-z0-9._-]{1,100}
 
 # slug -> upstream slugs
 _cache: TtlCache[str, tuple[str, ...]] = TtlCache(
-    lambda: settings.code_fork_upstream_cache_ttl_s, maxsize=MAX_CACHE
+    lambda: settings.code_fork_upstream_cache_ttl_s, name="code.fork_upstream", maxsize=MAX_CACHE
 )
 # slug -> why its read failed, kept `code_fork_upstream_miss_ttl_s` as "not a known fork"
 # and noted on each answer that serves it
 _failed: TtlCache[str, str] = TtlCache(
-    lambda: settings.code_fork_upstream_miss_ttl_s, maxsize=MAX_CACHE
+    lambda: settings.code_fork_upstream_miss_ttl_s, name="code.fork_failed", maxsize=MAX_CACHE
 )
 
 

@@ -75,6 +75,8 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "graded_passes": 0,
             "graded_fails": 0,
             "last_graded_at": "",
+            # No graded run relied on the key before this text was written.
+            "graded_set_aside": 0,
             "used_count": 0,
             "harm_count": 0,
             "ready": "",
@@ -89,6 +91,18 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "copy_rule": "",
             # It cites no document.
             "citation_check": None,
+            # Its write carried no trace, so there is no source to look up.
+            "source": {
+                "source_class": "asserted",
+                "kind": "manual",
+                "refs": [],
+                "state": "not_recorded",
+            },
+            # The other proposal holds another text.
+            "same_text_keys": [],
+            "same_text_total": 0,
+            # The call did not ask for mine, so no keep's tags are served.
+            "kept_tags": [],
         }
 
         counted = await post(

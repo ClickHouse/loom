@@ -165,10 +165,13 @@ function Body({
   card,
   gate,
   head,
+  onReadAgain,
 }: {
   turn: Turn;
   card: TurnCard;
   gate: (op: CardOp) => string | null;
+  /** The card's own "Read again" after the heading takes the focus; the tune card's "Refresh drafts" runs it. */
+  onReadAgain: () => void;
   /** The card heading's id, which its sections' ids start with. */
   head: string;
 }) {
@@ -235,7 +238,14 @@ function Body({
     case "knowledge.inspect":
       return <DocumentInspection result={card.data as KnowledgeInspection} />;
     case "namespace.tune":
-      return <TuneBody tune={card.data as NamespaceTune} fresh={isFresh(turn.id)} readAt={card.readAt} />;
+      return (
+        <TuneBody
+          tune={card.data as NamespaceTune}
+          fresh={isFresh(turn.id)}
+          readAt={card.readAt}
+          onReadAgain={onReadAgain}
+        />
+      );
     case "namespace.worklist":
       return <WorklistBody result={card.data as NamespaceWorklist} namespace={namespace} />;
     case "graph":
@@ -248,7 +258,8 @@ function Body({
  * says what it is ("Loom's own read · <time>", or "Read <time>" once restored from History),
  * reads again on request, and links to the page that owns it. Its heading (level 3) sits one
  * level under the panel's title. Landing, it never moves the focus; its heading takes the
- * focus only from a "Read again" that leaves while focused.
+ * focus from a "Read again" that leaves while focused and from the tune card's "Refresh
+ * drafts".
  */
 export function Card({ turn }: { turn: Turn }) {
   const card = turn.card as TurnCard;
@@ -312,7 +323,18 @@ export function Card({ turn }: { turn: Turn }) {
         <CardBoundary key={card.readAt}>
           <CardLinked.Provider value={linked}>
             <CardSection.Provider value={{ prefix: head, level: SECTION_LEVEL }}>
-              <Body turn={turn} card={card} gate={gate} head={head} />
+              <Body
+                turn={turn}
+                card={card}
+                gate={gate}
+                head={head}
+                // The read replaces the body, and with it the button pressed: the heading,
+                // which stays, takes the focus first.
+                onReadAgain={() => {
+                  document.getElementById(head)?.focus();
+                  reread();
+                }}
+              />
             </CardSection.Provider>
           </CardLinked.Provider>
         </CardBoundary>

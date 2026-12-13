@@ -11,16 +11,19 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   checkpoint's `steps_completed`, or the `pg_steps` the Postgres ledger row records in
   each Postgres step's own transaction. After a ClickHouse restore the steps are every
   one but the Postgres authority's own (they hold, and running them again would delete
-  what the user wrote after the erasure) and `memory.refusals.delivered`, which
-  rolling-upgrade rule 153 explains; its ClickHouse row reads `failed` with
-  REPLAY_PENDING_REASON while they run, a row the recovery worker never resumes, and
-  the saga's `completed` row and `erasure.completed` audit row (actor REPLAY_ACTOR)
-  once all ran. After a Postgres restore only the Postgres steps run, on the restored
-  copy, which holds nothing written after the point, and the `loom.erasure_ledger` row
-  is completed once they ran; ClickHouse's row and audit trail are as they were. Either
-  way the replay answers' step runs too: it drops the org's whole cache, in both
-  stores, as in any erasure. A step that fails is reported, and the reconcile is run
-  again; the next run selects the erasure again from the other store.
+  what the user wrote after the erasure), `memory.refusals.delivered`, which
+  rolling-upgrade rule 153 explains, `worker_credentials.revoke`, which would ask a
+  worker about accounts written after the erasure, and `authority_copy.forget`, which
+  reaches a pre-copy, something only a ClickHouse-authority deployment has. The
+  erasure's ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
+  row the recovery worker never resumes, and the saga's `completed` row and
+  `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres
+  restore only the Postgres steps run, on the restored copy, which holds nothing written
+  after the point, and the `loom.erasure_ledger` row is completed once they ran;
+  ClickHouse's row and audit trail are as they were. Either way the replay answers' step
+  runs too: it drops the org's whole cache, in both stores, as in any erasure. A step
+  that fails is reported, and the reconcile is run again; the next run selects the
+  erasure again from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
@@ -52,15 +55,17 @@ from server.erasure.app.saga import (
     request_row_template,
 )
 from server.erasure.app.saga_steps import (
+    CH_AUTHORITY_STEPS,
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
+    SESSION_STEPS,
     USER_STEPS,
     ErasureStepError,
     erased_scope,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
-from server.erasure.domain.scopes import shown_scope
+from server.erasure.domain.scopes import parse_session_scope, shown_scope
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger
 from server.erasure.store.rows import RequestRow
@@ -96,12 +101,23 @@ PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
 _CAPTURES = frozenset({"memory.refusals", "memory.refusals.delivered"})
 
 
+def _saga_steps(scope_type: str) -> tuple[tuple[str, Any], ...]:
+    """The Loom steps of a scope's saga, in saga order."""
+    if scope_type == "user_id":
+        return USER_STEPS
+    if scope_type == "session":
+        return SESSION_STEPS
+    return NAMESPACE_STEPS
+
+
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs on the restored store, in saga order (the external
-    backends and the census are never among them)."""
-    steps = USER_STEPS if scope_type == "user_id" else NAMESPACE_STEPS
+    backends and the census are never among them). A session saga's steps all reach
+    ClickHouse only, so a Postgres restore replays none of them."""
+    steps = _saga_steps(scope_type)
     if restored == "clickhouse":
-        return [(n, step) for n, step in steps if n not in PG_AUTHORITY_STEPS]
+        left_out = PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS
+        return [(n, step) for n, step in steps if n not in left_out]
     return [(n, step) for n, step in steps if n in PG_STEPS]
 
 
@@ -181,7 +197,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     )
     steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in done]
     await _run_steps(input, erasure_id, steps, row)
-    names = [n for n, _ in (USER_STEPS if input.scope_type == "user_id" else NAMESPACE_STEPS)]
+    names = [n for n, _ in _saga_steps(input.scope_type)]
     await checkpoint(
         row=row,
         status="completed",
@@ -232,6 +248,10 @@ async def _run_steps(
                 try:
                     if input.scope_type == "user_id":
                         await step(input.org, scope)
+                    elif input.scope_type == "session":
+                        # One session of one namespace: it names no mirror.
+                        session = parse_session_scope(input.scope_value)
+                        await step(input.org, session.namespace, session.session_id)
                     else:
                         async with erased_scope(input.org, "namespace", scope) as expanded:
                             if not row.get("mirror_marked") and any(

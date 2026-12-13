@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
@@ -99,9 +98,9 @@ class _World:
         monkeypatch.setattr(accounts.source_store, "_default_client", lambda: self)
         monkeypatch.setattr(census, "_default_client", lambda: self)
         monkeypatch.setattr(accounts.authz, "directory", lambda: self)
-        monkeypatch.setattr(accounts.aliases, "_CACHE", {})
+        accounts.aliases._CACHE.clear()
         monkeypatch.setattr(accounts.aliases, "_GENERATION", {})
-        monkeypatch.setattr(grant_cache, "_entries", OrderedDict())
+        grant_cache._entries.clear()
         monkeypatch.setattr(grant_cache, "_loading", {})
         monkeypatch.setattr(grant_cache, "_watching", False)
         monkeypatch.setattr(accounts.leases, "cluster_lease", self.lease)

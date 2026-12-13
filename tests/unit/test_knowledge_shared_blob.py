@@ -46,10 +46,10 @@ class _NoCH:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
-    from server.knowledge.app import vector_index_state
+    from server.core.vectors.index import state as index_state
     from server.knowledge.store import blobs
 
-    async def _no_index(org: str) -> frozenset[str]:
+    async def _no_index(spec: object, org: str) -> frozenset[str]:
         return frozenset()
 
     s = _Store()
@@ -57,7 +57,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(blobs, "put", s.put)
     monkeypatch.setattr(blobs, "delete", s.delete)
     # A chunk insert asks which namespaces have a vector index: none here.
-    monkeypatch.setattr(vector_index_state, "indexed_namespaces", _no_index)
+    monkeypatch.setattr(index_state, "indexed_namespaces", _no_index)
     monkeypatch.setattr("server.core.ch.get_client", lambda: s.ch)
     yield s
     assert s.ch.calls == []  # type: ignore[attr-defined]
@@ -273,7 +273,9 @@ def test_an_end_user_s_upload_is_recorded_before_its_bytes() -> None:
     ch = _CH()
     sha = asyncio.run(blobs.put("o", "n", b"bytes", uploader="u-1", ch=ch))  # type: ignore[arg-type]
     assert [t for t, _ in ch.inserts] == [blobs.UPLOADS, blobs.TABLE]
-    assert ch.inserts[0][1] == [{"org": "o", "namespace": "n", "sha256": sha, "user_id": "u-1"}]
+    # The ClickHouse store: the bytes are the row, so the record locates no object.
+    record = {"org": "o", "namespace": "n", "sha256": sha, "user_id": "u-1", "location": ""}
+    assert ch.inserts[0][1] == [record]
     ch = _CH()
     asyncio.run(blobs.put("o", "n", b"bytes", uploader="-", ch=ch))  # type: ignore[arg-type]
     assert [t for t, _ in ch.inserts] == [blobs.TABLE]

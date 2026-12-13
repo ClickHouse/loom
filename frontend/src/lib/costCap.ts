@@ -1,4 +1,4 @@
-/** What a namespace's daily cost cap stops once its rolling 24h spend reaches it, as the server
+/** What a namespace's daily cost cap stops once its daily spend reaches it, as the server
  *  applies it: entity extraction and code summaries wait
  *  (server/memory/workers/entity_extractor.py, server/code/workers/summary.py), code indexed
  *  meanwhile is stored without descriptions (server/code/app/index/pass_stream.py), the

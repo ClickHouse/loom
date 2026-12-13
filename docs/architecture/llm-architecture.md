@@ -120,8 +120,9 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   moment, run one. Its entries are keyed by the model's alias and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
-- **Batches.** OpenAI and Gemini take up to 100 inputs per request; `memory.set` embeds
-  value and key in one request.
+- **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
+  with tiktoken or, without it, as UTF-8 bytes, which no token count exceeds; a Gemini
+  request carries up to 100 inputs. `memory.set` embeds value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
   `server/embedding/prefix.py`) and `ctx[<variant>]:<model>` (the served model over
   rewritten text, `server/embedding/alias.py`) are built only when listed in
@@ -132,13 +133,13 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
 
 OpenAI and Gemini share `server/embedding/_provider.py`:
 
-| Concern      | Behaviour                                                                                                                                                                                                                                                                   |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504; `LOOM_EMBEDDING_RETRY_ATTEMPTS` (3) attempts, exponential backoff (0.5 s base, `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` cap, 10 s).                                                                                   |
-| Input guard  | Inputs are token-counted first (8191 tokens for OpenAI, 2048 for Gemini); an oversize input raises instead of being truncated.                                                                                                                                              |
-| Output guard | An empty vector, a width mismatch or a non-finite value raises `MalformedEmbedding`.                                                                                                                                                                                        |
-| Timeouts     | The shared HTTP client's `LOOM_HTTP_CLIENT_TIMEOUT_S` (20 s; `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S`, 5 s, to connect). The query path uses `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) per attempt and `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES` (1), then 503 `EMBED_TIMEOUT`. |
-| Health       | Calls report to `/v1/health`. A cancellation is not a provider failure.                                                                                                                                                                                                     |
+| Concern      | Behaviour                                                                                                                                                                                                                   |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504; `LOOM_EMBEDDING_RETRY_ATTEMPTS` (3) attempts, exponential backoff (0.5 s base, `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` cap, 10 s).                                   |
+| Input guard  | Inputs are token-counted first (8191 tokens for OpenAI, 2048 for Gemini); an oversize input raises instead of being truncated.                                                                                              |
+| Output guard | An empty vector, a width mismatch or a non-finite value raises `MalformedEmbedding`.                                                                                                                                        |
+| Timeouts     | The shared HTTP client's `LOOM_HTTP_CLIENT_TIMEOUT_S` (20 s; `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S`, 5 s, to connect). A search's embeds have their own bound: see [Search embeddings](failure-and-recovery.md#backpressure). |
+| Health       | Calls report to `/v1/health`. A cancellation is not a provider failure.                                                                                                                                                     |
 
 ### Changing the embedder
 
@@ -529,10 +530,10 @@ the shared HTTP client also carries non-model calls, which name no customer.
   nor fill the batch ahead of other orgs); code ingest skips its repositories, freezing its
   whole code index. A conflict mark older than the sweep's hour when the org comes back is past
   the sweep, as a judge lost in an outage is: the write stands as made. The check runs in
-  `require()`, before provider-health recording, so a refusal is never a provider failure. With
-  no customer or identity header a job's batch of several orgs is one call, unless an org in it
-  is switched off: `customer.groups` then splits it by org, so the switch refuses that org's
-  call and the others go on.
+  `require()`, before provider-health recording, so a refusal is never a provider failure. A
+  job's batch of several orgs is one call per org (`customer.groups`), with or without a
+  customer header: the usage meter bills each call's spend to the org it names, and the switch
+  refuses one org's call while the others go on.
 
 **Why headers, not a token per customer.** The gateway already knows Loom as one service
 (its token); a credential per org would mean thousands to issue, rotate and revoke for no
@@ -547,15 +548,15 @@ templates; `customer.require()` renders them from the call's attribution, and th
 them beside the customer header on every chat, embedding, rerank and classify request to the
 gateway.
 
-| Placeholder   | A request                                                                       | A job (`customer.for_org`)                                    |
-| ------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `{org}`       | the org it addresses                                                            | the row's org                                                 |
-| `{namespace}` | the namespace the transport recorded                                            | the row's namespace                                           |
-| `{subject}`   | the token's subject                                                             | the row's writer, else the agent whose own namespace it is in |
-| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                           | the same, of that subject                                     |
-| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names | the same                                                      |
-| `{email}`     | a person's address: the subject, or its verified directory spelling             | the same                                                      |
-| `{user_id}`   | the request's `user_id`, else the subject                                       | the row's `user_id`, else the subject                         |
+| Placeholder   | A request                                                                                                        | A job (`customer.for_org`)                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `{org}`       | the org it addresses                                                                                             | the row's org                                                 |
+| `{namespace}` | the namespace the transport recorded                                                                             | the row's namespace                                           |
+| `{subject}`   | the token's subject                                                                                              | the row's writer, else the agent whose own namespace it is in |
+| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                                                            | the same, of that subject                                     |
+| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names                                  | the same                                                      |
+| `{email}`     | a person's address: the subject, or its verified directory spelling                                              | the same                                                      |
+| `{user_id}`   | the user the request's op ledger row names (its `user_id`, or the user its token is pinned to), else the subject | the row's `user_id`, else the subject                         |
 
 - **Empty is left out.** A header whose template renders empty is not sent, so a bare
   placeholder is left out when its value is unknown; text around a placeholder is sent as
@@ -587,7 +588,10 @@ gateway.
   first token exchange). Only the deployment's own calls (`customer.system()`) name no one.
 - **One identity per call.** A job that batches rows (the embedding worker, `loom reembed`, a
   model rebuild) groups them by the identity they render (`customer.groups`), so one call never
-  carries two agents' texts, and one agent's rows in several namespaces share a call.
+  carries two agents' texts, and one agent's rows in several namespaces share a call. The
+  entity extractor also groups by namespace, user and session: its cost cap and cost events
+  count by namespace, and each answer is served to readers scoped to its row's user or
+  session.
 - **Reads.** A trust's claims (`loom.machine_identities`), a namespace's owner and an account's email are read at
   most once a minute per process. A failed read serves the copy in hand; with none the call is
   held (`identity.IdentityUnread`, one of `customer.HOLDS`): it waits rather than go out as
@@ -750,6 +754,8 @@ the gate the fast posture and `context.pack` use; the other listed guards use
   asks for the evidence alone and returns it with its unknowns, no answer.
 - The sampled retrieval-quality judge queues nothing: both transports record a search's quality inside
   the same mark.
+- `namespace.tune` with `draft_entity_types`: no type drafts and no read of their sample; `skipped`
+  names the setting. Its other drafts call no model.
 
 Writes (`memory.set_from_messages` extraction, the conflict judge, `knowledge.synthesize`, session briefs)
 and the background workers still call models.

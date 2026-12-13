@@ -10,10 +10,17 @@ import re
 from collections.abc import Awaitable, Callable, Collection
 from typing import Any, NamedTuple
 
-from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRepoSummary
+from server.code.api.models_repos import (
+    CodeRepoDocuments,
+    CodeReposInput,
+    CodeReposOutput,
+    CodeRepoSummary,
+)
+from server.code.app import groups
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
+from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
@@ -54,11 +61,31 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
         out = await _code_repo_rows(input, set(slugs) if slugs else None)
         if slugs and input.repos:
             out = await _resolve_candidates(input, slugs, out)
+    await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
-    # tier_health always: a caller asking for it by name would get a 422 from a replica
-    # of the build before it during a rolling upgrade
-    project_rows(out, CodeRepoSummary, input.fields, always=frozenset({"namespace", "tier_health"}))
+    # tier_health, groups and default_branch always: a caller asking for one by name would
+    # get a 422 from a replica of the build before it during a rolling upgrade
+    project_rows(
+        out,
+        CodeRepoSummary,
+        input.fields,
+        always=frozenset({"namespace", "tier_health", "groups", "default_branch"}),
+    )
     return CodeReposOutput(repos=out)
+
+
+async def _stamp_groups(rows: list[Any]) -> None:
+    """Each readable row's `groups`, from its org's cached group list; a request-only row
+    keeps none. A group read that fails leaves the org's rows without them."""
+    for org in {r.org for r in rows if r.readable}:
+        try:
+            held = await groups.holding_map(org)
+        except Exception as e:  # noqa: BLE001 — a group read must not fail the listing
+            degradations.partial("code_index", "groups_unread", e)
+            continue
+        for r in rows:
+            if r.readable and r.org == org:
+                r.groups = held.get(r.namespace, [])
 
 
 def _candidate_slugs(input: CodeReposInput) -> list[str]:
@@ -156,7 +183,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             gated.append((cfg, readable))
     readable_entries = [c for c, readable in gated if readable]
     # Warm every readable entry's status concurrently (cache misses
-    # only); the loop below then reads them without a round trip each.
+    # only), and beside them its mirror's default branch; the loop below then
+    # reads both without a round trip each.
     # Every namespace's state — the shared counts
     # row included — in one statement, handed to each status computation,
     # so a cold listing issues one read for the table instead of two per
@@ -168,14 +196,18 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             states = await CodeRepo().all_state_many([(c.org, c.namespace) for c in cold])
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
-    await asyncio.gather(
-        *(
-            _repo_status_cached(c, state=states.get((c.org, c.namespace)), listing=True)
-            for c in readable_entries
+    _, branches = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _repo_status_cached(c, state=states.get((c.org, c.namespace)), listing=True)
+                for c in readable_entries
+            ),
+            return_exceptions=True,
         ),
-        return_exceptions=True,
+        _default_branches(readable_entries),
     )
     every = list(configured_repos())  # every entry, not only the listed ones
+    readable_keys = {(c.org, c.namespace) for c in readable_entries}
     bound = await _bound_trackers()
     for cfg, readable in gated:
         key = (cfg.org, cfg.namespace)
@@ -190,6 +222,16 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             stage = st.state.get(STAGE_KEY) or {}
             members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
+            # The trunk's rows hold the option; a branch row shows them only to a
+            # caller who reads the trunk.
+            trunk_state = (
+                st.state
+                if trunk_ns == cfg.namespace
+                else (await _repo_status_cached(members[0])).state
+                if (cfg.org, trunk_ns) in readable_keys
+                else None
+            )
+            my_role = _my_role(auth, state, key, readable=True)
             out.append(
                 CodeRepoSummary(
                     org=st.org,
@@ -197,6 +239,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=st.repo,
                     repo_key=repo_key(cfg.repo, cfg.git_remote),
                     branch=st.branch,
+                    default_branch=branches.get(key, ""),
                     git_head=st.git_head,
                     clone_head=st.clone_head,
                     clone_fetched_at=str(getattr(st, "clone_fetched_at", "") or ""),
@@ -211,8 +254,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     counts=st.counts,
                     join_policy=state.policies.get(key, "approval"),
                     classification="restricted" if restricted else "standard",
-                    my_status=state.standing.get(key, "none"),
-                    my_role=state.roles.get(key, ""),
+                    my_status=_my_status(auth, state, key),
+                    my_role=my_role,
                     source=cfg.source,
                     indexer=cfg.indexer,
                     stage=_s(stage.get("value")),
@@ -224,12 +267,9 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     has_maintainer=has_maintainer,
                     docs_namespace=trunk_ns,
                     primary_namespace=trunk_ns,
+                    documents=_documents(trunk_ns, trunk_state),
                     # The links as they are, said only to the maintainer
-                    bound_trackers=(
-                        bound(cfg.org, cfg.namespace)
-                        if state.roles.get(key, "") == "admin"
-                        else None
-                    ),
+                    bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
                 )
             )
         else:
@@ -243,17 +283,61 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     # The gate lists a refused entry only once its rule is read.
                     join_policy=state.policies[key],
                     classification="restricted" if restricted else "standard",
-                    my_status=state.standing.get(key, "none"),
-                    my_role=state.roles.get(key, ""),
+                    my_status=_my_status(auth, state, key),
+                    my_role=_my_role(auth, state, key, readable=False),
                     source=cfg.source,
                     indexer=cfg.indexer,
                     has_maintainer=has_maintainer,
-                    unreadable_reason=_unreadable_reason(
-                        auth, cfg, restricted, state.roles.get(key, "")
-                    ),
+                    # No reason where a grant read failed: the listing may not know the caller's
+                    unreadable_reason=""
+                    if state.maintained is None
+                    else _unreadable_reason(auth, cfg, restricted, state.roles.get(key, "")),
                 )
             )
     return out
+
+
+async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
+    """Each entry's `default_branch` by (org, namespace), asked once per mirror (the
+    branch entries of a repository share it), a few mirrors at a time. An entry another
+    Loom instance indexes is left out: it has no mirror here, even on a `git_dir` a local
+    entry shares."""
+    from server.code.app.index.mirrors import default_branch
+    from server.code.domain.index.repos import externally_indexed
+
+    by_mirror: dict[str, list[Any]] = {}
+    for cfg in entries:
+        if not externally_indexed(cfg):
+            by_mirror.setdefault(cfg.git_dir, []).append(cfg)
+    asked = await _a_few_at_a_time(default_branch, [cfgs[0] for cfgs in by_mirror.values()])
+    return {
+        (cfg.org, cfg.namespace): branch
+        for cfgs, branch in zip(by_mirror.values(), asked, strict=True)
+        for cfg in cfgs
+    }
+
+
+def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
+    """The repository's file documents block from its trunk's state rows (None: the
+    caller does not read the trunk): the option, and what the last pass that brought
+    the tree over left."""
+    if state is None:
+        return None
+    options = (
+        repo_documents.parse(_s((state.get(repo_documents.STATE_KEY) or {}).get("detail")))
+        or repo_documents.Options()
+    )
+    row = state.get(repo_documents.HEAD_KEY) or {}
+    was = repo_documents.brought(_s(row.get("value")), _s(row.get("detail")))
+    return CodeRepoDocuments(
+        enabled=options.enabled,
+        paths=list(options.paths),
+        link_template=options.link_template,
+        namespace=namespace,
+        count=was.count,
+        head=was.head,
+        left_out=was.left_out,
+    )
 
 
 async def _bound_trackers() -> Any:
@@ -269,6 +353,38 @@ async def _bound_trackers() -> Any:
     return functools.partial(
         binding.tracker_namespaces_for, operator=binding.operator_repositories()
     )
+
+
+def _my_status(auth: Any, state: _DirectoryState, key: tuple[str, str]) -> str:
+    """`my_status`: the caller's own grant or request on the entry, which Leave or Withdraw
+    ends; a delegated token's own, not its creator's."""
+    delegated = getattr(auth, "creator", "")
+    return ((state.own_standing or {}) if delegated else state.standing).get(key, "none")
+
+
+def _my_role(auth: Any, state: _DirectoryState, key: tuple[str, str], *, readable: bool) -> str:
+    """`my_role`: the caller's role on the entry as the listing read it (`state.roles`); a
+    delegated token's, as its gate admits it: none where the gate refused the read, which
+    it may do before reading the classification, and elsewhere `authz.delegated_role` under
+    the classification the gate read (`is_restricted_cached`), not the directory row this
+    listing read, which may restrict the entry before that snapshot does."""
+    from server.auth.authz import delegated_role, grant_role
+    from server.identity.app.namespace_classification import is_restricted_cached
+
+    role = state.roles.get(key, "")
+    if not getattr(auth, "creator", ""):
+        return role
+    if not readable:
+        return ""
+    held = delegated_role(
+        auth,
+        key[0],
+        key[1],
+        creator=grant_role(role),
+        own=grant_role((state.own_roles or {}).get(key)),
+        restricted=is_restricted_cached(*key),
+    )
+    return "" if held is None else held.name.lower()
 
 
 def _unreadable_reason(auth: Any, cfg: Any, restricted: bool, role: str) -> str:
@@ -293,11 +409,12 @@ _KeySet = set[tuple[str, str]]
 
 class _DirectoryState(NamedTuple):
     """The listing's one directory read, per configured (org, namespace): the resolved join
-    policy, the directory row's kind, the caller's standing from its own rows (`member` or
-    `pending`; absent, none), the caller's role as the listing read it (`_known_grant_kw`),
-    the entries that HAVE an active admin (None when any directory read but the account
-    row's failed, which the caller renders as "maintained"), and the entries whose
-    directory row says `restricted` (`_is_restricted` reads the entry too)."""
+    policy, the directory row's kind, the caller's standing from its own rows (a delegated
+    token's creator's; `member` or `pending`; absent, none), the caller's role as the
+    listing read it (`_known_grant_kw`), the entries that HAVE an active admin (None when
+    any directory read but the account row's failed, which the caller renders as
+    "maintained"), and the entries whose directory row says `restricted` (`_is_restricted`
+    reads the entry too)."""
 
     policies: _Keyed
     kinds: _Keyed
@@ -305,6 +422,10 @@ class _DirectoryState(NamedTuple):
     roles: _Keyed
     maintained: _KeySet | None
     restricted_rows: frozenset[tuple[str, str]] = frozenset()
+    # A delegated token's own standing and active roles, read apart: its `standing`, which
+    # lists an entry to it, and its `roles`, which its gate reads, are its creator's.
+    own_standing: _Keyed | None = None
+    own_roles: _Keyed | None = None
 
 
 def _is_restricted(restricted_rows: Collection[tuple[str, str]], org: str, ns: str) -> bool:
@@ -346,8 +467,9 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         policy = state.policies.get(key)
         if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
-        # Its members and requesters see their own row whatever the rule.
-        if key in state.standing:
+        # Its members and requesters see their own row whatever the rule; a delegated
+        # token, its creator's and its own, so a leave or a withdraw reaches its own.
+        if key in state.standing or key in (state.own_standing or {}):
             return False
         # A restricted entry, only where its row is a repository's and its rule is
         # approval: namespace.browse lists it and the join takes a stranger's request
@@ -358,6 +480,39 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         if policy == "closed" and not auth.has_role(Role.ADMIN):
             return None
         return False
+
+
+async def listing_gates(
+    auth: Any, org: str, namespaces: Collection[str] | None = None
+) -> dict[str, bool | None]:
+    """How `code.repos` lists each configured code namespace of `org` (those in
+    `namespaces`, or all) to this caller, decided by the listing's own gate
+    (`_listing_gate`) on one directory read made for those entries alone: another
+    entry is in no statement. True readable, False request-only, None hidden; a name with
+    no configured entry is absent. A gate that cannot decide lists its entry request-only
+    or hides it, as `code.repos` does, and notes `identity/listing_gate_unchecked`."""
+    from server.code.app.index.repo_registry import refresh_db_repos
+    from server.code.domain.index.repos import configured_repos, derived_once
+
+    await refresh_db_repos()
+    wanted = None if namespaces is None else set(namespaces)
+    with derived_once():  # the gate is asked of every entry
+        entries = [
+            c
+            for c in configured_repos()
+            if c.org == org and (wanted is None or c.namespace in wanted)
+        ]
+        if not entries:
+            return {}
+        state = await _repo_directory_state(auth, entries)
+        return {c.namespace: await _listing_gate(auth, c, state) for c in entries}
+
+
+async def readable_namespaces(auth: Any, org: str) -> list[str]:
+    """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
+    lists to it as readable (`listing_gates`). An entry it lists request-only, or hides,
+    is not one. For a refusal that tells a caller which namespace to name."""
+    return sorted(ns for ns, gate in (await listing_gates(auth, org)).items() if gate)
 
 
 def _known_grant_kw(
@@ -374,13 +529,17 @@ def _known_grant_kw(
     return {"known_grant": grant_role(roles.get(key))}
 
 
-async def _repo_directory_state(auth: Any) -> _DirectoryState:
-    """The `_DirectoryState` of every configured code namespace, from the directory rows
+async def _repo_directory_state(
+    auth: Any, entries: Collection[Any] | None = None
+) -> _DirectoryState:
+    """The `_DirectoryState` of every configured code namespace, or of `entries` alone
+    (every statement then names those and no other), from the directory rows
     still active (a deleted namespace's row reads as none). First, together: the policies,
     the maintainers and, on a cache miss, the caller's aliases in each org the token
     reaches (a few orgs at a time), since the directory ties a person's spellings per org
     and the gate reads them in the entry's org; then the caller's grants under those
-    spellings. For an `sa:` subject of a token with no creator claim, up to two more in
+    spellings: a delegated token's creator's and its own, in one statement, told apart by
+    spelling. For an `sa:` subject of a token with no creator claim, up to two more in
     each org the token reaches, read the same way: its account row (cached once found),
     and where that account inherits, its creator's cached grant map. A failed policies or
     maintainers read lists only what the caller reads; a failed grants or grant-map read
@@ -394,26 +553,35 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
 
-    keys = [(c.org, c.namespace) for c in configured_repos()]
+    keys = [(c.org, c.namespace) for c in (configured_repos() if entries is None else entries)]
     if not keys:
         return _DirectoryState({}, {}, {}, {}, set())
     policies: _Keyed = {}
     kinds: _Keyed = {}
     standing: _Keyed = {}
     roles: _Keyed = {}
+    own_standing: _Keyed = {}
+    own_roles: _Keyed = {}
     maintained: _KeySet | None = None
     restricted_rows: _KeySet = set()
     try:
         ch = get_client()
-        # A delegated token reads as its creator, whose grants its gate checks.
+        # A delegated token's gate reads its creator's grants (`roles`). Its creator's
+        # standing and its own each list an entry to it (`standing`, `own_standing`); its own
+        # rows are what a leave or a withdraw ends, and one factor of its gate on a
+        # restricted entry (`own_roles`).
+        creator = str(getattr(auth, "creator", "") or "") if auth is not None else ""
         subject = (
-            str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
+            creator or str(getattr(auth, "subject", "") or "")
             if auth is not None
             else auth_off_subject()
         )
+        own_subject = str(getattr(auth, "subject", "") or "") if creator else ""
+        # A token minted for its creator's own subject reads one set of spellings.
+        same = own_subject == subject
         org = str(getattr(auth, "org", "") or "") if auth is not None else ""
 
-        async def _spellings() -> list[tuple[str, str]]:
+        async def _spellings(subject: str) -> list[tuple[str, str]]:
             """(org, spelling) for each org the token may act in (`authz.may_act_in_org`:
             its own, every org for `*` or a platform admin), as the gate reads a grant in
             the entry's org: the login handle and the verified email are one person there,
@@ -430,9 +598,9 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             spelled = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
             return [(o, s) for o, each in zip(orgs, spelled, strict=True) for s in lowered(each)]
 
-        # The three independent reads leave together
-        # (policies, maintainers, the caller's aliases); only the grants read
-        # waits, on the aliases.
+        # The three independent reads leave together (policies, maintainers, the
+        # caller's aliases); a delegated token's own aliases follow, and the grants
+        # read waits on both.
         rows, maintained_now, subs = await asyncio.gather(
             ch.query_all(
                 """
@@ -445,45 +613,38 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 params={"keys": keys},
             ),
             _maintained_entries(ch, keys),
-            _spellings(),
+            _spellings(subject),
         )
+        # After the creator's, so the alias reads stay a few at a time.
+        own_subs = subs if same else await _spellings(own_subject)
         for r in rows:
             key = (str(r["org"]), str(r["namespace"]))
             policies[key] = effective_join_policy(r)
             kinds[key] = str(r["kind"])
             if str(r["classification"]) == "restricted":
                 restricted_rows.add(key)
-        if subs:
+        if subs or own_subs:
             grants = await ch.query_all(
                 """
-                SELECT org, namespace, status, toString(role) AS role
+                SELECT org, namespace, status, toString(role) AS role,
+                       lower(subject) AS spelling
                 FROM loom.namespace_grants FINAL
                 WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
                   AND revoked_at IS NULL
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
                 """,
-                params={"subs": subs, "keys": keys},
+                params={"subs": list(dict.fromkeys(subs + own_subs)), "keys": keys},
             )
-            # One person may hold rows under several spellings. As the gate's own read
-            # (`authz.grant_role_for`), the active row whose role ranks highest by its exact
-            # name counts, read as `authz.grant_role` reads it; any grant outranks a request.
-            # Of the unrevoked rows, only `active` grants and `pending` requests count.
-            ranks: dict[tuple[str, str], int] = {}
-            for g in grants:
-                key = (str(g["org"]), str(g["namespace"]))
-                status = str(g.get("status") or "")
-                role = str(g.get("role") or "")
-                rank = grant_rank(role)
-                if status == "active" and (key not in ranks or rank > ranks[key]):
-                    ranks[key] = rank
-                    roles[key] = role.strip().lower()
-                if status == "pending":
-                    standing.setdefault(key, "pending")
-                elif status == "active":
-                    standing[key] = "member"
+            # A delegated token's gate reads its creator's rows; a row under both spellings
+            # counts for both (a token minted for its creator's own subject).
+            theirs, mine = set(subs), set(own_subs)
+            _fold_grants(
+                [g for g in grants if _spelled(g, theirs)] if creator else grants, roles, standing
+            )
+            _fold_grants([g for g in grants if _spelled(g, mine)], own_roles, own_standing)
             # A delegated token reads as its creator already, whose gate reads no further
             # inheritance (`authz._check_delegated`).
-            if org and not str(getattr(auth, "creator", "") or ""):
+            if org and not creator:
                 roles.update(await _inherited_roles(org, subject, keys, roles, restricted_rows))
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
@@ -491,7 +652,42 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
         maintained = maintained_now
     except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
         degradations.partial("identity", "directory_state_unread", err)
-    return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted_rows))
+    return _DirectoryState(
+        policies,
+        kinds,
+        standing,
+        roles,
+        maintained,
+        frozenset(restricted_rows),
+        own_standing,
+        own_roles,
+    )
+
+
+def _spelled(grant: dict[str, Any], spellings: set[tuple[str, str]]) -> bool:
+    """Whether a grant row is held under one of `spellings` (org, lowered subject)."""
+    return (str(grant["org"]), str(grant.get("spelling") or "")) in spellings
+
+
+def _fold_grants(grants: list[dict[str, Any]], roles: _Keyed, standing: _Keyed) -> None:
+    """Fold one subject's grant rows into its role and standing per entry. One person may
+    hold rows under several spellings. As the gate's own read (`authz.grant_role_for`), the
+    active row whose role ranks highest by its exact name counts, read as
+    `authz.grant_role` reads it; any grant outranks a request. Of the unrevoked rows, only
+    `active` grants and `pending` requests count."""
+    ranks: dict[tuple[str, str], int] = {}
+    for g in grants:
+        key = (str(g["org"]), str(g["namespace"]))
+        status = str(g.get("status") or "")
+        role = str(g.get("role") or "")
+        rank = grant_rank(role)
+        if status == "active" and (key not in ranks or rank > ranks[key]):
+            ranks[key] = rank
+            roles[key] = role.strip().lower()
+        if status == "pending":
+            standing.setdefault(key, "pending")
+        elif status == "active":
+            standing[key] = "member"
 
 
 async def _inherited_roles(
@@ -533,9 +729,9 @@ async def _inherited_roles(
     return inherited
 
 
-# Per-org reads one listing runs side by side, beside its policies and maintainers
-# statements: each holds a ClickHouse connection, and a `*` token or a platform admin
-# reads once per org.
+# Reads one listing runs side by side: per org, beside its policies and maintainers
+# statements, each holding a ClickHouse connection (a `*` token or a platform admin reads
+# once per org); per mirror, its default branch, each starting git on a cold cache.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

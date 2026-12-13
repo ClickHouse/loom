@@ -1,16 +1,21 @@
 """Explicitly configured OpenAI-compatible embedding endpoints.
 
 Compatibility means the embeddings wire format, not OpenAI pricing, token
-limits, model names or support for the optional dimensions parameter.
+limits, model names or support for the optional dimensions parameter. A response's
+usage block, when it carries one, is reported (`report_embed`); the operator's model
+is usually unpriced, so its tokens are reported at a cost of 0.
 """
 
 import hashlib
+from typing import ClassVar
 from urllib.parse import urlsplit, urlunsplit
 
 from server.clients._http import get_model_client
+from server.core import request_work
 from server.embedding._cache import cached_embed
 from server.embedding._provider import MalformedEmbedding, retrying, vector
 from server.llm import customer, gateway
+from server.observability.cost_accumulator import report_embed
 
 
 def endpoint_url(base_url: str) -> str:
@@ -41,6 +46,9 @@ def endpoint_url(base_url: str) -> str:
 
 class CompatibleEmbedder:
     """A strict embeddings-protocol adapter; returned vectors must match dim."""
+
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.embedding.compatible"
 
     def __init__(
         self,
@@ -76,16 +84,22 @@ class CompatibleEmbedder:
         key = self._key or (await gateway.bearer("", self._endpoint) if gateway.keyless() else "")
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         headers |= customer.headers(who)
-        async for attempt in retrying():
-            with attempt:
-                response = await get_model_client().post(
-                    self._endpoint, json=payload, headers=headers, follow_redirects=False
-                )
-                response.raise_for_status()
-                data = response.json()
+        with request_work.provider_wait():
+            async for attempt in retrying():
+                with attempt:
+                    response = await get_model_client().post(
+                        self._endpoint, json=payload, headers=headers, follow_redirects=False
+                    )
+                    response.raise_for_status()
+                    data = response.json()
         entries = data.get("data") if isinstance(data, dict) else None
         if not isinstance(entries, list) or len(entries) != len(texts):
             raise MalformedEmbedding("embedding response count does not match input count")
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            tokens = usage.get("total_tokens") or usage.get("prompt_tokens")
+            if type(tokens) is int and tokens > 0:
+                report_embed(self.model_name, tokens)
         results: dict[int, list[float]] = {}
         for entry in entries:
             if not isinstance(entry, dict):

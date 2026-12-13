@@ -1771,9 +1771,15 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
 ) -> None:
     """Fails when a pass waits on mutations after it read the fingerprints, stops at a
     deferred scope, records the part sets a deferred scope's older fingerprints
-    would then be skipped at, or takes its session lock on a pooled connection."""
+    would then be skipped at, takes its session lock on a pooled connection, or holds
+    the only short session place the pass's own reads need."""
+    import weakref
+
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30)
-    from contextlib import asynccontextmanager
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 100)
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 1)
+    monkeypatch.setattr(settings, "pg_dedicated_long_max_sessions", 1)
+    monkeypatch.setattr(pg, "_class_places_by_loop", weakref.WeakKeyDictionary())
 
     calls: list[Any] = []
 
@@ -1784,15 +1790,19 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
         async def execute(self, sql: str, *args: Any) -> None:
             calls.append("unlock")
 
+        async def close(self, **_: float) -> None:
+            pass
+
     # The pass lock is a session lock, so it is taken on a dedicated connection.
-    @asynccontextmanager
-    async def dedicated() -> Any:
-        yield _Lock()
+    async def connect_dedicated(**_: Any) -> _Lock:
+        return _Lock()
 
     async def wait(*_: Any) -> None:
         calls.append("wait")
 
     async def fingerprints(*a: Any) -> dict[str, mover.Pass]:
+        async with pg.dedicated():  # a short session, as the fingerprint reads open
+            pass
         calls.append(f"fingerprints {a[3]:.0f}")
         return {"memory": mover.Pass(changed={("o", "a"), ("o", "b")})}
 
@@ -1809,7 +1819,7 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
     async def settle(*_: Any) -> None:
         calls.append("settle")
 
-    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "connect_dedicated", connect_dedicated)
     monkeypatch.setattr(pg, "connection", None)
     monkeypatch.setattr(mover, "wait_for_mutations", wait)
     monkeypatch.setattr(mover, "fingerprints", fingerprints)

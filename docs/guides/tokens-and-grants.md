@@ -294,6 +294,23 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Restoring into a namespace needs its admin.** `namespace.restore` into an existing
   namespace, active or soft-deleted, needs an admin of it. A collection name (`col-…`, or
   `@me`) is refused, as `namespace.register` refuses one.
+- **Taking back a soft-deleted name needs its admin.** `code.repo.add`,
+  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
+  their own kind again only for a caller the gate admits there at admin, as
+  `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
+  as its data keeps that kind's rules. On a restricted name that is a token that names it,
+  its own role at admin and a direct admin grant. A sign-in names a soft-deleted
+  restricted namespace only where the person holds a live direct `admin` grant there, so
+  the sign-in of an org admin or platform admin who administers it takes it back; a
+  `writer` sign-in's own role stays below admin, as on a live restricted namespace.
+  The name comes back live, registered as the add asks, with the retention, review rule,
+  cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
+  join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
+  a tracker source is refused a standard namespace there (`BAD_NAMESPACE`), since a tracker
+  namespace's restriction also decides what its source reads. Its grants come back with
+  it, as they stay with a live namespace that is narrowed: an admin who takes a standard
+  name back restricted lists its members with `grants.list` and revokes those it no
+  longer wants.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
@@ -449,6 +466,35 @@ with an issued-before cutoff judges each ancestor by its own `iat` and the perso
 root's, so a child minted after the cutoff from an older token dies with it; a delegated
 token without aligned `parent_iats` is refused. `loom mint-token` signs with the key and is
 not a delegation.
+
+A delegated token is admitted by the person's grant, so that is the grant that matters:
+
+- A namespace the token creates (`code.repo.add`, `code.repo.add_branch`,
+  `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+  grant for the person, as if the person had created it. A snapshot restore into a
+  namespace that exists writes that grant again.
+- A collection the token creates keeps the grant for the token. The token reaches a
+  collection only where its claim names it, which no token minted before the collection
+  does.
+- The token's own grant counts on a restricted namespace, beside the person's grant and a
+  claim naming the namespace, and on a collection. Elsewhere a join or request of its own
+  admits nothing, so where the token cannot read, the Repositories page offers it none
+  and says the account that created it joins.
+- `code.repo.add`, `code.repo.add_branch` and `tracker.source.add` register a
+  soft-deleted name again for the token where the token's own admin check passes: the
+  person administers it and the token's claim reaches admin there, and on a restricted
+  name the token also holds an admin grant of its own and a claim naming it.
+
+### Captured credentials
+
+`service_accounts.create` with `capture_origin` (`claude-code` or `codex`; the **Credential
+type** of the dashboard's **New token** form) mints a service-account token whose
+writes are stamped as that integration's captures, for the namespace's
+[captured conflict policy](../features/memory/conflicts-and-refusal.md#the-conflict-resolver).
+It names one namespace with the `writer` role, the caller administers that namespace, the
+server requires sign-in, and a captured token cannot issue another; a token it delegates
+carries no origin. A token whose `capture_origin` claim names another integration, or that
+is not a service account's, is refused.
 
 ### Personal-agent reader identity
 

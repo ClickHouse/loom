@@ -88,7 +88,7 @@ def test_independent_delivery_roots_are_present_in_the_actual_census():
         "integrations/grep-shim/lib/shim.mjs",
         "integrations/cursor/cursor-session-hook.sh",
         "integrations/generic/ingest.sh",
-        "server/cli/shell.py",
+        "server/cli/_ingest_http.py",
         "sdk/python/loom/memory.py",
     } <= paths
     for plugin in ("claude-code-plugin", "codex-plugin"):
@@ -189,12 +189,15 @@ def test_session_capture_producers_keep_their_named_operations_in_the_census():
 
 def test_cli_urllib_request_collects_the_formatted_url_operation():
     source = """
-def _cmd_ingest_transcript(args):
-    req = urllib.request.Request(f"{base}/v1/conversation.append", data=encoded)
+def post_turn(base, headers, body, *, use_import):
+    if use_import:
+        req = urllib.request.Request(f"{base}/v1/conversation.import", data=encoded)
+    else:
+        req = urllib.request.Request(f"{base}/v1/conversation.append", data=encoded)
     return urllib.request.urlopen(req)
 """
-    sites = python_sites(source, "server/cli/shell.py", {}, {})
-    assert {site.op for site in sites} == {"conversation.append"}
+    sites = python_sites(source, "server/cli/_ingest_http.py", {}, {})
+    assert {site.op for site in sites} == {"conversation.append", "conversation.import"}
 
 
 def test_unchanged_call_with_changed_argument_provenance_invalidates_source_review(tmp_path):

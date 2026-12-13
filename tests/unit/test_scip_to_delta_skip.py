@@ -1,7 +1,8 @@
 """A document that fails to decode or convert is skipped, not fatal: it is named once on
 stderr, listed in the delta's `skipped_files` and counted in its stats and summary line,
 and the rest of the index converts. `--stop-on-failed-document` (the harness's
-SCIP_STOP_ON_FAILED_DOCUMENT=1) fails the run on it instead. An index whose records
+SCIP_STOP_ON_FAILED_DOCUMENT=1) fails the run on it instead. A document whose path is not
+UTF-8 is dropped with a warning, neither listed nor counted. An index whose records
 cannot be read to the end still fails (test_scip_to_delta_cli.py's
 `test_a_failed_conversion_leaves_no_delta_file`)."""
 
@@ -122,28 +123,60 @@ def test_the_server_logs_the_converters_warning_line() -> None:
     assert _converter().SKIPPED_WARNING == SKIPPED_WARNING
 
 
-def test_a_full_run_names_a_document_whose_path_is_not_utf8_by_its_replace_key(
-    tmp_path: Path,
-) -> None:
-    """A path that is not UTF-8 still has a key: `replace` decoding, the one the store
-    holds. A failed document is listed under it, so the server marks that one file; ""
-    would have collapsed every such path onto one shared key, unnameable even to the
-    skip list."""
-    index = _bad_utf8_index(tmp_path)
-    raw = index.read_bytes()
-    assert raw.count(b"src/bad.cpp") == 1
-    index.write_bytes(raw.replace(b"src/bad.cpp", b"src/\xffad.cpp"))
-    out = tmp_path / "delta.json"
-    proc = _run(index, out)
-    assert proc.returncode == 0, proc.stderr
-    delta = json.loads(out.read_text())
-    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
-    assert delta["skipped_files"] == ["src/\ufffdad.cpp"]
-    assert delta["stats"]["skipped_failed"] == 1
-    assert "warning: skipped document 'src/\ufffdad.cpp'" in proc.stderr, proc.stderr
+_ODD = b"src/a\xff.cpp"  # not UTF-8: python-protobuf refuses the path
+_TWIN = "src/a\ufffd.cpp"  # a valid name, and what `replace` decoding makes of _ODD
+
+
+def _odd_index(tmp_path: Path, name: str) -> Path:
+    """`name` and _ODD, each defining one function."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///nonexistent-checkout"
+    _add_doc(index, name, [(_fn("f", "aa"), 0)], [])
+    _add_doc(index, "src/aZ.cpp", [(_fn("g", "bb"), 0)], [])
+    raw = index.SerializeToString()
+    assert raw.count(b"src/aZ.cpp") == 1
+    out = tmp_path / "index.scip"
+    out.write_bytes(raw.replace(b"src/aZ.cpp", _ODD))  # same length: every length prefix holds
+    return out
+
+
+def test_a_document_whose_path_is_not_utf8_is_dropped_with_a_warning(tmp_path: Path) -> None:
+    """No tier holds a row under a name that is not UTF-8, so the document is dropped as a
+    window list drops such a name: one warning, and no entry in `skipped_files`, which
+    would mark a name no row holds and no later delta clears. It is no failed document,
+    so the switch that stops the run on one does not stop it either."""
+    index = _odd_index(tmp_path, "src/a.cpp")
+    for extra in ((), ("--stop-on-failed-document",)):
+        out = tmp_path / "delta.json"
+        proc = _run(index, out, *extra)
+        assert proc.returncode == 0, proc.stderr
+        delta = json.loads(out.read_text())
+        assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
+        assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 0
+        assert delta["delta_version"] == 1
+        # named once, though several passes over the index read it
+        warning = f"scip_to_delta: warning: skipping a path that is not UTF-8: {_ODD!r}"
+        assert proc.stderr.count(warning) == 1, proc.stderr
+        assert "skipped document" not in proc.stderr
     window = _converter().convert(str(index), {"src/a.cpp"}, [], "h" * 40, "b" * 40, source_root="")
     assert [f["path"] for f in window["files"]] == ["src/a.cpp"]
-    assert window["skipped_files"] == [] and window["stats"]["skipped_failed"] == 1
+    assert window["skipped_files"] == [] and window["stats"]["skipped_failed"] == 0
+
+
+@pytest.mark.parametrize("changed", [{_TWIN}, None], ids=["window", "whole run"])
+def test_a_valid_name_holding_u_fffd_converts_beside_a_name_that_is_not_utf8(
+    tmp_path: Path, changed: set[str] | None
+) -> None:
+    """_ODD fails to decode, and `replace` decoding spells it as the valid _TWIN. Listed as
+    skipped under that text, it would drop _TWIN's refresh from the apply and mark _TWIN
+    stale on every pass while both files exist. Dropped, it leaves _TWIN to convert as any
+    other file."""
+    delta = _converter().convert(
+        str(_odd_index(tmp_path, _TWIN)), changed, [], "h" * 40, "b" * 40, source_root=""
+    )
+    assert [f["path"] for f in delta["files"]] == [_TWIN]
+    assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 0
 
 
 def test_a_full_run_fails_on_a_failed_document_with_no_path_at_all(tmp_path: Path) -> None:
@@ -195,6 +228,170 @@ def test_a_document_that_fails_to_convert_is_skipped_and_listed(
     assert first.tail()["stats"]["skipped_failed"] == 1
 
 
+def test_failed_files_are_listed_as_skipped(tmp_path: Path) -> None:
+    """`--failed-files` names the files of a member whose indexer failed: they are
+    in no index, and the delta lists them as skipped so their rows stay, marked
+    stale. A window lists only its own."""
+    index = _index_with(tmp_path, "g")
+    failed = tmp_path / "failed.txt"
+    failed.write_text("pkg/b.ts\npkg/c.ts\n")
+    out = tmp_path / "delta.json"
+    proc = _run(index, out, "--failed-files", str(failed))
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["src/a.cpp", "src/bad.cpp"]
+    assert delta["skipped_files"] == ["pkg/b.ts", "pkg/c.ts"]
+    assert delta["delta_version"] == 2
+    window = _converter().convert(
+        str(index),
+        {"src/a.cpp", "pkg/b.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root="",
+        failed=["pkg/b.ts", "pkg/c.ts"],
+    )
+    assert window["skipped_files"] == ["pkg/b.ts"]
+
+
+def _ts_index(tmp_path: Path, *, with_b: bool) -> tuple[Path, Path]:
+    """pkg/a/`a.ts` defines run(), which calls the arrow-function constant `helper` of
+    pkg/b/`b.ts`. Without b's document the index cannot say `helper` is a function."""
+    root = tmp_path / "checkout"
+    (root / "pkg" / "a").mkdir(parents=True, exist_ok=True)
+    (root / "pkg" / "b").mkdir(parents=True, exist_ok=True)
+    (root / "package.json").write_text('{"name": "fx", "version": "0.0.0"}')
+    (root / "pkg" / "a" / "a.ts").write_text(
+        'import { helper } from "../b/b.js";\nexport function run() {\n  return helper();\n}\n'
+    )
+    (root / "pkg" / "b" / "b.ts").write_text("export const helper = () => 1;\n")
+    pkg = "scip-typescript npm fx 0.0.0 "
+    run, helper = pkg + "pkg/a/`a.ts`/run().", pkg + "pkg/b/`b.ts`/helper."
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = root.as_uri()
+    a = index.documents.add()
+    a.relative_path = "pkg/a/a.ts"
+    a.occurrences.add(range=[1, 16, 19], symbol=run, symbol_roles=1, enclosing_range=[1, 0, 3, 1])
+    a.occurrences.add(range=[2, 9, 15], symbol=helper)
+    a.symbols.add(symbol=run)
+    if with_b:
+        b = index.documents.add()
+        b.relative_path = "pkg/b/b.ts"
+        b.occurrences.add(range=[0, 13, 19], symbol=helper, symbol_roles=1)
+        b.symbols.add(symbol=helper)
+    out = tmp_path / "index.scip"
+    out.write_bytes(index.SerializeToString())
+    return out, root
+
+
+def test_a_document_that_calls_into_a_failed_member_is_skipped_too(tmp_path: Path) -> None:
+    """Converted without the failed member's definitions, pkg/a/a.ts would lose its
+    `calls` edge to `helper`, which the index with b's document writes. It keeps its
+    rows instead, marked stale, like the failed member's own files."""
+    conv = _converter()
+    index, root = _ts_index(tmp_path, with_b=True)
+    whole = conv.convert(str(index), {"pkg/a/a.ts"}, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert [e["to_qualified_name"] for e in whole["files"][0]["edges"]] == ["pkg.b.b::helper"]
+    index, root = _ts_index(tmp_path, with_b=False)
+    delta = conv.convert(
+        str(index),
+        {"pkg/a/a.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root=str(root),
+        failed=["pkg/b/b.ts"],
+    )
+    assert delta["files"] == []
+    assert delta["skipped_files"] == ["pkg/a/a.ts"]
+    # with no failed member it converts as before, without the edge
+    plain = conv.convert(str(index), {"pkg/a/a.ts"}, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert [f["path"] for f in plain["files"]] == ["pkg/a/a.ts"]
+    assert plain["files"][0]["edges"] == []
+
+
+def _ts_index_with_undecodable_b(tmp_path: Path) -> tuple[Path, Path]:
+    """`_ts_index` with b's document in the index, but one string of it not UTF-8: it is
+    skipped at parse time and defines nothing, so `helper`'s kind is unknown."""
+    index, root = _ts_index(tmp_path, with_b=True)
+    pb = _pb()
+    parsed = pb.Index()
+    parsed.ParseFromString(index.read_bytes())
+    b = next(d for d in parsed.documents if d.relative_path == "pkg/b/b.ts")
+    b.occurrences.add(
+        range=[0, 0, 1], symbol="scip-typescript npm fx 0.0.0 pkg/b/`b.ts`/" + _MARK.decode()
+    )
+    raw = parsed.SerializeToString()
+    assert raw.count(_MARK) == 1
+    index.write_bytes(raw.replace(_MARK, b"\xff\xfe" + _MARK[2:]))
+    return index, root
+
+
+def test_a_document_that_calls_into_a_skipped_document_is_skipped_too(tmp_path: Path) -> None:
+    """b's document fails to decode, so `helper` is in no `def_kinds`. Converted anyway,
+    pkg/a/a.ts would lose its `calls` edge to it with no stale mark on a.ts, and the
+    apply would tombstone the edge. It keeps its rows instead, marked stale, as for a
+    failed member's files; the window or the whole run, the same."""
+    conv = _converter()
+    index, root = _ts_index_with_undecodable_b(tmp_path)
+    window = {"pkg/a/a.ts", "pkg/b/b.ts"}
+    delta = conv.convert(str(index), window, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert delta["files"] == []
+    assert delta["skipped_files"] == ["pkg/a/a.ts", "pkg/b/b.ts"]
+    assert delta["delta_version"] == 2
+    full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert full["files"] == []
+    assert full["skipped_files"] == ["pkg/a/a.ts", "pkg/b/b.ts"]
+    # a window of the skipped document alone lists it and nothing else
+    alone = conv.convert(str(index), {"pkg/b/b.ts"}, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert alone["skipped_files"] == ["pkg/b/b.ts"]
+
+
+def test_failed_files_are_warned_about_and_counted(tmp_path: Path, capsys) -> None:
+    """A failed member's files are named on stderr in the skipped-document format the
+    server logs, and counted in `skipped_failed`; a window only its own."""
+    conv = _converter()
+    index = _index_with(tmp_path, "g")
+    whole = conv.convert(
+        str(index), None, [], "h" * 40, "b" * 40, source_root="", failed=["pkg/b.ts", "pkg/c.ts"]
+    )
+    assert whole["stats"]["skipped_failed"] == 2
+    err = capsys.readouterr().err
+    assert f"{conv.SKIPPED_WARNING} 'pkg/b.ts'" in err
+    assert f"{conv.SKIPPED_WARNING} 'pkg/c.ts'" in err
+    window = conv.convert(
+        str(index),
+        {"src/a.cpp", "pkg/b.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root="",
+        failed=["pkg/b.ts", "pkg/c.ts"],
+    )
+    assert window["stats"]["skipped_failed"] == 1
+    err = capsys.readouterr().err
+    assert f"{conv.SKIPPED_WARNING} 'pkg/b.ts'" in err
+    assert "pkg/c.ts" not in err
+
+
+def test_a_caller_whose_callee_file_is_outside_the_window_is_skipped(tmp_path: Path) -> None:
+    """The window holds the caller and another file of the failed member, not the
+    callee's file: the caller is skipped all the same, and only the window is listed."""
+    index, root = _ts_index(tmp_path, with_b=False)
+    delta = _converter().convert(
+        str(index),
+        {"pkg/a/a.ts", "pkg/b/other.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root=str(root),
+        failed=["pkg/b/b.ts", "pkg/b/other.ts"],
+    )
+    assert delta["files"] == []
+    assert delta["skipped_files"] == ["pkg/a/a.ts", "pkg/b/other.ts"]
+
+
 def test_a_window_lists_only_its_own_failed_documents(tmp_path: Path) -> None:
     """The index-wide passes meet a bad document the window does not hold: it is warned
     about and counted, but not listed, so the server marks only what the window asked."""
@@ -232,7 +429,7 @@ def test_a_full_run_that_skipped_a_document_does_not_claim_constructor_calls(
     delta = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert delta["skipped_files"] == ["src/a.cpp"]
     assert delta["stats"]["factory_ctor_edges"] == 0
-    assert "features" not in delta
+    assert delta["features"] == ["full"]
 
 
 def _occurrences(index, path: str, occs: list[tuple[str, list[int], int]]) -> None:
@@ -310,7 +507,36 @@ def test_a_factory_caller_keeps_its_rows_when_the_overload_scan_misses_a_documen
     # a full run lists the caller beside the document that failed
     full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert full["skipped_files"] == ["src/a.cpp", "src/foo.h"]
-    assert "features" not in full
+    assert full["features"] == ["full"]
+
+
+def test_the_scans_read_a_document_whose_path_is_not_utf8_as_absent(tmp_path: Path) -> None:
+    """src/foo.h declares Foo's only constructor, under a path that is not UTF-8 here. No
+    pass ever reads that document, so the run reads the index as one without it: the
+    factory caller converts, where counting the drop as a missed document would skip
+    src/a.cpp and mark it stale on every pass while src/foo.h exists."""
+    conv = _converter()
+    index, root = _overload_index(tmp_path, bad=False)
+    parsed = _pb().Index()
+    parsed.ParseFromString(index.read_bytes())
+    raw = parsed.SerializeToString()
+    assert raw.count(b"src/foo.h") == 1
+    odd = tmp_path / "odd.scip"
+    odd.write_bytes(raw.replace(b"src/foo.h", b"src/fo\xff.h"))  # same length
+    (header,) = (i for i, d in enumerate(parsed.documents) if d.relative_path == "src/foo.h")
+    del parsed.documents[header]
+    absent = tmp_path / "absent.scip"
+    absent.write_bytes(parsed.SerializeToString())
+    for changed in ({"src/a.cpp", "src/ok.cpp"}, None):
+        odd_delta, absent_delta = (
+            conv.convert(
+                str(p), changed, [], "h" * 40, "", source_root=str(root), full=changed is None
+            )
+            for p in (odd, absent)
+        )
+        assert odd_delta == absent_delta
+        assert [f["path"] for f in odd_delta["files"]] == ["src/a.cpp", "src/ok.cpp"]
+        assert odd_delta["skipped_files"] == []
 
 
 def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_makes_no_claim(
@@ -327,13 +553,92 @@ def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_
     )
     assert [f["path"] for f in delta["files"]] == ["src/ok.cpp"]
     assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 1
-    assert "features" not in delta
+    # still a full run: the server withdraws a claim an earlier one recorded
+    assert delta["features"] == ["full"]
     # the same window over an index the scan reads whole claims it
     index, root = _overload_index(tmp_path, bad=False)
     whole = conv.convert(
         str(index), {"src/ok.cpp"}, [], "h" * 40, "", source_root=str(root), full=True
     )
-    assert whole["features"] == ["ctor_calls"]
+    assert whole["features"] == ["ctor_calls", "full"]
+
+
+def _hierarchy_index(tmp_path: Path, bad: str) -> tuple[Path, Path]:
+    """(index, checkout): TypeScript classes where C extends B, and B and D extend A. As
+    scip-typescript writes it, C's symbol relates to every ancestor, B and A. The document
+    of the class named `bad` holds a symbol that fails to decode; "" for none."""
+    pb = _pb()
+    index = pb.Index()
+    for name, bases in (("A", ""), ("B", "A"), ("C", "BA"), ("D", "A")):
+        doc = index.documents.add()
+        doc.relative_path, doc.language = f"src/{name.lower()}.ts", "typescript"
+        sym = f"scip-typescript npm pkg 1.0.0 src/`{name.lower()}.ts`/{name}#"
+        occ = doc.occurrences.add()
+        occ.symbol, occ.symbol_roles = sym, pb.SymbolRole.Definition
+        occ.range.extend([0, 13, 14])
+        info = doc.symbols.add()
+        info.symbol = sym
+        for base in bases:
+            rel = info.relationships.add()
+            rel.symbol = f"scip-typescript npm pkg 1.0.0 src/`{base.lower()}.ts`/{base}#"
+            rel.is_implementation = True
+        if name == bad:
+            doc.symbols.add().symbol = f"{sym}{_MARK.decode()}#"
+    raw = index.SerializeToString()
+    assert raw.count(_MARK) == (1 if bad else 0)
+    out = tmp_path / f"index{bad}.scip"
+    out.write_bytes(raw.replace(_MARK, b"\xff\xfe" + _MARK[2:]))
+    root = tmp_path / "checkout"
+    root.mkdir(exist_ok=True)
+    (root / "package.json").write_text('{"name": "pkg", "version": "1.0.0"}')
+    return out, root
+
+
+def _inherits(delta: dict) -> dict[str, list[str]]:
+    return {
+        f["path"]: sorted(
+            e["to_qualified_name"] for e in f["edges"] if e["edge_kind"] == "inherits"
+        )
+        for f in delta["files"]
+    }
+
+
+def test_a_subclass_keeps_its_rows_when_the_ancestor_scan_misses_a_document(
+    tmp_path: Path,
+) -> None:
+    """C's symbol lists B and A, and only B's own relations show that A is reached through
+    B. B's document fails to decode, so converted without them C would publish an
+    `inherits` edge to A that its source does not declare, with C's file unmarked. C is
+    listed in `skipped_files` instead, in a full run and in a window that holds only C. D
+    names one base, which needs no ancestor to tell, and converts as before. When D's
+    document is the one that fails, B's relations still narrow C's bases to B, and C
+    converts."""
+    conv = _converter()
+    index, root = _hierarchy_index(tmp_path, "")
+    whole = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert _inherits(whole) == {
+        "src/a.ts": [],
+        "src/b.ts": ["src.a::A"],
+        "src/c.ts": ["src.b::B"],
+        "src/d.ts": ["src.a::A"],
+    }
+    assert whole["skipped_files"] == []
+
+    index, root = _hierarchy_index(tmp_path, "B")
+    full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert _inherits(full) == {"src/a.ts": [], "src/d.ts": ["src.a::A"]}
+    assert full["skipped_files"] == ["src/b.ts", "src/c.ts"]
+    assert full["stats"]["skipped_failed"] == 2
+    assert full["delta_version"] == 2
+    window = conv.convert(str(index), {"src/c.ts"}, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert window["files"] == []
+    assert window["skipped_files"] == ["src/c.ts"]
+    assert window["delta_version"] == 2
+
+    index, root = _hierarchy_index(tmp_path, "D")
+    full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert _inherits(full) == {"src/a.ts": [], "src/b.ts": ["src.a::A"], "src/c.ts": ["src.b::B"]}
+    assert full["skipped_files"] == ["src/d.ts"]
 
 
 def _varint(n: int) -> bytes:

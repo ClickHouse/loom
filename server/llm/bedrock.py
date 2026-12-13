@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from functools import partial
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -67,6 +67,8 @@ def _record(span: Any, result: LLMResult, system: str, user: str) -> None:
 
 
 class BedrockLLMClient:
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.llm.bedrock"
     provider = "bedrock"
 
     def __init__(self, model: str) -> None:

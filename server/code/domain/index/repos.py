@@ -8,7 +8,8 @@ either:
     single-repo shape; an empty LOOM_CODE_REPO (the default) configures no scalar
     entry, so a fresh install indexes nothing until a repository is configured; or
   * LOOM_CODE_REPOS_JSON — a JSON array of repo configs; when set it
-    REPLACES the scalar config entirely:
+    REPLACES the scalar config entirely, and an empty array configures no
+    operator entry at all (no error, no scalar fallback):
 
       [{"org": "acme", "namespace": "code-widgets",
         "repo": "acme/widgets",
@@ -596,19 +597,21 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     """Parse explicit operator settings, collecting diagnostics without publishing them."""
     raw = config.code_repos_json.strip()
     if not raw:
-        scalar = _scalar_entries(config, errors)
-        return scalar
+        return _scalar_entries(config, errors)
     try:
         entries = json.loads(raw)
     except Exception:  # noqa: BLE001 — a malformed value falls back below, never fails the config read
         entries = None
-    if not (isinstance(entries, list) and entries):
+    if isinstance(entries, list) and not entries:
+        # An empty array names no operator entry: a deployment whose repositories all
+        # come from the registry says exactly that. No error, no scalar entry either.
+        return []
+    if not isinstance(entries, list):
         errors["json"] = (
             "LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
             "scalar single-repo config"
         )
-        scalar = _scalar_entries(config, errors)
-        return scalar
+        return _scalar_entries(config, errors)
     base = _scalar_repo(config)
     repos: list[RepoConfig] = []
     seen: set[str] = set()
@@ -638,22 +641,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 f"code repo {ns} names no '{field}' and LOOM_CODE_{field.upper()} is empty, skipped"
             )
             continue
-        classification = str(e.get("classification") or "standard").strip().lower()
-        if classification not in ("standard", "restricted"):
-            errors[f"classification:{ns}"] = (
-                f"code repo {ns}: classification {classification!r} is not "
-                "standard|restricted — treated as restricted (fail closed)"
-            )
-            classification = "restricted"
-        org_readable = bool(e["org_readable"]) if "org_readable" in e else base.org_readable
-        if classification == "restricted" and org_readable:
-            # A restricted entry cannot be org-readable. The config said both: the
-            # narrower wins, and the contradiction is a state.
-            if "org_readable" in e:
-                errors[f"restricted_org_readable:{ns}"] = (
-                    f"code repo {ns}: classification=restricted overrides org_readable=true"
-                )
-            org_readable = False
+        classification, org_readable = _entry_reach(e, ns, base, errors)
         git_dir, git_remote = _entry_clone_fields(e, ns, repo_name, base)
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         if (indexer := _entry_indexer(e, ns, errors)) is None or proxy_identity is None:
@@ -789,6 +777,31 @@ def _entry_clone_fields(
 def _entry_forge(e: dict[str, Any]) -> str:
     """An entry's `forge` ('' for GitHub), lowercased."""
     return str(e.get("forge") or "").strip().lower()
+
+
+def _entry_reach(
+    e: dict[str, Any], ns: str, base: RepoConfig, errors: dict[str, str]
+) -> tuple[str, bool]:
+    """An entry's `(classification, org_readable)`. An unknown classification reads as
+    restricted, and a restricted entry is never org-readable; `errors` gets the reason
+    when either overrides a value the entry itself gave. `public` is narrowed at the
+    call site."""
+    classification = str(e.get("classification") or "standard").strip().lower()
+    if classification not in ("standard", "restricted"):
+        errors[f"classification:{ns}"] = (
+            f"code repo {ns}: classification {classification!r} is not "
+            "standard|restricted — treated as restricted (fail closed)"
+        )
+        classification = "restricted"
+    org_readable = bool(e["org_readable"]) if "org_readable" in e else base.org_readable
+    if classification == "restricted" and org_readable:
+        # The config said both: the narrower wins, and the contradiction is a state.
+        if "org_readable" in e:
+            errors[f"restricted_org_readable:{ns}"] = (
+                f"code repo {ns}: classification=restricted overrides org_readable=true"
+            )
+        org_readable = False
+    return classification, org_readable
 
 
 def _entry_git_proxy_identity(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | None:

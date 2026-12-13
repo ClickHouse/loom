@@ -106,13 +106,15 @@ async def test_scrub_events_by_user_no_final_clause() -> None:
     """agent_events is MergeTree (append-only) — must NOT use FINAL on
     the count, that would be a syntax error."""
     ch = StubCH()
+    # Each stream's count; the spend rollup holds no row of the user.
     ch.query_one_returns.extend([{"n": 7}, {"n": 3}])
     assert await memory_steps.scrub_events_by_user("clickhouse", "alice", ch=ch) == 10
-    assert len(ch.query_one_calls) == len(ch.execute_calls) == 2
+    *mutations, (wait, _) = ch.execute_calls
+    assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
     for table, (sel_sql, _), (mut_sql, _) in zip(
         ("loom.agent_events", "loom.agent_events_private"),
-        ch.query_one_calls,
-        ch.execute_calls,
+        ch.query_one_calls[:2],
+        mutations,
         strict=True,
     ):
         assert f"FROM {table}" in sel_sql and "FINAL" not in sel_sql
@@ -398,7 +400,7 @@ async def test_a_user_purge_deletes_the_memory_rows_after_the_steps_that_read_th
         assert memory.startswith("ALTER TABLE loom.memory UPDATE tombstoned_at")
 
         # the user's late rows are stamped; the summaries' rows are tombstoned and their
-        # links go; the answers quoting them
+        # links and event refs go; the answers quoting them
         # go again, while their keys still find them; the rows are deleted last, so a
         # step stopped part way still finds the summaries through them
         topic = "00000000-0000-0000-0000-0000000000c1"
@@ -407,18 +409,19 @@ async def test_a_user_purge_deletes_the_memory_rows_after_the_steps_that_read_th
         ch.reads.append(("toString(memory_id) AS id FROM (SELECT", [_summary_row(topic)]))
         keys, one = {"keys": ["t"]}, {"n": 1}
         ch.query_one_returns.extend(
-            [one, one, one, one, keys, one, keys, one, keys, one, one, {"n": 2}]
+            [one, one, one, one, one, keys, one, keys, one, keys, one, one, {"n": 2}]
         )
         # each row counts once: the summary's at its tombstone, the user's at their
         # delete here (memory.tombstone counts none in a purge, the late stamp neither)
-        assert await graph_steps.retire_memory_by_user("o", "alice", ch=ch) == 8
+        assert await graph_steps.retire_memory_by_user("o", "alice", ch=ch) == 9
         calls = [(" ".join(sql.split()), params) for sql, params in ch.execute_calls]
-        stamp, embeddings, summaries, (links, link_params), cache, precedents, code, *rest = calls
+        stamp, embeddings, summaries, (links, link_params), (refs, ref_params), *rest = calls
+        cache, precedents, code, (memory, memory_params), (own, own_params) = rest
         assert stamp[0].startswith("ALTER TABLE loom.memory UPDATE tombstoned_at")
-        (memory, memory_params), (own, own_params) = rest
         assert embeddings[0].startswith("DELETE FROM loom.memory_embeddings")
         assert summaries[0].startswith("ALTER TABLE loom.memory UPDATE tombstoned_at")
         assert "loom.memory_code_links" in links and link_params["ids"] == [("ns", topic)]
+        assert "loom.memory_event_refs" in refs and ref_params["ids"] == [("ns", topic)]
         assert "loom.llm_response_cache" in cache[0] and cache[1]["keys"] == ["t"]
         assert "loom.memory_ask_precedents" in precedents[0]
         assert "DELETE FROM loom.code_answers" in code[0] and code[1]["keys"] == ["t"]

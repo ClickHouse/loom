@@ -47,8 +47,14 @@ from typing import NamedTuple
 
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.knowledge.app import copy_freshness, search, vector_index_state
-from server.knowledge.domain import vector_index as vi
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.knowledge.app import copy_freshness, search
+from server.knowledge.domain.vector_index import (
+    CANDIDATE_SPARE_KEYS,
+    DOCUMENT_INDEX,
+    nearest_unretired,
+)
 from server.knowledge.store import source_candidates
 from server.knowledge.store import vector_index as repo
 from server.observability import degradations
@@ -141,14 +147,14 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     """Which of the request's namespaces the vector leg reads through their index, and
     why it scans the others whose method is `hnsw`. A namespace with no such method is
     in neither. With no state to read, no namespace has an index."""
-    asked = await vector_index_state.indexed_namespaces(q.org)
+    asked = await index_state.indexed_namespaces(DOCUMENT_INDEX, q.org)
     asked = asked.intersection(q.namespaces)
     if not asked:
         return Plan((), {})
     refusal = _request_refusal(q)
     if refusal:
         return Plan((), dict.fromkeys(sorted(asked), refusal))
-    verified = await vector_index_state.verified_states(q.org)
+    verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
     # The term that leaves withheld copies out is a filter on the rows a graph returned:
@@ -237,7 +243,7 @@ async def _whole_page(
     )
     if len(candidates) < min(count, rows):
         return None  # a partition was dropped since the builds counted `rows`
-    nearest, more = vi.nearest_unretired(candidates, limit + vi.CANDIDATE_SPARE_KEYS)
+    nearest, more = nearest_unretired(candidates, limit + CANDIDATE_SPARE_KEYS)
     where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
     # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}

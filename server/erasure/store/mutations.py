@@ -20,6 +20,7 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -52,6 +53,11 @@ _MUTATION_POLL_SLOW_AFTER_S = 30.0
 # arbiter, as it is for every other step.
 _MUTATION_FIRST_SEEN_GRACE_S = 15.0
 _MUTATION_FAIL_POLLS = 3
+# Polls that report any failure this long in a row fail the step, under the 60 s floor of
+# a worker's pass deadline, so `erasure_recovery` counts the attempt and resumes the next
+# saga in the same pass.
+# not a setting: past the recovery pass deadline, one such mutation stalls every resume
+_MUTATION_FAIL_WAIT_S = 45.0
 
 
 class MutationFailed(RuntimeError):
@@ -144,14 +150,16 @@ def mutation_tag(
     return f"erasure:{saga}:{digest}"
 
 
-def _mutation_sql(*, pending_only: bool) -> str:
-    """The system.mutations read for the command carrying a tag, newest first."""
+def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
+    """The system.mutations read for the command carrying a tag, newest first; with
+    `since`, only one created at or after the bound `{since:DateTime}`."""
     pending = "AND is_done = 0 " if pending_only else ""
+    after = "AND create_time >= {since:DateTime} " if since else ""
     return f"""
-        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason
+        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time
         FROM system.mutations
         WHERE database = {{db:String}} AND table = {{t:String}}
-          {pending}AND command LIKE {{pat:String}}
+          {pending}{after}AND command LIKE {{pat:String}}
         ORDER BY create_time DESC
         LIMIT 1
         """
@@ -160,6 +168,23 @@ def _mutation_sql(*, pending_only: bool) -> str:
 def _mutation_params(table: str, tag: str) -> dict[str, Any]:
     db, name = split_table(table)
     return {"db": db, "t": name, "pat": f"%{tag}%"}
+
+
+async def latest_mutation(
+    table: str, tag: str, *, since: datetime, ch: _CHClient | None = None
+) -> MutationRow | None:
+    """The newest mutation carrying `tag` on `table` created at or after `since`,
+    finished or not. A command that is the same on every run (a MATERIALIZE TTL has no
+    WHERE to carry a tag) is told from an earlier run's by `since`."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _mutation_sql(pending_only=False, since=True),
+        params={
+            **_mutation_params(table, tag),
+            "since": to_naive_utc(since).replace(microsecond=0),
+        },
+    )
+    return cast("MutationRow", dict(rows[0])) if rows else None
 
 
 async def find_pending_mutation(
@@ -230,6 +255,40 @@ async def run_mutation(
     )
 
 
+async def submit_mutation(
+    table: str,
+    *,
+    mutation: str,
+    where: str,
+    params: dict[str, Any],
+    tag: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """`ALTER TABLE {table} {mutation} WHERE {where}` carrying `tag`, submitted and not
+    waited for: the caller looks for it by tag at its next pass
+    (`find_pending_mutation`, `latest_mutation`)."""
+    await (ch or _default_client()).execute(
+        f"""
+        ALTER TABLE {table}
+        {mutation}
+        WHERE ({where})
+          AND ({{{_MUTATION_TAG_PARAM}:String}} = {{{_MUTATION_TAG_PARAM}:String}})
+        SETTINGS mutations_sync = 0
+        """,
+        params={**params, _MUTATION_TAG_PARAM: tag},
+    )
+
+
+async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = None) -> None:
+    """Drop a failing mutation, which would hold back every later one on the table."""
+    db, name = split_table(table)
+    await (ch or _default_client()).execute(
+        "KILL MUTATION WHERE database = {db:String} AND table = {t:String}"
+        " AND mutation_id = {id:String}",
+        params={"db": db, "t": name, "id": mutation_id},
+    )
+
+
 # A purge of a WIDE table is a lightweight DELETE, not a part rewrite.
 # `ALTER TABLE … DELETE` rewrites every column of every part the predicate
 # touches and rebuilds its skip indexes (a minute per mutation on a large
@@ -248,10 +307,13 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.code_answers",
         "loom.entity_vectors",
         "loom.chunks",
+        "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.session_summaries",
         "loom.memory_evidence",
+        # A session saga's turns: one session's rows sit in a few parts of a wide table.
+        "loom.conversations",
         "loom.conversation_embeddings",
         "loom.embedding_cache",
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
@@ -310,7 +372,11 @@ async def wait_for_mutation(
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
     seen = False
+    # The polls in a row that report a failure: when the first came, and how many of them
+    # named a reason other than running out of memory.
+    failing_since: float | None = None
     failing = 0
+    last_reason = ""
     while True:
         rows = await ch.query_all(
             _mutation_sql(pending_only=False), params=_mutation_params(table, tag)
@@ -333,15 +399,39 @@ async def wait_for_mutation(
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))
             reason = str(row.get("latest_fail_reason") or "")
-            failing = failing + 1 if reason else 0
-            if failing >= _MUTATION_FAIL_POLLS:
-                raise MutationFailed(
-                    f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
-                )
+            if not reason:
+                failing_since = None
+                failing = 0
+            else:
+                last_reason = reason
+                if failing_since is None:
+                    failing_since = elapsed
+                    # Logged when the polls begin to report a failure, not at every poll.
+                    log.warning(
+                        "erasure: mutation %s on %s failed on a part; the step waits "
+                        "while ClickHouse retries it: %s",
+                        row.get("mutation_id"),
+                        table,
+                        reason,
+                    )
+                # A part that ran out of memory is one ClickHouse retries once the server
+                # has room, so its poll does not count toward `_MUTATION_FAIL_POLLS`.
+                if error_code(reason) != MEMORY_LIMIT_EXCEEDED_CODE:
+                    failing += 1
+                if failing >= _MUTATION_FAIL_POLLS:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
+                    )
+                if elapsed - failing_since >= _MUTATION_FAIL_WAIT_S:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} has failed for "
+                        f"{elapsed - failing_since:.0f}s: {reason}"
+                    )
         if elapsed >= budget:
+            last_failure = f"; last failure: {last_reason}" if last_reason else ""
             raise MutationStillRunning(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
-                f"(parts_to_do={row.get('parts_to_do') if row else '?'})"
+                f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
         await asyncio.sleep(
             _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S

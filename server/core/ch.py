@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import logging
 import math
 import re
@@ -29,10 +30,16 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work
+from server.core import diagnostics, request_work, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
+    MEMORY_LIMIT_EXCEEDED_CODE,
     QUANTIZED_SETTING,
+    TIMEOUT_EXCEEDED_CODE,
+    TOO_MANY_BYTES_CODE,
+    TOO_MANY_ROWS_CODE,
+    UNKNOWN_DATABASE_CODE,
+    UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
     error_code,
     error_line,
@@ -49,7 +56,7 @@ from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
-from server.core.errors import OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.traffic_context import traffic_class_var
@@ -310,7 +317,7 @@ _reader_user_ok: bool | None = None
 _reader_user_error = ""
 
 # How ClickHouse answers a read of loom.memory before migrations created it.
-BEFORE_MIGRATIONS_CODES = frozenset({60, 81})  # UNKNOWN_TABLE, UNKNOWN_DATABASE
+BEFORE_MIGRATIONS_CODES = frozenset({UNKNOWN_TABLE_CODE, UNKNOWN_DATABASE_CODE})
 
 # Reads a loom table under the caller-shaped caps, so a missing grant or a cap
 # above the reader profile's fails the probe as it would fail the reads.
@@ -349,14 +356,13 @@ def reader_user_error() -> str:
     return _reader_user_error
 
 
-# Caps a caller-shaped read hit: TOO_MANY_ROWS, TOO_MANY_BYTES, TIMEOUT_EXCEEDED.
-_CALLER_CAP_CODES = (158, 307, 159)
-_MEMORY_LIMIT_EXCEEDED = 241
+# Caps a caller-shaped read hit.
+_CALLER_CAP_CODES = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, TIMEOUT_EXCEEDED_CODE)
 
 
 def _is_caller_cap(e: BaseException) -> bool:
     code = error_code(e)
-    if code == _MEMORY_LIMIT_EXCEEDED:
+    if code == MEMORY_LIMIT_EXCEEDED_CODE:
         # Only the per-query limit is this request's breadth; the server total
         # or the user's limit is the server or the shared user running short.
         text = str(e)
@@ -674,6 +680,29 @@ def best_effort(claim: BestEffortClaim) -> Iterator[None]:
         _best_effort_var.reset(token)
 
 
+# not a setting: the `readonly` level at which a statement may still carry its own settings
+_READ_ONLY_WITH_SETTINGS = 2
+
+_stops_when_cut_var: ContextVar[bool] = ContextVar("ch_stops_when_cut", default=False)
+
+
+@contextmanager
+def stops_when_cut() -> Iterator[None]:
+    """Every read statement in this block is sent with `readonly = 2`, so ClickHouse stops
+    it when its task is cancelled. A cancelled task closes the statement's connection, and
+    ClickHouse stops a statement whose client is gone only when the statement is read-only
+    (`cancel_http_readonly_queries_on_client_close`, which the driver sets); any other
+    statement runs on to its class deadline after its slot was released. For a read a
+    caller cuts at a deadline of its own. A statement of a coordination session or of the
+    analyst carries no such setting, and neither does shared work started in the block
+    (`shared_work()`, `shared_context()`): its answer is every request's."""
+    token = _stops_when_cut_var.set(True)
+    try:
+        yield
+    finally:
+        _stops_when_cut_var.reset(token)
+
+
 _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 
 
@@ -695,15 +724,16 @@ def bulk_share() -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` or `bulk_share()` block,
-    for a task whose work outlives the block or is shared beyond it: a load other requests
-    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
-    never refused for them and keep no deadline of the claim's, and take no slot of the
-    pool's share; a `statement_timeout()` around the block (a claim's bound) still
-    applies."""
+    """A copy of the current context without its `best_effort()`, `bulk_share()` or
+    `stops_when_cut()` block, for a task whose work outlives the block or is shared beyond
+    it: a load other requests join, a deferred write. Its statements hold none of a
+    best-effort claim's slots, are never refused for them and keep no deadline of the
+    claim's, take no slot of the pool's share and are sent as any read; a
+    `statement_timeout()` around the block (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
+    ctx.run(_stops_when_cut_var.set, False)
     return ctx
 
 
@@ -711,15 +741,32 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()` and `bulk_share()` blocks, so a refusal is never kept as everyone's
-    answer and the fill never queues behind one request's share."""
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, so a refusal is never
+    kept as everyone's answer and the fill never queues behind one request's share."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
+    cut_token = _stops_when_cut_var.set(False)
     try:
         yield
     finally:
+        _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
+
+
+@contextmanager
+def _service_identity() -> Iterator[None]:
+    """Neither the coordination session nor the analyst's login, for a statement the
+    client sends for the service itself: the analyst's grants cover its own tables and
+    caps, never `loom._migrations`, so the schema guard's ledger read would be refused
+    there and the guard would fail open for the rest of its TTL."""
+    session = _coordination_session.set(None)
+    analyst = _analyst_var.set(None)
+    try:
+        yield
+    finally:
+        _analyst_var.reset(analyst)
+        _coordination_session.reset(session)
 
 
 def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
@@ -737,6 +784,17 @@ def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
             error_line(e),
         )
     return OverloadedError("ClickHouse is short of memory; retry shortly", retry_after_s=5)
+
+
+def pool_has_room(slots: int) -> bool:
+    """Whether `slots` more statements would each take a pool slot at once: that many are
+    free and no statement waits for one, or the gate is off. For optional work beside a
+    request's own reads, which starts only then: a statement that waits for a slot stands
+    in the queue ahead of the reads sent after it."""
+    limit = int(settings.ch_pool_maxsize)
+    if limit <= 0 or int(settings.ch_pool_wait_ms) <= 0:
+        return True
+    return _POOL_WAITING.count == 0 and limit - _POOL_IN_USE >= slots
 
 
 def pool_reading() -> dict[str, int]:
@@ -811,6 +869,8 @@ def statement_settings(
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
+    if cls == "read" and session is None and _stops_when_cut_var.get():
+        out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if session is not None:
         # The first statement of a session creates it and every later one requires it:
         # the flag turns here, as the statement is handed to the driver, so exactly one
@@ -970,14 +1030,16 @@ def start_guard(deadline_ms_sql: str) -> str:
     )
 
 
-def late_send(e: BaseException, what: str) -> Exception | None:
+class LateSendError(BackendUnavailableError):
+    """A send the start guard refused for starting after its deadline (`late_send`)."""
+
+
+def late_send(e: BaseException, what: str) -> LateSendError | None:
     """The answer to `what` refused for starting after its deadline (`start_guard`), or
     None for any other error."""
-    from server.core.errors import BackendUnavailableError
-
     if not is_throw_if_refusal(e, DEADLINE_MESSAGE):
         return None
-    return BackendUnavailableError(f"{what} reached the server too late; retry")
+    return LateSendError(f"{what} reached the server too late; retry")
 
 
 def _fenced_condition(table: str, stored: frozenset[str] | None, deadline: float) -> str:
@@ -1044,6 +1106,37 @@ def _as_utc_instant(value: Any) -> Any:
     return value
 
 
+class QueryVector(list[float]):
+    """A query embedding whose parameter text the client builds once, on its first bind.
+    Never mutate one: the statements after that bind would send the old text."""
+
+    @functools.cached_property
+    def param_text(self) -> str:
+        return "[" + ", ".join(map(str, self)) + "]"
+
+
+class _ParamText:
+    """A parameter's finished text. The driver sends `str()` of a type it does not know; a
+    `str` it would escape character by character."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
+    """`params` as the driver gets them: each QueryVector as its text."""
+    if not params:
+        return {}
+    return {
+        k: _ParamText(v.param_text) if isinstance(v, QueryVector) else v for k, v in params.items()
+    }
+
+
 def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
     on the request, with a log line when one is due."""
@@ -1078,6 +1171,15 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
         ) from None
 
 
+# A JSON string stays a string. With these on (ClickHouse's default) text parsed into the
+# JSON type, by an insert into a JSON column or by a cast, keeps a string that reads as a
+# date or a time as Date or DateTime64, and renders it in another spelling.
+JSON_STRINGS_AS_WRITTEN = {
+    "input_format_try_infer_dates": 0,
+    "input_format_try_infer_datetimes": 0,
+}
+
+
 async def _make_driver(
     configuration: dict[str, Any], *, connector_limit: int, coordination: bool = False
 ) -> AsyncClient:
@@ -1091,6 +1193,7 @@ async def _make_driver(
         # Vector scans can otherwise bypass the filesystem cache in Cloud.
         "enable_filesystem_cache": 1,
         "session_timezone": "UTC",
+        **JSON_STRINGS_AS_WRITTEN,
         **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
     }
     if settings.storage == "chdb":
@@ -1488,18 +1591,15 @@ class CHClient:
         # whose refusal would leave the guard idle for every request until its next refresh.
         session = _coordination_session.get()
         if session is None:
-            with shared_work():
+            with shared_work(), _service_identity():
                 await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             return
         try:
             session.check(self)
-            # The advisory ledger refresh uses the global client, outside the proof.
-            token = _coordination_session.set(None)
-            try:
-                with shared_work():
-                    await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
-            finally:
-                _coordination_session.reset(token)
+            # The advisory ledger refresh uses the global client, outside the proof and
+            # outside the analyst's login.
+            with shared_work(), _service_identity():
+                await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             session.check(self)
         except BaseException:
             session.closed = True
@@ -1607,8 +1707,6 @@ class CHClient:
                 except Exception as retry_error:
                     if not is_transient_network_error(retry_error):
                         raise
-                    from server.core.errors import BackendUnavailableError
-
                     raise BackendUnavailableError(
                         "ClickHouse is unavailable; check /v1/health and the server logs, "
                         "then restart it with `loom up`.",
@@ -1664,7 +1762,7 @@ class CHClient:
         async def _q(text: str) -> Any:
             res = await self._statement_client().query(
                 text,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(text, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1726,7 +1824,7 @@ class CHClient:
         async def _q() -> bytes:
             return await self._statement_client().raw_query(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1758,7 +1856,7 @@ class CHClient:
             gen, client = int(self._generation), self.client
             stream = await client.raw_stream(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1794,22 +1892,28 @@ class CHClient:
         gets a deduplication token from its text and parameters, so the
         driver's retry after a peer close cannot land it twice. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
-        `external_data` instead of oversized HTTP parameter fields."""
+        `external_data` instead of oversized HTTP parameter fields. Each attempt of an
+        INSERT starts only before the request's write deadline (`write_deadline`)."""
         cls = statement_class(sql)
+        inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
-        if cls == "write" and _leading_keyword(sql) == "INSERT":
+        if inserts:
+            # Refused before the schema guard and the pool slot; each attempt checks again.
+            write_deadline.check("a ClickHouse insert")
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )
             extra = dedup_settings(token, extra)
 
         async def _q() -> None:
+            if inserts:
+                write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
             res = await self._statement_client().command(
                 sql,
-                parameters=params or {},
+                parameters=driver_params(params),
                 settings=statement_settings(sql, extra, cls=cls),
                 **payload,
             )
@@ -1838,9 +1942,13 @@ class CHClient:
         loses a column's values, not its rows.
 
         `required_columns` must occur in every row and every INSERT attempt;
-        they are never projected away when cached or live schema is behind."""
+        they are never projected away when cached or live schema is behind. Each attempt
+        starts only before the request's write deadline (`write_deadline`)."""
         if not rows:
             return
+        # Refused before the reads and the bookkeeping it makes for the rows; each attempt
+        # checks again.
+        write_deadline.check("a ClickHouse insert")
         required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement
@@ -1849,15 +1957,25 @@ class CHClient:
             session.closed = True
             raise CoordinationSessionLost()
         await self._guard_schema("insert", "", "write", insert_table=table)
-        from server.core import rmt_carry
+        from server.core import retention_stamps, rmt_carry
 
-        if not rmt_carry.carries(table):
-            await self._insert_batch(table, rows, settings, required)
-            return
-        async with rmt_carry.writing():
-            # A version row keeps the columns a newer build's migration added.
-            for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                await self._insert_batch(table, batch, settings, required)
+        # Every row of a table under namespace retention leaves with its target's stamps.
+        send_by = await retention_stamps.stamp_rows(self, table, rows)
+        token = retention_stamps.send_by(send_by)
+        try:
+            if not rmt_carry.carries(table):
+                await self._insert_batch(table, rows, settings, required)
+            else:
+                async with rmt_carry.writing():
+                    # A version row keeps the columns a newer build's migration added.
+                    for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
+                        await self._insert_batch(table, batch, settings, required)
+        finally:
+            retention_stamps.reset_send_by(token)
+        # Once per call, after the last batch; a stamp that fails fails the write.
+        from server.core import write_stamps
+
+        await write_stamps.stamp_direct(table, rows)
 
     async def _insert_batch(
         self,
@@ -1977,7 +2095,6 @@ class CHClient:
         token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token(
             table, list(rows[0].keys()), rows, uuid.uuid4().hex
         )
-        settings = dedup_settings(token, settings)
         from server.core import rmt_carry
 
         send_clock = None
@@ -1987,14 +2104,24 @@ class CHClient:
             send_clock = await rmt_carry.measure_send_clock(self)
 
         async def _q() -> None:
-            attempt = query_settings(settings)
+            from server.core import retention_stamps
+
+            # Every attempt, a retry's included: a plain insert has no start fence.
+            write_deadline.check("a ClickHouse insert")
+            # No attempt starts with stamps older than a writer may keep them.
+            retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one
             # that arrives after an ALTER added a column it lacks lands nothing.
             stored = rmt_carry.fence_columns(table) if rmt_carry.carries(table) else None
             # One sent under a lease starts by the lease's end and runs no longer than an
             # erasure waits for it (`pg.insert_bound_s`), carried or not.
             leased = rmt_carry.sent_under_lease()
-            if stored is None and not leased:
+            guarded = stored is not None or leased
+            # A guarded batch is one synchronous statement whatever mode its caller
+            # asked for, and the token's switch follows the mode the batch is sent in.
+            mode = {**(settings or {}), "async_insert": 0} if guarded else settings
+            attempt = query_settings(dedup_settings(token, mode))
+            if not guarded:
                 res = await self.client.insert(
                     table,
                     data,
@@ -2003,7 +2130,7 @@ class CHClient:
                     settings=_with_request_query_id(_apply_class_timeout(attempt, "write")),
                 )
             else:
-                fenced = _apply_class_timeout({**attempt, "async_insert": 0}, "write")
+                fenced = _apply_class_timeout(attempt, "write")
                 if leased or "max_execution_time" not in fenced:
                     fenced["max_execution_time"] = write_limit_s()
                 fenced = _with_request_query_id(fenced)
@@ -2027,8 +2154,6 @@ class CHClient:
                     )
                     rmt_carry.note_ended(str(fenced["query_id"]))
                 except Exception as e:
-                    from server.core.errors import BackendUnavailableError
-
                     if error_code(e) not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
                         rmt_carry.note_ended(str(fenced["query_id"]))

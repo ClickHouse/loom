@@ -275,6 +275,10 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.items_by_number(ORG, NS, [1, 2])
     # The memory gate dates a number from the whole items sync
     await repo.items_by_number(ORG, NS, [1, 2], within_head=False)
+    # The out-of-date check's item states, whatever the indexed head, and its branches'
+    # newest merged PRs
+    await repo.item_states(ORG, NS, [1, 2])
+    await repo.branch_states(ORG, NS, ["feat/x", "fix/y"])
     # The ledger row behind a bisect candidate's marks
     await repo.pr_records_by_number(ORG, NS, [1, 2])
     await repo.gh_item_titles(ORG, NS, [1, 2])
@@ -311,6 +315,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
     await repo.all_state(ORG, NS)
+    # A per-commit payload's second-level read (CommitCache)
+    await repo.commit_cache_row(ORG, NS, "commit:diagram:v1:k", commit="a" * 40)
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
@@ -327,6 +333,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=0,
     )
     await repo.facets_present(ORG, NS)
+    # A file's live contract facts: the key-diff's read and a deleted file's tombstones
+    await repo.live_contracts_for_path(ORG, NS, "src/orders.ts")
+    # The `--contract-facets` orphan sweep's read of the paths the index no longer holds
+    await repo.orphan_contract_paths(ORG, NS, 1800)
     # The closest-test candidate read (union + whole facet sets)
     await repo.facet_sets_sharing(
         ORG, NS, [("setting", "dialect"), ("engine", "Memory")], limit=400
@@ -485,11 +495,23 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.unit_signals(ORG, NS, ["u1"])
     await repo.trace_by_run_id(ORG, NS, "run-1")
     await repo.get_scip_batch(ORG, NS, "b1")
-    await repo.pending_scip_batches()
+    await repo.pending_scip_batches(refused=["held"])
     await repo.scip_parts(ORG, NS, "b1")
     await repo.scip_parts_received(ORG, NS, "b1")
     await repo.table_counts(ORG, NS, fingerprint="fp" if tests_flag else None, max_age_s=0.0)
     await repo.chunk_embed_coverage(ORG, NS)
+
+
+async def _diagram(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.diagram's module reads: the directory tree, the call edges out of the scope
+    (the root scope reads them with no path predicate) and the callees' paths."""
+    repo = _repo(ch)
+    prefix = c["prefix"]
+    await repo.module_tree(
+        ORG, NS, prefix=prefix, base=prefix, depth=2, indexed=("src/", "lib/"), limit=5000
+    )
+    await repo.module_call_edges(ORG, NS, prefix=prefix, base=prefix, depth=2, limit=200_000)
+    await repo.callee_paths(ORG, NS, prefix=prefix, limit=200_000)
 
 
 async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -526,4 +548,5 @@ def cases() -> list[Case]:
         ),
         Case("code_repo.prs", MODULE, _prs, {"variant": (False, True), "before": (False, True)}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
+        Case("code_repo.diagram", MODULE, _diagram, {"prefix": ("", "src/")}),
     ]

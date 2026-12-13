@@ -1948,6 +1948,8 @@ async def test_a_late_projections_edge_ends_when_a_bulk_retired_its_row(
     monkeypatch.setattr(projections, "write_entity_edges", _london_held)
     monkeypatch.setattr(edge_repair, "_end_edges_of", _fails_once)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", _newest_wins)
+    # A bulk write reads the policy from the namespace row it reads once.
+    monkeypatch.setattr(conflicts, "policy_from", lambda _ns_row: "newest_wins")
     written = naive_utc_now()
     london = await handle_memory_set(
         MemorySetInput(
@@ -2545,13 +2547,19 @@ async def test_a_fallback_asks_only_the_rows_holding_the_value(ch, org, monkeypa
     from server.memory import store as M
     from server.memory.app import graph_undo
     from server.memory.app.projections import triple_row_link
+    from server.memory.domain.triples_follow_rows import SortKey
 
     london = await _london_undone_over_paris(ch, org, "live_in")
     paris = await _row_saying(ch, org, "I live in Paris")
     jazz = _row(org, "s3", "I like jazz", datetime(2026, 5, 1), memory_key="k3")
     await M.insert_memory_versions([jazz], ch=ch)
     old = triple_row_link(
-        org, NS, str(jazz["memory_id"]), "0" * 64, ("user", "live_in", "paris"), user_id=USER
+        org,
+        NS,
+        str(jazz["memory_id"]),
+        "0" * 64,
+        ("user", "live_in", "paris"),
+        key=SortKey.of(jazz),
     )
     await ch.insert("loom.entity_triple_rows", [old])
     reopen, asked = graph_undo.reopen_held_facts, []

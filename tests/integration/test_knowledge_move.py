@@ -502,6 +502,7 @@ async def test_a_copy_that_lands_after_its_take_back_does_not_serve(
                 to_namespace=copy.dst,
                 to_version=copy.version,
                 to_revision=1,
+                stamp=(0, 0, 0),
             )
         )
 

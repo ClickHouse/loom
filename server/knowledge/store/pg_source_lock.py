@@ -44,26 +44,18 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
     cancelling the block cannot end the lock early. The connection is outside the pool,
     so a write whose body needs pooled connections, or nests a second lease, never
     waits on a pool its own locks fill. Closing the connection ends the session, and
-    with it the lock. Opening the connection and its first statement are each bounded as a
-    pooled acquire is, on top of `wait_s`."""
+    with it the lock. The wait for a short session place, opening the connection and
+    its first statement are each bounded as a pooled acquire is (`pg.dedicated`), on
+    top of `wait_s`."""
     wait_ms = max(1, int(wait_s * 1000))
     hold = Hold()
     async with AsyncExitStack() as stack:
-        try:
-            async with asyncio.timeout(settings.pg_statement_timeout_ms / 1000):
-                conn = await stack.enter_async_context(pg.dedicated())
-        except TimeoutError:
-            raise pg.PostgresUnavailableError("Postgres did not accept a connection") from None
+        conn = await stack.enter_async_context(pg.dedicated())
         try:
             # A server-side bound just past lock_timeout, so lock_timeout decides.
-            # The session holds the lock while it idles, so keepalives let Postgres drop it
-            # within about a minute if this replica's host disappears.
             await conn.execute(
                 "SELECT set_config('lock_timeout', $1, false), "
-                "set_config('statement_timeout', $2, false), "
-                "set_config('tcp_keepalives_idle', '30', false), "
-                "set_config('tcp_keepalives_interval', '10', false), "
-                "set_config('tcp_keepalives_count', '3', false)",
+                "set_config('statement_timeout', $2, false)",
                 f"{wait_ms}ms",
                 f"{wait_ms + 1000}ms",
                 # The session has no timeout of its own: a backend that stops answering

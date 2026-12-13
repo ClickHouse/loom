@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -232,7 +231,9 @@ async def test_a_clickhouse_restore_is_reconciled(
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert _ch_text(ch_client, o.org, _SECRET) > 0  # the erased memory came back
 
-    rc = await cli_restore.reconcile("clickhouse", point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile(
+        "clickhouse", point, apply=True, live=True, ch=stores, steps=[]
+    )
     # `loom reconcile` refuses while any org holds source worker history: the orgs
     # name the test that left it.
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
@@ -296,7 +297,7 @@ async def test_a_postgres_restore_is_reconciled(
     )
     assert heads == 1  # the erased memory is a live head again
 
-    rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores, steps=[])
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     assert not await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
@@ -395,49 +396,60 @@ async def _revisions_to_lose(url: str, mint: Any, ch_sync: Any) -> _Loss:
     )
 
 
-# The key of an audit finding's sample, as `_Loss.named_in` writes its path.
-_SAMPLE_KEY = re.compile(r"\.findings\[\d+\]\.samples\[\d+\]\.memory_key")
-
-
 async def _reports(loss: _Loss) -> dict[str, dict[str, Any]]:
-    """Each report's answer without its clock fields, none naming a lost revision."""
+    """Each report's answer without its clock fields, none naming a lost revision, in a
+    sample of the audit or anywhere else."""
     out = {op: await answered(loss.o.post, op, loss.o.ns) for op in REPORTS}
     named = {op: loss.named_in(answer) for op, answer in out.items()}
-    # A sample of the audit is a row ClickHouse matched, its version history included,
-    # and names its key: the authority judges the citations, not the samples.
-    named["namespace.audit"] = [p for p in named["namespace.audit"] if not _SAMPLE_KEY.fullmatch(p)]
     assert not any(named.values()), {op: paths for op, paths in named.items() if paths}
     out = {op: timeless(op, answer) for op, answer in out.items()}
     finding = _double_encoded(out["namespace.audit"])
     assert finding["evidence"] == [], finding["evidence"]
+    # The version history is ClickHouse's, so the count keeps the three versions it
+    # holds; the sample of the key the authority no longer holds is left out, and the
+    # finding says its samples do not list every match.
+    churn = _finding(out["namespace.audit"], "version_churn")
+    assert churn["count"] == 3, churn
+    assert [s["memory_key"] for s in churn["samples"]] == [loss.kept], churn["samples"]
+    assert churn["samples_complete"] is False, churn
     return out
 
 
+def _finding(audit: dict[str, Any], code: str) -> dict[str, Any]:
+    return next(f for f in audit["findings"] if f["code"] == code)
+
+
 def _double_encoded(audit: dict[str, Any]) -> dict[str, Any]:
-    return next(f for f in audit["findings"] if f["code"] == "double_encoded_values")
+    return _finding(audit, "double_encoded_values")
 
 
 async def test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile(
     control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
 ) -> None:
     """After a failover lost commits ClickHouse holds, no report holds their text or
-    their version numbers in any field, lists the proposal or cites the rewrite, before
-    the reconcile or after it, and the reconcile changes no report. The lost key is
-    named nowhere but in the key of an audit sample."""
+    their version numbers in any field, lists the proposal, cites the rewrite or names
+    the lost key, before the reconcile or after it, and the reconcile changes no
+    report."""
     from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
     o = loss.o
-    # The control, while the authority holds both: the audit cites the rewrite and the
-    # worklist lists the proposal. Without it an empty answer below would prove nothing.
+    # The control, while the authority holds both: the audit cites the rewrite and
+    # samples both keys' version history, and the worklist lists the proposal. Without
+    # it an empty answer below would prove nothing.
     audit = await answered(o.post, "namespace.audit", o.ns)
     assert [e["version"] for e in _double_encoded(audit)["evidence"]] == [loss.lost]
+    churn = _finding(audit, "version_churn")
+    assert {s["memory_key"] for s in churn["samples"]} == {loss.kept, loss.gone}, churn
+    assert (churn["count"], churn["samples_complete"]) == (3, True), churn
     worklist = await answered(o.post, "namespace.worklist", o.ns)
     assert [(i["kind"], i["memory_key"]) for i in worklist["items"]] == [("proposal", loss.gone)]
 
     await loss.lose()
     before = await _reports(loss)
-    rc = await cli_restore.reconcile("postgres", loss.point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile(
+        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
+    )
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     after = await _reports(loss)
     for op in REPORTS:
@@ -449,19 +461,18 @@ async def _citable_reads(loss: _Loss) -> dict[str, Any]:
     keys: every agent's rows, proposals included."""
     o = loss.o
     row = {"namespace": o.ns, "agent": "a", "user_id": "-"}
+    search = {
+        "namespace": o.ns,
+        "agent": "*",
+        "query": f"when does the harbour office open {loss.nonce}",
+        "top_k": 10,
+        "include_proposed": True,
+    }
     return {
         "memory.get kept": await o.call("memory.get", {**row, "memory_key": loss.kept}),
         "memory.get gone": await o.call("memory.get", {**row, "memory_key": loss.gone}),
-        "memory.search": await o.call(
-            "memory.search",
-            {
-                "namespace": o.ns,
-                "agent": "*",
-                "query": f"when does the harbour office open {loss.nonce}",
-                "top_k": 10,
-                "include_proposed": True,
-            },
-        ),
+        "memory.search": await o.call("memory.search", search),
+        "memory.search_trace": await o.call("memory.search_trace", search),
         "memory.list": await o.call("memory.list", {**row, "include_proposed": True}),
         "memory.inspect": await o.call(
             "memory.inspect", {"namespace": o.ns, "subject": "agent", "id": "a"}
@@ -471,15 +482,17 @@ async def _citable_reads(loss: _Loss) -> dict[str, Any]:
     }
 
 
-async def test_a_point_read_a_listing_and_an_inspection_return_no_revision_the_authority_lost(
+async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_return_no_revision_the_authority_lost(
     control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
 ) -> None:
     """After a failover lost commits ClickHouse holds, before the reconcile and after
     it: `memory.get` serves the head the authority holds and finds nothing under the
-    lost key, `memory.list` and `memory.inspect` return no row of a lost revision, and
-    `memory.search` and `memory.history` return none of the key the authority no longer
-    holds. For the key it still holds, those two read ClickHouse's copy of the lost
-    revision, so they are compared for the lost key alone."""
+    lost key, `memory.list` and `memory.inspect` return no row of a lost revision,
+    `memory.history` lists the one version the authority holds of the kept key, as its
+    newest, and none of the lost key, and `memory.search` and `memory.search_trace`
+    return no hit of the key the authority no longer holds and none showing the lost
+    rewrite of the key it still holds: ClickHouse's document of that rewrite does not
+    hold the head's text, so the hit is dropped and counted."""
     from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
@@ -487,7 +500,12 @@ async def test_a_point_read_a_listing_and_an_inspection_return_no_revision_the_a
     control = await _citable_reads(loss)
     assert control["memory.get kept"]["version"] == loss.lost
     assert control["memory.get gone"]["version"] == loss.born
-    assert {h["memory_key"] for h in control["memory.search"]["results"]} == {loss.kept, loss.gone}
+    for op in ("memory.search", "memory.search_trace"):
+        assert {h["memory_key"] for h in control[op]["results"]} == {loss.kept, loss.gone}, op
+    history = [int(r["version"]) for r in control["memory.history kept"]["rows"]]
+    assert history == [loss.lost, loss.first], history
+    # The first version's period ended at the rewrite.
+    assert control["memory.history kept"]["rows"][1]["held_for"]["end"] is not None
     unnamed = [read for read, answer in control.items() if not loss.named_in(answer)]
     assert not unnamed, f"reads that returned neither revision before the loss: {unnamed}"
 
@@ -500,18 +518,102 @@ async def test_a_point_read_a_listing_and_an_inspection_return_no_revision_the_a
         assert reads["memory.get gone"]["found"] is False, reads["memory.get gone"]
         # The namespace's change marker is ClickHouse's newest version, a row's or not.
         listed = {k: v for k, v in reads["memory.list"].items() if k != "namespace_version"}
-        whole = ("memory.get kept", "memory.get gone", "memory.inspect")
+        whole = (
+            "memory.get kept",
+            "memory.get gone",
+            "memory.inspect",
+            "memory.history kept",
+            "memory.history gone",
+        )
         named = {read: loss.named_in(reads[read]) for read in whole}
         named["memory.list"] = loss.named_in(listed)
         assert not any(named.values()), {r: n for r, n in named.items() if n}
-        hits = [h["memory_key"] for h in reads["memory.search"]["results"]]
-        assert loss.gone not in hits, hits
+        for op in ("memory.search", "memory.search_trace"):
+            found = reads[op]
+            assert not loss.named_in(found["results"]), (op, found["results"])
+            # ClickHouse holds one document of the kept key, the lost rewrite's.
+            assert loss.kept not in [h["memory_key"] for h in found["results"]], (op, found)
+            assert found["stale_dropped"] >= 2, (op, found)  # the lost key's hit and the kept key's
+        # The history is read around the lost rewrite: the version the authority holds
+        # is the newest, and nothing ended its period.
+        (row,) = reads["memory.history kept"]["rows"]
+        assert (int(row["version"]), row["held_for"]["end"]) == (loss.first, None), row
+        assert reads["memory.history kept"]["next_cursor"] is None
         assert reads["memory.history gone"]["rows"] == [], reads["memory.history gone"]
 
     await served()
-    rc = await cli_restore.reconcile("postgres", loss.point, apply=True, live=True, ch=stores)
+    rc = await cli_restore.reconcile(
+        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
+    )
     assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     await served()
+
+
+async def _page(o: _Org, search: dict[str, Any], handle: str) -> dict[str, Any]:
+    """The page of `search` that `handle` names, read once the insert that parked it
+    has landed."""
+
+    async def read() -> dict[str, Any] | None:
+        page = await o.call("memory.search", {**search, "page": handle})
+        return None if page.get("abstain_code") == "page_expired" else page
+
+    return await eventually(read, description=f"the page {handle} to be readable")
+
+
+async def test_a_later_page_of_a_search_serves_no_document_of_a_rewrite_the_authority_lost(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A later page of `memory.search` drops ClickHouse's document of a rewrite the
+    authority lost and counts it, as the first page does: a page parked while the
+    authority held the rewrite and read after the failover, and, before the reconcile
+    and after it, a page parked after the failover from the ranked rows the first page
+    did not check."""
+    from server.cli import restore as cli_restore
+
+    loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
+    o = loss.o
+    scope = {"namespace": o.ns, "agent": "*", "top_k": 1, "include_proposed": True}
+    # The lost proposal's own text ranks it first, so the rewrite is the page's tail.
+    early = {**scope, "query": f"the harbour office closes at four {loss.nonce}"}
+    first = await o.call("memory.search", {**early, "paging": True})
+    assert [h["memory_key"] for h in first["results"]] == [loss.gone], first
+    # The control, while the authority holds the rewrite: the later page serves it.
+    held = await _page(o, early, first["next_page"])
+    assert [h["memory_key"] for h in held["results"]] == [loss.kept], held
+    assert loss.named_in(held["results"]), held
+
+    await loss.lose()
+    after = await _page(o, early, first["next_page"])
+    assert (after["results"], after["stale_dropped"]) == ([], 1), after
+
+    # Two memories written after the failover hold the query's text, so they are the two
+    # rows a first page of one hit checks. The deep pool of five rows holds both lost
+    # documents behind them, unchecked.
+    late = {**scope, "query": "the tide table of the harbour office", "retrieval_budget": "deep"}
+    notes = {f"drill/note-{i}": f"{late['query']}, sheet {i}" for i in (1, 2)}
+    for key, value in notes.items():
+        await o.set("-", key, value)
+    await _settled(o.org)
+
+    async def walked() -> None:
+        page = await o.call("memory.search", {**late, "paging": True})
+        assert (len(page["results"]), page["stale_dropped"]) == (1, 0), page
+        served = [h["memory_key"] for h in page["results"]]
+        dropped = 0
+        while page["next_page"]:
+            page = await _page(o, late, page["next_page"])
+            assert not loss.named_in(page["results"]), page
+            served += [h["memory_key"] for h in page["results"]]
+            dropped += page["stale_dropped"]
+        # The lost key has no head, so no page holds its hit; the rewrite's is dropped.
+        assert (sorted(served), dropped) == (sorted(notes), 1), (served, dropped)
+
+    await walked()
+    rc = await cli_restore.reconcile(
+        "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
+    )
+    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    await walked()
 
 
 async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_ended(

@@ -53,7 +53,7 @@ class _World:
 
     async def insert_event(self, row: dict[str, Any], **_: Any) -> None:
         """A row with the table's defaults for the columns its event leaves out."""
-        defaults = {"steward": "", "review_every_days": 0}
+        defaults = {"steward": "", "review_every_days": 0, "target_revision": -1}
         self.rows.append({**defaults, "result": "", "sha256": "", "target_version": 0, **row})
 
     def _newest(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -67,6 +67,7 @@ class _World:
                 r["actor"],
                 r["result"],
                 r["target_version"],
+                r["target_revision"],
             ),
             reverse=True,
         )
@@ -101,7 +102,9 @@ class _World:
             a = assigns[0] if assigns else {"steward": "", "review_every_days": 0, "actor": ""}
             if kind != "namespace" and a["review_every_days"] == 0:
                 continue
-            r = reviews[0] if reviews else {"result": "", "sha256": "", "target_version": 0}
+            # No review reads the tuple's zeros, the revision among them.
+            none = {"result": "", "sha256": "", "target_version": 0, "target_revision": 0}
+            r = reviews[0] if reviews else none
             out.append(
                 {
                     "target_kind": kind,
@@ -116,6 +119,7 @@ class _World:
                     "target_version": r["target_version"],
                     "reviewed_by": r.get("actor", ""),
                     "reviewed_at": r.get("at", datetime(1970, 1, 1)),
+                    "target_revision": r["target_revision"],
                 }
             )
         return out[:cap]
@@ -665,7 +669,7 @@ class Postgres:
         self.ch = RecordingCH().on("FROM loom.memory FINAL", lambda _sql, _params: [self._row()])
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
-        monkeypatch.setattr(pg_memory, "unsearchable_through", self._nothing_behind)
+        monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
 
     def _row(self) -> dict[str, Any]:
@@ -690,8 +694,8 @@ class Postgres:
     ) -> dict[tuple[str, ...], dict[str, Any]]:
         return {k: self.heads[k] for k in keys if k in self.heads}
 
-    async def _nothing_behind(self, *_: Any, **__: Any) -> dict[str, int]:
-        return {}
+    async def _nothing_behind(self, *_: Any, **__: Any) -> pg_memory.Barrier:
+        return pg_memory.Barrier({}, False)
 
     async def _live_revisions(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
         return await live_revisions(org, ns, ch=self.ch, **kw)  # type: ignore[arg-type]

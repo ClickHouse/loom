@@ -201,4 +201,5 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
         "_call_tool must set span identity BEFORE awaiting the handler, or the "
         "provider spans created inside it are unattributed"
     )
-    assert "_span_identity(" in before and "org=rl_org, namespace=rl_ns" in before
+    identity = before[before.index("_span_identity(") :]
+    assert "org=rl_org," in identity and "namespace=rl_ns" in identity

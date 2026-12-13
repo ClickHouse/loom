@@ -5,6 +5,7 @@ import { axeViolations, unlabeledControls } from "../test/axe";
 import { useStore } from "../lib/state";
 import { AddMemoryDialog } from "./AddMemoryDialog";
 import { AddDocumentDialog } from "./AddDocumentDialog";
+import { ApplyReview } from "./ApplyReview";
 import { BulkExpireDialog } from "./BulkExpireDialog";
 import { CopyRuleDialog } from "./CopyRuleDialog";
 import { CopyRulePreviewDialog } from "./CopyRulePreviewDialog";
@@ -293,6 +294,27 @@ describe("dialogs: every control is labelled and axe is clean", () => {
     await user.click(screen.getByRole("button", { name: "Expire 1 memory" }));
     await waitFor(() => expect(status).toHaveTextContent("1 set to expire, 1 refused, 0 unchanged, 0 failed"));
     await expectLabelledAndClean("BulkExpireDialog, after the write");
+  });
+
+  // Fails when the review's form, its preview's rows or the outcome of the write has an
+  // unnamed control or an axe violation, or when the totals land outside a status region
+  // that was there first.
+  it("ApplyReview, its form, a preview's rows and the outcome of the write", async () => {
+    const writer = { namespace: "team", agent: "bot", user_id: "-", session_id: "-" };
+    const rows = ["notes/a", "notes/b"].map((memory_key) => ({ id: memory_key, memory_key, writer }));
+    render(<ApplyReview identity={identity} action="expire" rows={rows} unavailable={null} onClose={noop} />);
+    await expectLabelledAndClean("ApplyReview");
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "old notes" } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    await screen.findByRole("table", { name: "Selected memories" });
+    expect(status).toHaveTextContent("2 selected: 1 set to expire, 1 refused, 0 unchanged, 0 not found");
+    await expectLabelledAndClean("ApplyReview, preview");
+    await user.click(screen.getByRole("button", { name: "Expire 1 memory" }));
+    await waitFor(() => expect(status).toHaveTextContent("1 set to expire, 1 refused, 0 unchanged, 0 failed"));
+    await expectLabelledAndClean("ApplyReview, after the write");
   });
 
   it("CopyToNamespaceDialog", async () => {

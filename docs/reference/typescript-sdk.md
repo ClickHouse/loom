@@ -107,7 +107,11 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
   session's options or the tools' scope) carries it in the body and in the
   `X-Loom-Run-Id` header, so the server records the call under the run also when
-  the op's input has no `run_id`.
+  the op's input has no `run_id`. To report the version a run relied on, send
+  `run.complete`'s `used_versions` as the decimal text `memory.ask` answers in
+  `memory_key_versions`: a memory's version is above 2^53, so the numeric `version` of
+  a hit is rounded once it is parsed
+  ([the version a report names](../features/runs.md#the-version-a-report-names)).
 - **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
   that share one client.
 
@@ -123,6 +127,18 @@ the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
+
+`sessionProtection` binds an application-owned handle that observes every answer and
+stops automatic capture once an answer is marked
+([the package README](../../sdk/typescript/README.md#application-owned-session-protection));
+binding a handle alone sends no declaration. `declareSessionProtection: true` sends
+`X-Loom-Session-Protection: v1` with every request, the promise that text of a private
+source reaches nothing the client sends later on its own. It needs the handle that keeps
+the promise: without `sessionProtection` the constructor throws a `LoomError` of
+category `input`. A deployment with mirrored sources on answers a client that sends no
+declaration with 409 `SESSION_PROTECTION_REQUIRED` on a session-content operation and
+with `status: "denied"` on `knowledge.source.live` and the `knowledge.source.worker_*`
+operations.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that

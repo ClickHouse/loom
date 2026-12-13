@@ -31,12 +31,13 @@ primitive, not a compliance certification.
 | An admitted request to a restricted namespace                                 | `namespace.restricted_access` (from an op naming it, `audit.list` naming it (transport `op`), the document download and upload, an inbox watch, `admin/claim_release`, `admin/namespace.adopt`, the delegated token mints and the MCP primer) | `op`, `transport`, the caller's `token_id` and `roles` (and `wielded_roles`, the roles the checks counted, when the token holds a `platform_admin` it does not wield); for a mint, `granted_to`, the new token's subject                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Loom retiring memories on its own                                             | `memory.auto_supersede`                                                                                                                                                                                                                       | `reason`, `count` and `retired`: up to 200 retired rows (id, key, agent, user and session, the row and key each retired behind, the judge's label, `judge_verdict`, `judge_confidence`, `judge_model` and `judge_prompt_version` for a conflict-resolver retirement, and `unconfirmed` (`"true"`) when the re-read could not confirm the retirement). Never the value. More rows split across several events                                                                                                                                                                                                                                                                                             |
 | A retirement Loom refused for standing                                        | `memory.auto_supersede_refused`                                                                                                                                                                                                               | `reason` (`lower_standing_successor`), `path` (the retirement reason it would have recorded), `count` and `kept`: up to 200 rows left live (id, key, agent, user and session, and the row and key each would have retired behind). Never the value. More rows split across several events                                                                                                                                                                                                                                                                                                                                                                                                                |
+| A replacement flagging the rows that restate the value it replaced            | `memory.restates_flagged`                                                                                                                                                                                                                     | the replacing row's id, key and `content_sha256`, the replaced value's `retired_sha256`, `count`, and `flagged`: each row flagged (id, key, agent, user and session, its `value_sha256`, `was_conflicted`, and the `version` and `conflict_with` the flag wrote), and `already`: rows flagged against it before. Never a value                                                                                                                                                                                                                                                                                                                                                                           |
 | `memory.copy_rule.run`                                                        | `memory.copy_rule.run`; `memory.copy_to` for each proposal a run writes                                                                                                                                                                       | the rule id, `revision`, `conditions_sha256`, the source namespace, `dry_run`, the counts, `pending`, `reasons` and `truncated`; a run adds `applied_rows`, one entry a proposal written (the source's key, the copy's id and the `content_sha256` copied). The `memory.copy_to` row holds the source and copy ids, `proposed` and `copy_rule` (`<rule_id>@<revision>`). Never the value. A reader without the viewer role on the rule's source namespace gets the run row without `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons`, and with `source_counts: "withheld"` ([who reads a run's record](../../architecture/copy-rules.md#who-reads-a-runs-record)) |
 | `memory.restore` of a superseded row                                          | `memory.unsupersede`                                                                                                                                                                                                                          | key, memory id, `superseded_by`, the restored `content_sha256` and `version`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | A `grants.revoke` row taken under another spelling, or one of several         | `grants.revoke`                                                                                                                                                                                                                               | `namespace`, the stored `subject`, `named` (the subject the call named), and `landed` (`"unknown"`) when the row's insert raised. Beside the op's own row, which holds the input                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `skill.delete`                                                                | `skill.delete`                                                                                                                                                                                                                                | `name`, `revision` (0 for the whole skill), `deleted_revisions`, and `published_revision` and `published_content_sha256` when the delete took the served revision away. Never the text. Written before the delete and not fail-open: a delete whose row cannot be written answers 503 and deletes nothing                                                                                                                                                                                                                                                                                                                                                                                                |
 | `skill.decide` that changes a skill                                           | `skill.decide`                                                                                                                                                                                                                                | `name`, `revision`, `content_sha256`, `decision` (`publish`, `reject` or `archive`), the revision's `author` and `contributors`, and the note as `note_sha256` and `note_chars`. Never the text or the note. Written before the decision and not fail-open: a decision whose row cannot be written answers 503 and decides nothing. A decision the skill is already in writes no row                                                                                                                                                                                                                                                                                                                     |
-| A `knowledge.suites.publish` that turns a suite's requirement on or lowers it | `knowledge.suites.requirement`                                                                                                                                                                                                                | `suite`, `revision_before`, `revision`, `required_before`, `required`, the `keys_removed` and `prefixes_removed`, and `cases_removed`, a count. Written when a publish turns the requirement on or off, or removes a key, a prefix or a case from a required suite. Written before the revision and not fail-open: a publish whose row cannot be written answers 503 and publishes nothing                                                                                                                                                                                                                                                                                                               |
+| A `knowledge.suites.publish` that turns a suite's requirement on or lowers it | `knowledge.suites.requirement`                                                                                                                                                                                                                | `suite`, `revision_before`, `revision`, `required_before`, `required`, the `keys_removed`, `prefixes_removed`, `addresses_removed` and `address_prefixes_removed`, and `cases_removed`, a count. Written when a publish turns the requirement on or off, or removes a key, a prefix, a document address, an address prefix or a case from a required suite. Written before the revision and not fail-open: a publish whose row cannot be written answers 503 and publishes nothing                                                                                                                                                                                                                       |
 | The server itself                                                             | `budget.violated`, `ratelimit.exceeded`, `worker.failed`, `audit.tamper_detected`, …                                                                                                                                                          | what the event is about                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 The **Audit** column of the generated [operations reference](../../reference/operations.md)
@@ -74,10 +75,11 @@ stored as `{"sha256", "chars"}`, its SHA-256 and length (the hash a memory's
 `content_sha256` would carry, so a moved value's matches it), since erasure does not reach
 `loom.audit_log`. Three rows a handler writes itself store text in that shape under the
 field's name: `memory.cross_promote`'s and `memory.copy_to`'s `rationale`,
-`memory.proposal_accept`'s and `memory.proposal_reject`'s `reason` (a
-`memory.proposal_reject` row the owner's policy writes records the policy's mode and
-thresholds instead; a `memory.proposal_accept` row of a key a regression suite covers
-also holds `checks`, the suite, its revision and the state the acceptance read), and
+`memory.proposal_accept`'s, `memory.proposal_reject`'s and `memory.proposal_reopen`'s
+`reason` (a `memory.proposal_reject` row the owner's policy writes records the policy's
+mode and thresholds instead; a `memory.proposal_accept` row of a key a regression suite
+covers also holds `checks`, the suite, its revision and the state the acceptance read,
+and one of a session memory its writer kept, `self_review: true`), and
 `triple.follows_row_supersession`'s `closed`, whose actor is the writing principal or
 `process:loom`. A hash of a short value can be recovered by guessing; the rule keeps long
 text out of the trail, not every word. An op whose input carries a credential (a tracker
@@ -145,19 +147,52 @@ into it later is a mismatch.
 
 `audit_verifier` (`server/insights/workers/audit_verifier.py`) runs every
 `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` (one hour) on the process holding the workers
-lease. Each pass:
+lease, and every `LOOM_AUDIT_VERIFIER_BEHIND_INTERVAL_SECONDS` (one minute) while closed
+windows wait to be verified. It re-hashes every row once its window has closed, the same
+windows the checkpoints seal. A window is closed once it ended
+`LOOM_AUDIT_CHECKPOINT_GRACE_SECONDS` ago and, under the Postgres authority, before the
+oldest audit row Postgres still owes ClickHouse, so a row published late is verified with
+its window.
 
-1. Re-hashes every row from the last hour (10,000 rows a page, at most 500,000; past the
-   cap it reports `truncated`).
-2. Verifies sealed windows, then seals closed ones, at most
-   `LOOM_AUDIT_CHECKPOINT_MAX_SEAL_PER_PASS` (48) a pass. An error here is logged as a
-   partial failure and never blocks the per-row check.
-3. Writes **one** `audit.tamper_detected` row for breaks not reported before
-   (`subject.break_keys`), so a break is reported once, not every hour.
+Each pass:
+
+1. Reads its progress, the newest `audit.verify_progress` row under org `-`: the
+   watermark (every closed window before it is verified), the windows queued for a
+   re-scan, and the span in progress with the key of the last row verified in it.
+2. Recounts and seals windows as below, at most once per
+   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`. A recount with more rows than the verifier
+   hashed in that window queues the window again. An error here is logged as a partial
+   failure and never blocks the walk.
+3. Walks the oldest closed windows to verify in spans of up to
+   `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` (24) contiguous windows, each span one read in
+   sort-key order across every org, 10,000 rows a page. It stops at
+   `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` (500,000) rows or half its deadline and the next
+   pass resumes where it stopped.
+4. Writes **one** `audit.tamper_detected` row for breaks not reported before
+   (`subject.break_keys`, each row break naming its org), so a break is reported once.
+   The walk stops at the row of the 1,000th row break, and the next pass goes on from
+   there. Then it writes its progress. When the tamper row cannot be written, it writes no
+   progress, and the next pass finds the break again.
+
+Every read of a pass runs with `select_sequential_consistency = 1`, so a replica that has
+not fetched an acknowledged part does not answer it. A row Postgres publishes after its
+window closed, such as a parked row retried by hand or a row `loom reconcile` publishes
+again after a ClickHouse restore, keeps the time of its first commit: before inserting
+it, the publisher queues its window (`audit.verify_requeue`), so it is verified although
+the watermark passed it.
 
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
-`checkpoint_breaks`, `new_breaks`, `truncated`) is recorded in `loom.worker_status` like
-every worker's; see [workers](../../reference/workers.md).
+`windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`) is recorded in
+`loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
+`windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
+
+### Verify lag
+
+`loom.audit.verify_lag_seconds` is the time since the start of the oldest window the
+verifier has yet to verify. Every process reads it from the progress row, so it keeps
+growing when the process running the verifier stalls or none runs it. Above four hours
+for 30 minutes it fires `LoomAuditVerifyBehind`; the runbook is in
+[monitoring](../../operations/monitoring.md#audit-verifier-behind).
 
 ### Checkpoint lag
 
@@ -181,17 +216,27 @@ inside one write: the rows one request wrote in the same millisecond come on one
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the rule's
 source namespace are answered only to a caller who reads that namespace; `erasure.export`
 answers the same way, and the audit tail of `namespace.snapshot` withholds them for every
-caller.
+caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the members
+`code.repos` lists to the caller and counts the others in `hidden_members`
+([repository groups](../../architecture/repository-groups.md#audit)).
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |
 | `org`        | required                                                             |
 | `namespace`  | one namespace the caller can read (else an empty page); omit for all |
 | `event_type` | exact match                                                          |
+| `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
 | `fields`     | project the output rows to these fields                              |
+
+`actor` narrows the rows the caller already reads and widens nothing: with it, naming a
+namespace you cannot read still returns an empty page. A principal has two spellings
+in the log, the token's subject on the row of an audited op and `human:<subject>` or
+`process:<subject>` on a memory write's own row, so a read of everything one principal
+did names both. A server that does not know the field serves the page unfiltered and
+names `actor` in `ignored_args`.
 
 The op needs `viewer` and scopes itself. A named namespace passes the same gate as a read of
 it; naming one you cannot read returns an empty page, not a 403. With no `namespace`, an org
@@ -287,9 +332,11 @@ All settings are in the [configuration reference](../../reference/configuration.
   so that event type's count is of failed attempts, the repair's included.
 - **Detection, not prevention.** Anyone with write access to the ClickHouse table can
   alter it. The verifier shows the change; it cannot undo it.
-- **Bounded look-back.** The per-row check reads the last hour; the checkpoint recount
-  covers the last 24 sealed windows. An edit older than both is not re-examined by the
-  worker. Run `dev/verify_audit_chain.py` over the older partitions.
+- **Each row is hashed once.** The per-row check verifies each row once its window has
+  closed, and again only when its window is queued (a recount above the rows it hashed, a
+  row Postgres published late); the checkpoint recount covers the last 24 sealed windows.
+  An edit made after both is not re-examined by the worker. Run
+  `dev/verify_audit_chain.py` over the older partitions.
 - **A late insert is not tampering.** A backfill into an old window is reported as
   `late_insert`.
 - **No TTL by default.** Audit rows expire only under a retention window:

@@ -15,6 +15,7 @@ from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
+from server.core import ratelimit, tenant_slots
 from server.core.ch import sequential_reads
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness
@@ -51,26 +52,44 @@ async def knowledge_download(
     auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
-    try:
-        if auth is not None:
-            auth = effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
-        set_current_auth(auth)  # the reader, as an op's transport binds it (the audit row's token)
-        namespace = personal_namespace(auth, org, namespace)
-        await check_acted_for(auth, org)  # what the op gate checks before it authorizes
-        await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "VALIDATION_FAILED", "message": str(e)},
-        ) from e
-    except PermissionError as e:
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "AUTH_INSUFFICIENT", "message": str(e)},
-        ) from e
-    await note_restricted_access(
-        auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
-    )
+    # knowledge.get's org and credential buckets, once per download, before anything is
+    # read; the org's held slot until the stream ends.
+    cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
+    with ratelimit.charged(ratelimit.charge_route("knowledge.get", auth, traffic_class=cls)):
+        token_org = ratelimit.caller_org(auth)
+        tenant_slots.hold_until_answered(token_org)
+        try:
+            if auth is not None:
+                auth = effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
+            set_current_auth(auth)  # the reader (the audit row's token), as an op binds it
+            namespace = personal_namespace(auth, org, namespace)
+            await check_acted_for(auth, org)  # what the op gate checks before it authorizes
+            await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "VALIDATION_FAILED", "message": str(e)},
+            ) from e
+        except PermissionError as e:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "AUTH_INSUFFICIENT", "message": str(e)},
+            ) from e
+        if not token_org:
+            tenant_slots.hold_until_answered(org)  # a wildcard-org token's, once authorized
+        ratelimit.admit_route(
+            "knowledge.get",
+            namespace,
+            org=token_org or org,
+            actor=getattr(auth, "subject", None),
+            label="knowledge.download",
+            traffic_class=cls,
+            org_tier=not ratelimit.org_charged(),
+        )
+        await note_restricted_access(
+            auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
+        )
+        ratelimit.keep_charge()
 
     from server.knowledge.app import source_downloads
 

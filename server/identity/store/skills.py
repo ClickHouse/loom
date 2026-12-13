@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch_names import split_table
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 
 # What a listing folds and answers: the fold's four columns, the frontmatter values a
 # row carries, and who wrote it and when.
@@ -172,6 +172,50 @@ async def skill_acts(
         params={"org": org, "ns": namespace, "name": name},
     )
     return rows
+
+
+async def acts_of(
+    org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """Every act on each of `names`, without its text, by `seq`: one statement for
+    them all. A name with no act is absent."""
+    ch = ch or _default_client()
+    rows = await query_all_sliced(
+        ch,
+        f"SELECT name, {_SKILL_COLUMNS} FROM loom.skills "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND name IN {names:Array(String)} ORDER BY name, seq",
+        {"org": org, "ns": namespace, "names": list(names)},
+        "names",
+    )
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        out.setdefault(str(row["name"]), []).append(row)
+    return out
+
+
+async def contents(
+    org: str,
+    namespace: str,
+    revisions: Sequence[tuple[str, int, int, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], str]:
+    """The `SKILL.md` text of each of `revisions`, a (name, seq, revision number,
+    content hash) the fold named as a `save` row, by name and revision number: one
+    statement for them all. A revision no row holds is absent."""
+    ch = ch or _default_client()
+    rows = await query_all_sliced(
+        ch,
+        "SELECT name, revision, content FROM loom.skills "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (name, seq, revision, content_sha256) "
+        "IN {revisions:Array(Tuple(String, UInt32, UInt32, String))} "
+        "LIMIT 1 BY name, revision",
+        {"org": org, "ns": namespace, "revisions": [tuple(r) for r in revisions]},
+        "revisions",
+    )
+    return {(str(r["name"]), int(r["revision"])): str(r["content"]) for r in rows}
 
 
 async def body(

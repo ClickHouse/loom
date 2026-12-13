@@ -29,6 +29,8 @@ export interface AcrossPage {
   oneAtATime: boolean;
   /** The server ignored `order` (a build a release behind): the rows are by upload time. */
   orderIgnored: boolean;
+  /** The server ignored `since` or `until` (a build a release behind): the rows are of any date. */
+  rangeIgnored: boolean;
 }
 
 type ListOpts = Omit<NonNullable<Parameters<typeof listKnowledge>[1]>, "namespaces" | "signal">;
@@ -67,6 +69,7 @@ export async function listAcross(
       refused: [],
       oneAtATime: false,
       orderIgnored: false,
+      rangeIgnored: false,
     };
   }
   const read = (names: string[]) =>
@@ -75,7 +78,8 @@ export async function listAcross(
       { ...opts, ...(names.length > 1 ? { namespaces: names.slice(1) } : {}), signal },
     );
   const done = (page: KnowledgeListResponse, names: string[], found: PlaceFailure[]): AcrossPage => {
-    const oneAtATime = names.length > 1 && (page.ignored_args ?? []).includes("namespaces");
+    const ignored = page.ignored_args ?? [];
+    const oneAtATime = names.length > 1 && ignored.includes("namespaces");
     return {
       rows: placed(page, names[0]),
       next_cursor: page.next_cursor ?? null,
@@ -83,7 +87,8 @@ export async function listAcross(
       failed: [...known, ...found],
       refused: found.filter((f) => isRefusal(f.error)),
       oneAtATime,
-      orderIgnored: (page.ignored_args ?? []).includes("order"),
+      orderIgnored: ignored.includes("order"),
+      rangeIgnored: ignored.includes("since") || ignored.includes("until"),
     };
   };
   try {

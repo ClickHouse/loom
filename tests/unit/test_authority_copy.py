@@ -6,6 +6,8 @@ Postgres fails the step, and a census residue in the copy reopens the step."""
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -123,6 +125,29 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
         for t in authority_copy.FORGOTTEN_TABLES
     )
     assert statements[-1][1] == ("o", ["n1", "n2"], authority_copy.FORGOTTEN)
+
+
+@pytest.mark.asyncio
+async def test_a_removal_in_a_request_waits_for_a_long_place_as_background_work_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its caller's writes have committed, so the request wait would fail them late."""
+    opened: list[tuple[str, float]] = []
+
+    @asynccontextmanager
+    async def dedicated(*, session_class: str = "short") -> Any:
+        opened.append((session_class, pg.acquire_wait_s()))
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(settings, "pg_dsn", "postgres://copy")
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 30_000)
+    ctx = contextvars.copy_context()
+    ctx.run(pg.answer_request)
+    await asyncio.create_task(authority_copy.forget(COPY, "o", ["a"]), context=ctx)
+    assert opened == [("long", 30.0)]
+    assert ctx.run(pg.acquire_wait_s) == 0.25  # the request's own wait again after it
 
 
 def test_refusals_stay_in_the_copy_as_under_the_postgres_authority() -> None:
@@ -308,6 +333,73 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
             ]
         )
         assert later == expected, saga
+
+
+@pytest.mark.parametrize("authority", ["postgres", "clickhouse"])
+@pytest.mark.asyncio
+async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Under Postgres the saga skips the copy step: no checkpoint names it and a
+    namespace saga reads no mirrors for it. Under ClickHouse it runs and the Postgres
+    step is skipped."""
+    from server.core import namespace_write_marks
+    from server.erasure.app import backends as erasure_backends
+    from server.erasure.app import saga
+    from server.erasure.store import ledger as erasure_ledger
+
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    ran: list[str] = []
+    checkpoints: list[list[str]] = []
+    mirror_reads: list[Any] = []
+
+    def step(name: str) -> Any:
+        async def run(*_: Any) -> int:
+            ran.append(name)
+            return 0
+
+        return name, run
+
+    async def verify(*_: Any) -> int:
+        ran.append("verify.residue")
+        return 0
+
+    async def record(ck: Any) -> None:
+        checkpoints.append(ck["steps_completed"])
+
+    async def mirrors_of(org: str, namespace: Any, **_: Any) -> dict[str, str]:
+        mirror_reads.append(namespace)
+        return {}
+
+    async def bump(*_: Any) -> None:
+        return None
+
+    steps = tuple(step(n) for n in ("memory.refusals", "pg_memory.delete", "authority_copy.forget"))
+    monkeypatch.setattr(saga, "USER_STEPS", steps)
+    monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
+    monkeypatch.setattr(saga, "_step_verify_residue", verify)
+    monkeypatch.setattr(erasure_backends, "all_backends", lambda: [])
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", record)
+    monkeypatch.setattr(saga_steps, "_mirrors_of", mirrors_of)
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
+
+    skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
+    expected = [n for n, _ in steps if n != skipped] + ["verify.residue"]
+    row: Any = {"request_id": "r"}
+
+    await saga._saga_user_id("o", "u", completed=set(), row=row, verify={})
+    assert ran == expected
+    assert len(checkpoints) == 3
+    assert all(skipped not in names for names in checkpoints)
+
+    ran.clear()
+    checkpoints.clear()
+    await saga._saga_namespace("o", "ns", completed=set(), row=row, verify={}, external=False)
+    assert ran == expected
+    assert len(checkpoints) == 3
+    assert all(skipped not in names for names in checkpoints)
+    # One read per step that runs: `verify.residue` enters the erased scope too.
+    assert len(mirror_reads) == 3
 
 
 def test_a_residue_in_the_copy_reopens_its_step() -> None:

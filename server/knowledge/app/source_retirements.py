@@ -9,7 +9,9 @@ reason `expired` and clears the state's last full listing, so the worker's next 
 imports them again. The row stays active. This is the one place Loom retires documents
 no writer asked it to: the entry retires what a removal's would, the live rows of the
 source's own key range that the sync wrote (`store.assigned_copies`), so a document a
-person or an agent wrote is never one of them.
+person or an agent wrote is never one of them. Under the Postgres authority the range
+also holds the copies whose newest commit has not reached ClickHouse yet, read from
+Postgres (`documents.copies_owed`).
 """
 
 from __future__ import annotations
@@ -19,11 +21,11 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases
+from server.core import leases, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.pg_lease import PublicationPending
@@ -31,7 +33,11 @@ from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import private_sync, source_sync, writes
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import source_worker_schedule as schedule
-from server.knowledge.domain.assigned_source import AssignedSourceRefused, decode_assigned_source
+from server.knowledge.domain.assigned_source import (
+    AssignedSourceRefused,
+    assigned_prefix,
+    decode_assigned_source,
+)
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -321,14 +327,38 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
 async def retire_copies(item: queue.Retirement, spent: Callable[[], bool]) -> bool:
     """Retire the live copies of an assigned source, a page of its key range at a time:
     one commit and one audit row a page, never a row a document. True once a page ends
-    the range, False when `spent()` stopped it first. The caller holds the source's turn
-    lease."""
-    after = ""
-    while True:
+    the range, False when `spent()` stopped it first. Under the Postgres authority the
+    range also covers the copies whose newest commit has not reached ClickHouse yet. The
+    caller holds the source's turn lease."""
+
+    async def published(after: str) -> list[str]:
         with sequential_reads():  # a replica behind an upload would end the range early
-            uris = await store.assigned_copies(
+            return await store.assigned_copies(
                 item.org, item.namespace, item.source_id, after, ASSIGNED_PAGE
             )
+
+    async def owed(after: str) -> list[str]:
+        return await _owed(item, after, ASSIGNED_PAGE)
+
+    # ClickHouse first: a copy it lists whose newest commit is also owed is tombstoned
+    # over that commit, so the read of what is owed no longer names it.
+    if not await _retire_pages(item, published, spent):
+        return False
+    if not pg.enabled():
+        return True  # ClickHouse holds every copy
+    if spent():  # the ClickHouse pass can end on a short page past the bound
+        return False
+    return await _retire_pages(item, owed, spent)
+
+
+async def _retire_pages(
+    item: queue.Retirement,
+    read: Callable[[str], Awaitable[list[str]]],
+    spent: Callable[[], bool],
+) -> bool:
+    after = ""
+    while True:
+        uris = await read(after)
         if not uris:
             return True
         pass_context.check_stop()
@@ -340,11 +370,26 @@ async def retire_copies(item: queue.Retirement, spent: Callable[[], bool]) -> bo
         after = uris[-1]
 
 
+async def _owed(
+    item: queue.Retirement, after: str, limit: int, *, tombstones: bool = False
+) -> list[str]:
+    return await documents.copies_owed(
+        item.org,
+        item.namespace,
+        assigned_prefix(item.source_id),
+        SYNC_WORKER_ACTOR,
+        after,
+        limit,
+        tombstones=tombstones,
+    )
+
+
 async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
-    """Retire the copies at `uris`, each a live copy of the assigned source `item`
-    names, ASSIGNED_PAGE at most: one commit and one audit row, which names the source,
-    the count and `item.reason`, never a document. The caller holds the source's turn
-    lease."""
+    """Retire the copies at `uris`, each a live copy of the source `item` names,
+    ASSIGNED_PAGE at most: one commit and one audit row, which names the source, the
+    count and `item.reason`, never a document. The caller holds the source's turn
+    lease, or retires what the source's exclusion list names, where the next claim
+    retires a copy an upload in flight writes back."""
     try:
         await writes.handle_knowledge_bulk_delete(
             KnowledgeBulkDeleteInput(org=item.org, namespace=item.namespace, source_uris=uris)
@@ -370,9 +415,9 @@ async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
 async def retire_removed(src: KnowledgeSource) -> int:
     """What a removal does for an assigned source once its row is inactive and its entry
     queued: retire its copies for at most REQUEST_SECONDS under its turn lease, as the
-    worker does, and answer how many are still live. A held lease (a sync turn, or the
-    worker already retiring) is no error, and neither is a lease or a page that fails:
-    the worker finishes from the entry."""
+    worker does, and answer how many are still live (`copies_left`). A held lease (a
+    sync turn, or the worker already retiring) is no error, and neither is a lease or a
+    page that fails: the worker finishes from the entry."""
     item = queue.Retirement(
         src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace
     )
@@ -386,8 +431,36 @@ async def retire_removed(src: KnowledgeSource) -> int:
         pass
     except Exception as e:  # noqa: BLE001 — the removal is committed; the worker retires the rest
         log.warning("knowledge.source.remove: retiring %s stopped: %s", src.source_id, e)
+    return await copies_left(item)
+
+
+async def copies_left(item: queue.Retirement) -> int:
+    """How many live copies the assigned source `item` names holds. Under the Postgres
+    authority the count adds the copies whose newest commit has not reached ClickHouse
+    yet. It can count a copy twice (one published between the two ClickHouse reads) or
+    count one whose tombstone is not yet published; past ASSIGNED_PAGE owed copies it is
+    a lower bound."""
     with sequential_reads():
-        return await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+        # Postgres first: once it names nothing owed, every copy that was owed is in
+        # ClickHouse, so the count sees it.
+        owed = set(await _owed(item, "", ASSIGNED_PAGE))
+        if owed:
+            owed -= set(
+                await store.assigned_held(item.org, item.namespace, item.source_id, sorted(owed))
+            )
+        live = await store.count_assigned_copies(item.org, item.namespace, item.source_id)
+    return live + len(owed)
+
+
+async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
+    """Which of `uris`, each an address of the assigned source `item` names, are its live
+    copies, in address order: those ClickHouse holds and, under the Postgres authority,
+    those whose newest commit has not reached ClickHouse yet."""
+    # Postgres first: a copy it no longer names as owed is in ClickHouse by then.
+    owed = await documents.copies_owed_at(item.org, item.namespace, uris, SYNC_WORKER_ACTOR)
+    with sequential_reads():  # a replica behind an upload would say not held
+        held = await store.assigned_held(item.org, item.namespace, item.source_id, uris)
+    return sorted({*owed, *held})
 
 
 def _aged(item: queue.Retirement) -> bool:
@@ -403,10 +476,13 @@ async def _settled(item: queue.Retirement) -> bool:
     lease and reads sequentially."""
     if item.assigned:
         # An empty range alone does not clear the entry: an upload in flight at the
-        # removal lands after it, so the entry also outlives a sync turn.
-        return _aged(item) and not await store.assigned_copies(
-            item.org, item.namespace, item.source_id, "", 1
-        )
+        # removal lands after it, so the entry also outlives a sync turn. Under the
+        # Postgres authority nothing of the range may still wait on its publication,
+        # a tombstone included: the live commit under it would land with nothing over
+        # it. Postgres first, as a publication lands in ClickHouse before it settles.
+        if not _aged(item) or await _owed(item, "", 1, tombstones=True):
+            return False
+        return not await store.assigned_copies(item.org, item.namespace, item.source_id, "", 1)
     if await store.count_documents(item.org, *home(item.source())):
         return False
     if await documents.publications_owed(item.org, item.home, mirror_uri_suffix(item.source_id)):

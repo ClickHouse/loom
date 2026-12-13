@@ -164,13 +164,14 @@ jobs:
           BUNDLE_SHA256: ${{ matrix.bundle_sha256 }}
         run: |
           curl --fail --location --proto '=https' --tlsv1.2 --max-time 120 --max-filesize 335544320 \
+            --retry 2 --retry-all-errors --retry-max-time 245 --connect-timeout 10 \
             "$BUNDLE_URL" --output "$RUNNER_TEMP/sdk-codeql.tar.zst"
           printf '%s  %s\n' "$BUNDLE_SHA256" "$RUNNER_TEMP/sdk-codeql.tar.zst" | sha256sum --check -
       - name: Install the supported Go compiler for traced extraction
         if: matrix.language == 'go'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: Install the Java SDK's declared JDK
         if: matrix.language == 'java-kotlin'

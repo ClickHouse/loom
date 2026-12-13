@@ -9,7 +9,7 @@ import anyio
 import pytest
 
 from server.core import shielded as shielded_module
-from server.core.shielded import drain_waits_for, shielded, to_its_end
+from server.core.shielded import drain_waits_for, held, shielded, to_its_end
 
 
 async def test_a_shielded_write_ends_after_its_caller_is_cancelled() -> None:
@@ -73,6 +73,31 @@ async def test_the_drain_waits_for_a_block_whose_write_follows() -> None:
     gate.set()
     await task
     assert await shielded_module.drain(timeout_s=1) == []
+
+
+async def test_the_drain_waits_for_a_held_task_its_caller_gave_up_on() -> None:
+    # The caller bounds its own wait and cancels the task without waiting for it; the
+    # task's unwinding is still the drain's to wait for.
+    started, gate = asyncio.Event(), asyncio.Event()
+    unwound: list[str] = []
+
+    async def write() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await gate.wait()
+            unwound.append("write")
+
+    task = held(write(), name="held")
+    await started.wait()
+    done, _ = await asyncio.wait({task}, timeout=0.01)
+    assert not done
+    task.cancel()
+    assert await shielded_module.drain(timeout_s=0.05) == ["held"]
+    gate.set()
+    assert await shielded_module.drain(timeout_s=1) == []
+    assert unwound == ["write"] and task.cancelled()
 
 
 async def test_a_shielded_write_answers_what_it_returns() -> None:

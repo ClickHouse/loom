@@ -28,6 +28,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as
+from tests.unit.proposal_history import no_text_history
 from tests.unit.test_knowledge_suites import _FLEET_AT, ADMIN, _case, _Suites
 from tests.unit.test_knowledge_suites import stored as stored  # the fixture
 from tests.unit.test_proposal_decide import _Bench, _id, _row
@@ -39,6 +40,12 @@ _KEY = "billing/refunds"
 # A reviewer independent of the proposer `process:author`, and the proposer itself.
 _T, _AUTHOR = Reviewer(frozenset({"t"})), Reviewer(frozenset({"author"}))
 _TEXT = "Refunds take thirty days"
+
+
+def _accept_refusal(row: Any, reviewer: Reviewer, sent: str, checks: Any) -> str:
+    """The code that leaves `row` pending when `reviewer`, an administrator, accepts it."""
+    code, _ = p._refusal(row, "accept", p.Decider(reviewer=reviewer, admin=True), sent, checks)
+    return code
 
 
 def _checks(state: str = "satisfied", *, required: bool = True, **counts: int) -> Any:
@@ -94,6 +101,7 @@ async def test_a_reject_reads_no_checks(bench: _Bench, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(p, "policy_for", _policy)
     monkeypatch.setattr(p, "graded_counts", _one_fail)
+    no_text_history(monkeypatch)
     assert [key for key, *_ in await p.apply_policy("o", "n", ["by_policy"], ch=seen)] == [
         "by_policy"
     ]
@@ -168,7 +176,7 @@ def test_each_state_has_its_refusal_text(checks: Any, said: str) -> None:
         memory_id=_id(1), actor="process:author", value=_TEXT, value_truncated=False
     )
     sent = sha256_value(_TEXT)
-    assert p._refusal(row, _T, sent, checks) == triage.CHECKS_REQUIRED
+    assert _accept_refusal(row, _T, sent, checks) == triage.CHECKS_REQUIRED
     result = p._undecided(_KEY, triage.CHECKS_REQUIRED, row, checks)
     assert result.reason == f"suite finance (revision 5) is required: {said}"
     assert (result.decided, result.code, result.memory_id) == (False, "checks_required", _id(1))
@@ -180,17 +188,17 @@ def test_checks_refuse_last_and_only_when_required() -> None:
     row = SimpleNamespace(actor="process:author", value=_TEXT, value_truncated=False)
     sent = sha256_value(_TEXT)
     for allowed in (None, _checks("satisfied", passed=3), _checks("failed", required=False)):
-        assert p._refusal(row, _T, sent, allowed) == ""
+        assert _accept_refusal(row, _T, sent, allowed) == ""
     held = _checks("failed", failed=1)
     passed = _checks("satisfied", passed=3)
     for checks in (held, passed):
         # The proposer, an unknown proposer and a stale hash are refused under either.
-        assert p._refusal(row, _AUTHOR, sent, checks) == triage.NOT_INDEPENDENT
+        assert _accept_refusal(row, _AUTHOR, sent, checks) == triage.NOT_INDEPENDENT
         nobody = SimpleNamespace(actor="", value=_TEXT, value_truncated=False)
-        assert p._refusal(nobody, _T, sent, checks) == triage.PROPOSER_UNKNOWN
-        assert p._refusal(row, _T, sha256_value("old"), checks) == triage.CHANGED
+        assert _accept_refusal(nobody, _T, sent, checks) == triage.PROPOSER_UNKNOWN
+        assert _accept_refusal(row, _T, sha256_value("old"), checks) == triage.CHANGED
     # A rejection is never held by a suite.
-    assert p._refusal(row, None, None, held) == ""
+    assert p._refusal(row, "reject", p.Decider(admin=True), None, held) == ("", False)
 
 
 @needs_clickhouse
@@ -326,6 +334,8 @@ def test_lowering_a_requirement_writes_its_audit_row_first(
             "required": now,
             "keys_removed": [],
             "prefixes_removed": [],
+            "addresses_removed": [],
+            "address_prefixes_removed": [],
             "cases_removed": 0,
             # Written before its revision: the suite still holds `before` rows.
             "stored": before,

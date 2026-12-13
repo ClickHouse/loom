@@ -309,7 +309,7 @@ async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: 
         {
             "org": "o",
             "namespace": "n",
-            "memory_id": M2,
+            "mid": M2,
             "recall_total": 0,
             "evidence_total": 0,
             "used_total": 0,
@@ -330,7 +330,7 @@ async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: 
 async def _fold_totals(kept: KeptCH, mid: str) -> dict[str, Any]:
     """The fold's totals row of one memory, as its pass reads it."""
     (row,) = await kept.query_all(
-        "SELECT org, namespace, toString(memory_id) AS memory_id, "
+        "SELECT org, namespace, toString(memory_id) AS mid, "
         "sum(recall_count) AS recall_total, sum(evidence_count) AS evidence_total, "
         "sum(used_count) AS used_total, sum(harm_count) AS harm_total, "
         "max(last_recalled_at) AS last_recalled, max(bumped_at) AS bumped "

@@ -88,6 +88,10 @@ FIELD_NAMES = {
     ("WorkingMemoryReplaceInput", "new"): "new_value",
 }
 
+# A setter takes `self` and one value and returns Self, the shape of these std operator
+# methods; clippy's should_implement_trait refuses a setter of a field named after one.
+OPERATOR_METHODS = frozenset("add bitand bitor bitxor div mul rem shl shr sub".split())
+
 KEYWORDS = set(
     "as async await break const continue crate dyn else enum extern false fn for if impl in "
     "let loop match mod move mut pub ref return self Self static struct super trait true type "
@@ -491,8 +495,9 @@ class Emitter:
         assignment = f"Some({convert})"
         if field.nullable:
             assignment = f"Some({assignment})"
+        allow = "#[allow(clippy::should_implement_trait)] " if name in OPERATOR_METHODS else ""
         methods.append(
-            f"pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
+            f"{allow}pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
             f"self.{name} = {assignment}; self }}"
         )
         if field.nullable:

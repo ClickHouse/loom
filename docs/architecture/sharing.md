@@ -121,11 +121,11 @@ saved ones included.
 ## Collection spend policy
 
 [`collection.budget_set`](../reference/operations/collection.md#collectionbudget_set)
-lets a collection's admin change its rolling 24-hour USD cap, its separate named-user
-cap and its budget warning inbox. An omitted field keeps its stored value; a zero cap
-inherits the server default, and an empty inbox disables warnings. A warning inbox must
-belong to the same collection. Personal, missing and retired collections cannot be
-configured through this operation.
+lets a collection's admin change its USD cap over the current hour and the 24 before
+it, its separate named-user cap and its budget warning inbox. An omitted field keeps its
+stored value; a zero cap inherits the server default, and an empty inbox disables
+warnings. A warning inbox must belong to the same collection. Personal, missing and
+retired collections cannot be configured through this operation.
 
 The audited operation holds the directory-row claim from read through write and carries
 every unrelated directory column forward. It changes no collection membership, tree,

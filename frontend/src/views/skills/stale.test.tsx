@@ -29,6 +29,22 @@ describe("stale labels", () => {
     expect(screen.getByText(`Original gone: ${GONE} This skill stays as the namespace's own.`)).toBeInTheDocument();
   });
 
+  it("says in the server's sentence that a draft's evidence is gone", () => {
+    render(
+      <>
+        <StaleBadges codes={["draft_evidence_gone"]} />
+        <StaleMeanings codes={["draft_evidence_gone"]} />
+      </>,
+    );
+
+    expect(screen.getByText("Draft evidence gone")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Draft evidence gone: A draft names evidence that no longer exists, so it cannot be published. Save it again without that evidence.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("shows a code it has no words for by its name", () => {
     expect(staleLabel("review_overdue")).toEqual({ label: "Review overdue" });
 

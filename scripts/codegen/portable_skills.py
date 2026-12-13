@@ -29,8 +29,9 @@ from scripts.codegen.common import ROOT
 SOURCE = ROOT / "integrations" / "claude-code-plugin" / "skills"
 _FRONTMATTER = re.compile(r"\A---\n.*?\n---\n+", re.DOTALL)
 # What only the plugin gives: its hooks, the primer they print, the plugin
-# itself, its slash commands (`/loom-…`, `/loom:…`, `$loom-…`) and its scripts.
-_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|[/$]loom[-:]|\.mjs\b|\.sh\b"
+# itself, its slash commands (`/loom-…`, `/clickhouse-loom:…`, `/loom:…`,
+# `$loom-…`) and its scripts.
+_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|/clickhouse-loom:|[/$]loom[-:]|\.mjs\b|\.sh\b"
 
 
 class Edit(NamedTuple):
@@ -87,6 +88,17 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             '(the primer\'s "Team file rules" line)',
             "(`primary_namespace` on `code.repos`)",
+        ),
+        # Without the plugin no capture runs: a user's answer in a session decides nothing.
+        Edit(
+            "The user decides it\n  by saying so, which the session's capture adopts, or by"
+            " pinning it.",
+            "The user decides it\n  by pinning it.",
+        ),
+        # The `loom:` switches are read by the plugin's prompt hook.
+        Edit(
+            "If the user asks you not to remember something or not to use memory, give\n",
+            until="says so.\n\n",
         ),
     ),
     "loom-memory/reference.md": (
@@ -171,6 +183,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "and one next action from\n[reference.md](reference.md).",
             "and one next action, from the\nstep that failed.",
+        ),
+        Edit(
+            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            " pinning it.",
+            "The user decides it by pinning it.",
         ),
     ),
 }

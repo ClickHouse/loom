@@ -46,6 +46,7 @@ from server.memory.app import (
     code_links,
     path_lessons,
 )
+from server.memory.domain.event_refs import CUE_VERSION
 from server.memory.store.code_links import LinkRow, link_row
 from server.memory.workers import code_links as link_worker
 from server.settings import settings
@@ -366,6 +367,8 @@ async def _link_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[A
         "backfill": '{"done": true}',
         "repos": json.dumps([[e["org"], e["namespace"]] for e in ENTRIES] + [[*PAGE]]),
         "sweep": json.dumps({"done_at": 4e9}),
+        "event_backfill": json.dumps({"done": True, "caught_up": True, "cue_version": CUE_VERSION}),
+        "event_sweep": json.dumps({"done_at": 4e9}),
     }
     linked: list[tuple[str, str, list[str]]] = []
     rechecked: list[tuple[str, str]] = []
@@ -468,7 +471,7 @@ async def _notified(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[st
     ]
     delivered: list[tuple[str, str, str]] = []
 
-    async def pending_watches(*, limit: int) -> list[Any]:
+    async def pending_watches(*, limit: int, refused: Any = ()) -> list[Any]:
         return pending
 
     async def states(self: Any, pairs: list[tuple[str, str]]) -> dict[Any, Any]:

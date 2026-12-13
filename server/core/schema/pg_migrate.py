@@ -110,7 +110,7 @@ async def migrate(
     holds every read and write of the table behind it; the file is retried. For schema
     `loom` it marks the session and runs `cell_triggers.ensure` before the lock goes."""
     files, indexes = _validated(mig_dir, schema)
-    cm = (connect or pg.dedicated)()
+    cm = (connect or pg.migration_session)()
     conn = await cm.__aenter__()
     task = asyncio.create_task(
         _owned_result(lambda: _migrate(conn, files, indexes, schema, lock_key))

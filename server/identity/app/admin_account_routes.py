@@ -382,8 +382,9 @@ async def revocations(
     limit: Annotated[int, Query(ge=1, le=10000)] = 1000,
 ) -> dict[str, Any]:
     """The unexpired revocations, newest first, at most `limit` (1000 by default);
-    `?subject=` narrows them to one subject's own row, an operator cutoff's and
-    SCIM's, `?since=` to those written since (see `loom revoke-token --list`)."""
+    `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's
+    and its org admin removals, `?since=` to those written since (see
+    `loom revoke-token --list`)."""
     if since is not None and since.tzinfo is None:
         raise _invalid(ValueError("since needs its UTC offset (RFC 3339)"))
     narrowed = None if subject is None else subject.strip()
