@@ -469,6 +469,18 @@ def test_the_root_of_a_receivers_type_is_looked_up_for_its_bindings() -> None:
     }
 
 
+def test_a_call_of_no_dotted_name_types_nothing_and_reads_no_root() -> None:
+    # `Owner().clone` and `a[0].make` name no class: reading their roots would take the
+    # last root the cap leaves, which `Other` needs
+    reads = "".join(f"r{i}.Foo\n" for i in range(MAX_RECEIVER_ROOTS - 4))
+    ff = _facts(
+        f"{reads}y = Owner().clone()\nz = a[0].make()\nx = Other()\ny.Foo; z.Foo; x.Foo\n",
+        "Foo",
+    )
+    typed = {v.name: v.value_type for v in ff.variables if v.name in ("x", "y", "z")}
+    assert typed == {"x": "Other", "y": "", "z": ""}
+
+
 @pytest.mark.parametrize(
     ("roots", "expected"), [(MAX_RECEIVER_ROOTS - 1, "Other"), (MAX_RECEIVER_ROOTS, "")]
 )
@@ -476,6 +488,16 @@ def test_a_variable_typed_by_a_root_past_the_cap_is_untyped(roots: int, expected
     reads = "".join(f"r{i}.Foo\n" for i in range(roots - 1))
     ff = _facts(f"{reads}x = Other()\nx.Foo\n", "Foo")
     assert next(v.value_type for v in ff.variables if v.name == "x") == expected
+
+
+def test_a_receiver_word_resolves_to_the_scope_that_binds_it() -> None:
+    ff = _facts(
+        "class C:\n    def run(self):\n        def cb(self):\n            return self.Foo\n"
+        "        return self.Foo, lambda self: self.Foo, [self.Foo for self in xs]\n",
+        "Foo",
+    )
+    found = [_where(ff, o.receiver_var) for o in ff.occs if o.role == "member"]
+    assert found == ["function:cb", "function:run", "function:", "comprehension:"]
 
 
 def test_methods_record_their_receiver_unless_static() -> None:
@@ -522,7 +544,7 @@ def test_star_specs_fixture_names_and_line_text() -> None:
         f'@pytest.fixture(name="client")\ndef Foo(): pass\nFoo  # {long}\n',
         "Foo",
     )
-    assert ff.star_specs == (".models", "typing")
+    assert (ff.star_specs, ff.star_lines) == ((".models", "typing"), (1, 3))
     assert ff.variables[0].fixture_name == "client"
     assert ff.line_text[0] == (5, "def Foo(): pass")
     assert ff.line_text[1][1].endswith("…") and len(ff.line_text[1][1].encode()) <= 163

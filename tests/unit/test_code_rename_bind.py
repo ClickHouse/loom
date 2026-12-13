@@ -117,6 +117,13 @@ def _use(source: str) -> dict[int, str]:
         ("import pkg.models as pm\npm.Foo()\n", {2: "edit"}),
         ("import pkg.models\npkg.models.Foo\n", {2: "edit"}),
         ("from pkg import models\nmodels.Foo\n", {2: "edit"}),
+        # a receiver bound other than by its import too may be any object
+        ("from pkg import models\nmodels = load()\nmodels.Foo()\n", {3: "dynamic_dispatch"}),
+        (
+            "try:\n    from pkg import models\nexcept ImportError:\n    models = None\n"
+            "models.Foo()\n",
+            {5: "dynamic_dispatch"},
+        ),
         ("from .gone import Foo\nFoo()\n", {1: "unbound_import", 2: "unbound_import"}),
         ("import importlib\nm = importlib.import_module(x)\nm.Foo\n", {3: "dynamic_dispatch"}),
         ("import importlib\nimportlib.import_module(x).Foo\n", {2: "dynamic_dispatch"}),
@@ -944,6 +951,12 @@ def test_a_member_targets_definition_file(generic: str) -> None:
             {2: "edit", 3: "dynamic_dispatch"},
         ),
         ("from pkg.models import Owner\ndef f(x: Owner):\n    x.save()\n", {3: "edit"}),
+        # the owner or its module rebound beside its import may be another object
+        (
+            "from pkg.models import Owner\nOwner = wrap(Owner)\nOwner.save(x)\nOwner().save()\n",
+            {3: "dynamic_dispatch", 4: "dynamic_dispatch"},
+        ),
+        ("import pkg.models as m\nm = load()\nm.Owner.save(x)\n", {3: "dynamic_dispatch"}),
         ("x = []\nx.save()\nclass Other: pass\n", {}),  # a builtin's member
         # a receiver rebound to another type, or from a builtin to the owner, is untyped
         (
@@ -980,6 +993,27 @@ def test_a_member_targets_definition_file(generic: str) -> None:
 def test_a_member_targets_uses(use: str, expected: dict[int, str]) -> None:
     labels = _member(use)
     assert {k[1]: v for k, v in labels.items() if k[0] == "app/use.py"} == expected
+
+
+def test_a_receiver_a_nested_scope_or_the_method_rebinds_is_not_the_methods() -> None:
+    # a nested def's or lambda's parameter, a comprehension's target and a rebinding in
+    # the method may be any object; a closure without its own `self` reads the method's
+    run = (
+        "    def run(self, items):\n"
+        "        def cb(self):\n"
+        "            return self.save()\n"
+        "        map(lambda self: self.save(), items)\n"
+        "        [self.save() for self in items]\n"
+        "        return lambda: self.save()\n"
+        "    def swap(self, other):\n"
+        "        self = other\n"
+        "        return self.save()\n"
+    )
+    labels = _member("", files={"pkg/models.py": MEMBER_MODELS + run})
+    assert {line: labels[("pkg/models.py", line)] for line in (16, 17, 18, 19, 22)} == {
+        **dict.fromkeys((16, 17, 18, 22), "dynamic_dispatch"),
+        19: "edit",
+    }
 
 
 def test_a_member_on_another_class_that_defines_the_name_is_not_the_target() -> None:
@@ -1332,6 +1366,7 @@ def _js_sites(
         scopes,
         variables,
         tuple(occs),
+        (),
         (),
         (),
     )

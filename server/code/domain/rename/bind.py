@@ -24,6 +24,7 @@ from server.code.domain.rename.causes import ATOMIC_CAUSES
 from server.code.domain.rename.facts import (
     ATTRIBUTE_LISTS,
     BUILTIN_TYPES,
+    DOTTED_NAME,
     DYNAMIC_IMPORTS,
     RECEIVER_WORDS,
     RESOLVED,
@@ -111,7 +112,6 @@ _TEXT_ROLES = _MENTION_ROLES | {
 _FIXTURE_EDGE = 0.8  # own module or a conftest on the way up: pytest's nearest fixture
 _WEAK_EDGE = 0.6  # a fixture of that name found only repo-wide
 _SUPER_ARGS = re.compile(r"super\(\s*(\w+)\s*,\s*(\w+)\s*\)")  # super(C, self)
-_DOTTED_NAME = re.compile(r"[\w.]+")  # a base the parse can name: `Mixin`, `pkg.Mixin`
 _TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)")
 _TARGET_SCOPE: dict[str, TargetScope] = {"module": "module", "class": "member", "object": "member"}
 _LINE = attrgetter("line")
@@ -403,7 +403,7 @@ def foreign_bases(
             last
             for n in bases
             if n not in BASE_ALLOWLIST
-            and (last := n.rpartition(".")[2] if _DOTTED_NAME.fullmatch(n) else "") not in names
+            and (last := n.rpartition(".")[2] if DOTTED_NAME.fullmatch(n) else "") not in names
         )
         if foreign:
             out[d.path, d.start_line] = foreign
@@ -576,9 +576,10 @@ def _reexport(f: _File, i: int, o: Occ) -> Verdict:
 
 def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     """`pm.Foo`: the target's when every import of the receiver names a module in the
-    set; left to the agent when only some do, when the receiver starts with a module
-    imported by a computed name (`importlib.import_module(x).Foo`), or when its root's
-    bindings were not read."""
+    set; left to the agent when only some do, when the receiver's root is bound other
+    than by an import too (`models = load()`, an `except ImportError:` fallback), when it
+    starts with a module imported by a computed name (`importlib.import_module(x).Foo`),
+    or when its root's bindings were not read."""
     dynamic = o.receiver.partition("(")[0].strip() in DYNAMIC_IMPORTS
     if dynamic or o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
@@ -590,9 +591,16 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     if (f.path, i) in f.plan.modules.unbound_sites:
         return SITE, "unbound_import"
     into = _into(f, receiver_specs(v, o.receiver))
-    if into and all(into):
-        return EDIT, f.plan.new
-    return (SITE, "unbound_import") if any(into) else _OTHER
+    if not any(into):
+        return _OTHER
+    if not _imported_only(v):
+        return SITE, "dynamic_dispatch"
+    return (EDIT, f.plan.new) if all(into) else (SITE, "unbound_import")
+
+
+def _imported_only(v: Variable) -> bool:
+    """Whether every binding of `v` is an import."""
+    return len(v.decls) == len(v.imports)
 
 
 def _all_entry(f: _File, i: int, o: Occ) -> Verdict:
@@ -853,11 +861,14 @@ def _super_class(f: _File, o: Occ) -> Scope | None:
 
 def _names_owner(f: _File, v: Variable, dotted: str) -> bool:
     """Whether `dotted`, read through the variable `v` of its root, is the owner class:
-    the owner's own name, or `mod.Owner` with every import of `mod` the owner's module."""
+    the owner's own name, or `mod.Owner` with every import of `mod` the owner's module.
+    A variable bound both by the owner's class or import and by anything else
+    (`Owner = wrap(Owner)`, an `except ImportError:` fallback) may be another object."""
     if dotted == v.name:
-        return v.id in f.owner_vars
+        return v.id in f.owner_vars and (_imported_only(v) or v.kinds == ("class",))
     head, _, last = dotted.rpartition(".")
-    into = _into(f, receiver_specs(v, head)) if last == f.plan.place.owner else []
+    owner = last == f.plan.place.owner and _imported_only(v)
+    into = _into(f, receiver_specs(v, head)) if owner else []
     return bool(into) and all(into)
 
 
@@ -895,7 +906,7 @@ def _other_class(f: _File, cls: Variable, dotted: str) -> bool:
         pairs = [(imp.module_spec, imp.imported) for imp in cls.imports]
     found = [(p.resolve(f.path, spec, f.ff.grammar), name) for spec, name in pairs]
     imported = all(r.kind == "path" and (r.path, name) in p.other_owners for r, name in found)
-    if len(cls.decls) > len(cls.imports):  # bound here other than by an import
+    if not _imported_only(cls):  # bound here other than by an import
         return not head and (f.path, dotted) in p.other_owners and imported
     return bool(found) and imported
 

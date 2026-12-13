@@ -48,6 +48,8 @@ DYNAMIC_IMPORTS = frozenset({"importlib.import_module", "import_module", "__impo
 ATTRIBUTE_LISTS = frozenset({"__slots__", "__match_args__"})
 LINE_TEXT_BYTES = 160
 ROOT_UNREAD = -2  # Occ.receiver_var of a root past MAX_RECEIVER_ROOTS: bindings not read
+# A name, or a dotted path of names, as written: `Foo`, `pkg.models.Foo`.
+DOTTED_NAME = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
 # Builtin classes a receiver's type may name: no file's binding of the name is looked up.
 BUILTIN_TYPES = frozenset(
     {"str", "bytes", "int", "float", "bool", "list", "dict", "set", "frozenset", "tuple", "object"}
@@ -134,6 +136,7 @@ class FileFacts:
     variables: tuple[Variable, ...]
     occs: tuple[Occ, ...]  # sorted by (line, col)
     star_specs: tuple[str, ...]  # module-scope star imports, as written
+    star_lines: tuple[int, ...]  # the line of each of `star_specs`
     # (line, stripped text up to LINE_TEXT_BYTES) per occurrence line, sorted: a tuple,
     # since one FileFacts is shared across requests
     line_text: tuple[tuple[int, str], ...]
@@ -193,7 +196,7 @@ class Language(Protocol):
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
     def bound_at(self, node: Any, kind: VarKind) -> int: ...
     def literal(self, node: Any, name: str, source: bytes, start: int) -> TextMatch: ...
-    def star_specs(self, root: Any, source: bytes) -> tuple[str, ...]: ...
+    def star_imports(self, root: Any, source: bytes) -> tuple[tuple[str, int], ...]: ...
     def resolve(
         self,
         name: str,
@@ -239,7 +242,7 @@ def failed_facts(
     path: str, blob: str, grammar: str, names: tuple[str, ...], status: Status
 ) -> FileFacts:
     """The facts of a file that could not be read: its status and nothing else."""
-    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), ())
+    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), (), ())
 
 
 def file_facts(
@@ -253,16 +256,20 @@ def file_facts(
     names too, since shadowing reads a barrel's binding of the new name; one followed for
     a member target's owner holds the owner alone.
 
-    Two kinds of root are looked up for their bindings only: a member's receiver root
-    (`pkg` of `pkg.models.Foo`), then the root of the class a binding types its variable
+    Three kinds of root are looked up for their bindings only: a receiver word a
+    member's receiver starts from (`self`), whose bindings tell a method's receiver from
+    a nested scope's own (`def cb(self)`, `method_of`); a member's other receiver roots
+    (`pkg` of `pkg.models.Foo`); then the root of the class a binding types its variable
     with (`Other` of `x = Other()`), which tells this file's class from an imported one.
-    Past MAX_RECEIVER_ROOTS roots, a receiver through an unread root is unknown, and a
-    variable typed by one is untyped."""
+    Past MAX_RECEIVER_ROOTS roots of the last two kinds, a receiver through an unread
+    root is unknown, and a variable typed by one is untyped."""
     names = tuple(dict.fromkeys(names))  # a member may share its owner's name
     walk = _Walk(_language(grammar), grammar, source, tree.root_node)
     for name in names:
         walk.find(name, bindings_only=False)
     found = dict.fromkeys(r.root for r in walk.raws if r.role == "member" and r.root)
+    for word in [r for r in found if r in RECEIVER_WORDS and r not in names]:
+        walk.find(word, bindings_only=True)
     roots = [r for r in found if r not in RECEIVER_WORDS and r not in names]
     for root in roots[:MAX_RECEIVER_ROOTS]:
         walk.find(root, bindings_only=True)
@@ -379,6 +386,7 @@ class _Walk:
 
         newlines = [m.start() for m in re.finditer(b"\n", self.source)]
         occs = tuple(_occ(r, i, var_at, resolve, newlines, unread) for i, r in enumerate(raws))
+        stars = self.lang.star_imports(self.root, self.source)
         return FileFacts(
             path=path,
             blob=blob,
@@ -389,7 +397,8 @@ class _Walk:
             scopes=scopes,
             variables=variables,
             occs=occs,
-            star_specs=self.lang.star_specs(self.root, self.source),
+            star_specs=tuple(spec for spec, _ in stars),
+            star_lines=tuple(line for _, line in stars),
             line_text=_line_text(self.source, newlines, sorted({o.line for o in occs})),
         )
 
@@ -484,7 +493,7 @@ def _occ(
         var = var_at[i]
     else:
         var = resolve(r.name, r.scope, at) if r.role in RESOLVED else -1
-    root = r.root if r.role == "member" and r.root not in RECEIVER_WORDS else ""
+    root = r.root if r.role == "member" else ""
     if root in unread:
         receiver_var = ROOT_UNREAD
     else:
@@ -549,12 +558,19 @@ def class_of(ff: FileFacts, method: Scope) -> Scope:
 
 
 def method_of(ff: FileFacts, o: Occ) -> Scope | None:
-    """The method whose receiver `o`'s receiver is (`self.x` in a method taking `self`):
-    Python's `self` passes through the functions nested in the method, and JS `this`
-    through arrow functions only."""
+    """The method whose receiver `o`'s receiver is (`self.x` in a method taking `self`).
+    A Python receiver is a name, which must resolve to the method's own parameter and be
+    bound nowhere else in the method: it passes through the scopes nested in the method
+    that do not bind it themselves (`def cb(self)`, `lambda self:` and `for self in` do).
+    JS `this` passes through arrow functions only."""
     for s in chain(ff.scopes, o.scope):
         if s.receiver:
-            return s if s.receiver == o.receiver else None
+            if s.receiver != o.receiver:
+                return None
+            if ff.grammar != "python":
+                return s
+            v = ff.variables[o.receiver_var] if o.receiver_var >= 0 else None
+            return s if v is not None and v.scope == s.id and v.kinds == ("param",) else None
         if o.receiver == "this" and s.kind == "function" and not s.arrow:
             return None
     return None

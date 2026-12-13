@@ -197,6 +197,14 @@ def test_a_re_exporter_without_the_name_is_followed_then_joins_the_set() -> None
     assert third.follow == () and third.import_vars == {_var(facts, "app/a.py", 1)}
 
 
+def test_the_star_imports_of_every_file_of_the_set_are_followed() -> None:
+    # what they export under the new name decides whether the rename shadows it
+    files = {"pkg/models.py": "from .base import *\nclass Foo: pass\n"}
+    includes = {"pkg/models.py": frozenset({"pkg/base.py"})}
+    got = _set("Foo", {"pkg/models.py"}, _facts(files, "Foo"), includes)
+    assert got.follow == ("pkg/base.py",)
+
+
 def test_an_alias_import_is_another_name_for_the_target_and_re_exports_nothing() -> None:
     files = {
         "pkg/models.py": "class Foo: pass\n",

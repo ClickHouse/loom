@@ -14,7 +14,6 @@ Python is resolved here; TypeScript and JavaScript add their ladder to `_RESOLVE
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
@@ -27,10 +26,8 @@ from server.code.domain.extract.lang_python import (
     module_scope,
     roots_for,
 )
-from server.code.domain.rename.facts import RESOLVED, FileFacts, Variable
+from server.code.domain.rename.facts import DOTTED_NAME, FileFacts, Variable
 from server.code.domain.rename.limits import MAX_FOLLOW
-
-_DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +207,7 @@ def receiver_specs(v: Variable, receiver: str) -> list[str]:
     `pm.sub` with `import pkg.models as pm` is `pkg.models.sub`; none when it is no
     module path."""
     root, _, rest = receiver.partition(".")
-    if root != v.name or not _DOTTED.fullmatch(receiver):
+    if root != v.name or not DOTTED_NAME.fullmatch(receiver):
         return []
     out = []
     for imp in v.imports:
@@ -401,8 +398,9 @@ def _pending(
     through. The modules a file outside the set star-imports are followed: a chain of
     barrels re-exports through files without the name, and a star import of the set
     stands only once `may_export` has read the modules the file's other star imports
-    name. So are those of a file of the set that reads the name free, which `bind` reads
-    the same way. `parsed` holds the files of `reads.facts` that parsed, by path."""
+    name. So are those of every file of the set: `bind` reads a free read of the name
+    there through them, and shadowing what they may export under the new name. `parsed`
+    holds the files of `reads.facts` that parsed, by path."""
     unbound: set[tuple[str, int]] = set()
     lost = g.stars - g.paths
     read: list[_Read] = []
@@ -426,12 +424,8 @@ def _pending(
     stars: list[tuple[str, list[Resolved]]] = []
     for path, ff in parsed:
         found = resolved(path, ff, ff.star_specs)
-        if path in g.paths:  # a free read there is the target's as `bind` reads them
-            if any(o.name == name and o.var < 0 and o.role in RESOLVED for o in ff.occs):
-                reads.ask(found)
-            continue
         reads.ask(found)
-        if not found:
+        if path in g.paths or not found:
             continue
         if not reads.all_read(found) or any(r.kind == "unbound" for r in found):
             lost.add(path)

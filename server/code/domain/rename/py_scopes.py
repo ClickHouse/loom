@@ -17,6 +17,7 @@ from typing import Any
 from server.code.domain.extract.treesitter import node_text
 from server.code.domain.rename.facts import (
     ATTRIBUTE_LISTS,
+    DOTTED_NAME,
     DYNAMIC_IMPORTS,
     Binding,
     Role,
@@ -507,12 +508,23 @@ def _callee(node: Any, source: bytes) -> str:
 
 
 def _value_type(right: Any, source: bytes) -> str:
+    """What `x = <right>` makes `x`: the class a call of a dotted name makes (`C`,
+    `mod.C`), a literal's type, or ''. Any other callee (`Owner().clone`, `a[0].make`)
+    names no class."""
     if right is None:
         return ""
     if right.type == "call":
-        fn = right.child_by_field_name("function")
-        return node_text(fn, source) if fn.type in ("identifier", "attribute") else ""
+        return _dotted(right.child_by_field_name("function"), source)
     return _LITERAL_TYPES.get(right.type, "")
+
+
+def _dotted(node: Any, source: bytes) -> str:
+    """The text of an identifier or of a chain of attributes of one (`pkg.models.C`), as
+    one dotted name; '' for any other expression."""
+    if node.type not in ("identifier", "attribute"):
+        return ""
+    text = node_text(node, source)
+    return text if DOTTED_NAME.fullmatch(text) else ""
 
 
 def _annotation(node: Any, source: bytes) -> str:
@@ -522,10 +534,10 @@ def _annotation(node: Any, source: bytes) -> str:
     if node.type == "type":
         return _annotation(node.named_children[0] if node.named_children else None, source)
     if node.type in ("identifier", "attribute"):
-        return node_text(node, source)
+        return _dotted(node, source)
     if node.type == "string":
         content = _string_content(node, source)
-        return content if re.fullmatch(r"[A-Za-z_][\w.]*", content) else ""
+        return content if DOTTED_NAME.fullmatch(content) else ""
     if node.type == "binary_operator":
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
         if right is not None and right.type == "none":
@@ -722,18 +734,19 @@ def _all_entry(string: Any, source: bytes) -> bool:
     return exported and enclosing(holder) is None
 
 
-def star_specs(root: Any, source: bytes) -> tuple[str, ...]:
-    """The modules of the module-level `from m import *` statements, as written."""
+def star_imports(root: Any, source: bytes) -> tuple[tuple[str, int], ...]:
+    """(module as written, line) of each module-level `from m import *` statement."""
     if not _STAR.search(source):
         return ()
-    out: list[str] = []
+    out: list[tuple[str, int]] = []
     todo = list(reversed(root.named_children))
     while todo:
         node = todo.pop()
         if node.type == "import_from_statement" and any(
             c.type == "wildcard_import" for c in node.named_children
         ):
-            out.append(node_text(node.child_by_field_name("module_name"), source))
+            spec = node_text(node.child_by_field_name("module_name"), source)
+            out.append((spec, node.start_point[0] + 1))
         elif node.type in _COMPOUND:
             todo.extend(reversed(node.named_children))
     return tuple(out)
