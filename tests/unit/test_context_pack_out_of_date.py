@@ -53,7 +53,7 @@ def _memory(namespace: str, key: str, text: str, **fields: Any) -> Any:
 
 def _flag(writer: str = "") -> EventFlag:
     return EventFlag(
-        ref="#12", kind="pr", state="merged", at=MERGED_AT, cue="waiting", writer=writer
+        ref="#12", kind="pr", state="merged", at=MERGED_AT, cue="in_progress", writer=writer
     )
 
 
