@@ -23,6 +23,9 @@ export interface ConversationHit {
   // "evidence": a turn kept for memories from a session that was not recorded, so it has
   // no thread to open. Absent from a previous build's answer during a rolling upgrade.
   source?: "conversation" | "evidence";
+  // Whether the caller may delete the hit's whole session. Absent from a previous build's
+  // answer, which hides the delete.
+  deletable?: boolean;
 }
 
 export type SearchScope = "this" | "all_mine";
@@ -90,6 +93,8 @@ export interface ConversationThreadDetail {
   messages: ConversationMessage[];
   /** The conversation.list cursor for the turns after these; absent at the end. */
   next_cursor?: string | null;
+  /** Whether the caller may delete this session; absent from a previous build's answer. */
+  deletable?: boolean;
 }
 
 /** Fetch one thread with its full message list, for the Conversations
@@ -277,13 +282,25 @@ export async function renameThread(
   return post("/v1/conversation.update", { org: id.org, namespace: id.namespace, agent, thread_id: threadId, title });
 }
 
-/** POST /v1/conversation.delete (ADMIN): tombstones the thread and its messages; the
- *  server asks for the thread id again as its confirmation. */
+/** What conversation.delete answers. A previous build answers neither `status` nor
+ *  `deleted_at`. */
+export interface ThreadDeleted {
+  total: number;
+  /** "in_progress" or "failed": the delete has not finished, and Loom retries it. */
+  status?: "in_progress" | "completed" | "failed";
+  deleted_at?: string | null;
+  erasure_id?: string;
+}
+
+/** POST /v1/conversation.delete: deletes the session for good, every agent's turns, when the
+ *  caller is an admin of the namespace or wrote all of it (403 when they wrote part of it,
+ *  404 when none). It sends `thread_id`, which every build reads, and the server asks for
+ *  the id again as its confirmation. */
 export async function deleteThread(
   id: Pick<Identity, "org" | "namespace">,
   agent: string,
   threadId: string,
-): Promise<{ total: number }> {
+): Promise<ThreadDeleted> {
   return post("/v1/conversation.delete", {
     org: id.org,
     namespace: id.namespace,

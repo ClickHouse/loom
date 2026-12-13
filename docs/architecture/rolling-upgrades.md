@@ -276,6 +276,14 @@ full stop covers it.
     lists and counts the session memories N holds for their writer's review to every
     caller that may list the namespace's proposals, and serves none of them. N-1 refuses a `memory.proposal_decide`
     with `decision: "reopen"` with a 422, and a writer's decide below admin with a 403.
+    N stores a held capture over a key that holds a fact, at the key or at a sibling key
+    of it, under its own sibling key with `conflict_with` naming the rows that hold
+    them; N-1 refuses that capture as `review_required` where the key itself holds the
+    fact, and stores it waiting at the key where only a sibling does. N-1's listing
+    serves no `replaces` or `flagged_total`, and its keep of such a capture flags every
+    peer, as it does for any accepted proposal, where N supersedes the writer's
+    replaced rows (`kept_in_review`). An N-1 replica that reads
+    the audit reason `kept_in_review` shows it as stored.
     A row N stores in these paths is an ordinary proposal, or an `active` row with no
     attestation, so a rollback leaves nothing N-1 cannot read.
 13. **A name N spells differently is a different node.** N keeps combining marks and
@@ -4414,7 +4422,51 @@ full stop covers it.
      that `code_tables_keyed_by_namespace` leaves it out and that it holds no memory
      content, and the mixed-version gate does not check this rule.
 
-227. **A recheck time on a memory** (migration `209_memory_recheck.sql`: `recheck_at` and
+227. **A replaced value's restatements are flagged by N** (no migration): a write N serves
+     that replaces a value flags the live rows of other keys that restate it, one-sided,
+     against the row that replaced it, and `memory.health` answers `conflicted`. N-1 runs
+     no probe, and its `memory.health` omits `conflicted`, which the SDKs read as null
+     (unknown). N's `conflicts.list` says `conflict_with_hidden` when a narrowed read scope
+     cut a row's `conflict_with`; N-1 omits it, so N's dashboard served by N-1 cannot tell
+     such a row from one whose restatement is its one open conflict. N's flags are
+     conflicted rows that N-1 lists and resolves. A resolve of a restater that N-1 serves
+     still writes the row that replaced the value when that row awaits a decision of its
+     own (`revise` tombstones it, `contract` and `allow` make it active), and an N-1
+     `allow` of a restater that still names the retired row records its pair by key, so
+     decide restate rows once every replica runs N. A rollback leaves the flags, which a
+     person resolves as conflicts. `tests/unit/test_restate_flags.py` and
+     `tests/unit/test_conflicts_resolve_writes.py` check it, and the mixed-version gate
+     does not check this rule
+     ([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements)).
+
+228. **An off-the-record run keeps its mark** (no migration): N keeps `off_record` and
+     `off_record_spans` when it cuts a run's oversize metadata to its marker, and N's
+     `run.list(memory_activity="with")` keeps a run that carries `off_record`, which
+     `"without"` leaves out. An N-1 replica cuts the mark from oversize metadata, which
+     loses it for good on that row, and folds an off-the-record run with no memory
+     activity, so while both builds serve, the Runs page's default list holds such a run
+     on one replica's answer and not on the other's, and an N-1 count can differ from
+     N's. N-1 serves no primer sentence on a switch no hook answered, and an N-1
+     dashboard draws no badge. A rollback changes no data. `tests/unit/test_run_ledger.py`
+     checks the cut and the fold, and the mixed-version gate does not check this rule.
+
+229. **Code trace identity** (migration `209_code_trace_identity.sql`): nothing is gated.
+     N-1 names the columns it inserts into `loom.code_search_trace` and
+     `loom.code_search_outcome`, so its trace rows take `session_id = '-'`, `client = ''`,
+     `actor = ''` and `origin = ''`, and its outcome rows `agent = '-'` and
+     `user_id = '-'` besides: N reads them as unattributed calls with no client and no
+     actor. N-1's user erasure deletes trace rows by `user_id` alone and leaves
+     `code_search_outcome`, so the trace rows N stamped with the user's `actor` and the
+     user's outcome rows survive it, and N-1's census does not count them, so the saga
+     still records `completed`. File every user erasure completed since the rollout
+     began again once N serves alone; it finds only these rows
+     ([agent-use telemetry](agent-use-telemetry.md#erasure)). A namespace erasure needs
+     no second run: both builds delete both tables by namespace. A rollback leaves the
+     columns and indexes in place, and N-1 ignores them.
+     `tests/unit/test_code_agent_use_migration.py` checks that rows N-1 inserts read with
+     the defaults, and the mixed-version gate does not check this rule.
+
+230. **A recheck time on a memory** (migration `210_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -4477,7 +4529,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 227);
+  recheck columns (rule 230);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

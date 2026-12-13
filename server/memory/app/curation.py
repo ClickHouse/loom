@@ -12,6 +12,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -516,13 +517,34 @@ async def _audit_high_history(
     )
 
 
+async def _lost_versions(
+    input: MemoryHistoryInput, rows: Sequence[HistoryVersion]
+) -> list[tuple[str, int]]:
+    """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
+    the Postgres authority's journal does not hold: a commit a failover lost, which the
+    history lists no more than a read of the key serves it. No version is lost on the
+    ClickHouse authority."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    if not rows or not pg.enabled():
+        return []
+    held = await pg_memory.held_revisions(
+        input.org,
+        input.namespace,
+        input.memory_key,
+        [(r.memory_id, r.agent, r.user_id, r.session_id, r.version) for r in rows],
+    )
+    return [(r.memory_id, r.version) for r in rows if (r.memory_id, r.version) not in held]
+
+
 async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutput:
     """Version history of one memory_key, newest-first, including
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
     the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, and reads sequentially when the barrier
-    says so.
+    a write that answered at its commit among them, reads sequentially when the barrier
+    says so, and lists only the versions the authority's journal holds (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -551,17 +573,26 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     )
     sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     reach = input.limit
+    lost: list[tuple[str, int]] = []
     while True:
         with sequential_reads() if sequential else nullcontext():
             rows = await memory_repo.list_history(
                 identity,
                 input.memory_key,
-                limit=reach + 1,
+                # A read after lost versions were found takes as many more rows: a run
+                # of them longer than the page is passed in a few reads, not one per page.
+                limit=min(reach + 1 + len(lost), _HISTORY_READ_MAX + 1),
                 scope=request_scope(),
                 after_ns=after_ns,
                 through_ns=through_ns,
                 below=below,
+                without=lost,
             )
+        if found := await _lost_versions(input, rows):
+            # Read again without them: the versions on either side of a lost one are
+            # then compared with each other, and the page is filled from what is left.
+            lost += found
+            continue
         more, rows = len(rows) > reach, rows[:reach]
         guard = await history_guard(input.org, input.namespace, input.memory_key, rows, started_s)
         listed = [r for r in rows if not guard.hides(r)]

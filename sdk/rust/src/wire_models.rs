@@ -19896,6 +19896,12 @@ pub struct ConflictRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub conflict_with_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub content_sha256: Option<String>,
     #[serde(
         default,
@@ -21224,12 +21230,28 @@ impl ConversationCreateInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationDeleteOutputStatus {
+    #[serde(rename = "in_progress")]
+    InProgress,
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationDeleteOutput {
-    pub tombstoned_at: String,
     pub thread_id: String,
+    pub erasure_id: String,
+    pub status: ConversationDeleteOutputStatus,
+    #[serde(default = "default_conversation_delete_output_deleted_at")]
+    pub deleted_at: Option<String>,
+    #[serde(default = "default_conversation_delete_output_rows_affected")]
     pub rows_affected: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_conversation_delete_output_total")]
     pub total: Integer,
 }
 
@@ -21254,16 +21276,29 @@ pub struct ConversationDeleteInput {
         deserialize_with = "present_value"
     )]
     pub agent: Option<String>,
-    pub thread_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub thread_id: Option<Option<String>>,
+    #[serde(
+        rename = "ref",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub r#ref: Option<Option<String>>,
     pub confirm_thread_id: String,
 }
 impl ConversationDeleteInput {
-    pub fn new(thread_id: impl Into<String>, confirm_thread_id: impl Into<String>) -> Self {
+    pub fn new(confirm_thread_id: impl Into<String>) -> Self {
         Self {
             org: None,
             namespace: None,
             agent: None,
-            thread_id: thread_id.into(),
+            thread_id: None,
+            r#ref: None,
             confirm_thread_id: confirm_thread_id.into(),
         }
     }
@@ -21277,6 +21312,22 @@ impl ConversationDeleteInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn thread_id(mut self, thread_id: impl Into<String>) -> Self {
+        self.thread_id = Some(Some(thread_id.into()));
+        self
+    }
+    pub fn thread_id_null(mut self) -> Self {
+        self.thread_id = Some(None);
+        self
+    }
+    pub fn r#ref(mut self, r#ref: impl Into<String>) -> Self {
+        self.r#ref = Some(Some(r#ref.into()));
+        self
+    }
+    pub fn ref_null(mut self) -> Self {
+        self.r#ref = Some(None);
         self
     }
     pub async fn send(
@@ -21382,6 +21433,8 @@ pub struct ConversationGetOutput {
     pub namespace: String,
     #[serde(default = "default_conversation_get_output_turns")]
     pub turns: Vec<SessionTurn>,
+    #[serde(default = "default_conversation_get_output_deletable")]
+    pub deletable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22211,6 +22264,8 @@ pub struct ConversationHit {
     pub source: ConversationHitSource,
     #[serde(rename = "match")]
     pub r#match: ConversationHitMatch,
+    #[serde(default = "default_conversation_hit_deletable")]
+    pub deletable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49482,6 +49537,8 @@ pub struct MemoryHealthOutput {
     pub staleness: MemoryHealthStaleness,
     #[serde(default = "default_memory_health_output_footprint")]
     pub footprint: MemoryHealthFootprint,
+    #[serde(default = "default_memory_health_output_conflicted")]
+    pub conflicted: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54468,6 +54525,20 @@ pub struct ProposalSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ReplacedMemory {
+    pub memory_id: String,
+    #[serde(default = "default_replaced_memory_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_replaced_memory_value_preview")]
+    pub value_preview: String,
+    #[serde(default = "default_replaced_memory_by_edit")]
+    pub by_edit: bool,
+    #[serde(default = "default_replaced_memory_kept_tags")]
+    pub kept_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryProposal {
     pub memory_key: String,
     pub memory_id: String,
@@ -54525,6 +54596,12 @@ pub struct MemoryProposal {
     pub same_text_total: Integer,
     #[serde(default = "default_memory_proposal_kept_tags")]
     pub kept_tags: Vec<String>,
+    #[serde(default = "default_memory_proposal_replaces")]
+    pub replaces: Vec<ReplacedMemory>,
+    #[serde(default = "default_memory_proposal_replaces_total")]
+    pub replaces_total: Integer,
+    #[serde(default = "default_memory_proposal_flagged_total")]
+    pub flagged_total: Integer,
     #[serde(default = "default_memory_proposal_expiring")]
     pub expiring: bool,
 }
@@ -66812,6 +66889,37 @@ pub struct OpsIncidentSources {
     pub read: OpsIncidentSourcesRead,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsObjectiveObjective {
+    #[serde(rename = "latency")]
+    Latency,
+    #[serde(rename = "server_faults")]
+    ServerFaults,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsObjectiveState {
+    #[serde(rename = "within")]
+    Within,
+    #[serde(rename = "slow_burn")]
+    SlowBurn,
+    #[serde(rename = "fast_burn")]
+    FastBurn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpsObjective {
+    pub objective: OpsObjectiveObjective,
+    pub slo_class: String,
+    pub calls: Integer,
+    pub missed: Integer,
+    pub burn: f64,
+    pub state: OpsObjectiveState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsIncidentsOutput {
@@ -66822,6 +66930,8 @@ pub struct OpsIncidentsOutput {
     pub requests: OpsIncidentsOutputRequests,
     #[serde(default = "default_ops_incidents_output_sources")]
     pub sources: OpsIncidentSources,
+    #[serde(default = "default_ops_incidents_output_objectives")]
+    pub objectives: Option<Vec<OpsObjective>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84699,6 +84809,16 @@ fn default_conversation_compact_output_tokens_out() -> Integer {
 fn default_conversation_compact_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_conversation_delete_output_deleted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_delete_output_rows_affected() -> std::collections::HashMap<String, Integer>
+{
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_conversation_delete_output_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_conversation_get_output_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -84747,6 +84867,9 @@ fn default_session_turn_truncated() -> bool {
 fn default_conversation_get_output_turns() -> Vec<SessionTurn> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_conversation_get_output_deletable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_conversation_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -84770,6 +84893,9 @@ fn default_conversation_hit_namespace() -> String {
 }
 fn default_conversation_hit_source() -> ConversationHitSource {
     serde_json::from_str("\"conversation\"").expect("schema default")
+}
+fn default_conversation_hit_deletable() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_conversation_search_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -88917,6 +89043,9 @@ fn default_memory_health_output_footprint() -> MemoryHealthFootprint {
     serde_json::from_str("{\"value_chars\":0,\"value_tokens_est\":0,\"tokens_per_row_est\":0.0}")
         .expect("schema default")
 }
+fn default_memory_health_output_conflicted() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_history_row_version_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -89610,6 +89739,27 @@ fn default_memory_proposal_same_text_total() -> Integer {
 }
 fn default_memory_proposal_kept_tags() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_replaced_memory_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaced_memory_value_preview() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaced_memory_by_edit() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_replaced_memory_kept_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_proposal_replaces() -> Vec<ReplacedMemory> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_proposal_replaces_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_proposal_flagged_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposal_expiring() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -91172,6 +91322,9 @@ fn default_ops_incident_sources_read() -> OpsIncidentSourcesRead {
 fn default_ops_incidents_output_sources() -> OpsIncidentSources {
     serde_json::from_str("{\"failing\":0,\"sample\":[],\"read\":\"unread\"}")
         .expect("schema default")
+}
+fn default_ops_incidents_output_objectives() -> Option<Vec<OpsObjective>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_projection_failure_row_agent() -> String {
     serde_json::from_str("\"\"").expect("schema default")

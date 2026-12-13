@@ -86,24 +86,27 @@ Open a thread container.
 
 ## `conversation.delete`
 
-Soft-delete one thread: its messages, thread row and embeddings no other agent holds.
+Delete one session for good: its recorded turns, thread row and embeddings, and the turns kept for memory extraction, every agent's.
 
-`POST /v1/conversation.delete` · MCP `loom_conversation_delete` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/conversation.delete` · MCP `loom_conversation_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
-| `thread_id` | `str` | required | The thread to soft-delete. |
-| `confirm_thread_id` | `str` | required | Must equal `thread_id`, or the call fails with 400 and nothing is deleted. |
+| `agent` | `str` | required | Part of the identity tuple; the delete covers every agent's turns of the session. |
+| `thread_id` | `str \| None` | `None` | The session to delete; pass it or `ref`. |
+| `ref` | `str \| None` | `None` | A turn of a search hit (`session:<id>#<n>`): deletes that turn's whole session. |
+| `confirm_thread_id` | `str` | required | Must equal the session id (`thread_id`, or the id inside `ref`), or the call fails with 400 and nothing is deleted. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `tombstoned_at` | `datetime` | The tombstone time stamped on every affected row. |
-| `thread_id` | `str` | Echo of the input `thread_id`. |
-| `rows_affected` | `dict[str, int]` | {table_name: rows tombstoned}; for loom.conversation_embeddings, turns (one per turn however many embedding models hold it). |
-| `total` | `int` | Sum of `rows_affected` across tables. |
+| `thread_id` | `str` | The session id deleted. |
+| `erasure_id` | `str` | The erasure saga's id; `erasure.status` and `erasure.list` answer it. |
+| `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `in_progress` (a delete of the same session already running, answered as it stands, or one handed to the recovery worker) or `failed` (the recovery worker retries it). |
+| `deleted_at` | `datetime \| None` | When the delete finished (UTC); None while it has not. |
+| `rows_affected` | `dict[str, int]` | {saga step: rows it deleted}; {} for a delete already running. |
+| `total` | `int` | Sum of `rows_affected`. |
 
 ## `conversation.get`
 
@@ -142,6 +145,7 @@ Fetch one thread by id, or the turns around a search hit's `ref`.
 | `source` | `Literal['conversation', 'evidence', '']` | On a `ref` read: where the turns were read from, the recorded conversation or the turns kept for memory extraction; empty on a thread read. |
 | `namespace` | `str` | On a `ref` read: the namespace the session was read in; empty on a thread read. |
 | `turns` | `list[_SessionTurn]` | On a `ref` read: the ref's turn and its live neighbours within `window`, in order. |
+| `deletable` | `bool` | Whether the caller may delete this session with `conversation.delete`: an admin of the namespace, or every row of the session is the caller's. |
 
 ## `conversation.import`
 

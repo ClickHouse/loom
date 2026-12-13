@@ -879,9 +879,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
-  newest at or below the document's version, has the head's content hash. A change of
-  tags, confidence or expiry keeps the document; a hit on other content, on a deleted or
-  expired memory, or whose identity the leg did not read is dropped. A hit showing a
+  newest at or below the document's version, has the head's content hash. A document
+  that carries its row's content hash must also carry the head's, so the document of a
+  commit a failover lost is dropped though the journal holds an older revision under its
+  version. A parked page keeps that hash with each hit, and a later page compares it in
+  the read of the head it makes for each of its hits: a hit whose head holds another
+  hash, or whose head that read does not return, is dropped and counted in
+  `stale_dropped`. A change of tags, confidence or expiry keeps the document; a hit on
+  other content, on a deleted or expired memory, or whose identity the leg did not read
+  is dropped. A hit showing a
   chunk's passage (a chunk made into its row's hit, judged by that row under any type,
   or a row lifting a chunk's excerpt) is served only when a live head of the chunk's
   writer and the parent key, under any session, still cuts its value into that chunk, as
@@ -1324,12 +1330,23 @@ authority no longer has, and `loom reconcile` removes none of them. A report the
 lists and cites only what the authority's head still shows: a lost proposal leaves the
 worklist, a finding on a lost value has no `evidence`, and no report holds a lost value
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
-`total`, the audit's summary, the inventory's sections), and an audit finding's
-`samples`, which are the rows ClickHouse matched, can name the key of one. `memory.get`
-answers from the authority, and `memory.list` and `memory.inspect` return no row of a
-lost revision. `memory.search` drops a hit whose key has no live head; for a key the
-authority still holds, a hit and `memory.history` show ClickHouse's copy, the lost
-revision included. The reconcile changes none of these answers.
+`total`, the audit's summary, the inventory's sections). An audit finding lists a
+sample read from the memory tables only while the authority holds a head under the
+sample's key, live or deleted, judged in one statement for every finding
+(`namespace_audit.drop_unheld_samples`): the sample of a key the authority never held is
+left out, the finding keeps its count and answers `samples_complete: false`, and a
+judgement Postgres does not answer leaves out every such sample and names `samples` in
+`skipped`. The hot keys of `exact_key_store` are keys callers read, taken
+from the call ledger, and are listed whatever the authority holds. `memory.get` answers
+from the authority, and `memory.list` and `memory.inspect` return no row of a lost
+revision. `memory.history` lists the versions the authority's journal holds under the
+key's identity, in one statement for the page (`pg_memory.held_revisions`); it reads
+ClickHouse again without a version the journal does not hold, so the versions on either
+side of it are compared with each other and the newest one the authority holds has an
+open `held_for`. `memory.search` drops a hit whose key has no live head, and, for a key
+the authority still holds, a hit whose document carries another content hash than the
+head: ClickHouse's document of a lost rewrite is not served, and the key is found again
+once it is written. The reconcile changes none of these answers.
 
 A `memory.set` of a key with no live head, a
 copy of a head its writer read (`lifecycle.insert_versions_over_heads`: a tombstone, a
@@ -1952,7 +1969,7 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                  |
-| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a replica of a build without the recheck columns serves, or while the process has not read which builds serve; once it has seen every replica keep the columns it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 227)                                                                                                                                                             |
+| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a replica of a build without the recheck columns serves, or while the process has not read which builds serve; once it has seen every replica keep the columns it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 230)                                                                                                                                                             |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ## Recorded authority

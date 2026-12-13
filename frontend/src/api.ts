@@ -1033,6 +1033,9 @@ export interface ConflictRow {
   pinned: boolean;
   created_at: string;
   conflict_with: string[];
+  // The caller's read scope left out a peer the row names (absent from a server that does
+  // not say).
+  conflict_with_hidden?: boolean;
   content_sha256: string;
   // A high row comes without its value; the inspector reads it by key.
   sensitivity?: string;

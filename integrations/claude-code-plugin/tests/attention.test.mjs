@@ -490,12 +490,13 @@ const SHARED_RECORDING = {
 };
 const X8 =
   "Loom: team now records everyone's coding sessions (prompts and text replies, secrets removed), " +
-  "and its members can search them.";
+  "and its members can search them. Delete one of yours: Conversations → the session → " +
+  "Delete my session. Older sessions may need an admin of team to delete them.";
 
 test("x8 notice: a shared namespace recording everyone tells each member once per turn-on", (t) => {
   const notices = (body) => namespaceNotices(namespaceStateFrom(body), { namespace: "team" });
   const [x8] = notices(SHARED_RECORDING);
-  assert.deepEqual(x8, { priority: 1, key: "x8", once: true, version: 1_800_000_000_000, text: X8 });
+  assert.deepEqual(x8, { priority: 1, key: "x8-delete", once: true, version: 1_800_000_000_000, text: X8 });
   assert.ok(tokensOf(X8) <= 70, `${tokensOf(X8)} tokens`);
   // Recording since before the change time was stored: the same text without "now".
   const [old] = notices({ ...SHARED_RECORDING, conversation_logging_set_at: 0 });
@@ -520,7 +521,7 @@ test("no x8 notice in an own namespace, with recording off, for a personal-token
   ]) {
     const state = namespaceStateFrom({ ...SHARED_RECORDING, ...change });
     assert.deepEqual(
-      namespaceNotices(state, { namespace: "team" }).filter((n) => n.key === "x8"),
+      namespaceNotices(state, { namespace: "team" }).filter((n) => n.key === "x8-delete"),
       [],
       JSON.stringify(change),
     );
@@ -545,10 +546,10 @@ test("record_sessions scope notice: once in a shared namespace, never in an own 
   const both = notices({ ...SHARED_RECORDING });
   assert.deepEqual(
     both.map((n) => n.key),
-    ["x8", "record-sessions-scope"],
+    ["x8-delete", "record-sessions-scope"],
   );
   const run = composer(dirs(t));
-  assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "x8");
+  assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "x8-delete");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "record-sessions-scope");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "");
 });

@@ -129,7 +129,9 @@ over the record, so no reader sees half of one. It holds:
 - `no_recall`: the prompt a pending `loom: no-recall` covers;
 - `carried`: `clear` when the session started off because the one it replaced with
   `/clear` was off;
-- `client`: the client whose hook wrote the record first.
+- `client`: the client whose hook wrote the record first;
+- `main_root`: the main checkout git named at the start that created the record
+  ([the record's main root](#the-records-main-root)).
 
 A record that cannot be read (no permission, a symlink, a hard link, torn JSON, a wrong
 shape) reads as off and is never written. A record whose session never went off is
@@ -249,3 +251,218 @@ Each Codex hook touches a marker per script and event under `~/.loom/state/hooks
 about one that has not run since its neighbours did. The tool hold runs only before a
 Loom tool call, so a PostToolUse hook that sees one marks it, and `loom-status` warns when
 the hold has not run since.
+
+The agent hears it too: the prompt hook answers every `off-record`, `on-record` and
+`no-recall` switch that reaches the agent with text starting `Loom:` or `Loom could not`
+in its context (under Codex after the lead that asks the agent to relay it), and the
+server's MCP primer on a plugin's memory connection (`server/transport/mcp_primer.py`)
+tells the agent that a switch with no such answer did not take effect, so it says so and
+names the likely causes: hooks the host has not trusted (`/hooks`) or a plugin older than
+the switches. An unanswered `off-record` may still turn the session off at the capture, as
+above; told that it did not apply, the person types it again once the hook is trusted.
+
+### The ledger mark
+
+The run of a session that ever went off carries `metadata.off_record: true` and
+`off_record_spans` (its span count) on every `run.begin` the plugin sends and on its
+`run.complete` (`markedBegin` and `completeBody` in `lib/run-hook.mjs`); while the session
+is off, the begin's goal is `(off the record)`. The plugin never re-sends a begin to an
+open run to add the mark, because a begin on an existing run replaces its metadata; a run
+the server closes on idle after its session went off carries no mark.
+
+The server keeps the mark:
+
+- When run metadata passes its 8,000-character limit and is replaced by a marker,
+  `_kept_when_cut` (`server/tasks/app/run.py`) keeps `off_record` when it is `true` and
+  `off_record_spans` when it is an integer from 0 to 1,000.
+- `run.list`'s memory-activity fold (`MEMORY_ACTIVE` and `HOLLOW` in
+  `server/tasks/store/runs.py`) counts the mark as activity, so the Runs page's default
+  list keeps an off-the-record run, which relied on and wrote nothing. The fold reads
+  `metadata` for every run of the namespace under `FINAL`, after the `(org, namespace)`
+  key prefix.
+- The Runs page shows an **Off the record** badge on such a run, in the list and the
+  replay, and reads the withheld goal as "Goal withheld: off the record".
+
+The answers and notices the switches print start with the prefixes in
+`server/memory/domain/loom_output.py`, so a transcript chunk or search hit that quotes
+one back is never served as evidence. That includes the agent's reply to a switch typed
+with a prompt after it that leaves the session on the record (`no-recall`, `on-record`, a
+refused switch), always under Codex and in the skill form under Claude Code: the reply
+starts with the switch's answer, the plugin sends it as written, and search drops it, the
+answer to the prompt included.
+
+## Restatements of a replaced value
+
+A fact is often stated twice under different keys: `staging_deploy_day` says deploys run
+on Fridays, and `deploy_schedule_note` says the same in other words. When the first is
+replaced, the second is out of date, and the write-time conflict check does not see it:
+the check compares the new value, and the second memory is close to the old one. So a
+write that replaces a live value also judges the replaced value against the namespace
+and flags the rows that still state it
+([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements)).
+
+**Probe.** `server/memory/app/restates.py`. The replaced text rides the write's own
+embed request (`embed_with_retired`; `memory.bulk_set` adds the texts of its revisions
+to its one batch request, `bulk_retired_texts`). After the write, `flag_restaters`
+reads the successor's head and the replaced text's peers together
+(`memory_repo.heads_by_ids`, `conflicts.peer_rows` in the writer's scope), and keeps the
+decided, unpinned rows of other keys at the conflict threshold that the write's own
+verdict did not flag, that do not restate the new value, and whose pair is not allowed
+against the new text (`candidates`, `conflicts.without_exempt`). The policy, threshold
+and allowlist are the ones the write was judged by (`WriteConfig`); the probe reads only
+a field the write did not. Under `append_only` it reads nothing.
+
+**Mark.** `conflicts.mark_restaters` writes each kept row through
+`write_versions_by_ids`, judged, with the successor's content hash as a guard: the row
+becomes `conflicted`, the successor's id joins its `conflict_with`, its version goes up.
+A row that moved since the peer read (pinned, revised, retired) is left, and one already
+flagged against the successor is listed and not written again. The successor is never
+written, and a revision's own row names no peer, so the flag is one-sided:
+`conflicts.resolve` writes a peer only when the peer names the row it decides
+(`conflicts_ops._sides`), and a resolve of the restater decides it alone. An `allow`
+binds no pair to a superseded or duplicate peer (`conflicts_ops._allow_pairs`), so a
+restater allowed against the row that replaced its value is bound to the two live texts.
+
+**Record.** One `memory.restates_flagged` audit row per probe that flagged a row: the
+successor's id, key and hash, the replaced value's hash, and for each row flagged its
+id, key, identity, content hash, whether it already awaited a decision, and the version
+and `conflict_with` written. No value. The Review queue reads these rows once per visit
+(`frontend/src/views/admin/restates.ts`): a row whose one open conflict is the
+restatement, at the hash and `conflict_with` the flag wrote, is decided against the
+successor with `allow` or `contract`; a row with another open conflict keeps the usual
+decisions and shows the restatement as a note. A row whose `conflict_with` the reader's
+scope cut (`conflict_with_hidden`) shows the note too, and when no listed row names it
+back, no side B and no decision: a later flag may be the id cut, which a resolve writes,
+so a token that reads the whole namespace decides it. The queue compares
+`conflict_with`, not the version: a later flag or unlink of the row writes at its read
+version + 1, which an epoch-nanosecond version read as a JSON number does not show.
+`memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the session primer's
+conflicts line and the Review queue badge read, cached per read scope for
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+
+**After the response.** The probe's reads run before the write answers; the mark and
+its audit row run in a task after it (`after_write.schedule`), at most
+`LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` probes of a batch at a time. Nothing the write
+answers depends on the mark, which waits for key write locks and writes about fifteen
+statements, so a write that flags rows costs its answer only the reads. It also holds no
+lock the mark waits for: a conditional write or a pin holds its own key's lock until it
+answers, and the conflict resolver, which can hold a restater's lock while it waits for
+that key, gets it then.
+
+**Lock.** A mark holds the key write lock of each row it flags over its write and its
+audit row, taken in lock-name order as the conflict resolver takes a pair's
+(`restates._key_locks`). A writer that holds a row's lock (the resolver settling it,
+another probe's mark) writes the row wholly before the mark reads it or after the mark
+wrote it, so neither change is lost: probes that share a restater write it in turn and
+all land, and the marks of other restaters run at once. A mark waits for all its locks
+within one of the lock's waits, each lock for what the ones before it left. A row whose
+lock is not taken in that time is left out of the mark, the probe's other rows are
+flagged, and the rows left out are logged and recorded as a `restates.mark` drop
+(`lock_busy`).
+
+**Cost.** A replacement that probes adds one text to its embed request and, before it
+answers, the head read (two statements) and the peer read (two or three), run together.
+When a row is flagged, the mark after the response adds each flagged row's key write
+lock (three statements, taken one after another), the guarded write of the flagged rows
+(about fifteen statements, one insert) and one audit row. Under `append_only` a point
+write still adds the replaced text to its embed request, since it reads the policy
+beside that request, and probes nothing; a batch reads its namespace row before its
+embed request and adds none. `memory.update_by_id` runs the probe's reads beside
+same-key supersession (`update._supersede_and_probe`), and `memory.set` beside its
+projections and chunks. A batch probes at most its conflict-check cap of revisions and
+other-session retirements together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time,
+after the settlement of its own verdicts, which can write the same rows. The retired
+rows' texts take one more embed request after the insert.
+
+**Failure.** The probe never raises: a failed read leaves the rows unflagged and the
+write's answer as it was, and the response's `degraded` names `restates_unflagged`. A
+mark that fails after the response leaves its rows unflagged, logs a warning and records
+them as a `restates.mark` drop (`failed`) in `loom.memory_drops`. The mark writes only
+while the successor holds the hash the write gave it. Between the response and the
+mark's read, which comes after the restaters' key locks (taken one after another, up to
+one lock wait when one is busy), a later write of the successor's key leaves the
+restaters unflagged: that write's probe judges the value it replaced, which they do not
+restate. The mark logs them and records them as a drop (`successor_moved`). A
+`memory.health` whose count cannot be read answers without `conflicted` and names
+`conflicted_unread`.
+
+**Not probed.** A dry run, a proposal, a `definition`, a `high` row, an undecided write,
+an unchanged value, a write its own verdict made a merge or a duplicate, and a
+pipeline's revision.
+
+## Native memory beside Loom
+
+Claude Code's auto memory and Codex's memories keep notes of their own, which Loom does not
+read. The start hook (`lib/native-memory.mjs`) says once when such notes sit beside Loom, and
+`loom-status` and `loom doctor --client` (`server/cli/native_memory.py`) report the same state
+in the same words. Nothing here writes a client's settings or its notes; the agent's line says
+never to change that setting.
+
+### The project's main root
+
+Claude Code names a project's memory folder after the main checkout, also from a linked
+worktree or a subdirectory. `mainRootOf` (`lib/main-root.mjs`) runs one
+`git rev-parse --git-common-dir --show-toplevel` in the symlink-resolved start (1.5 s, memoized
+per start). A common dir ending in `.git` gives the main checkout; any other (a submodule's
+`.git/modules/x`) gives the top level. A relative common dir is joined where git ran, and one
+that does not exist is no answer. With no answer, the root is known only when no ancestor of
+the start holds a `.git`: outside a repository Claude Code names the folder after the start.
+
+### Claude Code's state
+
+The settings files, lowest first: `<config dir>/settings.json`, the start's
+`.claude/settings.json` and `.claude/settings.local.json`, then managed settings. Claude Code
+reads the project files in the start directory only, also in a linked worktree or a
+subdirectory, while it names the folder after the main root. The last boolean
+`autoMemoryEnabled` wins, default on. `CLAUDE_CODE_DISABLE_AUTO_MEMORY` from the `env` block of
+the highest settings file that sets it, else from the shell, overrides the files: `1`, `true`,
+`yes` or `on` is off, `0`, `false`, `no` or `off` is on, any other value decides nothing. A
+block wins over the shell because Claude Code copies the merged `env` into its hooks'
+environment. The folder is the highest absolute or `~/` `autoMemoryDirectory` outside the shared
+project `settings.json` (when the start is the home directory, that file is the user's own,
+whose folder applies), else `<config dir>/projects/<CLAUDE_CODE_PROJECT_DIR_NAME>/memory` when
+`CLAUDE_CONFIG_DIR` is set, else `<config dir>/projects/<slug of the main root>/memory`; a slug
+past 200 characters needs exactly one matching folder. The count is the top-level `*.md` notes
+other than `MEMORY.md`, at most 1000. Session start and `loom-status` read neither the macOS
+managed preferences nor the Windows registry policy (`SOFTWARE\Policies\ClaudeCode`); the doctor
+reads both.
+
+The start directory is the payload's `cwd` at session start. Under Claude Code, `loom-status` and
+the doctor run in the agent's shell, which a `cd` moves, so they take the directory this session's
+transcript folder is named for: the current directory or one above it, else a working directory
+the transcript records (`lib/claude-start-dir.mjs`, `_claude_start_dir`).
+
+### Codex's state
+
+`$CODEX_HOME/config.toml`, and the main root's `.codex/config.toml` when that project is
+trusted. Memories are on when `features.memories` is true and `memories.use_memories` is not
+false. The count is the rollout summaries in `memories/` or `memories_v2/`, as
+`memories.version` or the folders present decide. A value the plugin's small TOML reader cannot
+read (an inline table, an array, a multi-line value) leaves the state unknown, and session start
+and `loom-status` say nothing; the doctor reads it.
+
+### What session start says
+
+Per client and folder, a mark file `~/.loom/state/loom-native-memory-<12 hex>.json` holds when
+native memory was last turned on (`on_since_ms`), when it was first seen off (`off_seen_ms`),
+the newest note written while off (`written_off_ms`) and when `native_memory=both` silenced it
+(`silenced_ms`). While native memory is on with notes, the agent gets a weekly line in the
+needs-attention block with the count; the person gets one notice per folder on the machine,
+whatever the Loom scope, again only after native memory is newly turned on. A note newer than
+both the off time and the last such note raises the notice once even while settings say off.
+The notice names the settings to change; where the project's shared `.claude/settings.json`
+decides, it names the start directory's `.claude/settings.local.json`, which overrides that file
+on this machine only.
+`native_memory=both` (the plugin option, `LOOM_NATIVE_MEMORY` or `~/.loom/config.json`) drops
+the agent's line, and the notice shows only for a turn-on or such a write after it was set;
+unsetting it clears `silenced_ms`. The status script reads the plugin option as the last
+session start saved it; the doctor, in a shell the option never reaches, reads the variable
+and the config file. When the mark cannot be written, the item and the notice still show.
+
+### The record's main root
+
+A session record that `startSession` creates holds `main_root`: the main root git answered for
+a Claude Code session, and `""` for another client or when git gave no answer. It is never a
+guess, because an import of the folder's notes skips those an off-the-record span of a session
+in that project covers, and `""` counts for every folder. A readable record keeps what it holds;
+a record without the key reads as `""`, and one whose `main_root` is not a string is unreadable.

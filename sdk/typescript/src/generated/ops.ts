@@ -2446,6 +2446,7 @@ export interface ConflictRow {
   pinned: boolean;
   created_at: string; // date-time
   conflict_with: string[];
+  conflict_with_hidden?: boolean;
   content_sha256?: string;
   sensitivity?: string;
   capture_origin?: string;
@@ -2778,15 +2779,18 @@ export interface ConversationDeleteInput {
   org: string;
   namespace: string;
   agent: string;
-  thread_id: string;
+  thread_id?: string | null;
+  ref?: string | null;
   confirm_thread_id: string;
 }
 
 export interface ConversationDeleteOutput {
-  tombstoned_at: string; // date-time
   thread_id: string;
-  rows_affected: Record<string, number>;
-  total: number;
+  erasure_id: string;
+  status: "in_progress" | "completed" | "failed";
+  deleted_at?: string | null;
+  rows_affected?: Record<string, number>;
+  total?: number;
 }
 
 export interface ConversationGetInput {
@@ -2841,6 +2845,7 @@ export interface ConversationGetOutput {
   source?: "conversation" | "evidence" | "";
   namespace?: string;
   turns?: SessionTurn[];
+  deletable?: boolean;
 }
 
 export interface ConversationImportInput {
@@ -2964,6 +2969,7 @@ export interface ConversationHit {
   namespace?: string;
   source?: "conversation" | "evidence";
   match: "lexical" | "semantic" | "both";
+  deletable?: boolean;
 }
 
 export interface ConversationSearchOutput {
@@ -9628,6 +9634,7 @@ export interface MemoryHealthOutput {
   top_recalled?: MemoryHealthTopRow[];
   staleness?: MemoryHealthStaleness;
   footprint?: MemoryHealthFootprint;
+  conflicted?: number | null;
 }
 
 export interface MemoryHistoryInput {
@@ -10542,6 +10549,9 @@ export interface MemoryProposal {
   same_text_keys?: string[];
   same_text_total?: number;
   kept_tags?: string[];
+  replaces?: ReplacedMemory[];
+  replaces_total?: number;
+  flagged_total?: number;
   expiring?: boolean;
 }
 
@@ -10565,6 +10575,14 @@ export interface ProposalSource {
   kind?: string;
   refs?: string[];
   state?: "readable" | "unavailable" | "none" | "not_recorded" | "";
+}
+
+export interface ReplacedMemory {
+  memory_id: string;
+  content_sha256?: string;
+  value_preview?: string;
+  by_edit?: boolean;
+  kept_tags?: string[];
 }
 
 export interface ProposalPolicy {
@@ -12862,12 +12880,22 @@ export interface OpsFailingSource {
   status: string;
 }
 
+export interface OpsObjective {
+  objective: "latency" | "server_faults";
+  slo_class: string;
+  calls: number;
+  missed: number;
+  burn: number;
+  state: "within" | "slow_burn" | "fast_burn";
+}
+
 export interface OpsIncidentsOutput {
   status: "ok" | "degraded";
   incidents?: OpsIncident[];
   window_minutes: number;
   requests: "read" | "not_permitted" | "unread";
   sources?: OpsIncidentSources;
+  objectives?: OpsObjective[] | null;
 }
 
 export interface OpsProjectionFailuresListInput {
@@ -16665,7 +16693,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "conversation.append", group: "conversation", method: "append", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false },
   { name: "conversation.compact", group: "conversation", method: "compact", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "conversation.create", group: "conversation", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30, audit: false, readOnly: false },
-  { name: "conversation.delete", group: "conversation", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
+  { name: "conversation.delete", group: "conversation", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "conversation.get", group: "conversation", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "conversation.import", group: "conversation", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 130, audit: false, readOnly: false },
   { name: "conversation.list", group: "conversation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },

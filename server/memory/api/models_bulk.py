@@ -164,6 +164,11 @@ class MemoryBulkSetInput(_Identity):
     # in a namespace that is the caller's own. Every entry lands waiting for its writer's
     # review, and a text that writer dropped in review before is refused.
     _propose: bool = PrivateAttr(default=False)
+    # Not a wire field: with `_propose`, each sibling key the pipeline moved a capture to
+    # (it was written over a key that holds a fact) -> the ids of the rows holding that
+    # key, which the capture's proposal names as the rows it replaces. Set once per
+    # extraction, so every admission pass of the batch reads the same map.
+    _replaces: dict[str, list[str]] = PrivateAttr(default_factory=dict)
 
 
 class _Message(BaseModel):

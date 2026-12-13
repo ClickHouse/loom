@@ -167,7 +167,8 @@ conversation_delete = Operation(
     output_model=ConversationDeleteOutput,
     handler=handle_conversation_delete,
     idempotent=True,
-    required_role=Role.ADMIN,
+    # A writer deletes a session they wrote; the handler admits admins and such writers.
+    required_role=Role.WRITER,
     audit=True,
 )
 

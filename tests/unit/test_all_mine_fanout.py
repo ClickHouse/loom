@@ -292,7 +292,7 @@ def test_the_conversation_search_reads_the_same_namespaces(
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
     monkeypatch.setattr(session_search, "search", _search)
     search = ConversationSearchInput(org=ORG, namespace="local", agent="a", query="in")
-    out = asyncio.run(conversations.handle_conversation_search(search))
+    out = asyncio.run(conversations.handle_conversation_search(search, deletable=False))
     assert read == [["local", "work"]], "every namespace in one search"
     # a hit names its namespace only when it is not the addressed one
     assert [(h.namespace, h.msg_id) for h in out.hits] == [("work", "work"), ("", "local")]

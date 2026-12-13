@@ -169,10 +169,14 @@ async def list_history(
     after_ns: int | None = None,
     through_ns: int | None = None,
     below: int | None = None,
+    without: Sequence[tuple[str, int]] = (),
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out.
+
+    `without` names (memory_id, version) pairs read as if they were never stored: no
+    version is compared with one, and none is another's `next_version`.
 
     `after_ns` and `through_ns` keep the versions above the one and at or below the
     other, and `below` those under a version a page before ended at. The three apply
@@ -218,6 +222,9 @@ async def list_history(
     }
     # A wildcard-agent history spans writers, never users outside the read scope.
     ident_where += scope_and(scope, params)
+    if without:
+        ident_where += " AND (memory_id, version) NOT IN {without:Array(Tuple(UUID, UInt64))}"
+        params["without"] = [(m, int(v)) for m, v in without]
     page = ""
     for name, test, bound in (
         ("after_ns", "version > {after_ns:UInt64}", after_ns),

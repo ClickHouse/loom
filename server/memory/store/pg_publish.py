@@ -96,7 +96,7 @@ def _request_id() -> str:
 
 
 # Set once this process read every live replica keeping recheck times; one below that
-# afterwards is a rollback, which rule 227 says loses the times.
+# afterwards is a rollback, which rule 230 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -113,7 +113,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live replica runs such a build, a commit of a row with
     a recheck time is refused (503, retry in 30 s), whichever write it is: a set, an
     update, a restore, an import, a copy, a worker's version (docs/architecture/
-    rolling-upgrades.md, rule 227). A process that runs no heartbeat loop (the workers
+    rolling-upgrades.md, rule 230). A process that runs no heartbeat loop (the workers
     child, a CLI) reads which builds serve here; one that cannot read them refuses too.
     Once a process has seen every replica keep the columns it checks no more."""
     global _recheck_kept_everywhere

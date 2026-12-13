@@ -282,16 +282,21 @@ agent cannot. Where memory is on, the primer of every session tells the agent th
 switches, so an agent asked not to save or recall something gives you the line to type.
 A switch typed alone is answered by the plugin (Claude Code blocks the prompt and shows
 the answer; Codex tells the agent to reply with it); with a prompt after it, the prompt
-runs without the switch. `loom: off`, `loom: on` and `loom: help` followed
-by more text, and a near miss such as `loom: offrecrd`, are refused with a list of the
-switches; a `loom:` line that names no switch is passed to the agent as typed.
+runs without the switch. In Codex, and with `/clickhouse-loom:loom-switch` in Claude
+Code, the agent starts its reply to such a prompt with the switch's answer; where the
+session is on the record after the switch, Loom's search leaves that reply out as Loom's
+own words. `loom: off`, `loom: on` and `loom: help` followed by more text, and a near
+miss such as `loom: offrecrd`, are refused with a list of the switches; a `loom:` line
+that names no switch is passed to the agent as typed.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory
 note or token usage. The run ledger keeps one mark of the session: a `run.begin` whose
 goal reads `(off the record)` and a `run.complete` with no final response, both with
-`metadata.off_record`. The agent's Loom tool calls are denied with a line that says
-nothing was sent; `bin/loom-brief.mjs` refuses with the same line. Nothing from
+`metadata.off_record`. The Runs page never folds such a run: it shows an
+**Off the record** badge and reads the goal as "Goal withheld: off the record". The
+agent's Loom tool calls are denied with a line that says nothing was sent;
+`bin/loom-brief.mjs` refuses with the same line. Nothing from
 the time a session was off is sent later: a turn timed inside an off span, a turn after an
 `off-record` line, and a compaction summary written after a session first went off are
 left out of every later send. A fork or a `/clear` of a session that is off starts off.
@@ -317,7 +322,9 @@ the end of the reply finds the line, after what the agent's tool calls sent befo
 and `loom: on-record` does nothing, so the session stays off until you trust the prompt
 hook and type it again. Until the tool hold is trusted, the agent is only told at each
 prompt not to call Loom tools. The `hooks` row of `loom-status` names a Loom hook Codex has
-not run.
+not run. When Loom gives no answer to a switch, Loom's MCP primer has the agent tell you
+that it has not taken effect and that the hooks may be untrusted (`/hooks`) or the
+plugin too old.
 
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the
@@ -386,6 +393,7 @@ plugin, not the server.
 | `prompt_context`  | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost, command conventions and command cost lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                                                                |
 | `stop_test_gate`  | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                                                               |
 | `record_sessions` | `false`                                                                                                                          | `true` keeps full session transcripts in a namespace that is yours alone: the session start turns its recording on once, unless someone already set it (same as `LOOM_RECORD_SESSIONS=true`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start)) |
+| `native_memory`   | empty                                                                                                                            | `both` keeps Claude Code auto memory beside Loom: no session-start line about it, and its notice only after it is newly turned on or written while off (same as `LOOM_NATIVE_MEMORY=both`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start))   |
 | `test_report`     | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
@@ -1363,6 +1371,8 @@ serves the other namespaces' section on top of it, loses only the section's size
 | `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`        | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
 | `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`        | the server's `/v1/health` says its extraction worker is off     | once a week                              |
 | `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                                | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                  | auto memory is on and this project's folder holds notes         | once a week, sooner when the count rises |
+| `Claude Code auto memory was written although settings say off; …`                                                       | a note is newer than the time auto memory was first seen off    | once a week                              |
 | `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).` | a background plan counted 2 or more rules for the repository    | once a week at most, per repository      |
 
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
@@ -1373,8 +1383,10 @@ The notice is the first of these that is due:
 - **A shared namespace that records everyone.** Where `namespace.get` says recording is on
   and the namespace is not yours, once on this machine and again after each new turn-on:
   "Loom: _namespace_ now records everyone's coding sessions (prompts and text replies,
-  secrets removed), and its members can search them." Where recording was on before its
-  change time was stored, it reads "records" for "now records".
+  secrets removed), and its members can search them. Delete one of yours: Conversations →
+  the session → Delete my session. Older sessions may need an admin of _namespace_ to
+  delete them." Where recording was on before its change time was stored, it reads
+  "records" for "now records".
 - **A token that writes as itself.** A Standard dashboard token, or a token from
   `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
   the sessions it wrote there while recording is off. Once on this machine you see:
@@ -1388,6 +1400,15 @@ The notice is the first of these that is due:
 - **Conflicted memory rows.** "Loom memory review needed: _n_ conflicted rows need
   attention. Review the namespace queue: _link_", at most once a day unless the count
   changes.
+- **Native memory beside Loom.** Once per memory folder on the machine, and again after
+  auto memory is newly turned on or a note is written while settings say off: "Loom:
+  Claude Code auto memory keeps _n_ notes for this project beside Loom.", then how to
+  switch it off, naming the settings file, managed settings or environment variable that
+  turned it on, and the [how-to](../../guides/use-loom-with-native-memory.md).
+  `native_memory=both` (the option, `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"`
+  in `~/.loom/config.json`) drops the line, and shows the notice only after auto memory is
+  newly turned on or written while off. `loom-status` and `loom doctor --client` show the
+  same state on a `native memory` row.
 
 A server that does not answer `own` shows none of the first three.
 
@@ -1519,13 +1540,14 @@ index, so the switches act as follows:
 - **A searched prompt is kept for 180 days.** Where a prompt is searched, the server stores
   its search text (at most 2,000 characters, after the plugin's redaction)
   as the `query` of a row in `loom.code_search_trace`, under the repository's code
-  namespace, with the ids and paths of the results. The plugin's search names no user,
-  so the row's `user_id` is `-`, unless the token is narrowed to one user: the server
-  then writes that user's id. For a restricted repository the row holds a digest of the
-  text and no path. The row is deleted after 180 days or when the namespace is erased; a
-  `user_id` erasure deletes the rows written under that user id, so it reaches the
-  plugin's only for such a token. A server with `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code
-  search trace ([retention and erasure](../memory/retention-and-erasure.md)).
+  namespace, with the ids and paths of the results, the session, the client and the
+  token's principal. The plugin's search names no user, so the row's `user_id` is `-`,
+  unless the token is narrowed to one user: the server then writes that user's id. For a
+  restricted repository the row holds a digest of the text and no path. The row is
+  deleted after 180 days or when the namespace is erased; a `user_id` erasure deletes the
+  rows written under that user id or made with that user's token. A server with
+  `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code search trace
+  ([retention and erasure](../memory/retention-and-erasure.md)).
 - **An install that sets nothing is at `auto`.** To keep the pointers off, export
   `LOOM_PROMPT_PACK=off` (the `env` block of `~/.claude/settings.json` works too), or
   install with `--config prompt_pack=off`. An install that set `prompt_pack` to `true`
@@ -1733,6 +1755,7 @@ Beyond the off switches in the table:
 | `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                                                                                                                                                                  |
 | `LOOM_SESSION_MEMORY_EVERY_TURNS`  | `40`                      | a Stop hands the session's turns to extraction once this many user and assistant turns follow the last hand-off; `0` turns the count rule off                                                                                             |
 | `LOOM_SESSION_MEMORY_IDLE_MINUTES` | `30`                      | a Stop also hands off two or more turns once the last hand-off (or, before the first, the session's first turn) is this old; `0` turns the time rule off                                                                                  |
+| `LOOM_NATIVE_MEMORY`               | unset                     | `both`: the `native_memory` option                                                                                                                                                                                                        |
 
 `integrations/claude-code-plugin/README.md` documents the remaining knobs.
 

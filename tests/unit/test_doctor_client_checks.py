@@ -635,6 +635,29 @@ def test_the_start_dir_and_the_managed_settings_decide(
     assert grade() == "WARN"  # control keys are no policy: HKCU still applies
 
 
+def test_client_checks_include_native_memory(tmp_path: Path) -> None:
+    """The last lines: the native memory beside Loom, PASS, for each client
+    installed on the machine, in the words loom-status prints."""
+    home = tmp_path / "home"
+    project = tmp_path / "app"
+    memory = home / ".claude" / "projects" / dc._claude_project_folder(project) / "memory"
+    memory.mkdir(parents=True)
+    project.mkdir()
+    (memory / "build_flags.md").write_text("x")
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
+    )
+    assert checks[-1] == (
+        "client:claude-code:native-memory",
+        "PASS",
+        f"Claude Code auto memory is on for this project: 1 note in ~/{memory.relative_to(home)}"
+        " (decided by default); Loom works beside it",
+    )
+    assert not any(name == "client:codex:native-memory" for name, _, _ in checks)
+
+
 def test_claude_config_dir_moves_the_settings_the_record_and_claude_json(tmp_path: Path) -> None:
     """CLAUDE_CONFIG_DIR replaces ~/.claude for settings.json and the plugin
     record, and holds .claude.json."""

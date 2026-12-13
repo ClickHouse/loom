@@ -2064,9 +2064,9 @@ OPS: dict[str, OpSpec] = {
         "ConversationDeleteBody",
         "ConversationDeleteOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
-        600,
+        2000,
         True,
         False,
     ),
@@ -10498,6 +10498,7 @@ class ConflictRow(TypedDict, total=False):
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
     conflict_with: Required[list[str]]
+    conflict_with_hidden: NotRequired[bool]
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
     capture_origin: NotRequired[str]
@@ -11002,30 +11003,34 @@ class ConversationCreateOutput(TypedDict, total=False):
 
 
 class ConversationDeleteInput(TypedDict, total=False):
-    "Soft-delete one thread: its messages, thread row and embeddings no other agent holds."
+    "Delete one session for good: its recorded turns, thread row and embeddings, and the"
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
     confirm_thread_id: Required[str]
 
 
 class ConversationDeleteBody(TypedDict, total=False):
-    "Soft-delete one thread: its messages, thread row and embeddings no other agent holds."
+    "Delete one session for good: its recorded turns, thread row and embeddings, and the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    thread_id: Required[str]
+    thread_id: NotRequired[Optional[str]]
+    ref: NotRequired[Optional[str]]
     confirm_thread_id: Required[str]
 
 
 class ConversationDeleteOutput(TypedDict, total=False):
-    tombstoned_at: Required[str]  # date-time as ISO-8601 text
     thread_id: Required[str]
-    rows_affected: Required[dict[str, int]]
-    total: Required[int]
+    erasure_id: Required[str]
+    status: Required[Literal["in_progress", "completed", "failed"]]
+    deleted_at: NotRequired[Optional[str]]
+    rows_affected: NotRequired[dict[str, int]]
+    total: NotRequired[int]
 
 
 class ConversationGetInput(TypedDict, total=False):
@@ -11076,6 +11081,7 @@ class ConversationGetOutput(TypedDict, total=False):
     source: NotRequired[Literal["conversation", "evidence", ""]]
     namespace: NotRequired[str]
     turns: NotRequired[list["SessionTurn"]]
+    deletable: NotRequired[bool]
 
 
 class ConversationEntry(TypedDict, total=False):
@@ -11337,6 +11343,7 @@ class ConversationHit(TypedDict, total=False):
     namespace: NotRequired[str]
     source: NotRequired[Literal["conversation", "evidence"]]
     match: Required[Literal["lexical", "semantic", "both"]]
+    deletable: NotRequired[bool]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
@@ -20265,6 +20272,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     top_recalled: NotRequired[list["MemoryHealthTopRow"]]
     staleness: NotRequired["MemoryHealthStaleness"]
     footprint: NotRequired["MemoryHealthFootprint"]
+    conflicted: NotRequired[Optional[int]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -21696,6 +21704,9 @@ class MemoryProposal(TypedDict, total=False):
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
     kept_tags: NotRequired[list[str]]
+    replaces: NotRequired[list["ReplacedMemory"]]
+    replaces_total: NotRequired[int]
+    flagged_total: NotRequired[int]
     expiring: NotRequired[bool]
 
 
@@ -21721,6 +21732,14 @@ class ProposalSource(TypedDict, total=False):
     kind: NotRequired[str]
     refs: NotRequired[list[str]]
     state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
+
+
+class ReplacedMemory(TypedDict, total=False):
+    memory_id: Required[str]
+    content_sha256: NotRequired[str]
+    value_preview: NotRequired[str]
+    by_edit: NotRequired[bool]
+    kept_tags: NotRequired[list[str]]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -23102,7 +23121,7 @@ class MemoryUnpinOutput(TypedDict, total=False):
 
 
 class MemoryUpdateInput(TypedDict, total=False):
-    "Key-addressed update: the fact changed or got more specific."
+    "Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
     org: Required[str]
     namespace: Required[str]
@@ -23127,7 +23146,7 @@ class MemoryUpdateInput(TypedDict, total=False):
 
 
 class MemoryUpdateBody(TypedDict, total=False):
-    "Key-addressed update: the fact changed or got more specific."
+    "Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -23174,6 +23193,8 @@ class MemoryUpdateCandidate(TypedDict, total=False):
 
 
 class MemoryUpdateByIdInput(TypedDict, total=False):
+    "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
+
     org: Required[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -23190,6 +23211,8 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
+    "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
+
     org: NotRequired[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -25075,6 +25098,7 @@ class OpsIncidentsOutput(TypedDict, total=False):
     window_minutes: Required[int]
     requests: Required[Literal["read", "not_permitted", "unread"]]
     sources: NotRequired["OpsIncidentSources"]
+    objectives: NotRequired[Optional[list["OpsObjective"]]]
 
 
 class OpsIncident(TypedDict, total=False):
@@ -25097,6 +25121,17 @@ class OpsFailingSource(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     status: Required[str]
+
+
+class OpsObjective(TypedDict, total=False):
+    "One request objective by the chart's thresholds and windows, for the caller's org."
+
+    objective: Required[Literal["latency", "server_faults"]]
+    slo_class: Required[str]
+    calls: Required[int]
+    missed: Required[int]
+    burn: Required[float]
+    state: Required[Literal["within", "slow_burn", "fast_burn"]]
 
 
 class OpsProjectionFailuresListInput(TypedDict, total=False):

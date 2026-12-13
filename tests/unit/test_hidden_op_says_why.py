@@ -244,17 +244,18 @@ def test_a_direct_call_to_a_hidden_tool_names_ops_for_its_toolset() -> None:
 
 
 @pytest.mark.parametrize("name", ["code.repo_group.set", "code.repo_group.delete"])
-def test_a_group_edit_names_the_cli_and_the_list(name: str) -> None:
+def test_a_group_edit_names_the_page_the_cli_and_the_list(name: str) -> None:
     """A group edit changes what every reader of its members searches: a maintainer
-    makes it with `loom repo-group`, and the session may still list the groups."""
+    makes it on the Repositories page or with `loom repo-group`, and the session may
+    still list the groups."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.http import build_router
 
     body = _call(name, {"org": "acme", "repo_group": "checkout"})["structuredContent"]
     assert body["code"] == "OP_NOT_ON_MCP"
     assert body["instead"] == (
-        "a maintainer of every member edits repository groups with loom repo-group set; "
-        "list them with code.repo_group.list (via loom_op)"
+        "a maintainer of every member edits repository groups on the Repositories page or "
+        "with loom repo-group set; list them with code.repo_group.list (via loom_op)"
     )
     assert "code.repo_group.list" not in _MCP_HIDDEN_OPS
     assert OPERATIONS_BY_NAME[name].http_path in {r.path for r in build_router().routes}

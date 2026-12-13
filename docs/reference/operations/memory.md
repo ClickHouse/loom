@@ -1304,7 +1304,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
-| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` is filled, and every other count is 0. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are filled, and every other count is 0. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1320,6 +1320,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
 
 ## `memory.history`
 
@@ -2534,7 +2535,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 ## `memory.set`
 
-Save a fact to Loom — shared across every AI tool the user runs; native memory is the Claude-only scratchpad.
+Save a durable fact to Loom, which teammates and the user's other tools share.
 
 `POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent
 
@@ -2848,7 +2849,7 @@ Remove the write-time pin from one live memory.
 
 ## `memory.update`
 
-Key-addressed update: the fact changed or got more specific.
+Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update` · MCP `loom_memory_update` · role `writer` · write
 
@@ -2890,7 +2891,7 @@ Key-addressed update: the fact changed or got more specific.
 
 ## `memory.update_by_id`
 
-Update a memory by UUID with an optimistic concurrency check.
+Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update_by_id` · MCP `loom_memory_update_by_id` · role `writer` · idempotent
 

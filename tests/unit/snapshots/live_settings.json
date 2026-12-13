@@ -90,6 +90,8 @@
  "default_daily_user_cost_cap_usd",
  "embedding_retry_attempts",
  "embedding_retry_max_wait_s",
+ "embedding_worker_batch_size",
+ "embedding_worker_concurrency",
  "entity_extract_call_concurrency",
  "entity_extract_call_rows",
  "entity_extract_pass_rows",

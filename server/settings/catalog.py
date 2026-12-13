@@ -5007,8 +5007,9 @@ class ObservabilitySettings(BaseModel):
     # which bounds span loss at SIGTERM.
     otel_metrics_export_interval_s: int = 60
     # Most series per metric; past it, new attribute sets join one `otel.metric.overflow`
-    # series. loom.requests and loom.request.duration need operations x 3 transports x 3
-    # status classes; loom.request.errors error codes x 3 transports x 2.
+    # series. loom.request.duration needs operations x 3 transports x 3 status classes,
+    # loom.requests x 4 (ok within its budget or over it, client, server); loom.request.errors
+    # error codes x 3 transports x 2.
     otel_metrics_cardinality_limit: int = Field(default=20_000, ge=1)
     # Delta temporality for counters and histograms (an idle synchronous
     # series writes no row). Off: the dashboards (deploy/hyperdx_dashboards.md)
@@ -5973,6 +5974,11 @@ class ProviderSettings(ModelSettings):
     embedding_worker_enabled: bool = True
     # Seconds between recovery worker passes while there is work.
     embedding_worker_interval_seconds: int = 5
+    # Stubs one recovery worker pass embeds, and the memories its orphan scans read.
+    embedding_worker_batch_size: Annotated[int, LIVE] = Field(default=100, ge=1, le=20_000)
+    # Embedding calls one recovery worker pass has in flight (1: one at a time), each for
+    # one org's stubs; an org with more than a pass's stubs over this value is split up.
+    embedding_worker_concurrency: Annotated[int, LIVE] = Field(default=1, ge=1, le=64)
     # Sleep after an idle embedding recovery pass (nothing to embed);
     # `embedding_worker_interval_seconds` resumes once a pass writes a row.
     embedding_worker_idle_interval_seconds: int = 30
@@ -6956,11 +6962,11 @@ class TrackerSettings(BaseModel):
 # model providers (embedders, LLMs, rerankers, a namespace's classifier), which count in its
 # `latency_ms` but not against its op (`budgets.loom_ms`). The local embedder runs in Loom's
 # own process, so its inference is Loom time. A request whose Loom time runs longer emits a
-# `budget.violated` event (`memory.budget_violations`). An entry whose comment prices model
-# calls (LLM turns, embeddings, reranks) includes their time, which Loom time leaves out: it
-# is headroom until the entry is re-priced in Loom time. Every registered op has an entry
-# (tests/unit/test_op_budgets.py). A deployment tunes them without editing this table:
-# `latency_budget_overrides` (one op, in ms or "<n>x"),
+# `budget.violated` event, which `/v1/admin/budget.violations` reads. An entry whose comment
+# prices model calls (LLM turns, embeddings, reranks) includes their time, which Loom time
+# leaves out: it is headroom until the entry is re-priced in Loom time. Every registered op
+# has an entry (tests/unit/test_op_budgets.py). A deployment tunes them without editing this
+# table: `latency_budget_overrides` (one op, in ms or "<n>x"),
 # `latency_budget_overrides_by_consumer` (one consumer), `latency_budget_multiplier` (all of
 # them), and `POST /v1/admin/budget.set` while Loom runs. Each batched or waited async
 # insert an op awaits adds up to `ch_batched_insert_wait_max_ms`; the budgets assume its
@@ -7132,8 +7138,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Dominated by the LLM round-trip.
     "conversation.compact": 3500,
     "conversation.create": 30,
-    # Three bulk ALTER UPDATEs, mutations_sync=2.
-    "conversation.delete": 600,
+    # Runs the session's purging erasure inline, like erasure.request.
+    "conversation.delete": 2000,
     "conversation.get": 100,
     "conversation.list": 80,
     "conversation.list_saved_messages": 150,

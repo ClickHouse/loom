@@ -194,13 +194,21 @@ export function writeOffhold(payload, now, spans = [[now, null]]) {
  * A new record that must keep spans, off or a copied-history bound but
  * cannot be written holds the whole session off through an offhold file;
  * `startWriteLost` says that failed too, and the session then reads on.
+ * A record this start creates keeps `mainRoot` as `main_root` (the start
+ * hook's `recordRoot`); a readable record keeps what it holds.
  */
-export function startSession(payload, { now = Date.now(), priorHost = "", client = "", env = process.env } = {}) {
+export function startSession(
+  payload,
+  { now = Date.now(), priorHost = "", client = "", env = process.env, mainRoot = "" } = {},
+) {
   const sid = String(payload?.session_id ?? "");
   const file = durablePath("sessions", sid, { env });
   const got = durableRootState({ env }) === "unreadable" ? { state: "unreadable" } : readDurable(file);
   if (!sid || got.state === "unreadable") return { ...sessionView(sid, { env }), startWriteLost: false };
-  const rec = got.state === "ok" ? got.value : startRecord(payload, { now, priorHost, client, env });
+  const rec =
+    got.state === "ok"
+      ? got.value
+      : { ...startRecord(payload, { now, priorHost, client, env }), main_root: String(mainRoot) };
   const kept = writeDurable(file, rec);
   const mustKeep = got.state === "missing" && (rec.off || rec.spans.length > 0 || rec.inherited_before_ms > 0);
   const held = kept || !mustKeep || writeOffhold(payload, now, [[0, null]]);
