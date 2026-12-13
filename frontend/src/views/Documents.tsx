@@ -32,6 +32,7 @@ import {
   bulkDeleteKnowledge,
   downloadKnowledge,
   getKnowledge,
+  liveOf,
   liveRevision,
   fetchKnowledgePreview,
   PREVIEW_TEXT_BYTES,
@@ -893,8 +894,8 @@ export function Documents() {
       return;
     }
     const { live } = read;
-    // Text written since the list was read: the person chose to delete a revision they never saw.
-    const changed = live && changedSinceListed(source_uri, r.ingested_at, live);
+    // Changed since the list was read: the person chose to delete a document they never saw.
+    const changed = live && changedSinceListed(r, live);
     if (changed) {
       setDeleteConflict({ entry: r, conflict: changed });
       return;
@@ -1077,10 +1078,7 @@ export function Documents() {
   // A Replace from the preview writes over the revision the preview loaded: the document as
   // it is now, not as read at a time or at a revision picked in its list.
   const replaceFromPreview = (entry: KnowledgeEntry) => {
-    const live =
-      previewDoc?.found && !previewDoc.history_coverage
-        ? { revision: previewDoc.revision ?? 0, ingested_at: previewDoc.ingested_at ?? "" }
-        : undefined;
+    const live = previewDoc?.found && !previewDoc.history_coverage ? liveOf(previewDoc) : undefined;
     closePreview();
     setReplacing({ entry, live });
   };

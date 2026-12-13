@@ -89,7 +89,7 @@ export function WriteConflictNotice({
                 {`Add as ${addAs.uri}`}
               </Button>
             )}
-            {unsaved && <CopyButton text={unsaved} label="Copy your text" />}
+            {unsaved && <CopyButton text={unsaved} label="Copy your text" className="shrink-0" />}
           </div>
         </div>
       }

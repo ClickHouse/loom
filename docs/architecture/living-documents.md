@@ -429,10 +429,12 @@ The dashboard guards every Library write of one document through one helper,
   [the guard](#the-guard) asks.
 - **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
   no revision and can be older than the revision read. `changedSinceListed` compares the
-  row's `ingested_at` with the read's: a write of the text renews it and an edit of
-  details keeps it, so a pair that differs means the text was written since the list was
-  read, and the dialog or the delete sends nothing. Neither the guard nor this check sees
-  an edit of details.
+  row's `ingested_at`, title and tags with the read's: a write of the text renews
+  `ingested_at`, and an edit of details keeps it but can change the title or tags, so a
+  difference means the document changed since the list was read, and the dialog or the
+  delete sends nothing. The check does not see an edit of the description alone, which
+  `knowledge.get` does not serve, and the guard sees no edit of details, which keeps the
+  revision.
 - **A file.** An ingest meets its guard only when its job publishes, after the
   extraction, so the dialog compares the live revision with the guard before it uploads,
   and reads it again when the job fails `revision_conflict`; that read gives the

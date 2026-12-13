@@ -9,24 +9,28 @@ import { Documents } from "./Documents";
 
 // The Library's writes over a document are guarded by the revision the person opened: a
 // row's Delete by the revision read as it is confirmed, a Replace from the preview by the
-// revision the preview loaded, each only while its text is the one the list row showed. A
-// conflict stores nothing and says what is live instead.
+// revision the preview loaded, each only while its text, title and tags are the ones the
+// list row showed. A conflict stores nothing and says what is live instead.
 
 // When the text the list row shows was written.
 const LISTED_AT = vi.hoisted(() => "2026-09-28T12:00:00Z");
+// Revision 3, as the list row shows it.
+const OPENED = vi.hoisted(() => ({
+  revision: 3,
+  ingested_at: LISTED_AT,
+  title: "Refund escalation",
+  tags: [] as string[],
+}));
 const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   deleteKnowledge: vi.fn(),
-  liveRevision: vi.fn(
-    async (): Promise<{ revision: number; ingested_at: string } | null> => ({
-      revision: 3,
-      ingested_at: LISTED_AT,
-    }),
-  ),
+  liveRevision: vi.fn(async (): Promise<typeof OPENED | null> => OPENED),
   addKnowledge: vi.fn(),
   getKnowledge: vi.fn(async () => ({
     found: true,
     source_uri: "docs/refunds.md",
+    title: "Refund escalation",
+    tags: [],
     content: "text",
     revision: 7,
     ingested_at: LISTED_AT,
@@ -67,12 +71,14 @@ async function rowAction(name: string) {
 }
 const deleteRow = () => rowAction("Delete");
 // Revision 4, whose text was written after the list was read.
-const WRITTEN_SINCE = { revision: 4, ingested_at: "2026-09-28T13:00:00Z" };
+const WRITTEN_SINCE = { ...OPENED, revision: 4, ingested_at: "2026-09-28T13:00:00Z" };
+// Revision 3 with tags an agent's edit of details added after the list was read.
+const DETAILS_EDITED = { ...OPENED, tags: ["billing"] };
 
 describe("Library writes guarded by the revision opened", () => {
   beforeEach(() => {
     api.listKnowledge.mockResolvedValue({ rows: [ROW], next_cursor: null });
-    api.liveRevision.mockResolvedValue({ revision: 3, ingested_at: LISTED_AT });
+    api.liveRevision.mockResolvedValue(OPENED);
     useStore.setState({
       identity: { org: "acme", namespace: "team", agent: "loom-ui" },
       view: "knowledge",
@@ -159,6 +165,19 @@ describe("Library writes guarded by the revision opened", () => {
       "docs/refunds.md changed since the list was read.",
     );
     expect(within(edit).getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it.each([
+    ["Replace content", "Save changes"],
+    ["Edit details", "Save"],
+  ])("a row's %s over details edited since the list was read sends nothing", async (action, save) => {
+    api.liveRevision.mockResolvedValue(DETAILS_EDITED);
+    await rowAction(action);
+    const dialog = await screen.findByRole("dialog", { name: action });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "docs/refunds.md changed since the list was read.",
+    );
+    expect(within(dialog).getByRole("button", { name: save })).toBeDisabled();
   });
 
   it("a delete whose revision cannot be read deletes nothing", async () => {

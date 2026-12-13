@@ -36,8 +36,8 @@ interface Props {
  * content re-upload. Note surfaced inline so the user understands.
  *
  * The edit is guarded by the revision read as the dialog opens, which must be the one whose
- * details the list row showed: one written since stores nothing, and the dialog keeps what
- * was typed beside what is live now.
+ * text, title and tags the list row showed: one written since stores nothing, and the dialog
+ * keeps what was typed beside what is live now.
  */
 export function EditDocumentMetadataDialog({ open, onOpenChange, identity, entry, onSaved, onReload }: Props) {
   const [title, setTitle] = useState("");
@@ -46,7 +46,7 @@ export function EditDocumentMetadataDialog({ open, onOpenChange, identity, entry
   const [reindex, setReindex] = useState(false);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<WriteConflict | null>(null);
-  const opened = useOpenedRevision(identity, open && entry ? entry.source_uri : null, entry?.ingested_at ?? "");
+  const opened = useOpenedRevision(identity, open ? entry : null);
   const shownConflict = conflict ?? opened.conflict;
 
   useEffect(() => {

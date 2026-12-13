@@ -7,12 +7,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// The list row's text was written at LISTED_AT, as revision 3's was.
+// Revision 3, as the list row shows it: its text written at LISTED_AT, its title and tags.
 const LISTED_AT = vi.hoisted(() => "2026-12-12T10:04:00");
+const OPENED = vi.hoisted(() => ({ revision: 3, ingested_at: LISTED_AT, title: "Refunds", tags: [] as string[] }));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   updateKnowledgeMetadata: vi.fn(),
-  liveRevision: vi.fn(async () => ({ revision: 3, ingested_at: LISTED_AT })),
+  liveRevision: vi.fn(async () => OPENED),
 }));
 
 import { liveRevision, updateKnowledgeMetadata, type KnowledgeEntry } from "../api";
@@ -105,7 +106,7 @@ describe("EditDocumentMetadataDialog", () => {
   });
 
   it("a document no write numbered is edited without a guard", async () => {
-    vi.mocked(liveRevision).mockResolvedValueOnce({ revision: 0, ingested_at: LISTED_AT });
+    vi.mocked(liveRevision).mockResolvedValueOnce({ ...OPENED, revision: 0 });
     vi.mocked(updateKnowledgeMetadata).mockResolvedValue({
       updated: true,
       title: "Refund escalation",
@@ -143,7 +144,7 @@ describe("EditDocumentMetadataDialog", () => {
 
   it("a document whose text was written since the list was read is not edited from the row", async () => {
     // Revision 4's text, newer than the row's title the form shows.
-    vi.mocked(liveRevision).mockResolvedValueOnce({ revision: 4, ingested_at: "2026-12-12T11:30:00" });
+    vi.mocked(liveRevision).mockResolvedValueOnce({ ...OPENED, revision: 4, ingested_at: "2026-12-12T11:30:00" });
     const { onReload } = open();
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("docs/refunds.md changed since the list was read.");
@@ -156,6 +157,18 @@ describe("EditDocumentMetadataDialog", () => {
     expect(onReload).toHaveBeenCalledWith(true);
     expect(updateKnowledgeMetadata).not.toHaveBeenCalled();
   });
+
+  it.each([{ title: "Refunds, by an agent" }, { tags: ["billing"] }])(
+    "a document whose details were edited since the list was read is not edited from the row: %o",
+    async (edited) => {
+      // An edit of details keeps the revision and the text's write time.
+      vi.mocked(liveRevision).mockResolvedValueOnce({ ...OPENED, ...edited });
+      open();
+      expect(await screen.findByRole("alert")).toHaveTextContent("docs/refunds.md changed since the list was read.");
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(updateKnowledgeMetadata).not.toHaveBeenCalled();
+    },
+  );
 
   it("a document deleted since the dialog opened says so and offers Reload", async () => {
     vi.mocked(updateKnowledgeMetadata).mockRejectedValue(

@@ -1,16 +1,27 @@
 /**
  * Library writes are guarded by the revision the person opened. An Add creates only
  * (`CREATE_ONLY`); a Replace, an Edit details or a Delete stores only over the revision its
- * view loaded (`overRevision`), and a row's action only while that revision's text is the
- * one its list row showed (`changedSinceListed`). A write that finds another document live
- * stores nothing and answers `outcome: "conflict"` with `current`: `conflictOf` reads it,
- * and `WriteConflictNotice` shows it with what the person can do next.
+ * view loaded (`overRevision`), and a row's action only while that revision's text, title
+ * and tags are the ones its list row showed (`changedSinceListed`). A write that finds
+ * another document live stores nothing and answers `outcome: "conflict"` with `current`:
+ * `conflictOf` reads it, and `WriteConflictNotice` shows it with what the person can do
+ * next.
  */
 import { useEffect, useState } from "react";
-import { type DocumentWriteAnswer, type Identity, type LiveRevision, type RevisionGuard, liveRevision } from "../api";
+import {
+  type DocumentWriteAnswer,
+  type Identity,
+  type KnowledgeEntry,
+  type LiveRevision,
+  type RevisionGuard,
+  liveRevision,
+} from "../api";
 import { parseChTime } from "./chTime";
 
 type Place = Pick<Identity, "org" | "namespace">;
+
+/** What a list row showed of the document a row action writes over. */
+export type ListedDocument = Pick<KnowledgeEntry, "source_uri" | "ingested_at" | "title" | "tags">;
 
 /** An Add's guard: stored only while no document is live at its address. */
 export const CREATE_ONLY: RevisionGuard = { expected_revision: 0 };
@@ -40,11 +51,16 @@ function currentOf({ revision, ingested_at }: LiveRevision): NonNullable<WriteCo
 /** The conflict a write answered, or null when it stood. An answer without `outcome` comes
  *  from a server a release behind, which ignores the guard: the write was stored. */
 export function conflictOf(sourceUri: string, answer: DocumentWriteAnswer): WriteConflict | null {
-  const { outcome, current } = answer;
-  if (outcome !== "conflict" || !current) return null;
-  const { revision, actor, written_at } = current;
+  if (answer.outcome !== "conflict") return null;
+  const current = answer.current;
   // A live revision always has its write time.
-  return { sourceUri, current: written_at ? { revision, actor, written_at } : null, note: answer.note ?? "" };
+  return {
+    sourceUri,
+    current: current?.written_at
+      ? { revision: current.revision, actor: current.actor, written_at: current.written_at }
+      : null,
+    note: answer.note ?? "",
+  };
 }
 
 /** The conflict the document live at `sourceUri` now makes with `guard`, or null when the
@@ -63,14 +79,17 @@ export async function liveConflict(
   return { sourceUri, current: live && currentOf(live), note };
 }
 
-/** The conflict of a write over the document a list row showed, whose text was written at
- *  `listedAt` (the row's `ingested_at`), when the text live now was written at another
- *  time: the person's form or choice came from a revision they never saw. Null when the
- *  times match, as after an edit of details, which the guard does not see either. */
-export function changedSinceListed(sourceUri: string, listedAt: string, live: LiveRevision): WriteConflict | null {
+/** The conflict of a write over the document the `listed` row showed, when the document
+ *  live now is another: its text was written at another time (a write of the text renews
+ *  `ingested_at`), or its title or tags were edited. The person's form or choice came from
+ *  a document they never saw. Null when they match; an edit of the description alone goes
+ *  unseen, as the read of the live document does not serve it. */
+export function changedSinceListed(listed: ListedDocument, live: LiveRevision): WriteConflict | null {
   // As times: one time may be written with or without its zone.
-  if (parseChTime(listedAt)?.getTime() === parseChTime(live.ingested_at)?.getTime()) return null;
-  return { sourceUri, current: currentOf(live), note: "" };
+  const sameText = parseChTime(listed.ingested_at)?.getTime() === parseChTime(live.ingested_at)?.getTime();
+  const sameTags = listed.tags.length === live.tags.length && listed.tags.every((tag, i) => tag === live.tags[i]);
+  if (sameText && sameTags && listed.title === live.title) return null;
+  return { sourceUri: listed.source_uri, current: currentOf(live), note: "" };
 }
 
 // The Loom workers that own their documents' source fields, named as the server's notes
@@ -108,8 +127,8 @@ export interface OpenedRevision {
   /** The revision its write is guarded by; null while it is read, when the read failed and
    *  when it found a conflict. */
   revision: number | null;
-  /** Set when there is nothing to write over: no document is live, or its text was written
-   *  since the list row the dialog was filled from. */
+  /** Set when there is nothing to write over: no document is live, or it changed since the
+   *  list row the dialog was filled from (`changedSinceListed`). */
   conflict: WriteConflict | null;
   /** Why the read failed; null otherwise. */
   error: unknown;
@@ -117,41 +136,42 @@ export interface OpenedRevision {
 
 const READING: OpenedRevision = { revision: null, conflict: null, error: null };
 
-/** What a dialog filled from a list row written at `listedAt` opens over, `live`. */
-function opening(sourceUri: string, listedAt: string, live: LiveRevision | null): OpenedRevision {
-  if (!live) return { ...READING, conflict: { sourceUri, current: null, note: "" } };
-  const conflict = changedSinceListed(sourceUri, listedAt, live);
+/** What a dialog filled from the `listed` row opens over, `live`. */
+function opening(listed: ListedDocument, live: LiveRevision | null): OpenedRevision {
+  if (!live) return { ...READING, conflict: { sourceUri: listed.source_uri, current: null, note: "" } };
+  const conflict = changedSinceListed(listed, live);
   return conflict ? { ...READING, conflict } : { ...READING, revision: live.revision };
 }
 
-/** The revision a dialog's write over `sourceUri` is guarded by, for a dialog filled from
- *  the list row whose text was written at `listedAt`: `known` when its opener loaded the
- *  document, else read as the dialog opens. A null address reads nothing. */
-export function useOpenedRevision(
-  place: Place,
-  sourceUri: string | null,
-  listedAt: string,
-  known?: LiveRevision,
-): OpenedRevision {
+/** A dialog's read of the document it writes over: what is live, or why the read failed. */
+type Read = { key: string; live: LiveRevision | null } | { key: string; error: unknown };
+
+/** The revision a dialog's write over the document the `listed` row showed is guarded by:
+ *  `known` when its opener loaded the document, else read as the dialog opens. A null row
+ *  reads nothing. */
+export function useOpenedRevision(place: Place, listed: ListedDocument | null, known?: LiveRevision): OpenedRevision {
   const { org, namespace } = place;
+  const sourceUri = listed?.source_uri ?? null;
   const reads = known ? null : sourceUri;
-  const key = `${org}/${namespace}/${listedAt}/${sourceUri}`;
-  const [read, setRead] = useState<{ key: string; opened: OpenedRevision } | null>(null);
+  const key = `${org}/${namespace}/${sourceUri}`;
+  const [read, setRead] = useState<Read | null>(null);
   useEffect(() => {
     if (reads === null) return;
     const stop = new AbortController();
-    const settle = (opened: OpenedRevision) => !stop.signal.aborted && setRead({ key, opened });
+    const settle = (got: Read) => !stop.signal.aborted && setRead(got);
     liveRevision({ org, namespace }, reads, stop.signal).then(
-      (live) => settle(opening(reads, listedAt, live)),
-      (error: unknown) => settle({ ...READING, error }),
+      (live) => settle({ key, live }),
+      (error: unknown) => settle({ key, error }),
     );
     return () => {
       stop.abort();
       // A dialog opened again reads the revision again rather than show the one it read.
       setRead(null);
     };
-  }, [key, org, namespace, reads, listedAt]);
-  if (known && sourceUri !== null) return opening(sourceUri, listedAt, known);
+  }, [key, org, namespace, reads]);
+  if (!listed) return READING;
+  if (known) return opening(listed, known);
   // A read of another document, or of another place, is not this one's.
-  return read?.key === key ? read.opened : READING;
+  if (read?.key !== key) return READING;
+  return "error" in read ? { ...READING, error: read.error } : opening(listed, read.live);
 }

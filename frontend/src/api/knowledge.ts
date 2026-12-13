@@ -124,11 +124,18 @@ function guardOf(guard: RevisionGuard): RevisionGuard {
   return guard.expected_revision === undefined ? {} : { expected_revision: guard.expected_revision };
 }
 
-/** A live document's revision, and when its text was written: a write of its text renews
- *  `ingested_at`, an edit of its details keeps it. */
+/** A live document's revision, when its text was written, and its title and tags: a write
+ *  of its text renews `ingested_at`, an edit of its details keeps it. */
 export interface LiveRevision {
   revision: number;
   ingested_at: string;
+  title: string;
+  tags: string[];
+}
+
+/** What a read of the live document, `d`, says of its revision. */
+export function liveOf(d: KnowledgeDocument): LiveRevision {
+  return { revision: d.revision ?? 0, ingested_at: d.ingested_at ?? "", title: d.title ?? "", tags: d.tags ?? [] };
 }
 
 /** The live revision of the document at `sourceUri`, or null when none is live: a
@@ -143,7 +150,7 @@ export async function liveRevision(
     { org: id.org, namespace: id.namespace, source_uri: sourceUri, lines: { start: 1, end: 1 } },
     signal,
   );
-  return d.found ? { revision: d.revision ?? 0, ingested_at: d.ingested_at ?? "" } : null;
+  return d.found ? liveOf(d) : null;
 }
 
 /** Edit doc-level metadata (title / description / tags) without

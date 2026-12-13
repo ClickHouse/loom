@@ -388,7 +388,8 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
         allow_partial: opts.fields.allow_partial,
         // A new source publishes only while none is live: a second job for it (a retry
         // after a lost answer) fails instead of publishing twice. A replacement publishes
-        // over whatever is live, as the one-file Replace does.
+        // over whatever is live: the list serves no revision to guard it with (the one-file
+        // Replace is guarded).
         ...(row.replaces ? {} : CREATE_ONLY),
       },
       (line, phase) => {

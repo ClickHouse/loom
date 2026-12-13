@@ -23,6 +23,8 @@ describe("guardedWrite", () => {
       current: null,
       note: "",
     });
+    // A conflict is never read as stored, even one that names nothing live.
+    expect(conflictOf("a.md", { outcome: "conflict" })).toEqual({ sourceUri: "a.md", current: null, note: "" });
     expect(conflictOf("a.md", { outcome: "published", revision: 5 })).toBeNull();
     // A server a release behind ignores the guard and answers no outcome: the write stood.
     expect(conflictOf("a.md", {})).toBeNull();
@@ -36,15 +38,21 @@ describe("guardedWrite", () => {
     expect(freeAddress("config/.env", new Set())).toBe("config/.env-2");
   });
 
-  it("a list row is current while its text's write time is the live one's, read as times", () => {
-    const live = { revision: 4, ingested_at: "2026-12-12T10:04:00" };
-    expect(changedSinceListed("a.md", "2026-12-12 10:04:00", live)).toBeNull();
-    expect(changedSinceListed("a.md", "2026-12-12T10:04:00Z", live)).toBeNull();
-    expect(changedSinceListed("a.md", "2026-12-12T09:00:00Z", live)).toEqual({
+  it("a list row is current while its text's write time (read as times), title and tags are the live ones", () => {
+    const live = { revision: 4, ingested_at: "2026-12-12T10:04:00", title: "A", tags: ["x", "y"] };
+    const row = { source_uri: "a.md", ingested_at: "2026-12-12 10:04:00", title: "A", tags: ["x", "y"] };
+    expect(changedSinceListed(row, live)).toBeNull();
+    expect(changedSinceListed({ ...row, ingested_at: "2026-12-12T10:04:00Z" }, live)).toBeNull();
+    const changed = {
       sourceUri: "a.md",
       current: { revision: 4, actor: "", written_at: "2026-12-12T10:04:00" },
       note: "",
-    });
+    };
+    expect(changedSinceListed({ ...row, ingested_at: "2026-12-12T09:00:00Z" }, live)).toEqual(changed);
+    // An edit of details keeps the revision and the text's write time.
+    expect(changedSinceListed({ ...row, title: "B" }, live)).toEqual(changed);
+    expect(changedSinceListed({ ...row, tags: ["x"] }, live)).toEqual(changed);
+    expect(changedSinceListed({ ...row, tags: ["y", "x"] }, live)).toEqual(changed);
   });
 
   it("names a writer as the server's notes do", () => {

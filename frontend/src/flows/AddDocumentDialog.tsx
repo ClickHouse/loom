@@ -78,7 +78,8 @@ interface Props {
   replaceMode?: {
     sourceUri: string;
     /** When the text of the list row the fields below come from was written (its
-     *  `ingested_at`): a document whose text was written since is not replaced. */
+     *  `ingested_at`): a document whose text was written since, or whose title or tags are
+     *  not the row's, is not replaced. */
     listedAt: string;
     /** The revision the opener loaded, which the write is guarded by; unset, the dialog
      *  reads it as it opens. */
@@ -179,8 +180,14 @@ export function AddDocumentDialog({
   const takenUris = useRef(new Set<string>());
   const opened = useOpenedRevision(
     identity,
-    replaceMode?.sourceUri ?? null,
-    replaceMode?.listedAt ?? "",
+    replaceMode
+      ? {
+          source_uri: replaceMode.sourceUri,
+          ingested_at: replaceMode.listedAt,
+          title: replaceMode.title ?? "",
+          tags: replaceMode.tags ?? [],
+        }
+      : null,
     replaceMode?.live,
   );
   const shownConflict = conflict ?? opened.conflict;
@@ -373,7 +380,7 @@ export function AddDocumentDialog({
   };
   // A write its revision guard refused: the notice says what is live, and an Add's address
   // counts as taken for "Add as".
-  const refused = (c: WriteConflict) => {
+  const showConflict = (c: WriteConflict) => {
     takenUris.current.add(c.sourceUri);
     setStep("");
     setConflict(c);
@@ -390,7 +397,7 @@ export function AddDocumentDialog({
       // The job meets its guard only once it publishes, after the extraction: a taken address
       // or a revision written since is said before the file is sent.
       const before = await liveConflict(identity, uri, guard, ctrl.signal);
-      if (before) return refused(before);
+      if (before) return showConflict(before);
       const status = await ingestFile(
         identity,
         file,
@@ -420,7 +427,7 @@ export function AddDocumentDialog({
       }
       if (status.error_code === "revision_conflict") {
         const late = await liveConflict(identity, uri, guard, ctrl.signal, status.error_message);
-        if (late) return refused(late);
+        if (late) return showConflict(late);
       }
       // The reason once, in the alert: the status line would repeat it.
       setStep("");
@@ -452,7 +459,7 @@ export function AddDocumentDialog({
         ...guard,
       });
       const conflicted = conflictOf(uri, r);
-      if (conflicted) return refused(conflicted);
+      if (conflicted) return showConflict(conflicted);
       // Heads-up when this text duplicates an existing doc under a different source_uri.
       if (r.duplicate_of_uri && r.duplicate_of_uri !== uri) {
         toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");

@@ -1236,16 +1236,17 @@ Each Library write of one document stores only over the document the person open
   details** and **Delete** store only over the revision the preview loaded, else the one
   read as the dialog opens or as the delete is confirmed. The dialog's title,
   description, tags and source link come from the document's row in the list, which can
-  be older than that revision: when the document's text was written after the list was
-  read, the dialog sends nothing, says the document changed since the list was read and
-  offers **Reload**. A delete that finds no document live is sent create-only, so a
-  document added at the address meanwhile stays.
+  be older than that revision: when the document's text was written, or its title or
+  tags edited, after the list was read, the dialog or the delete sends nothing, says the
+  document changed since the list was read and offers **Reload**. A delete that finds no
+  document live is sent create-only, so a document added at the address meanwhile stays.
 - A document stored before Loom numbered revisions is written without the guard. A
   replace numbers it; an edit of details or a delete does not.
 
-The guard and the list check catch a write of the document's text and a delete, not an
-edit of its details, which keeps the revision: when two edits of details race, the later
-one stores over the earlier.
+An edit of details keeps the revision, so the guard does not see it. The list check sees
+an edit of the title or tags made before the dialog opened, but not an edit of the
+description alone, which the read of the document does not return; a save stores over an
+edit of details made after its dialog opened.
 
 When another write landed first, nothing is stored. The dialog keeps what was typed and
 says what is live now: its revision and when it was written, who wrote it when the
