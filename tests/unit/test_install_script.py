@@ -1809,9 +1809,19 @@ def test_loom_connect_none_runs_no_agent_cli(install, installer_env: dict[str, s
     assert [log.read_text() for log in logs] == ["", "", ""]
 
 
-@pytest.mark.parametrize("status", ["installed, enabled ", "installed, disabled"])
+@pytest.mark.parametrize(
+    ("status", "line"),
+    [
+        ("installed, enabled ", "Codex: the Loom plugin is installed already\n"),
+        (
+            "installed, disabled",
+            "Codex: the Loom plugin is installed but disabled, so it loads nothing; "
+            "`codex plugin add loom@loom` turns it on\n",
+        ),
+    ],
+)
 def test_a_codex_plugin_from_before_is_left_as_it_is(
-    install, installer_env: dict[str, str], status: str
+    install, installer_env: dict[str, str], status: str, line: str
 ) -> None:
     run, _ = install
     _start_stubs(installer_env)
@@ -1819,7 +1829,7 @@ def test_a_codex_plugin_from_before_is_left_as_it_is(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex")
     assert result.returncode == 0, result.stderr
     assert codex.read_text().splitlines() == ["plugin list"]
-    assert "Codex: the Loom plugin is installed already" in result.stdout
+    assert line in result.stdout
     assert "Connected:" not in result.stdout
 
 

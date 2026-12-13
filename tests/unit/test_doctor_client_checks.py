@@ -898,12 +898,14 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
     )
     # With the marketplace added, the plugin add alone turns the plugin on.
-    config.write_text(
-        '[marketplaces.loom]\nsource = "ClickHouse/loom"\n[plugins."loom@loom"]\nenabled = false\n'
-    )
-    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:plugin").endswith(
-        "Fix: `codex plugin add loom@loom`."
-    )
+    for header in ("[marketplaces.loom]", '  [marketplaces."loom"]'):
+        config.write_text(
+            f'{header}\nsource = "ClickHouse/loom"\n[plugins."loom@loom"]\nenabled = false\n'
+        )
+        checks = dc.codex_checks(tmp_path, "https://loom.test")
+        assert _detail(checks, "client:codex:plugin").endswith(
+            "Fix: `codex plugin add loom@loom`."
+        ), header
 
     # Codex replaces the bundled entry whole when the user configures loom.
     config.write_text(

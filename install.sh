@@ -797,7 +797,11 @@ main() {
       if ! bounded 60 codex plugin list >"$tmp_dir/codex.plugins"; then
         printf 'Codex: could not list its plugins (above), so it is left as it is\n'
       elif [ "$(awk '$1 == "loom@loom" { print $2; exit }' "$tmp_dir/codex.plugins")" = installed, ]; then
-        printf 'Codex: the Loom plugin is installed already; `codex plugin list` shows whether it is enabled\n'
+        if [ "$(awk '$1 == "loom@loom" { print $3; exit }' "$tmp_dir/codex.plugins")" = disabled ]; then
+          printf 'Codex: the Loom plugin is installed but disabled, so it loads nothing; `codex plugin add loom@loom` turns it on\n'
+        else
+          printf 'Codex: the Loom plugin is installed already\n'
+        fi
         kept=1
       elif grep -q '^\[mcp_servers\.loom\]' "$codex_config" 2>/dev/null; then
         printf 'Codex: a loom MCP server is set up already (%s)\n' "$codex_config"

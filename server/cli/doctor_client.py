@@ -834,18 +834,18 @@ def codex_checks(
                 "[mcp_servers.loom] for a different server.",
             )
         )
-    cached = any(p.is_dir() for p in _codex_plugin_cache(home).glob("*"))
+    plugin = codex_plugin_enabled(text) and any(
+        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
+    )
     # With the `loom` marketplace added (a deployment's own included), the
     # plugin add alone installs or turns on the plugin; a cached copy outlives
     # `codex plugin marketplace remove`, so it is no sign of one.
     marketplace_step = (
-        ""
-        if re.search(r"^\[marketplaces\.loom\]", text, re.M)
-        else "codex plugin marketplace add ClickHouse/loom && "
+        "" if codex_marketplace_added(text) else "codex plugin marketplace add ClickHouse/loom && "
     )
     out.append(
         ("client:codex:plugin", PASS, "the loom plugin (hooks + skills) is present")
-        if codex_plugin_enabled(text) and cached
+        if plugin
         else (
             "client:codex:plugin",
             WARN,
@@ -864,6 +864,14 @@ def codex_plugin_enabled(config_text: str) -> bool:
         return isinstance(entry, dict) and entry.get("enabled") is True
     except tomllib.TOMLDecodeError:
         return False
+
+
+def codex_marketplace_added(config_text: str) -> bool:
+    try:
+        marketplaces = tomllib.loads(config_text).get("marketplaces", {})
+    except tomllib.TOMLDecodeError:
+        return False
+    return isinstance(marketplaces, dict) and "loom" in marketplaces
 
 
 def codex_plugin_mcp_url(home: Path, config_text: str) -> str:
