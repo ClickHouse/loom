@@ -6,8 +6,9 @@ description: Install Loom's code hook in GitHub Copilot CLI, Gemini CLI or OpenC
 # Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode
 
 `loom install --client <client>` installs Loom's code hook in GitHub Copilot CLI, Gemini
-CLI or OpenCode, with the client's MCP entry; Cursor (Grok Build)'s waits on a recorded
-allow-output fixture ([below](#cursor-grok-build)). It needs macOS or Linux,
+CLI or OpenCode, with the client's MCP entry; Cursor (Grok Build) gets it once a recorded
+Cursor session confirms the output the hook prints for a call it lets run
+([below](#cursor-grok-build)). It needs macOS or Linux,
 Node 18 or newer on `PATH` (OpenCode runs the hook in its own process and needs none), and
 a repository the [code index](../features/code-index/overview.md) holds. Before the agent
 reads, searches or runs a shell command, the hook checks the call, and answers a whole-file

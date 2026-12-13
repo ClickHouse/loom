@@ -15,7 +15,10 @@ ID_RE = r"^[a-zA-Z0-9_.:-]{1,128}$"
 # by `loom install --client <id>`.
 PLUGIN_HOOK_CLIENTS: frozenset[str] = frozenset({"claude-code", "codex"})
 # Why `loom install` writes no code hook for a client with `allow_verified` False.
-ALLOW_UNVERIFIED = "the code hook waits on a recorded allow-output fixture"
+ALLOW_UNVERIFIED = (
+    "the code hook is not installed until a recorded session confirms the output the hook "
+    "prints for a call it lets run"
+)
 
 
 @dataclass(frozen=True)

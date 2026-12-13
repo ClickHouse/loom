@@ -246,7 +246,7 @@ def test_cursor_without_a_verified_allow_output_gets_mcp_and_no_code_hook(
     assert not HOOK_CLIENTS["cursor"].allow_verified
     assert _install("--client", "cursor") == 0
     out = capsys.readouterr().out
-    assert f"cursor: {ALLOW_UNVERIFIED}, so it was not installed" in out
+    assert f"cursor: {ALLOW_UNVERIFIED}" in out
     assert not (home / ".cursor" / "hooks.json").exists()
     mcp = json.loads((home / ".cursor" / "mcp.json").read_text())
     assert mcp["mcpServers"]["loom"]["headers"]["X-Loom-Client"] == "cursor"
@@ -256,7 +256,7 @@ def test_hook_flag_on_cursor_without_a_verified_allow_output_exits_2(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _install("--client", "cursor", "--hook") == 2
-    assert f"ERROR: cursor: {ALLOW_UNVERIFIED}, so it was not installed" in capsys.readouterr().err
+    assert f"ERROR: cursor: {ALLOW_UNVERIFIED}" in capsys.readouterr().err
     assert not (home / ".cursor").exists()
 
 
@@ -886,7 +886,7 @@ def test_a_config_with_comments_is_refused_with_the_entries_to_add(
     [
         ("gemini", "gemini: the code hook supports macOS and Linux in this build"),
         # Cursor's hook installs on no platform yet, so the line does not name one.
-        ("cursor", f"cursor: {ALLOW_UNVERIFIED}, so it was not installed"),
+        ("cursor", f"cursor: {ALLOW_UNVERIFIED}"),
     ],
 )
 def test_windows_writes_mcp_only(

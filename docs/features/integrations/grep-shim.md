@@ -8,8 +8,9 @@ shell grep, or run where hooks do not (`claude --bare` skips the
 harness stay unchanged. For Claude Code, Codex, GitHub Copilot CLI, Gemini CLI and
 OpenCode, the code hook is the supported path: the plugin or
 `loom install --client <client>` installs it
-([code hook in other clients](../../guides/code-hook-in-other-clients.md)); Cursor (Grok
-Build)'s waits on a recorded allow-output fixture.
+([code hook in other clients](../../guides/code-hook-in-other-clients.md)). Cursor (Grok
+Build) gets it once a recorded Cursor session confirms the output the hook prints for a
+call it lets run.
 
 ```text
 $ grep -rn "getSettingsRef().max_threads" src/Processors

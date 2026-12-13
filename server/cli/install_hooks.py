@@ -493,7 +493,7 @@ def checked_clause(client: str) -> str:
 
 def not_verified_line(client: str) -> str:
     """The line for a client whose allow output no recorded session has confirmed."""
-    return f"{client}: {ALLOW_UNVERIFIED}, so it was not installed"
+    return f"{client}: {ALLOW_UNVERIFIED}"
 
 
 def _only_namespace(token: str) -> str:

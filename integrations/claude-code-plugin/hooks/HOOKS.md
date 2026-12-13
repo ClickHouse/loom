@@ -1003,10 +1003,11 @@ in.
   answer the policy has only after it lets the call run, is recorded as
   index_timeout and spends no denial budget.
   `loom install --client copilot|gemini|opencode` installs those entries;
-  Cursor (Grok Build)'s waits on a recorded allow-output fixture. A Cursor
-  Read, a Cursor Shell command that names no cwd, a Copilot view, grep or rg,
-  and a Copilot bash command that names a shellId are never refused: one the
-  rules would refuse is recorded as observed, refusal_unverified. Such a Shell
+  Cursor (Grok Build) gets them once a recorded Cursor session confirms the
+  output the hook prints for a call it lets run. A Cursor Read, a Cursor
+  Shell command that names no cwd, a Copilot view, grep or rg, and a Copilot
+  bash command that names a shellId are never refused: one the rules would
+  refuse is recorded as observed, refusal_unverified. Such a Shell
   or bash command runs in a shell an earlier cd may have moved, which the
   payload does not name. A read of a directory or of a missing path is not
   judged.
