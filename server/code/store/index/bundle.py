@@ -1,7 +1,8 @@
 """Statements behind a scope bundle (`code.read` with `prefix`): the live files under a
-prefix, their declarations in one read per 200 files, and the per-directory token counts
-a count reply gives. `code_files` and `code_symbols` are read with FINAL; the prefix is
-matched raw with `startsWith`, as `code.files path_prefix` matches it."""
+prefix, their declarations in one read per 200 files up to a row cap, and the
+per-directory token counts a count reply gives. `code_files` and `code_symbols` are read
+with FINAL; the prefix is matched raw with `startsWith`, as `code.files path_prefix`
+matches it."""
 
 from __future__ import annotations
 
@@ -62,23 +63,17 @@ class BundleReadsMixin(CodeRepoBase):
         return files, totals
 
     async def outline_rows_for_paths(
-        self,
-        org: str,
-        ns: str,
-        paths: list[str],
-        *,
-        kinds: tuple[str, ...],
-        rows_per_file: int = 1_000,
-    ) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
-        """(rows by path, capped paths): the live rows of `kinds` of many files, both
+        self, org: str, ns: str, paths: list[str], *, kinds: tuple[str, ...], max_rows: int
+    ) -> tuple[dict[str, list[dict[str, Any]]], str]:
+        """(rows by path, capped path): the live rows of `kinds` of many files, both
         tiers, each file's in source order (the caller collapses them with
-        `collapse_outline_rows`). One statement per 200 paths, served by the path bloom
-        index, each capped at `rows_per_file` rows a path; a statement that returns its
-        cap names its last path as capped, since the paths after it may be cut."""
+        `collapse_outline_rows`), at most `max_rows` (at least 1) in all. One statement per
+        200 paths, in path order, served by the path bloom index, each limited to the rows
+        still allowed. The one that returns them all names its last path as capped: its
+        rows may be cut, and no later path is read."""
         out: dict[str, list[dict[str, Any]]] = {}
-        capped: list[str] = []
+        left = max_rows
         for piece in _batched(paths, 200):
-            limit = rows_per_file * len(piece)
             rows = await self._ch.query_all(
                 """
                 SELECT symbol_id, qualified_name, name, signature, path,
@@ -91,13 +86,14 @@ class BundleReadsMixin(CodeRepoBase):
                 ORDER BY path, start_line, end_line - start_line DESC, tier DESC
                 LIMIT {limit:UInt32}
                 """,
-                {"org": org, "ns": ns, "paths": piece, "kinds": list(kinds), "limit": limit},
+                {"org": org, "ns": ns, "paths": piece, "kinds": list(kinds), "limit": left},
             )
             for r in rows:
                 out.setdefault(str(r["path"]), []).append(r)
-            if rows and len(rows) == limit:
-                capped.append(str(rows[-1]["path"]))
-        return out, capped
+            if rows and len(rows) == left:
+                return out, str(rows[-1]["path"])
+            left -= len(rows)
+        return out, ""
 
     async def prefix_token_counts(
         self,

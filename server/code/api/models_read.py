@@ -120,8 +120,9 @@ class CountBlock(BaseModel):
     children_more: int = 0
     budget: int
     # Whether every file whole fits the effective budget (`budget` x 0.85 over MCP, at most
-    # 12000), and the scope is within 2000 files: a bundle then reads each whole, given its
-    # source.
+    # 12000) by its size estimate, and the scope is within 2000 files. A bundle then reads
+    # each whole, given its source; a file whose JSON-escaped text runs longer than the
+    # estimate (tabs, quotes, non-ASCII) can still come back as an outline.
     fits: bool
 
 

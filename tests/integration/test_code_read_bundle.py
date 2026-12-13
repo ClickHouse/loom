@@ -130,6 +130,29 @@ async def test_a_namespace_without_a_mirror_gets_outlines_within_budget_and_coun
         assert response.status_code == 422, response.text
 
 
+async def test_outline_rows_stop_at_what_the_budget_could_carry(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    # 300 files of 6 functions. A 2,000-token bundle reads 1,454 rows: the first statement's
+    # 200 files leave 254 to the second, which ends inside module_242.
+    assert bundle.outline_rows_max(bundle.budget_for(2_000, mcp=False)) == 1_454
+    org, namespace = unique_org("read-bundle-cap"), "code-bundle"
+    files, symbols = _files(1, 300, 6)
+    await _seed(org, namespace, files, symbols)
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"])
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=60
+    ) as http:
+        body = {"org": org, "namespace": namespace, "prefix": "pkg/", "token_budget": 2_000}
+        reply = await _read(http, body)
+    block = reply["bundle"]
+    assert (
+        "outline rows capped at pkg/d0/module_242.py, later files have none" in (block["summary"])
+    )
+    assert bundle.reply_tokens(reply) <= block["total_tokens"] <= 2_000
+    assert len(block["files"]) + block["left_out_count"] == len(files)
+
+
 # Each extension's rate, a dotfile and multi-dot names, in mixed case: ClickHouse's RE2
 # match and its `transform` of the extension table must cost each as the planner does.
 _RATED = [

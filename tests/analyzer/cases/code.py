@@ -592,7 +592,7 @@ async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
     prefix, indexed = "src/", ("src/", "lib/")  # bound parameters: no value moves a shape
     await repo.files_under_prefix(ORG, NS, prefix=prefix, indexed=indexed, limit=2_001)
     await repo.outline_rows_for_paths(
-        ORG, NS, ["src/a.py", "src/b.py"], kinds=OUTLINE_DEFAULT_KINDS
+        ORG, NS, ["src/a.py", "src/b.py"], kinds=OUTLINE_DEFAULT_KINDS, max_rows=8_726
     )
     await repo.prefix_token_counts(
         ORG, NS, prefix=prefix, base=base_dir(prefix), indexed=indexed, limit=200

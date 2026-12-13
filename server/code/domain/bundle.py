@@ -39,6 +39,11 @@ LEFT_OUT_MAX = 500
 CHILDREN_MAX = 200
 # not a setting: units whose callers a bundle counts, about ten caller reads.
 FAN_IN_UNITS_MAX = 4_000
+# The fewest characters an outline line takes in a reply: `1-1 job x` (the shortest
+# outline kind) and its escaped "\n".
+OUTLINE_LINE_MIN_CHARS = 11
+# The rows a declaration has: one per tier (parser and compiler).
+OUTLINE_ROWS_PER_LINE = 2
 # Estimates only: JSON escaping (newlines, quotes, \uXXXX) adds about this much to source.
 ESCAPE = 1.08
 # A file block's JSON besides its path and text:
@@ -98,6 +103,14 @@ def budget_for(token_budget: int | None, *, mcp: bool) -> Budget:
     effective = min(math.floor(budget * MCP_FILL), MCP_EFFECTIVE_MAX)
     clamped = effective < math.floor(requested * MCP_FILL)
     return Budget(requested, budget, MCP_FILL, effective, clamped, MCP_REPLY_MAX_CHARS)
+
+
+def outline_rows_max(budget: Budget) -> int:
+    """The declaration rows a bundle reads: those of every outline line its effective
+    budget could carry at the highest rate, so the read grows with the budget, not with
+    the scope's declarations."""
+    lines = budget.effective * max(CHARS_PER_TOKEN.values()) // OUTLINE_LINE_MIN_CHARS
+    return OUTLINE_ROWS_PER_LINE * int(lines)
 
 
 def request_reserve(chars: int) -> int:
@@ -238,9 +251,9 @@ def units_of(
 
 def with_fan_in(files: Sequence[FilePlan], call_sites: dict[str, int]) -> None:
     """Each unit's fan-in from `call_sites` (`Unit.key` -> live call sites; a unit not
-    counted keeps 0), and each file's score."""
+    counted keeps 0, and only a counted one is copied), and each file's score."""
     for f in files:
-        f.units = [replace(u, fan_in=call_sites.get(u.key, 0)) for u in f.units]
+        f.units = [replace(u, fan_in=n) if (n := call_sites.get(u.key)) else u for u in f.units]
         f.score = sum(u.fan_in for u in f.units)
 
 
@@ -339,7 +352,7 @@ class Scope:
     expected_output: int  # reference fixtures under the prefix, counted, not included
     no_mirror: bool  # no source on this server: outlines only
     fan_in_units: tuple[int, int] = (0, 0)  # (counted, all) when not every unit was counted
-    outline_capped: str = ""  # the first file whose outline rows were cut
+    outline_capped: str = ""  # the file the outline rows were cut at; later ones have none
 
 
 def summary(
@@ -381,7 +394,7 @@ def summary(
             counted, every = scope.fan_in_units
             text += f"; fan-in read for {counted:,} of {every:,} units"
         if scope.outline_capped:
-            text += f"; outline rows capped for {scope.outline_capped}"
+            text += f"; outline rows capped at {scope.outline_capped}, later files have none"
         text += f'; for a file\'s body call code.read path="{first}" with start_line and end_line'
         if child:
             text += (
@@ -414,7 +427,7 @@ def whole_summary_reserve(prefix: str, budget: Budget) -> int:
     its longest form for `prefix` (each clause it can carry, BUNDLE_MAX_FILES files, the
     effective budget in tokens, EXPECTED_OUTPUT_WIDEST expected-output files), at least
     SUMMARY_PLAN_CHARS. A count's `fits` and a bundle's all-whole check reserve the same,
-    so they agree."""
+    so they agree on the estimate."""
     scope = Scope(prefix, BUNDLE_MAX_FILES, budget.effective, EXPECTED_OUTPUT_WIDEST, True)
     longest = summary(
         scope,

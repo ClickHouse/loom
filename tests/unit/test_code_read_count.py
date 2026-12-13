@@ -162,6 +162,7 @@ def test_a_count_is_cached_apart_from_the_bundle(monkeypatch: pytest.MonkeyPatch
 def test_fits_agrees_with_the_bundle_at_the_edge(
     monkeypatch: pytest.MonkeyPatch, mcp: bool, root: str, sizes: range
 ) -> None:
+    # The files are lines of ASCII "x", which escape within the estimate's 1.08.
     answers = set()
     for size in sizes:
         world = World()

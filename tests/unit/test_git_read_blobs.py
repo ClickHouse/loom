@@ -38,13 +38,15 @@ def _blob(repo: Path, data: bytes) -> str:
 
 
 async def test_thousands_of_ids_in_one_call_do_not_deadlock(repo: Path) -> None:
-    blobs = {
-        _blob(repo, f"line {i}\n".encode() * 40): f"line {i}\n".encode() * 40 for i in range(300)
-    }
-    # Each id asked for many times over: the writer fills the pipe long before the last.
-    oids = [oid for _ in range(9) for oid in blobs][:2_500]
+    # 4,000 distinct blobs: 164 KB of ids to git and about 1 MB of replies back, past both
+    # pipes and the stream's buffers, so a reader that wrote every id before reading
+    # would wait on git while git waits on it.
+    blobs = {blob_sha(d): d for d in (f"blob {i}\n".encode() * 20 for i in range(4_000))}
+    stream = b"".join(b"blob\ndata %d\n%s\n" % (len(d), d) for d in blobs.values())
+    _git(repo, "fast-import", "--quiet", input=stream)
     got = await asyncio.wait_for(
-        gitrepo.read_blobs(str(repo), oids, max_bytes_each=1 << 20, max_total=1 << 30), 60
+        gitrepo.read_blobs(str(repo), list(blobs), max_bytes_each=1 << 20, max_total=1 << 30),
+        60,
     )
     assert got == blobs
 

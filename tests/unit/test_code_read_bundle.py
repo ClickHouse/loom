@@ -16,6 +16,7 @@ from hypothesis import settings as hsettings
 from hypothesis import strategies as st
 from pydantic import ValidationError as ModelValidationError
 
+from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
 from server.code.api.models_read import CodeReadInput, CodeReadOutput
 from server.code.app import commit_cache, read, read_bundle, result_lessons
 from server.code.app.index import gitrepo
@@ -48,6 +49,7 @@ class World:
     fan_in_error: Exception | None = None  # what every caller read raises
     updated_at: str = "1"
     file_reads: int = 0
+    outline_rows: int = 0  # declaration rows read
     blob_reads: list[list[str]] = field(default_factory=list)
 
     def add(
@@ -136,12 +138,20 @@ class FakeRepo:
         files = [{k: f[k] for k in keys} for f in rows[:limit] if f["lang"] != REFERENCE_LANG]
         return files, totals
 
-    async def outline_rows_for_paths(self, org, ns, paths, *, kinds, rows_per_file=1_000):
+    async def outline_rows_for_paths(self, org, ns, paths, *, kinds, max_rows):
+        # As the store: in path and source order, the path of the last row a full cap
+        # returns named as capped.
+        wanted = set(paths)
+        rows = [
+            dict(s)
+            for s in sorted(self.w.symbols, key=lambda s: (s["path"], s["start_line"]))
+            if s["path"] in wanted and s["kind"] in kinds
+        ][:max_rows]
+        self.w.outline_rows += len(rows)
         out: dict[str, list[dict[str, Any]]] = {}
-        for s in sorted(self.w.symbols, key=lambda s: (s["path"], s["start_line"])):
-            if s["path"] in paths and s["kind"] in kinds:
-                out.setdefault(s["path"], []).append(dict(s))
-        return out, []
+        for s in rows:
+            out.setdefault(s["path"], []).append(s)
+        return out, rows[-1]["path"] if len(rows) == max_rows else ""
 
     async def caller_counts(self, org, ns, definitions):
         if self.w.fan_in_error is not None:
@@ -342,8 +352,16 @@ def test_over_budget_every_kept_file_has_its_outline_and_bodies_go_by_fan_in(env
     assert bodies, "the budget leaves room for the hottest bodies"
     carried = {b[2].split(" ")[3] for b in bodies}
     assert "b0" in carried  # fan-in 120, the most called
-    # No uncarried unit is called more than a carried one of the same or a smaller size.
-    assert min(b[0] for b in bodies) >= 1
+    # Bodies go by fan-in: every body here has as many lines, so no unit of an outlined
+    # file that is not carried is called more than the least-called body carried.
+    uncarried = [
+        env.world.calls[f"py:{f.path}:{name}"]
+        for f in outlined
+        for line in f.text.split("\n")
+        if line.split(" ")[1:2] == ["function"]
+        and (name := line.split(" ")[2].removesuffix("(x)")) not in carried
+    ]
+    assert uncarried and max(uncarried) <= min(b[0] for b in bodies)
     summary = out.bundle.summary
     assert "outline with" in summary and "bodies by fan-in" in summary
 
@@ -700,7 +718,7 @@ def test_plan_and_fit_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, en
 
     monkeypatch.setattr(read_bundle.asyncio, "to_thread", spy)
     env.call(prefix="")
-    assert ran == ["plan", "fit"]
+    assert ran == ["_outline_files", "plan", "fit"]
 
 
 def test_the_skeleton_at_its_widest_bounds_any_smaller_total(env: Env) -> None:
@@ -763,6 +781,33 @@ def test_an_unreadable_blob_makes_its_file_an_outline(env: Env) -> None:
     modes = {f.path: f.mode for f in out.bundle.files}
     assert modes == {"bad.py": "outline", "gone.py": "outline", "ok.py": "full"}
     assert "2 files with unreadable source as outlines" in out.bundle.summary
+
+
+def test_a_blob_missing_from_the_mirror_is_served_and_not_kept(env: Env) -> None:
+    # A mirror that has not fetched the indexed head yet: a later read may find the blob.
+    env.world.add("ok.py", "x = 1\n")
+    text, units = py_file(["gone"])
+    env.world.add("gone.py", text, units=units, stored=False)
+    with degradations.scoped() as notes:
+        out = env.call(prefix="")
+    assert out.bundle is not None
+    assert {f.path: f.mode for f in out.bundle.files} == {"gone.py": "outline", "ok.py": "full"}
+    assert not [n for n in notes if isinstance(n, str)]  # the summary says it, no note
+    assert env.store.rows == {}
+    env.call(prefix="")
+    assert env.world.file_reads == 2  # built again, not served from a cache
+
+
+def test_a_blob_that_is_not_utf8_is_kept(env: Env) -> None:
+    # Its id addresses its content: every read finds the same bytes.
+    env.world.add("ok.py", "x = 1\n")
+    env.world.add("bad.py", b"def bad(x):\n    return '\xff'\n", units=[("bad", 1, 2)])
+    out = env.call(prefix="")
+    assert out.bundle is not None
+    assert {f.path: f.mode for f in out.bundle.files} == {"bad.py": "outline", "ok.py": "full"}
+    assert len(env.store.rows) == 1
+    env.call(prefix="")
+    assert env.world.file_reads == 1
 
 
 def test_a_file_without_source_or_outline_is_left_out_as_unreadable(env: Env) -> None:
@@ -882,6 +927,30 @@ def test_too_small_a_budget_names_the_least_that_fits(env: Env) -> None:
     assert_within(out, bundle.budget_for(least, mcp=False))
 
 
+def test_outline_rows_are_read_up_to_what_the_budget_could_carry(env: Env) -> None:
+    for i in range(12):  # 1,200 declarations, past a 1,000-token budget's 726 rows
+        text, units = py_file([f"f{k}" for k in range(100)], body=1, width=1)
+        env.world.add(f"m{i:02}.py", text, units=units)
+    budget = bundle.budget_for(1_000, mcp=False)
+    cap = bundle.outline_rows_max(budget)
+    out = env.call(prefix="", token_budget=1_000)
+    assert env.world.outline_rows == cap == 726
+    assert out.bundle is not None
+    assert "outline rows capped at m07.py, later files have none" in out.bundle.summary
+    assert all(f.path <= "m07.py" for f in out.bundle.files)
+    assert_within(out, budget)
+
+
+def test_no_outline_line_is_shorter_than_the_row_bound_assumes() -> None:
+    for kind in OUTLINE_DEFAULT_KINDS:
+        entry = {"start_line": 1, "end_line": 1, "kind": kind, "qualified_name": "x"}
+        line = bundle.outline_line(entry)
+        assert bundle.escaped_len(line) + 2 >= bundle.OUTLINE_LINE_MIN_CHARS, kind
+    # A 64,000-token reply carries at most 23,272 such lines at 4 characters a token.
+    assert bundle.outline_rows_max(bundle.budget_for(64_000, mcp=False)) == 2 * 23_272
+    assert bundle.outline_rows_max(bundle.budget_for(None, mcp=True)) == 2 * 4_363
+
+
 # ---- requests
 
 
@@ -932,15 +1001,21 @@ def test_the_budget_shape_is_part_of_the_key(env: Env) -> None:
     assert env.world.file_reads == 3
 
 
-def test_only_a_request_that_builds_the_bundle_takes_its_latency_budget(env: Env) -> None:
+def test_only_a_request_that_waits_on_a_build_takes_its_latency_budget(env: Env) -> None:
     env.world.add("a.py", "x = 1\n")
 
     async def shape(**args: Any) -> str:
         await env.acall(prefix="", **args)
         return current_budget_shape()
 
-    assert asyncio.run(shape()) == "prefix_bundle"
+    async def together() -> list[str]:  # the second request joins the first one's build
+        return await asyncio.gather(*(asyncio.create_task(shape()) for _ in range(2)))
+
+    assert asyncio.run(together()) == ["prefix_bundle"] * 2
+    assert env.world.file_reads == 1
+    assert [t["args"]["cached"] for t in env.traces] == [False, False]
     assert asyncio.run(shape()) == ""  # served from the cache: the base budget
+    assert env.traces[-1]["args"]["cached"] is True
     assert asyncio.run(shape(count_only=True)) == "prefix_count"
 
 

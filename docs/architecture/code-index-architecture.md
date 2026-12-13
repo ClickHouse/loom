@@ -1001,21 +1001,24 @@ statements.
   and a reply is stored only when the build noted no degradation and no member's stamp,
   read again after it, moved. Another replica draws the diagram again.
 
-## Diagrams and scope bundles
-
-### Scope bundles
+## Scope bundles
 
 `code.read` with `prefix` (`server/code/app/read_bundle.py`) answers with every indexed
 file under a directory as one reply within a token budget. `server/code/domain/bundle.py`
 plans and fits it without I/O; `server/code/store/index/bundle.py` holds its statements.
 
 - **Reads.** The live files under the prefix in path order (`code_files FINAL`, at most
-  2,001 rows; a larger scope answers with its counts), the declarations of every file in
+  2,001 rows; a larger scope answers with its counts), the declarations of the files in
   one statement per 200 paths, the live call sites of up to 4,000 units in batches of at
   most 800 ids (`caller_counts`, four at a time), and the source of the files the plan
   carries in one `git cat-file --batch` (`gitrepo.read_blobs`), at most 8 MB a request.
-  A file larger than `code_ingest_max_file_bytes` is never read whole: the read stops at
-  the first blob past that cap, so the plan gives such a file its outline. Without a
+  The declarations stop at two rows (one per tier) for every outline line the effective
+  budget could carry, at 11 characters a line and 4 characters a token: 46,544 rows at
+  64,000 tokens. The read grows with the budget, not with the scope, and the summary
+  names the file it stopped at; later files have no outline. Outlines and units are
+  built from the rows in a worker thread, as the plan and the exact pass are. A file
+  larger than `code_ingest_max_file_bytes` is never read whole: the read stops at the
+  first blob past that cap, so the plan gives such a file its outline. Without a
   mirror, the bundle holds outlines only.
 - **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
   to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
@@ -1028,7 +1031,10 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   formula per child directory in SQL, its extension table and constants passed as
   parameters. A count's `fits` and the bundle's all-whole check reserve the same room for
   the summary, the longest the summary of every file whole runs for the prefix (at least
-  450 characters), so a count and a bundle agree.
+  450 characters), so they agree on the estimate. The exact pass measures the escaped
+  text, in which a tab, newline, quote or backslash takes 2 characters and a non-ASCII
+  character 6, so a file that escapes past 1.08 can still come back as an outline when
+  `fits` is true.
 - **Plan.** When every readable file fits whole, every file is `full`. Otherwise files
   are ranked by the fan-in of their units: outlines are kept in that order, then unit
   bodies by fan-in, then a file whose whole text costs no more than its outline and
@@ -1052,9 +1058,11 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   before it is sent; a miss is logged and answers 500, never an oversized reply.
 - **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
   keyed by the prefix, budget, fill, the request's reserve and graph stamp, and built at
-  a stable head. Only a request that builds a bundle is held to the `prefix_bundle`
-  latency budget; a hit keeps `code.read`'s base budget. A bundle without a mirror, with an unread blob or with a failed fan-in read is
-  served and not kept.
+  a stable head. A request that ran or waited on a build is held to the `prefix_bundle`
+  latency budget and traced as built; a hit keeps `code.read`'s base budget. A bundle
+  without a mirror, with a blob the mirror does not hold or with a failed fan-in read is
+  served and not kept. A blob that is not UTF-8 gives its file an outline, and the bundle
+  is kept, since the blob id addresses its content.
 
 ## Query patterns
 

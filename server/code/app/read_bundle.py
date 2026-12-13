@@ -9,8 +9,6 @@ import logging
 import math
 from typing import Any
 
-import pydantic
-
 from server.code.api.models_common import _safe_path
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
 from server.code.api.models_read import BundleBlock, CodeReadInput, CodeReadOutput, CountBlock
@@ -98,12 +96,8 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         "stamp": stamp,
     }
     reads = _Reads(repo, org, ns, prefix, budget, reserve)
-    built = False
 
     async def build() -> dict[str, Any]:
-        nonlocal built
-        built = True
-
         async def attempt(_head: str) -> dict[str, Any]:
             return await (reads.counts() if count else reads.bundle())
 
@@ -115,20 +109,15 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         return payload
 
     cache = COUNT_CACHE if count else BUNDLE_CACHE
-    trace_run_id = new_trace_run_id()
+    built = True  # until the cache answers: a fill that raised ran a build
     try:
-        payload = await cache.get_or_build(org, ns, parts, commit=head, build=build)
-        try:
-            out = CodeReadOutput(results=[], as_of=as_of, trace_run_id=trace_run_id, **payload)
-        except pydantic.ValidationError:  # a stored payload of another shape: build it again
-            out = CodeReadOutput(
-                results=[], as_of=as_of, trace_run_id=trace_run_id, **await build()
-            )
+        payload, built = await cache.get_or_build(org, ns, parts, commit=head, build=build)
     finally:
-        # Only a request that ran the build is priced as one; a hit keeps the base budget.
-        # Noted here: `build` runs in the cache's fill task, whose context does not reach
-        # this request.
+        # A request that ran or waited on a build is priced as one; a hit keeps the base
+        # budget. Noted here: `build` runs in the cache's fill task, whose context does not
+        # reach this request.
         note_budget_shape(route if built else "")
+    out = CodeReadOutput(results=[], as_of=as_of, trace_run_id=new_trace_run_id(), **payload)
     _check(out, budget)
     _trace(input, out, org, ns, prefix, budget, route, started, cached=not built)
     return out
@@ -403,21 +392,18 @@ class _Reads:
         }
 
     async def _outlines(self, files: list[FilePlan]) -> str:
-        """Each file's outline lines and units; the first file whose outline rows were
-        capped, or ''."""
-        # Here, not at the top: the symbol package imports code.read's range reader.
-        from server.code.app.symbol.outline import outline_entry
-
+        """Each file's outline lines and units, from at most the rows the budget could
+        carry (`outline_rows_max`); the file the rows were capped at, or ''."""
         with code_span("bundle.outlines"):
             raw, capped = await self.repo.outline_rows_for_paths(
-                self.org, self.ns, [f.path for f in files], kinds=OUTLINE_DEFAULT_KINDS
+                self.org,
+                self.ns,
+                [f.path for f in files],
+                kinds=OUTLINE_DEFAULT_KINDS,
+                max_rows=bundle.outline_rows_max(self.budget),
             )
-        for f in files:
-            rows = raw.get(f.path, [])
-            entries = [outline_entry(r) for r in collapse_outline_rows(rows)]
-            f.outline = [bundle.outline_line(e) for e in entries]
-            f.units = bundle.units_of(f.path, entries, rows, FUNCTION_KINDS)
-        return min(capped, default="")
+            await asyncio.to_thread(_outline_files, files, raw)
+        return capped
 
     async def _fan_in(self, files: list[FilePlan]) -> tuple[int, int]:
         """Each unit's live call sites (`caller_counts`), for FAN_IN_UNITS_MAX units taken
@@ -451,7 +437,9 @@ class _Reads:
         """The text of every file the plan carries whole or with bodies, whole files
         first, up to SOURCE_BYTES_PER_REQUEST, none past `cap` bytes (the plan reads no
         such file); a file past the total, or whose blob is missing or not UTF-8, keeps
-        its outline only (`bundle.fit`). Without a mirror, nothing is read."""
+        its outline only (`bundle.fit`). A missing blob (a mirror behind the indexed head)
+        keeps the bundle out of the cache; a blob id addresses its content, so one that is
+        not UTF-8 is so on every read. Without a mirror, nothing is read."""
         if not git_dir:
             return
         wanted: list[FilePlan] = []
@@ -475,8 +463,23 @@ class _Reads:
             degradations.partial("git_mirror", "source_unread", e)
             return
         for f in wanted:
-            if (raw := blobs.get(f.blob)) is not None:
-                try:
-                    f.text = raw.decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
+            if (raw := blobs.get(f.blob)) is None:
+                degradations.unkeepable()
+                continue
+            try:
+                f.text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+
+
+def _outline_files(files: list[FilePlan], raw: dict[str, list[dict[str, Any]]]) -> None:
+    """Each file's outline lines and units from its declaration rows: work that grows
+    with the rows, so it runs in a worker thread."""
+    # Here, not at the top: the symbol package imports code.read's range reader.
+    from server.code.app.symbol.outline import outline_entry
+
+    for f in files:
+        rows = raw.get(f.path, [])
+        entries = [outline_entry(r) for r in collapse_outline_rows(rows)]
+        f.outline = [bundle.outline_line(e) for e in entries]
+        f.units = bundle.units_of(f.path, entries, rows, FUNCTION_KINDS)
