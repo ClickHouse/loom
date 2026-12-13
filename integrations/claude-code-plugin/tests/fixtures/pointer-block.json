@@ -1076,6 +1076,69 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- deploy/values.yaml:12-40\n- docs/requirements.txt:1-4\n- web/Upload.vue:20-60\n- src/uploads/worker.ts:8-30 startWorker"
     },
     {
+      "name": "C#, PHP, Kotlin and Swift source is held to definitions in a file the answer holds a definition of, and a file of theirs read as text is a place whatever its kind",
+      "prompt": "The upload client sends the wrong storage class",
+      "top_k": 5,
+      "query": "The upload client sends the wrong storage class",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/Upload/S3Uploader.cs",
+            "start_line": 1,
+            "end_line": 8,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/Upload/S3Uploader.cs",
+            "start_line": 40,
+            "end_line": 52,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "src/Upload/S3Uploader.cs",
+            "start_line": 12,
+            "end_line": 30,
+            "kind": "function",
+            "symbol": "Upload.S3Uploader.Put"
+          },
+          {
+            "path": "app/src/main/kotlin/UploadClient.kt",
+            "start_line": 1,
+            "end_line": 40,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "src/Upload/StorageClass.php",
+            "start_line": 1,
+            "end_line": 30,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "Sources/Upload/Storage.swift",
+            "start_line": 41,
+            "end_line": 80,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "Sources/Upload/Storage.swift",
+            "start_line": 10,
+            "end_line": 39,
+            "kind": "class_skeleton",
+            "symbol": "Storage"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/Upload/S3Uploader.cs:12-30 Upload.S3Uploader.Put\n- app/src/main/kotlin/UploadClient.kt:1-40\n- src/Upload/StorageClass.php:1-30\n- Sources/Upload/Storage.swift:10-39 Storage"
+    },
+    {
       "name": "an accepted answer with no place sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",

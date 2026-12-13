@@ -322,6 +322,11 @@ export function searchRequest(
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// C#, PHP, Kotlin and Swift source is held to definitions only in a file the answer holds
+// a definition of, which shows the index read it with that language's lane. A file
+// indexed before its lane, or by a server without it, is line windows, all `other`, and
+// its windows count as places, as a text file's do.
+const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift)$/i;
 // A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 // test-named file.
 const TEST_PATH_RE =
@@ -457,8 +462,15 @@ function namesFile(text: string, path: string): boolean {
  *  asks for tests, whatever it is, or when `text` names its file; a document when the
  *  query asks for documentation or `text` names it; any other file a fix is not made in
  *  only when `text` names it. In source held to definitions a place is a definition: not
- *  a file's preamble and, unless the query asks for tests, not its module-level code. */
-function isPlace(unit: PointerUnit, asks: { tests: boolean; docs: boolean }, text: string): boolean {
+ *  a file's preamble and, unless the query asks for tests, not its module-level code.
+ *  `defined` holds the paths the answer holds a definition of, where C#, PHP, Kotlin and
+ *  Swift source is held (`LANE_SOURCE_RE`). */
+function isPlace(
+  unit: PointerUnit,
+  asks: { tests: boolean; docs: boolean },
+  text: string,
+  defined: Set<string>,
+): boolean {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
@@ -467,7 +479,8 @@ function isPlace(unit: PointerUnit, asks: { tests: boolean; docs: boolean }, tex
     if (asks.tests) return true;
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
-  if (DEFINITION_KINDS.has(unit.kind ?? "") || !DEFINITION_SOURCE_RE.test(path)) return true;
+  const held = DEFINITION_SOURCE_RE.test(path) || (LANE_SOURCE_RE.test(path) && defined.has(path));
+  if (DEFINITION_KINDS.has(unit.kind ?? "") || !held) return true;
   return asks.tests && unit.kind === "other";
 }
 
@@ -506,10 +519,13 @@ function places(results: PointerUnit[], query: string, text: string, cap: number
     tests: lexemes.some((word) => TEST_WORDS.has(word)),
     docs: lexemes.some((word) => DOC_WORDS.has(word)),
   };
+  const defined = new Set(
+    results.filter((unit) => DEFINITION_KINDS.has(unit.kind ?? "")).map((unit) => String(unit.path || "")),
+  );
   const seen = new Set<string>();
   const ranked = results.filter((unit) => {
     const pointer = pointerOf(unit);
-    if (seen.has(pointer) || !isPlace(unit, asks, text)) return false;
+    if (seen.has(pointer) || !isPlace(unit, asks, text, defined)) return false;
     seen.add(pointer);
     return true;
   });

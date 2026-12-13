@@ -1164,9 +1164,13 @@ in.
   is a place when it is a definition (a function or method, a class, a named
   symbol); the file's leading comments and imports and its module-level code
   are not, and neither is any unit of a source file the index could not parse.
-  A unit of any other file is a place: a notebook, a component file, SQL,
-  shell, configuration, and source in a language not named above (Kotlin, Ruby,
-  PHP, C#, Swift). A document is a place when the request asks for documentation
+  C#, PHP, Kotlin and Swift source is held to the same rule in a file the
+  answer holds a definition of, which shows the index read the file with that
+  language's parser; a file the index still holds as text is line windows
+  with no definition, and each window is a place. A unit of any other file is
+  a place: a notebook, a component file, SQL, shell, configuration, and source
+  in a language neither rule names (Ruby, Lua, Scala).
+  A document is a place when the request asks for documentation
   or the prompt names the file: `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`,
   a change log, release notes or a README by its name (`CHANGES`, `HISTORY`
   and `NEWS` as written, `changelog`, `release notes` and `readme` in any

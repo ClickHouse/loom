@@ -455,6 +455,13 @@ export function accept(res, minConfidence = null, picked = false) {
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// C#, PHP, Kotlin and Swift source is held to definitions only in a file the
+// answer holds a definition of, which shows the index read it with that
+// language's lane. The lanes sit outside the extractor stamp: a file indexed
+// before its lane, or by a server without it, stays line windows, all
+// `other`, until a backfill re-reads it, and its windows count as places, as
+// a text file's do.
+const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift)$/i;
 // The hook's own reading of a test path: a test, tests, __tests__, spec, specs
 // or test data (`test-data`, `testdata`, `test_data`) directory, or a
 // test-named file in any language. The index's ranking demotes test
@@ -602,7 +609,8 @@ function namesFile(text, path) {
  *  not made in (`NOT_SOURCE_RES`) only when `text` names it. In source the
  *  hook holds to definitions a place is a definition, whatever names the
  *  file: not a file's preamble and, unless the query asks for tests, not its
- *  module-level code.
+ *  module-level code. `defined` holds the paths the answer holds a definition
+ *  of, where C#, PHP, Kotlin and Swift source is held (`LANE_SOURCE_RE`).
  *
  *  `firstPick` says the unit is the first result of a picked answer. There
  *  `other` is a place as a definition is: module-level code, the lines of a
@@ -612,7 +620,7 @@ function namesFile(text, path) {
  *  before it put this one first; a fix can be made outside any definition,
  *  in a setting or a class attribute. The rules on the path hold for that
  *  unit, and a file's preamble is no place there either. */
-function isPlace(unit, asks, text, firstPick) {
+function isPlace(unit, asks, text, defined, firstPick) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
@@ -621,7 +629,8 @@ function isPlace(unit, asks, text, firstPick) {
     if (asks.tests) return true;
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
-  if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+  const held = DEFINITION_SOURCE_RE.test(path) || (LANE_SOURCE_RE.test(path) && defined.has(path));
+  if (DEFINITION_KINDS.has(unit.kind) || !held) return true;
   return (asks.tests || firstPick) && unit.kind === "other";
 }
 
@@ -678,9 +687,14 @@ export const LONG_RANGE_LINES = 200;
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
   const prompt = String(text || "");
-  const results = (res?.results || []).slice(0, picked ? cap : undefined);
+  const reply = res?.results || [];
+  const results = reply.slice(0, picked ? cap : undefined);
+  // What the index read with a lane shows in the whole reply, also below a picked answer's first `cap`.
+  const defined = new Set(
+    reply.filter((unit) => DEFINITION_KINDS.has(unit.kind)).map((unit) => String(unit.path || "")),
+  );
   // Of a picked answer the reply proves one unit a pick, the first: it marks none below it.
-  const place = (unit) => isPlace(unit, asks, prompt, picked && unit === results[0]);
+  const place = (unit) => isPlace(unit, asks, prompt, defined, picked && unit === results[0]);
   if (picked && results.length && !place(results[0])) return [];
   const seen = new Set();
   const ranked = results.filter((unit) => {

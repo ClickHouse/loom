@@ -150,6 +150,10 @@ lists the answer's places to edit:
 - In Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a place is a
   definition (`function`, `class_skeleton` or `symbol`). A file's leading comments and
   imports and its module-level code are left out.
+- C#, PHP, Kotlin and Swift source is held to that rule in a file the answer holds a
+  definition of. A file of theirs the index still holds as text (read by a server
+  without those languages' parsers, or before them) has no definition, and each of its
+  line windows is a place.
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
 - A test, or a file of a test data directory, is a place when the request asks for tests

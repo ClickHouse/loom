@@ -17,6 +17,7 @@ from server.code.api.models_symbol import (
     CodeSymbolInput,
     CodeSymbolOutput,
 )
+from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors, rerank, shape
 from server.code.app.search.definitions import _traces
@@ -82,6 +83,76 @@ defmodule S3Uploader do
   end
 end
 """
+# A file of each language the hook holds to definitions where its lane read it, by
+# language: the lane's grammar module and the source.
+_LANE_SOURCES = {
+    "csharp": (
+        "tree_sitter_c_sharp",
+        b"""\
+using System;
+
+namespace Upload;
+
+public class S3Uploader
+{
+    public const int Attempts = 3;
+
+    public void Put(string key)
+    {
+        Console.WriteLine(key);
+    }
+}
+""",
+    ),
+    "php": (
+        "tree_sitter_php",
+        b"""\
+<?php
+
+namespace Upload;
+
+const ATTEMPTS = 3;
+
+class S3Uploader
+{
+    public function put(string $key): void
+    {
+        echo $key;
+    }
+}
+""",
+    ),
+    "kotlin": (
+        "tree_sitter_kotlin",
+        b"""\
+package upload
+
+import java.io.File
+
+val ATTEMPTS = 3
+
+class S3Uploader {
+    fun put(key: String) {
+        println(key)
+    }
+}
+""",
+    ),
+    "swift": (
+        "tree_sitter_swift",
+        b"""\
+import Foundation
+
+let attempts = 3
+
+class S3Uploader {
+    func put(key: String) {
+        print(key)
+    }
+}
+""",
+    ),
+}
 
 
 def _intent() -> dict:
@@ -184,7 +255,7 @@ def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():
 
 def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():
     wire = _intent()
-    held = wire["definition_source_paths"]
+    held = [*wire["definition_source_paths"], *wire["lane_source_paths"]]
     for path in held:
         assert _language(path) in _PARSERS, path
     # An extension the server reads as one of those languages is held too, or the
@@ -208,6 +279,24 @@ def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
     text = parse_file("lib/s3_uploader.ex", _EX)
     assert text is not None
     assert {chunk.kind for chunk in chunk_file(text)} == {"other"}
+
+
+def test_prompt_pack_holds_a_lane_file_to_the_definitions_its_lane_writes():
+    """The hook holds a C#, PHP, Kotlin or Swift file to definitions where the answer holds
+    a definition of it. The language's lane writes one beside the file's preamble and
+    module-level code, and no kind the hook does not know; a file no lane read is line
+    windows, all `other` (`test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file`)."""
+    wire = _intent()
+    for path in wire["lane_source_paths"]:
+        grammar, source = _LANE_SOURCES[_language(path)]
+        pytest.importorskip(grammar)
+        parsed = parse_file(path, source)
+        assert parsed is not None, path
+        kinds = {chunk.kind for chunk in _chunks_for(parsed, path, source, 6000)[0]}
+        assert kinds & set(wire["definition_kinds"]), path
+        assert (
+            {"file_header", "other"} <= kinds <= {*wire["definition_kinds"], "file_header", "other"}
+        )
 
 
 def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():

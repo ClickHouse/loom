@@ -410,6 +410,11 @@ _DEFINITION_SOURCE = _js(
     r"\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$",
     re.I,
 )
+# C#, PHP, Kotlin and Swift source is held to definitions only in a file the answer holds
+# a definition of, which shows the index read it with that language's lane. A file
+# indexed before its lane, or by a server without it, is line windows, all `other`, and
+# its windows count as places, as a text file's do.
+_LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift)$", re.I)
 # A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 # test-named file.
 _TEST_PATH = _js(
@@ -534,13 +539,16 @@ def _names_file(text: str, path: str) -> bool:
     return has(lone, r"\./" + re.escape(base)) or ("." in base and has(lone, re.escape(base)))
 
 
-def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) -> bool:
+def _is_place(
+    unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str, defined: set[str]
+) -> bool:
     """Whether a unit of a search answer passes the place test. A test passes when the
     query asks for tests, whatever it is, or when `text` names its file; a document
     when the query asks for documentation or `text` names it; any other file a fix is
     not made in only when `text` names it. In source held to definitions a place is a
     definition: not a file's preamble and, unless the query asks for tests, not its
-    module-level code."""
+    module-level code. `defined` holds the paths the answer holds a definition of, where
+    C#, PHP, Kotlin and Swift source is held (`_LANE_SOURCE`)."""
     path = str(unit.get("path") or "")
     if not path:
         return False
@@ -555,7 +563,8 @@ def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) ->
         or any(p.search(path) for p in _NOT_SOURCE)
     ):
         return False
-    if unit.get("kind") in _DEFINITION_KINDS or not _DEFINITION_SOURCE.search(path):
+    held = _DEFINITION_SOURCE.search(path) or (_LANE_SOURCE.search(path) and path in defined)
+    if unit.get("kind") in _DEFINITION_KINDS or not held:
         return True
     return tests and unit.get("kind") == "other"
 
@@ -606,11 +615,16 @@ def _places(
     lexemes = _intent_lexemes(query)
     tests = any(word in TEST_WORDS for word in lexemes)
     docs = any(word in DOC_WORDS for word in lexemes)
+    defined = {
+        str(unit.get("path") or "") for unit in results if unit.get("kind") in _DEFINITION_KINDS
+    }
     seen: set[str] = set()
     ranked: list[Mapping[str, Any]] = []
     for unit in results:
         pointer = _pointer(unit)
-        if pointer in seen or not _is_place(unit, tests=tests, docs=docs, text=text):
+        if pointer in seen or not _is_place(
+            unit, tests=tests, docs=docs, text=text, defined=defined
+        ):
             continue
         seen.add(pointer)
         ranked.append(unit)
