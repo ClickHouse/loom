@@ -16,6 +16,7 @@ was asked, how many ran at once and how the reads it sends would be sent.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -33,6 +34,7 @@ from server.code.app import presence as cp
 from server.code.app import search_fanout as fo
 from server.code.app.search import handler as h
 from server.code.app.symbol import symbol as hy
+from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import GroupRecord
 from server.code.domain.scope import (
     apply_code_scope,
@@ -137,10 +139,21 @@ class _Single:
         self.running += 1
         self.most = max(self.most, self.running)
         try:
-            await asyncio.sleep(self.delays.get(inp.namespace, 0.01))
+            await asyncio.sleep(self.delay(inp))
         finally:
             self.running -= 1
         return self.answer(inp.namespace)
+
+    def delay(self, inp: Any) -> float:
+        return self.delays.get(inp.namespace, 0.01)
+
+
+class _InsideItsBudget(_Single):
+    """A single op that answers at 80% of its own `deadline_ms`, read as the handlers read
+    it: under 200 ms reads as 200."""
+
+    def delay(self, inp: Any) -> float:
+        return 0.8 * max(code_deadline.MIN_MS, inp.deadline_ms) / 1000
 
 
 def _search_answer(ns: str) -> CodeSearchOutput:
@@ -272,8 +285,8 @@ async def test_a_namespace_outside_the_group_is_refused_once_the_group_is_read()
         with pytest.raises(ValidationError) as e:
             await h.handle_code_search(_search(repo_group="checkout", namespace="code-other"))
     assert str(e.value.message) == (
-        "code.search: namespace 'code-other' is not a member of repository group 'checkout'; "
-        "pass one of its members as namespace"
+        "code.search: namespace 'code-other' is not an indexed member of repository group "
+        "'checkout'; pass one of its members as namespace"
     )
     # A caller who cannot read every member learns that, not who the members are.
     with acting_as(PARTIAL), pytest.raises(AuthInsufficientError) as refused:
@@ -315,7 +328,7 @@ async def test_the_connections_code_scope_leads_only_when_it_is_a_member(
                 _search_over_mcp(org=ORG, repo_group="checkout", namespace="code-other")
             )
             # Any other namespace the arguments name is still checked.
-            with pytest.raises(ValidationError, match="'code-svc-05' is not a member"):
+            with pytest.raises(ValidationError, match="'code-svc-05' is not an indexed member"):
                 await h.handle_code_search(
                     _search_over_mcp(org=ORG, repo_group="checkout", namespace=MEMBERS[5])
                 )
@@ -426,6 +439,35 @@ async def test_a_presence_member_still_waiting_at_the_deadline_is_unknown(
         (MEMBERS[2], "unknown", "deadline"),
     ]
     assert [c.namespace for c in single.calls] == [MEMBERS[0], MEMBERS[1]]
+
+
+async def test_members_that_wait_their_turn_never_stretch_the_requests_budget(
+    monkeypatch: pytest.MonkeyPatch, as_of: None
+) -> None:
+    # 16 members, 8 at once, 300 ms: the first wave answers at 240 ms, and the second,
+    # given the 60 ms left (read as 200), is cut at 300 ms. Given the whole budget again,
+    # it would answer at 480 ms.
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", 8)
+    search, presence = _InsideItsBudget(_search_answer), _InsideItsBudget(_grep_answer)
+    _fanned(monkeypatch, search)
+    with acting_as(READER):
+        t0 = time.monotonic()
+        out = await h.handle_code_search(_search(repo_group="everything", deadline_ms=300))
+        searched = time.monotonic() - t0
+        t0 = time.monotonic()
+        checked = await cp.grep_presence(
+            _grep(mode="presence", repo_group="everything", deadline_ms=300), presence
+        )
+        grepped = time.monotonic() - t0
+    assert searched < 0.45 and grepped < 0.45
+    assert out.fanout["dropped"] == list(MEMBERS[8:]) and out.fanout["timeout_ms"] == 300
+    assert [(r["verdict"], r["reason"]) for r in checked.presence] == [
+        *[("present", "")] * 8,
+        *[("unknown", "deadline")] * 8,
+    ]
+    for single in (search, presence):
+        assert all(0 < c.deadline_ms <= 300 for c in single.calls[:8])
+        assert all(0 < c.deadline_ms < 100 for c in single.calls[8:])
 
 
 async def test_every_member_read_is_sent_so_clickhouse_stops_it_when_cut(

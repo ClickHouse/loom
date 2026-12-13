@@ -211,13 +211,14 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons):
     # is authorized at VIEWER before anything runs; one refusal refuses the request. Not
     # combinable with `cursor` (a continuation pages ONE ranked pool). The served list
     # is re-budgeted to the request's token budget and a namespace past
-    # `code_search_fanout_timeout_ms` is dropped and named in `fanout.dropped`.
+    # `code_search_fanout_timeout_ms`, or past `deadline_ms` when that is shorter, is
+    # dropped and named in `fanout.dropped`.
     # `namespace`, when set and absent here, leads the list. Unset = one namespace and
     # no fan-out keys on the wire.
     namespaces: list[str] = Field(default_factory=list, max_length=8)
     # A repository group (code.repo_group.list): every indexed member, all of which the
     # caller must read, searched as `namespaces` is, up to 16 members. Exclusive with
-    # `namespaces`; `namespace`, when set, must be a member.
+    # `namespaces`; `namespace`, when set, must be one of them.
     repo_group: str = ""
 
     @field_validator("namespaces")

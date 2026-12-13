@@ -343,7 +343,7 @@ async def test_a_group_read_runs_on_every_member_over_http(
         outside = await c.post("/v1/code.search", json={**body, "namespace": "code-ledger"})
     assert outside.status_code == 422, outside.text[:300]
     assert outside.json()["detail"]["message"] == (
-        "code.search: namespace 'code-ledger' is not a member of repository group "
+        "code.search: namespace 'code-ledger' is not an indexed member of repository group "
         "'checkout'; pass one of its members as namespace"
     )
 

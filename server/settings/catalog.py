@@ -1963,8 +1963,9 @@ class CodeSettings(BaseModel):
     # Units kept in a cursor's ranked pool; capped at 200.
     code_search_cursor_pool: int = Field(default=100, ge=1)
     # Wall deadline (ms) of a search or presence check over several namespaces, the wait
-    # for a turn included; a late namespace is named in `fanout.dropped` (search) or
-    # answers `unknown` with reason `deadline` (presence).
+    # for a turn included, or the request's `deadline_ms` when that is shorter; a late
+    # namespace is named in `fanout.dropped` (search) or answers `unknown` with reason
+    # `deadline` (presence).
     code_search_fanout_timeout_ms: int = 3000
     # Max namespaces a `namespaces` list may name, and how many namespaces one request
     # reads at once (a repository group's up to 16 members take turns); can only lower

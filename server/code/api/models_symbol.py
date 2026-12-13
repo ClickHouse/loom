@@ -203,7 +203,7 @@ class CodeSymbolInput(_NamedNamespace):
     namespaces: list[str] = Field(default_factory=list, max_length=8)
     # A repository group (code.repo_group.list), with `presence` only: every indexed
     # member, all of which the caller must read, up to 16 members. Exclusive with
-    # `namespaces`; `namespace`, when set, must be a member.
+    # `namespaces`; `namespace`, when set, must be one of them.
     repo_group: str = ""
     # Answer per namespace in `namespaces` whether the definition is there (the
     # `presence` / `summary` blocks) instead of returning definitions.

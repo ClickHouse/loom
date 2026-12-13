@@ -19,7 +19,9 @@ namespace with a verdict:
   `reason` says which. An unknown is never folded into absent.
 
 A `repo_group` stands for its members, up to 16, authorized by `groups.scope_of`; the ones past
-`fanout_cap()` wait for a slot inside the same deadline.
+`fanout_cap()` wait for a slot inside the same deadline. A grep's `deadline_ms` shortens that
+deadline, and a member gets what is left of it when its slot frees, so queueing never stretches
+the reply past the request's budget.
 
 The presence call writes no trace row of its own: each per-namespace call
 goes through the ordinary handler and keeps its trace row and its memo.
@@ -38,10 +40,10 @@ from typing import Any
 from server.code.api.models_grep import CodeGrepInput, CodeGrepOutput
 from server.code.api.models_symbol import CodeSymbolInput, CodeSymbolOutput
 from server.code.app import search_fanout as fanout
+from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
 from server.core.ch import stops_when_cut
 from server.observability import degradations
-from server.settings import settings
 
 VERDICTS = ("present", "absent", "unknown")
 
@@ -100,6 +102,7 @@ async def grep_presence(
     counted before the limit, so the row has the count and the first path
     for the price of one grouped read, no line text."""
     namespaces, group = await _scope(inp, "code.grep")
+    request_budget = code_deadline.start(inp.deadline_ms)
 
     def sub_for(ns: str) -> CodeGrepInput:
         return inp.model_copy(
@@ -110,11 +113,19 @@ async def grep_presence(
                 "mode": "files",
                 "limit": 1,
                 "lead": False,
+                **fanout.budget_left(request_budget),
             }
         )
 
     rows = await run(
-        inp, namespaces, sub_for, single, row_of=_grep_row, op="code.grep", group=group
+        inp,
+        namespaces,
+        sub_for,
+        single,
+        row_of=_grep_row,
+        op="code.grep",
+        group=group,
+        request_budget=request_budget,
     )
     summary = summarize(rows)
     _span(rows, summary, namespaces, inp.consumer, group=group)
@@ -174,10 +185,13 @@ async def run(
     row_of: RowOf,
     op: str,
     group: str = "",
+    request_budget: code_deadline.Budget | None = None,
 ) -> list[dict[str, Any]]:
     """Authorize every namespace (fail closed), then run the single op per
     namespace beside its as_of read, `fanout_cap()` at once, under one
-    deadline that covers the wait for a slot. A namespace still running or waiting
+    deadline that covers the wait for a slot and that `request_budget` shortens.
+    `sub_for(ns)` is called once the namespace holds its slot, so the input it builds
+    can carry what is left of that budget. A namespace still running or waiting
     at the deadline is cancelled, its reads stopped in ClickHouse
     (`stops_when_cut`), and reported unknown(deadline); one that raised is
     unknown(error:<code>). With `group`, `namespaces` are the members of that
@@ -193,14 +207,16 @@ async def run(
     else:
         await fanout.authorize(org, namespaces, op=op)
         check_cap(op, namespaces)
-    timeout_ms = int(settings.code_search_fanout_timeout_ms)
+    timeout_ms = fanout.fanout_timeout_ms(request_budget)
     repo = CodeRepo()
+
+    def member(ns: str) -> Awaitable[Answered]:
+        return _one(org, ns, repo, single, sub_for(ns))
+
     slots = asyncio.Semaphore(fanout.fanout_cap())
     with stops_when_cut():
         tasks = {
-            ns: asyncio.ensure_future(
-                fanout.bounded(slots, partial(_one, org, ns, repo, single, sub_for(ns)))
-            )
+            ns: asyncio.ensure_future(fanout.bounded(slots, partial(member, ns)))
             for ns in namespaces
         }
     try:

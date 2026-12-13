@@ -157,7 +157,7 @@ class CodeGrepInput(_NamedNamespace, _ResultLessons):
     namespaces: list[str] = Field(default_factory=list, max_length=8)
     # A repository group (code.repo_group.list), mode="presence" only: every indexed
     # member, all of which the caller must read, up to 16 members. Exclusive with
-    # `namespaces`; `namespace`, when set, must be a member.
+    # `namespaces`; `namespace`, when set, must be one of them.
     repo_group: str = ""
     # The neighbours graph block in the SAME call, matches mode only: the
     # hits' enclosing functions become anchors (at most 20, first

@@ -115,11 +115,12 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
 async def scope_of(inp: Any, *, op: str) -> tuple[str, list[str]]:
     """(org, members) of a read given `repo_group`: the group's indexed members once the
     caller reads every one (`authorize`), led by the namespace the request named, which
-    must be a member. The MCP connection's code scope fills a namespace the call left
-    out (`apply_code_scope`), and the request cannot tell it from the same namespace
-    named, so the scope's namespace leads when it is a member and is passed over
-    otherwise, named or filled. Authorization runs before the membership check, so a
-    caller never learns the members of a group it cannot use."""
+    must be one of them: a stored member whose repository is no longer indexed is not.
+    The MCP connection's code scope fills a namespace the call left out
+    (`apply_code_scope`), and the request cannot tell it from the same namespace named,
+    so the scope's namespace leads when it is one of them and is passed over otherwise,
+    named or filled. Authorization runs before the membership check, so a caller never
+    learns the members of a group it cannot use."""
     if inp.namespaces:
         raise ValidationError(f"{op}: repo_group and namespaces are exclusive; pass one")
     org = org_of(inp.org)
@@ -130,7 +131,7 @@ async def scope_of(inp: Any, *, op: str) -> tuple[str, list[str]]:
     if not lead or current_code_scope() == (org, lead):
         return org, members
     raise ValidationError(
-        f"{op}: namespace {lead!r} is not a member of repository group "
+        f"{op}: namespace {lead!r} is not an indexed member of repository group "
         f"{inp.repo_group.strip()!r}; pass one of its members as namespace"
     )
 

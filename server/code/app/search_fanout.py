@@ -9,10 +9,12 @@ budget (the interleaved list is budgeted again, so a fan-out never serves more t
 namespace's call would — the byte cap) and a wall deadline (a namespace that has not
 answered is dropped and disclosed, never waited for — the latency cap). At most
 `fanout_cap()` namespaces run at once, the rest waiting their turn inside the same
-deadline. Every namespace is authorized before anything runs, because the transport
-bound only `namespace`: one unreadable namespace refuses the whole request; nothing is
-silently dropped. A repository group's members arrive authorized (`groups.scope_of`),
-up to 16 of them.
+deadline, which the request's own budget shortens: a namespace that gets its turn late
+gets only what is left of that budget, so queueing never stretches the reply past it
+(`fanout_timeout_ms`, `budget_left`). Every namespace is authorized before anything
+runs, because the transport bound only `namespace`: one unreadable namespace refuses
+the whole request; nothing is silently dropped. A repository group's members arrive
+authorized (`groups.scope_of`), up to 16 of them.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
@@ -30,6 +32,8 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.app.search_legs import resolve_deadline_ms
+from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
 from server.core.ch import stops_when_cut
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -85,8 +89,11 @@ async def fan_out(
     # the fan-out's deadline: the namespaces are searched without it.
     if inp.rerank == BUILTIN_PICK:
         inp = inp.model_copy(update={"rerank": "none"})
-    timeout_ms = int(settings.code_search_fanout_timeout_ms)
-    answered, dropped = await run_all(inp, namespaces, single, timeout_ms=timeout_ms)
+    request_budget = code_deadline.start(resolve_deadline_ms(inp.deadline_ms))
+    timeout_ms = fanout_timeout_ms(request_budget)
+    answered, dropped = await run_all(
+        inp, namespaces, single, timeout_ms=timeout_ms, request_budget=request_budget
+    )
     # The per-namespace searches noted their shape in their own tasks; the fan-out is
     # priced as the hybrid it runs, a group's as the waves its members may take
     from server.observability.budget_shape import note_budget_shape
@@ -167,6 +174,21 @@ def fanout_cap() -> int:
     return max(1, min(MAX_NAMESPACES, int(settings.code_search_fanout_max_namespaces)))
 
 
+def fanout_timeout_ms(request_budget: code_deadline.Budget | None) -> int:
+    """The fan-out's deadline: `code_search_fanout_timeout_ms`, or the request's budget
+    when that is shorter, so a member past it is cut instead of extending the reply."""
+    timeout_ms = int(settings.code_search_fanout_timeout_ms)
+    return timeout_ms if request_budget is None else min(timeout_ms, request_budget.ms)
+
+
+def budget_left(request_budget: code_deadline.Budget | None) -> dict[str, int]:
+    """The `deadline_ms` of a member whose slot just freed: what is left of the request's
+    budget, at least 1 ms because 0 reads as no budget. Empty without a budget."""
+    if request_budget is None:
+        return {}
+    return {"deadline_ms": max(1, request_budget.left_ms())}
+
+
 def validate(inp: CodeSearchInput, namespaces: list[str], *, cap: int | None = None) -> None:
     """Refuse a list over `cap` (default: the explicit list's, `fanout_cap()`) and a
     cursor."""
@@ -193,15 +215,24 @@ async def _timed(ns: str, call: Awaitable[CodeSearchOutput]) -> tuple[str, CodeS
 
 
 async def run_all(
-    inp: CodeSearchInput, namespaces: list[str], single: SingleSearch, *, timeout_ms: int
+    inp: CodeSearchInput,
+    namespaces: list[str],
+    single: SingleSearch,
+    *,
+    timeout_ms: int,
+    request_budget: code_deadline.Budget | None = None,
 ) -> tuple[Answered, list[str]]:
     """Run the single-namespace search per namespace, `fanout_cap()` at once,
-    under one deadline that covers the wait for a slot. A namespace still running or
+    under one deadline that covers the wait for a slot. Each search gets what is left of
+    `request_budget` when its slot frees. A namespace still running or
     waiting at the deadline is cancelled and listed as dropped, and its reads stop in
     ClickHouse (`stops_when_cut`); a namespace that failed raises its own error."""
 
     def search(ns: str) -> Awaitable[tuple[str, CodeSearchOutput, int]]:
-        return _timed(ns, single(inp.model_copy(update={"namespace": ns, "namespaces": []})))
+        sub = inp.model_copy(
+            update={"namespace": ns, "namespaces": [], **budget_left(request_budget)}
+        )
+        return _timed(ns, single(sub))
 
     slots = asyncio.Semaphore(fanout_cap())
     with stops_when_cut():

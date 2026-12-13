@@ -2201,7 +2201,7 @@
         "code_search_fanout_timeout_ms": {
           "default": 3000,
           "type": "integer",
-          "description": "Wall deadline (ms) of a search or presence check over several namespaces, the wait for a turn included; a late namespace is named in `fanout.dropped` (search) or answers `unknown` with reason `deadline` (presence)."
+          "description": "Wall deadline (ms) of a search or presence check over several namespaces, the wait for a turn included, or the request's `deadline_ms` when that is shorter; a late namespace is named in `fanout.dropped` (search) or answers `unknown` with reason `deadline` (presence)."
         },
         "code_search_file_saturation": {
           "default": 0.5,
