@@ -8,8 +8,9 @@ retires "always run the tests", and the standing rule never absorbs the override
 
 - the extractor's context holds only the rows in the capture's line (`in_line_rows`);
 - the verifier's stored neighbours are the fact's scope key (`same_scope`);
-- a scoped fact never takes the key of a row of another scope its writer holds
-  (`scoped_keys`): bulk_set makes a fact under a held key a new version of that row;
+- a scoped fact never takes the key of a row of another scope its writer holds, nor
+  one another fact of the batch took (`scoped_keys`): bulk_set makes a fact under a held
+  key a new version of that row;
 - nothing scoped is stamped until every replica has these rules
   (`hold_scoped_until_fleet`).
 """
@@ -27,13 +28,13 @@ from server.core.ttl_cache import MISS, TtlCache
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.app.provenance import session_owner
 from server.memory.domain import fact_scope
+from server.memory.domain.extracted_facts import KEY_MAX_LEN
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.forget_requests import is_forget_request
 
 # The key part of a captured session or branch fact (`scoped_keys`).
 SCOPED_KEY_SUFFIX: Final[dict[str, str]] = {"session": "_this_session", "branch": "_this_branch"}
 _RESERVED_KEY_RE: Final = re.compile(r"_this_(?:session|branch)(?:_[2-4])?(?=_|$)")
-_KEY_MAX: Final = 64  # the sanitised key's length (`extract.keys._sanitize_key`)
 
 # Whether every replica runs `fact_scope.SCOPE_MIGRATION`: one fleet read per 30 s.
 _fleet: TtlCache[str, bool] = TtlCache(30, name="memory.scope_fleet", maxsize=1)
@@ -43,24 +44,22 @@ def capture_line(state: WorkflowState) -> ServeLine:
     """The line of work a capture was written on: its `lineage:` tag, else its session;
     its `repo:` and `branch:` tags; its owner's person tag."""
     tags = [str(t) for t in state.extra_tags]
-
-    def tag(prefix: str) -> str:
-        return next((t[len(prefix) :] for t in tags if t.startswith(prefix)), "")
-
     owner = session_owner()
     person = fact_scope.person_tag(state.org, owner) if owner else ""
     return ServeLine(
-        lineage=tag(fact_scope.LINEAGE_PREFIX) or fact_scope.ascii_lower(state.session_id),
-        repo=tag(fact_scope.REPO_PREFIX),
-        branch=tag(fact_scope.BRANCH_PREFIX),
+        lineage=fact_scope.tag_value(tags, fact_scope.LINEAGE_PREFIX)
+        or fact_scope.ascii_lower(state.session_id),
+        repo=fact_scope.tag_value(tags, fact_scope.REPO_PREFIX),
+        branch=fact_scope.tag_value(tags, fact_scope.BRANCH_PREFIX),
         person=person[len(fact_scope.PERSON_PREFIX) :],
     )
 
 
 def model_tags(tags: Iterable[str]) -> list[str]:
-    """The extractor's tags without scope and person tags: only the scope label it gives
-    (`scope_tags_of`) scopes a fact."""
-    return [t for t in map(str, tags) if not t.startswith(("scope:", fact_scope.PERSON_PREFIX))]
+    """The extractor's tags without those a scope key reads (`fact_scope.SCOPE_TAG_PREFIXES`):
+    only the scope label it gives (`scope_tags_of`) and the capture's own `repo:`, `branch:`
+    and `lineage:` tags scope a fact."""
+    return [t for t in map(str, tags) if not t.startswith(fact_scope.SCOPE_TAG_PREFIXES)]
 
 
 def scope_tags_of(fact: dict[str, Any], state: WorkflowState) -> list[str]:
@@ -120,19 +119,22 @@ def unscoped_key(key: str) -> str:
 
 def _candidates(key: str, scope: str) -> list[str]:
     sfx = SCOPED_KEY_SUFFIX[scope]
-    stem = unscoped_key(key)[: _KEY_MAX - len(sfx) - 2].rstrip("_")
+    stem = unscoped_key(key)[: KEY_MAX_LEN - len(sfx) - 2].rstrip("_")
     return [stem + sfx, *(f"{stem}{sfx}_{n}" for n in (2, 3, 4))]
 
 
-async def scoped_keys(state: WorkflowState) -> list[dict[str, Any]]:
+async def scoped_keys(state: WorkflowState, *, newest_wins: bool) -> list[dict[str, Any]]:
     """The facts with the keys they are written under. A capture writes under one
     identity, and a fact under a key that identity holds becomes a new version of that
     row, so a scoped fact never takes the key of a row of another scope: it is keyed
     `<key>_this_session` / `<key>_this_branch`, or `_2`..`_4` of it when that is held
     under another scope, and dropped (`extract.scope`/`no_free_key`) when all four are.
-    An everywhere fact loses a reserved part the model copied. Reads the candidates'
-    rows once, only for a capture that holds a scoped fact; a failed read refuses the
-    capture, which is retried."""
+    Two scoped facts of the batch share a key only when the batch keeps the later alone
+    (`newest_wins`, or both keyed from a single-valued relation); any other second fact
+    takes the next free key here, as the write's own `_2` (`_disambiguate_key`) checks
+    only the batch's keys, never the held rows. An everywhere fact loses a reserved part
+    the model copied. Reads the candidates' rows once, only for a capture that holds a
+    scoped fact; a failed read refuses the capture, which is retried."""
     import server.memory.store as memory_repo
 
     facts = [dict(f) for f in state.extracted_facts]
@@ -161,16 +163,22 @@ async def scoped_keys(state: WorkflowState) -> list[dict[str, Any]]:
             "memory.set_from_messages could not read the live rows of its scoped keys;"
             " nothing was written"
         ) from e
-    taken = {ik[5]: fact_scope.scope_key(r.tags, r.session_id) for ik, r in rows.items()}
+    held = {ik[5]: fact_scope.scope_key(r.tags, r.session_id) for ik, r in rows.items()}
+    # A key a fact of the batch took -> who may take it too: the facts of its scope key
+    # when the batch keeps the later alone, else nobody (a token of that fact's own).
+    claimed: dict[str, object] = {}
     dropped: set[int] = set()
     for fact, cands, wk in scoped:
-        free = next((c for c in cands if taken.get(c, wk) == wk), None)
+        share = wk if newest_wins or fact.get("key_from_relation") else object()
+        free = next(
+            (c for c in cands if held.get(c, wk) == wk and claimed.get(c, share) == share), None
+        )
         if free is None:
             from server.memory.app.drops import record_drop
 
             record_drop(state.org, state.namespace, "extract.scope", "no_free_key", item=cands[0])
             dropped.add(id(fact))
             continue
-        taken[free] = wk
+        claimed[free] = share
         fact["key"] = free
     return [f for f in facts if id(f) not in dropped]

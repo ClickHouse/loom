@@ -1182,11 +1182,12 @@ how the later steps are done, is kept with that scope:
 
 The extractor gives the label (`scope`) and leaves it out when unsure, so the memory
 applies everywhere. A branch instruction in a capture that names no branch (the default
-branch, a detached HEAD, no repository) holds for the session. A scoped memory takes its own key, `<key>_this_session` or
-`<key>_this_branch` (then `_2` to `_4`) when its writer already holds `<key>` in another
-scope, so it never revises the rule it overrides, and nothing that merges, deduplicates
-or retires memories crosses from one scope to another: the override and the standing rule
-are both kept, and each is served where it applies
+branch, a detached HEAD, no repository) holds for the session. A scoped memory always
+takes its own key, `<key>_this_session` or `<key>_this_branch`, then `_2` to `_4` of it
+when its writer holds that key in another scope, so it never revises the rule it
+overrides, and nothing that merges, deduplicates or retires memories crosses from one
+scope to another: the override and the standing rule are both kept, and each is served
+where it applies
 ([scoped memories](../../architecture/memory-architecture.md#scoped-memories)). The
 stored memories the extractor is shown carry `[this session only]` or `[this branch only]`
 before a scoped one, so a later "always use the staging URL" is stored as a new rule
@@ -1366,7 +1367,7 @@ Cadences and switches: [workers reference](../../reference/workers.md).
   or `failed`; its decision is written as a new fact. A fact kept for one session or
   branch that is not written has the stage `extract.scope` and the reason
   `fleet_not_ready` (a replica of the deployment does not keep scopes apart yet) or
-  `no_free_key` (its writer holds the key and its four scoped variants in other scopes).
+  `no_free_key` (its writer holds all four of its scoped keys in other scopes).
 - **At most 400 messages and 20 `last_messages` per call.** Split longer imports.
 - **Custom pipelines are global and sequential.** No per-namespace pipeline, branching or
   step retry.

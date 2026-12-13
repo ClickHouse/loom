@@ -99,11 +99,10 @@ def test_scope_tags_follow_the_label_and_the_line() -> None:
     assert line_isolation.write_key({"scope": "branch"}, state) == ("branch", REPO, "feat/x")
     assert line_isolation.write_id({"scope": "session"}, state) == "session|abc"
     assert line_isolation.write_key({}, state) == EVERYWHERE_KEY
-    # Only the label scopes a fact: a scope or person tag the model wrote is dropped.
-    assert line_isolation.model_tags(["code", "scope:session", "person:ab", "repo:x"]) == [
-        "code",
-        "repo:x",
-    ]
+    # Only the label and the capture's line scope a fact: a tag the model wrote that a
+    # scope key reads is dropped, so `branch:model-split` never names the fact's branch.
+    model = ["code", "scope:session", "person:ab", "repo:x", "branch:model-split", "lineage:l"]
+    assert line_isolation.model_tags(model) == ["code"]
 
 
 # ---- the fleet gate (12b)
@@ -148,6 +147,47 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     asked.clear()
     await line_isolation.hold_scoped_until_fleet(_state(extracted_facts=facts()[:1]))
     assert asked == []
+
+
+async def test_unadopted_decision_waits_for_the_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision the capture does not adopt (held for its writer's review) is written
+    with the rest, so the gate drops it as it drops an extracted scoped fact."""
+    from server.memory.app import drops
+
+    recorded: list[tuple[Any, ...]] = []
+    written: list[Any] = []
+
+    async def not_ready() -> bool:
+        return False
+
+    async def nothing(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def no_forget(state: Any, facts: list[dict[str, Any]]) -> Any:
+        return facts, set(), set()
+
+    async def write(state: Any, entries: list[Any], entity_types: Any) -> None:
+        written.extend(entries)
+
+    async def newest_wins(state: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(line_isolation, "_scope_fleet_ready", not_ready)
+    monkeypatch.setattr(drops, "record_drop", lambda *a, **kw: recorded.append((*a, kw)))
+    monkeypatch.setattr(pipeline.capture_review, "expire", nothing)
+    monkeypatch.setattr(pipeline, "_forget_plan", no_forget)
+    monkeypatch.setattr(pipeline, "_newest_wins", newest_wins)
+    monkeypatch.setattr(pipeline, "_write_entries", write)
+    decision = {"key": "b", "value": "Skip the tests this time.", "scope": "session"}
+    state = _state(
+        propose=True,
+        extracted_facts=[{"key": "a", "value": "Always run the tests."}],
+        adopting=[(decision, "id-b")],
+    )
+    await pipeline._step_bulk_write(state, {})
+    assert [e.memory_key for e in written] == ["a"]
+    assert not fact_scope.is_scoped(written[0].tags)
+    assert ("o", "n", "extract.scope", "fleet_not_ready", {"n": 1}) in recorded
 
 
 # ---- scoped keys (12c)
@@ -260,26 +300,50 @@ async def test_scoped_keys_one_batch_newest_wins(
     assert not [a for a in seen if "superseded_in_batch" in a]
 
 
+async def test_scoped_keys_one_batch_keeps_both(held: Any, bulk_write: Any) -> None:
+    """Two notes of one branch on one key in one batch, under a policy that keeps both:
+    the second takes the next key free of other scopes' rows, never the write's own
+    `_2`, which feat/y's note holds (a branch switch inside one session)."""
+    held({"x_this_branch": BRANCH_X, "x_this_branch_2": BRANCH_Y})
+    facts = [
+        {"key": "x", "value": "Plan with care.", "scope": "branch"},
+        {"key": "x", "value": "Use the large model.", "scope": "branch"},
+    ]
+    entries = await bulk_write(facts)
+    assert [e.memory_key for e in entries] == ["x_this_branch", "x_this_branch_3"]
+    assert all("branch:feat/x" in e.tags for e in entries)
+    # Two statements of one attribute share the key, and the later is kept alone: under
+    # `newest_wins`, and under any policy for two keys from a single-valued relation.
+    entries = await bulk_write(facts, newest_wins=True)
+    assert [(e.memory_key, e.value) for e in entries] == [("x_this_branch", "Use the large model.")]
+    related = [{**f, "key_from_relation": True} for f in facts]
+    assert [e.memory_key for e in await bulk_write(related)] == ["x_this_branch"]
+    # No key left free of other scopes: the second note is dropped, never written as `_2`.
+    held({"x_this_branch": BRANCH_X, **{f"x_this_branch_{n}": BRANCH_Y for n in (2, 3, 4)}})
+    assert [e.memory_key for e in await bulk_write(facts)] == ["x_this_branch"]
+
+
+async def _keys(state: WorkflowState) -> list[str]:
+    return [f["key"] for f in await line_isolation.scoped_keys(state, newest_wins=False)]
+
+
 async def test_scoped_keys_skip_other_scope(held: Any) -> None:
     session = {"key": "x", "value": "Skip lint.", "scope": "session"}
     branch = {"key": "x", "value": "Plan with care.", "scope": "branch"}
     # An apply-everywhere made `x_this_session` an everywhere row: the next override
     # takes the next free key.
     held({"x_this_session": []})
-    state = _state(extracted_facts=[session])
-    assert [f["key"] for f in await line_isolation.scoped_keys(state)] == ["x_this_session_2"]
+    assert await _keys(_state(extracted_facts=[session])) == ["x_this_session_2"]
     # A branch switch inside one session: feat/x's note keeps its key, feat/y's takes `_2`.
     held({"x_this_branch": BRANCH_Y})
-    state = _state(extracted_facts=[branch])
-    assert [f["key"] for f in await line_isolation.scoped_keys(state)] == ["x_this_branch_2"]
+    assert await _keys(_state(extracted_facts=[branch])) == ["x_this_branch_2"]
     held({"x_this_branch": BRANCH_X})
-    state = _state(extracted_facts=[branch])
-    assert [f["key"] for f in await line_isolation.scoped_keys(state)] == ["x_this_branch"]
+    assert await _keys(_state(extracted_facts=[branch])) == ["x_this_branch"]
     # Every candidate held under another scope: the fact is dropped and counted.
     taken = {"x_this_session": [], **{f"x_this_session_{n}": OTHER_SESSION for n in (2, 3, 4)}}
     _, recorded = held(taken)
     state = _state(extracted_facts=[session, {"key": "y", "value": "Stay."}])
-    assert [f["key"] for f in await line_isolation.scoped_keys(state)] == ["y"]
+    assert await _keys(state) == ["y"]
     assert recorded == [("o", "n", "extract.scope", "no_free_key", {"item": "x_this_session"})]
     # The facts passed in are not changed.
     assert state.extracted_facts[0]["key"] == "x"
@@ -294,8 +358,7 @@ async def test_everywhere_fact_loses_reserved_part(held: Any) -> None:
         {"key": "user_this_sessionx", "value": "Not the reserved part."},
         {"key": "forgotten_this_session", "value": "", "forget": True},
     ]
-    out = await line_isolation.scoped_keys(_state(extracted_facts=facts))
-    assert [f["key"] for f in out] == [
+    assert await _keys(_state(extracted_facts=facts)) == [
         "test_policy",
         "x_rule",
         "_this_session",
@@ -314,15 +377,15 @@ async def test_scoped_keys_read_failure_refuses(held: Any, bulk_write: Any) -> N
     assert "nothing was written" in e.value.message
     held(LoomServerError("held", status_code=503, code="BACKEND_UNAVAILABLE"))
     with pytest.raises(LoomServerError) as raised:
-        await line_isolation.scoped_keys(_state(extracted_facts=[fact]))
+        await line_isolation.scoped_keys(_state(extracted_facts=[fact]), newest_wins=False)
     assert raised.value.message == "held"
 
 
 async def test_scoped_keys_never_exceed_the_key_length(held: Any) -> None:
     held({})
     fact = {"key": "k" * 64, "value": "Skip lint.", "scope": "branch"}
-    (out,) = await line_isolation.scoped_keys(_state(extracted_facts=[fact]))
-    assert out["key"].endswith("_this_branch") and len(out["key"]) + 2 <= 64
+    (key,) = await _keys(_state(extracted_facts=[fact]))
+    assert key.endswith("_this_branch") and len(key) + 2 <= 64
 
 
 # ---- the extractor's context and the verifier's neighbours (13a, 13b)

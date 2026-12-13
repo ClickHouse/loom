@@ -103,6 +103,14 @@ async def _hit(
     return dict(hit)
 
 
+# The fields a write answers or sends that its row reads back with.
+_ROW_FIELDS = ("memory_id", "value", "version", "pinned", "tags", "content_sha256", "session_id")
+
+
+def _row_fields(row: dict[str, Any]) -> dict[str, Any]:
+    return {f: row[f] for f in _ROW_FIELDS}
+
+
 async def _get(
     client: httpx.AsyncClient, me: dict[str, str], key: str, session_id: str = "-"
 ) -> dict[str, Any]:
@@ -464,7 +472,7 @@ async def test_scoped_write_beside_pinned_everywhere_is_stored(client, me, mint_
         Authorization=f"Bearer {admin}",
     )
     rule = "Always use 2-space indentation"
-    await _ok(client, "memory.pin", _here(me, memory_key="indent", value=rule))
+    pin = await _ok(client, "memory.pin", _here(me, memory_key="indent", value=rule))
     await _searchable(client, me, rule, {"indent"})
     close = "Always use 2-space indentation throughout the project"
     refused = await client.post(
@@ -474,9 +482,21 @@ async def test_scoped_write_beside_pinned_everywhere_is_stored(client, me, mint_
 
     kept = await _set(client, me, "indent_here", close, SESSION, session_id="sess-pin1")
     assert kept["conflict_verdict"] == "clear", kept
-    assert (await _get(client, me, "indent_here", "sess-pin1"))["fact_scope"] == "session"
+    # Both rows read back as their writes answered them; the pin is untouched. An
+    # everywhere row carries no `fact_scope`.
+    pinned = await _get(client, me, "indent")
+    sent = {"value": rule, "tags": [], "session_id": "-"}
+    assert _row_fields(pinned) == _row_fields({**pin, **sent}) and pinned["pinned"] is True
+    assert "fact_scope" not in pinned
+    here = await _get(client, me, "indent_here", "sess-pin1")
+    sent = {"value": close, "tags": SESSION, "session_id": "sess-pin1"}
+    assert _row_fields(here) == _row_fields({**kept, **sent})
+    assert here["fact_scope"] == "session"
 
     applied = await client.post(
         "/v1/memory.apply_everywhere", json={"org": me["org"], "memory_id": kept["memory_id"]}
     )
     assert applied.status_code == 409 and "PINNED_CONFLICT" in applied.text, applied.text[:400]
+    # The refused apply changed neither row: every field reads as before.
+    assert await _get(client, me, "indent_here", "sess-pin1") == here
+    assert await _get(client, me, "indent") == pinned

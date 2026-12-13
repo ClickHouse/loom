@@ -2795,7 +2795,10 @@ person. Tags match as stored, case-sensitively.
   writer holds, since bulk_set would write it as a new version of that row
   (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,
   then `_2` to `_4`, and is dropped (`extract.scope`, `no_free_key`) when all four are
-  held by other scopes. An everywhere fact loses a reserved part the model copied. A
+  held by other scopes. Two scoped facts of one batch share a key only when the batch
+  keeps the later alone (`newest_wins`, or both keyed from a single-valued relation);
+  otherwise the second takes the next free key, since bulk_set's own `_2` checks only
+  the batch. An everywhere fact loses a reserved part the model copied. A
   failed key read refuses the capture (`BACKEND_UNAVAILABLE`) rather than write a fact
   over a row of another scope.
 - **One scope.** Every step that lets one row absorb, fold, deduplicate or replace

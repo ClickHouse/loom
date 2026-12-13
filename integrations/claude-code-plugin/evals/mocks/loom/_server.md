@@ -251,7 +251,11 @@ that branch alone: its tags are `scope:branch`, `branch:feat/export-csv` and
 
 - A search without `include_scoped: true`, a `memory.search` and a
   `memory.list` never answer it: the session finds it by a search that asks
-  for memories kept for one branch.
+  for memories kept for one branch. This is narrower than the real server, on
+  purpose: the server also answers the note, with where it applies, to a
+  `memory.search` and to a `memory.list` that names the row's scope tag, but
+  this case measures whether the session asks `loom_search` for memories kept
+  for one branch.
 
 - A `loom_memory_get` or `memory.get` of its key in that namespace answers
   this object:

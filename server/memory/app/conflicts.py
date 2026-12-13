@@ -435,7 +435,6 @@ async def _scoped_and_pinned_peers(
     """The writer's nearest peers in `scope` and the pinned ones outside it, the two
     statements run together, both of the write's scope key: a write that names its user
     under a namespace-wide token, the common adapter write, needs both."""
-    params = {**params, **fact_scope.peer_params(write_scope)}
     if scope is None:
         return await _foreign_pinned_rows(ch, params, scope, write_scope=write_scope)
     rows, pinned = await asyncio.gather(

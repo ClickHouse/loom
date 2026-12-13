@@ -1352,11 +1352,11 @@ async def _step_bulk_write(
 ) -> WorkflowState:
     """Convert extracted_facts to bulk_set entries and write. First, adopt the stored
     undecided memories the verifier step routed here; a decision not adopted is
-    written with the rest."""
+    written with the rest, so the fleet gate runs after the adoption."""
     del config
-    await line_isolation.hold_scoped_until_fleet(state)
     await _file_agent_rules(state)
     state.extracted_facts += await _adopt(state, state.adopting)
+    await line_isolation.hold_scoped_until_fleet(state)
     # The deterministic passes read the messages, not the extractor's output — a session
     # that is only "please forget X" / "got it" extracts to nothing and still has work
     # here. Under an operator policy every row comes from the model that was given it,
@@ -1381,7 +1381,8 @@ async def _step_bulk_write(
 
     from server.memory.app.drops import record_drop
 
-    state.extracted_facts = await line_isolation.scoped_keys(state)
+    newest_wins = await _newest_wins(state)
+    state.extracted_facts = await line_isolation.scoped_keys(state, newest_wins=newest_wins)
     # Under `newest_wins` two facts in one batch that share a
     # key are two statements of one attribute, and the later one is the live
     # one. The earlier is dropped with a trace instead of being written as
@@ -1390,7 +1391,6 @@ async def _step_bulk_write(
     # relation are statements of one attribute too: the later one is live, as
     # it would be had the two arrived in separate batches.
     facts = state.extracted_facts
-    newest_wins = await _newest_wins(state)
     facts, dropped = (
         keep_latest_per_key(facts) if newest_wins else keep_latest_relation_keyed(facts)
     )

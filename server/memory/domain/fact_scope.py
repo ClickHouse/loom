@@ -87,15 +87,16 @@ def is_scoped(tags: Iterable[str]) -> bool:
     return fact_scope_of(tags) != "everywhere"
 
 
-def _first(tags: Iterable[str], prefix: str) -> str:
-    return next((t[len(prefix) :] for t in map(str, tags) if t.startswith(prefix)), "")
+def tag_value(tags: Iterable[str], prefix: str, default: str = "") -> str:
+    """The rest of the first tag with `prefix`; `default` when no tag has it."""
+    return next((t[len(prefix) :] for t in map(str, tags) if t.startswith(prefix)), default)
 
 
 def wire_of(tags: Iterable[str]) -> tuple[FactScope, str]:
     """(scope, branch) as a read serves them: the branch of a branch row, else ""."""
     tags = [str(t) for t in tags]
     scope = fact_scope_of(tags)
-    return scope, _first(tags, BRANCH_PREFIX) if scope == "branch" else ""
+    return scope, tag_value(tags, BRANCH_PREFIX) if scope == "branch" else ""
 
 
 def kept_tags(tags: Sequence[str]) -> list[str]:
@@ -215,27 +216,17 @@ def scope_mark(kind: str) -> str:
     return SCOPE_MARK.get(kind, "")
 
 
-def _value_of(tags: Sequence[str], prefix: str) -> str | None:
-    """The rest of the first tag with `prefix`; None when no tag has it."""
-    return next((t[len(prefix) :] for t in tags if t.startswith(prefix)), None)
-
-
 def scope_key(tags: Iterable[str], session: str) -> tuple[str, ...]:
     """Which rows a row with `tags`, written in `session`, is one scope with: its session
     lineage (its `lineage:` tag, else its session id as ClickHouse `lower` folds it), its
     repository and branch, its person, or everywhere. `scope_id_sql` is its twin."""
     held = [str(t) for t in tags]
     if "scope:session" in held:
-        lineage = _value_of(held, LINEAGE_PREFIX)
-        return ("session", ascii_lower(session) if lineage is None else lineage)
+        return ("session", tag_value(held, LINEAGE_PREFIX, ascii_lower(session)))
     if "scope:branch" in held:
-        return (
-            "branch",
-            _value_of(held, REPO_PREFIX) or "",
-            _value_of(held, BRANCH_PREFIX) or "",
-        )
+        return ("branch", tag_value(held, REPO_PREFIX), tag_value(held, BRANCH_PREFIX))
     if "scope:person" in held:
-        return ("person", _value_of(held, PERSON_PREFIX) or "")
+        return ("person", tag_value(held, PERSON_PREFIX))
     return EVERYWHERE_KEY
 
 

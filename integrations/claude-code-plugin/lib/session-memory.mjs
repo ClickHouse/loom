@@ -69,6 +69,7 @@ import {
   hookLine,
   pathUnder,
   redactHead,
+  redactSecrets,
   resolveToken,
   toolImageTurn,
 } from "./loom-client.mjs";
@@ -455,7 +456,11 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     run_id: sessionRunId(sessionId),
     messages,
     ...(context.length ? { last_messages: context } : {}),
-    extra_tags: [`source:${hookClient()}`, ...(scope.tags || []), ...lineTags(opts.line ?? hookLine(payload))],
+    extra_tags: [
+      `source:${hookClient()}`,
+      ...(scope.tags || []),
+      ...lineTags(opts.line ?? hookLine(payload), (v) => redactSecrets(v, token)),
+    ],
     observation_date: String(endedAt).slice(0, 10),
     defer: true,
     // The text this session's Loom calls carried: restating it is an echo.

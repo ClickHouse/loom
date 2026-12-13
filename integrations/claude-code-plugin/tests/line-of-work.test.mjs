@@ -89,6 +89,9 @@ test("lineOf: the repository, its branch and the session's lineage", () => {
   };
   assert.equal(lineOf({ session_id: "S" }, failing).lineage, "s");
   assert.ok(LINEAGE_RE.test("cc-1a2b:3.c_d"));
+  // The server reads a lineage only from a letter or digit on.
+  assert.ok(!LINEAGE_RE.test("-x") && !LINEAGE_RE.test(":x"));
+  assert.equal(lineOf({ session_id: "_s" }, deps("", "")).lineage, "");
 });
 
 test("lineHeaders: each part only when known, a branch only beside a repository", () => {
@@ -113,6 +116,9 @@ test("lineTags: the branch, and the lineage only when the session continues anot
   assert.deepEqual(lineTags({ ...line, repo: "" }), ["lineage:s-1"]);
   assert.deepEqual(lineTags({ ...line, branch: "", lineage: "" }), []);
   assert.deepEqual(lineTags(null), []);
+  // A value the redactor changes is not sent, as `lineHeaders` leaves it out.
+  const redact = (v) => (v === "feat/x" ? "[redacted]" : v);
+  assert.deepEqual(lineTags(line, redact), ["lineage:s-1"]);
 });
 
 test("hookLine is read once per session and checkout", () => {

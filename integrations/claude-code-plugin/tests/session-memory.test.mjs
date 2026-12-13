@@ -491,6 +491,13 @@ test("SessionEnd body from a transcript carries no captured secret", () => {
   assert.ok(wire.includes("[redacted]"));
 });
 
+test("a branch named after a token is not sent as a capture tag", () => {
+  const line = { repo: "repo:0a1b2c3d4e", branch: `fix/${GH_TOKEN}`, lineage: "s1", session: "s2" };
+  const body = sessionMemoryBody(scope, { session_id: "s2" }, transcriptTurns(objs), { line });
+  assert.deepEqual(body.extra_tags, ["source:claude-code", "project:loom", "lineage:s1"]);
+  assert.ok(!JSON.stringify(body).includes(GH_TAIL.toLowerCase()));
+});
+
 test("SessionEnd body from the journal carries no captured secret, even at the clip edge", () => {
   const pad = "x".repeat(40);
   const rows = parseJournal(

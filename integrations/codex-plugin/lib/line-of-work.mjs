@@ -10,7 +10,8 @@
 // session. Imports nothing; the git, scope and lineage readers are passed in.
 
 export const BRANCH_RE = /^[a-z0-9._/+-]{1,200}$/;
-export const LINEAGE_RE = /^[a-z0-9_.:-]{1,128}$/;
+// As the server parses `X-Loom-Lineage` (`request_repo._LINEAGE`).
+export const LINEAGE_RE = /^[a-z0-9][a-z0-9_.:-]{0,127}$/;
 
 /** A branch name as the server reads it: trimmed and lowercased, "" when it
  *  does not fit BRANCH_RE (`fact_scope.normalize_branch`). */
@@ -86,14 +87,17 @@ export function lineHeaders(line, redact = (s) => s) {
 
 /** The tags a capture of `line` carries beside its scope's: `branch:<b>` on a
  *  branch, and `lineage:<id>` when the session continues another (its own id
- *  is the capture's `session_id` already). */
-export function lineTags(line) {
+ *  is the capture's `session_id` already), each only when `redact` leaves it
+ *  as it is, as `lineHeaders` sends them. */
+export function lineTags(line, redact = (s) => s) {
   const tags = [];
-  const branch = line?.repo ? normalizeBranch(line.branch) : "";
-  if (branch) tags.push(`branch:${branch}`);
+  const put = (prefix, value) => {
+    if (value && redact(value) === value) tags.push(prefix + value);
+  };
+  put("branch:", line?.repo ? normalizeBranch(line.branch) : "");
   const lineage = String(line?.lineage ?? "");
   if (LINEAGE_RE.test(lineage) && lineage !== String(line?.session ?? "").toLowerCase()) {
-    tags.push(`lineage:${lineage}`);
+    put("lineage:", lineage);
   }
   return tags;
 }
