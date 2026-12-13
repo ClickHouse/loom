@@ -944,11 +944,10 @@ async def _progress(
 
 async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
     """The branch is built: `git_head`, the stamps and the stage, as a full build's last
-    slice, then the cursor."""
+    slice, then the cursor, then the carried-from marker."""
     from server.code.app.index.bootstrap import finish_first_index
 
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
-    await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
     # The head is written next, with the seed's own detail: a cursor of `finish` over a head
     # that carries it is this build publishing, not another build's finish (`publishing`).
     await repo.set_state(
@@ -966,4 +965,7 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
         "",
         detail=json.dumps({"built_from": base_ns, "at": int(time.time())}),
     )
+    # Last: until the cursor is clear a resume at `finish` can still give up, and the
+    # give-up drops the base's owed state only through this marker (`_drop_carried`).
+    await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
     return {"done": files, "total": files, "stage": stage}

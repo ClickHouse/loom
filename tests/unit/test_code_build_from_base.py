@@ -1685,3 +1685,32 @@ async def test_a_carry_that_stops_part_way_is_dropped_by_the_next_give_up(stop_a
 
     assert _inherited(repo) == []
     assert not await repo.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY)
+
+
+async def test_a_finish_that_stops_keeps_the_carried_marker_for_a_give_up() -> None:
+    """`_finish` clears the marker after the state is the namespace's own, not before: a
+    resume at `finish` that gives up (the fleet fell below the gate, or a reader was added)
+    drops the base's owed state only while the marker is there. Every write of the finish
+    is a stop point."""
+
+    def world() -> dict[str, dict[str, Any]]:
+        rows = {k: {"value": v, "detail": d} for k, (v, d) in _INHERITED.items()}
+        rows[seed.CARRIED_FROM_KEY] = {"value": "code-main"}
+        rows[seed.CURSOR_KEY] = {"value": seed.DEPENDENTS, "detail": "{}"}
+        return {"code-feat": rows}
+
+    whole = _Stopping(world())
+    await seed._finish(whole, _cfg(), "c" * 40, "code-main")
+    assert not await whole.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY)
+
+    for stop_at in range(1, whole.calls + 1):
+        repo = _Stopping(world(), stop_at)
+        with pytest.raises(RuntimeError, match="stopped"):
+            await seed._finish(repo, _cfg(), "c" * 40, "code-main")
+        assert await repo.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY) == "code-main", (
+            stop_at
+        )
+
+        repo.stop_at = 0
+        await seed._give_up(repo, _cfg(), "a replica that does not gate is serving")
+        assert _inherited(repo) == [], stop_at
