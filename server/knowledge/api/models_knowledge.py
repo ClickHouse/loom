@@ -456,8 +456,7 @@ class KnowledgeSearchInput(BaseModel):
     # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
     # bound.
     until: AwareDatetime | None = None
-    # At most this many hits are returned (1-100), and with `glossary` up to a quarter
-    # more (at least one) after them.
+    # At most this many hits are returned (1-100).
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
     # "this" → input.namespace only; "all_mine" → also the caller's own
     # namespaces, up to `knowledge_search_max_namespaces`. Ignored when
@@ -634,10 +633,11 @@ GlossaryStatus = Literal["expanded", "no_match", "ambiguous", "capped", "timed_o
 
 
 class GlossaryResult(BaseModel):
-    # What `glossary` did: `expanded` (the compared namespaces name one definition; the
-    # passages that hold its other names were added, which may be none), `no_match` (the
-    # query names no governed definition), `ambiguous` (the first definition the query
-    # names has different values in the compared namespaces), `capped` (a compared
+    # What `glossary` did: `expanded` (the compared namespaces agree on every name the
+    # query holds; passages that hold the definition's other names were added within
+    # `top_k`, which may be none), `no_match` (the query names no governed definition),
+    # `ambiguous` (a name the query holds has different values in two compared
+    # namespaces), `capped` (a compared
     # namespace holds more than `memory_shared_definitions_max` definitions), `timed_out`
     # (matching ran out of its work bound or past `memory_term_leg_wait_ms`) or `failed`
     # (reading a compared namespace's definitions, or the pass over the other names,
@@ -700,6 +700,18 @@ class KnowledgeSearchOutput(BaseModel):
     code_note: str = ""
     # What the request's `glossary` did; absent when the request did not send it.
     glossary: GlossaryResult | None = None
+    # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
+    # these hits miss the query (a knowledge gap), which the glossary judges again.
+    _query_vec: list[float] = PrivateAttr(default_factory=list)
+    _missed: bool = PrivateAttr(default=False)
+
+    @property
+    def query_vec(self) -> list[float]:
+        return self._query_vec
+
+    @property
+    def missed(self) -> bool:
+        return self._missed
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -70,6 +70,10 @@ async def _expanded(a: Any, query: str, **body: Any) -> dict[str, Any]:
     return found
 
 
+def _keys(hits: Iterable[dict[str, Any]]) -> list[tuple[str, int]]:
+    return [(h["source_uri"], h["chunk_idx"]) for h in hits]
+
+
 def _uris(hits: Iterable[dict[str, Any]]) -> list[str]:
     return [h["source_uri"] for h in hits]
 
@@ -79,9 +83,10 @@ async def test_an_alias_brings_in_the_passages_that_spell_the_term_out(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Fails when a spelled-out passage is missed with the option on or found with it off,
-    when an added passage displaces or precedes an ordinary hit, when a passage the
-    ordinary hits hold or one with part of a name is added, when more than a quarter of
-    `top_k` is added, or when the receipt does not name the definition."""
+    when an added passage precedes an ordinary hit or displaces one the lexical or
+    exact-key leg matched, when the answer holds more than `top_k` hits, when a passage
+    the ordinary hits hold or one with part of a name is added, when more than a quarter
+    of `top_k` is added, or when the receipt does not name the definition."""
     async with _agent(control_plane_url, mint_test_token, "glossary-alias") as a:
         await _define(a)
         query, mode = "what is our ARR", {"search_mode": "lexical", "top_k": 8}
@@ -106,9 +111,29 @@ async def test_an_alias_brings_in_the_passages_that_spell_the_term_out(
         assert receipt[0]["version"] > 0 and receipt[0]["promotion_event"]
         assert len(receipt[0]["content_sha256"]) == 64
 
-        # A quarter of a page of one is still one passage, after the ordinary hit.
+        # A full page of hits that match the query's words gets nothing added.
         one = await _expanded(a, query, search_mode="lexical", top_k=1)
-        assert [bool(h.get("glossary_name", "")) for h in one["results"]] == [False, True]
+        assert _keys(one["results"]) == _keys(
+            (await _search(a, query, search_mode="lexical", top_k=1))["results"]
+        )
+        assert not any(h.get("glossary_name") for h in one["results"])
+
+        # A full hybrid page: an added passage takes the place of the lowest hit only the
+        # vector leg found, and every hit the lexical or exact-key leg matched stays.
+        hybrid = {"search_mode": "hybrid", "top_k": 4}
+        full = (await _search(a, query, **hybrid))["results"]
+        assert len(full) == 4
+        mixed = await _expanded(a, query, **hybrid)
+        served = mixed["results"]
+        assert len(served) == 4
+        ordinary_kept = _keys(h for h in served if not h.get("glossary_name"))
+        assert ordinary_kept == [k for k in _keys(full) if k in ordinary_kept]
+        direct = _keys(h for h in full if h["lexical_score"] > 0 or h["keys_matched"])
+        assert set(direct) <= set(ordinary_kept)
+        vector_only = [h for h in full if h["lexical_score"] <= 0 and not h["keys_matched"]]
+        if vector_only and SPELLED - set(_uris(full)):
+            assert [bool(h.get("glossary_name")) for h in served][-1]
+            assert _keys([vector_only[-1]])[0] not in ordinary_kept
 
         # Room for four, and three passages hold a whole name: the one that holds a word
         # of the term only stays out.

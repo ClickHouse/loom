@@ -2950,8 +2950,8 @@ by its term or an alias also returns the passages that hold one of the definitio
 other names.
 
 ```bash
-loom call knowledge.search query="how is ARR computed" glossary=true \
-  'glossary_namespaces=["finance","sales"]'
+loom call knowledge.search query="how is ARR computed" glossary:=true \
+  'glossary_namespaces:=["finance","sales"]'
 ```
 
 `glossary_namespaces` lists the namespaces whose definitions are compared, at most 8
@@ -2959,35 +2959,39 @@ loom call knowledge.search query="how is ARR computed" glossary=true \
 alone. Each must be one the caller may read: one it may not refuses the call with 403,
 as [`namespaces`](#searching) does, before anything is searched. The query is matched
 against each namespace's definitions as `memory.search` matches them for its term leg,
-under the term leg's limits for each, while the ordinary search runs. When the query
-names several definitions in a namespace, the first it names is that namespace's.
+under the term leg's limits for each, while the ordinary search runs. Every name the
+query holds must have the same value in each namespace that defines it; the definition
+expanded is the first named in the first namespace that names one.
 
-When the namespaces name one definition (the same value, in one namespace or several),
-one more lexical pass searches the definition's other names under the request's filters
-and namespaces, but not `match: "all"`: the passages it looks for lack the name the
-query used. It skips a name a definition promoted later took from this one, and a name
-too short for the lexical index. The pass embeds its query as any search does, so an
-expanded search makes one more embedder call. Of its hits, those whose text holds a
+One more lexical pass then searches the definition's other names under the request's
+filters and namespaces, but not `match: "all"`: the passages it looks for lack the name
+the query used. It skips a name a definition promoted later took from a copy, and a
+name too short for the lexical index. It ranks by the names' words and reuses the
+query's vector, so it adds no embedder call. Of its hits, those whose text holds a
 whole name and that the ordinary hits do not hold (with `collapse_sections`, no hit of
 the same section) are added after the ordinary hits, at most a quarter of `top_k` and at
-least one, so an answer can hold more than `top_k` hits. Each added hit carries the name
-it holds in `glossary_name`, a field an ordinary hit does not carry. An added hit
-carries no `span`. A query the ordinary hits miss is recorded as a
-[knowledge gap](#knowledge-gaps) as it is without the option, whatever the glossary adds.
+least one. The answer stays within `top_k`: an added passage fills an empty slot, or
+takes the place of the lowest-ranked hit that neither the lexical nor the exact-key leg
+matched. A hit that matched the query's words or keys is never displaced, so a page
+full of such hits gets nothing added. Each added hit carries the name it holds in
+`glossary_name`, a field an ordinary hit does not carry, and keeps the pass's lexical
+`score`. An added hit carries no `span`. A query is recorded as a
+[knowledge gap](#knowledge-gaps) only when the ordinary hits miss it and the glossary
+adds nothing.
 
 The answer's `glossary` block says what was done. Each entry of its `definitions` is a
 receipt: the `namespace` the definition is shared in, its `memory_key`, the `version` of
 its shared copy, the `promotion_event` that wrote it and the `content_sha256` of the
 value read. `status` is one of:
 
-| Status      | Meaning                                                                                                                                        | Added                      |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `expanded`  | The compared namespaces name one definition; `definitions` holds each namespace's copy of it. The passages found are added, which may be none. | Up to a quarter of `top_k` |
-| `no_match`  | The query names no governed definition.                                                                                                        | No                         |
-| `ambiguous` | The first definition the query names has different values in the compared namespaces; `definitions` holds each.                                | No                         |
-| `capped`    | A compared namespace holds more than `memory_shared_definitions_max` definitions; one left unread may name it differently.                     | No                         |
-| `timed_out` | Matching in a compared namespace ran out of its work bound, or was not done `memory_term_leg_wait_ms` after the ordinary search.               | No                         |
-| `failed`    | Reading a compared namespace's definitions, or the pass over the other names, failed.                                                          | No                         |
+| Status      | Meaning                                                                                                                                                                             | Added                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `expanded`  | The compared namespaces agree on every name the query holds; `definitions` holds each namespace's copy of the definition expanded. The passages found are added, which may be none. | Up to a quarter of `top_k`, within it |
+| `no_match`  | The query names no governed definition.                                                                                                                                             | No                                    |
+| `ambiguous` | A name the query holds has different values in two compared namespaces; `definitions` holds each alternative.                                                                       | No                                    |
+| `capped`    | A compared namespace holds more than `memory_shared_definitions_max` definitions; one left unread may name it differently.                                                          | No                                    |
+| `timed_out` | Matching in a compared namespace ran out of its work bound, or was not done `memory_term_leg_wait_ms` after the ordinary search.                                                    | No                                    |
+| `failed`    | Reading a compared namespace's definitions, or the pass over the other names, failed.                                                                                               | No                                    |
 
 The answer under `capped`, `timed_out` or `failed` is the ordinary one; the search does
 not fail. Nothing is stored: each search reads the definitions and the caller's grants

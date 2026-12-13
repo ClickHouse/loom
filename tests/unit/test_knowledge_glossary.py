@@ -69,12 +69,29 @@ def test_glossary_namespaces_without_glossary_are_refused() -> None:
 ARR = {"term": "annual recurring revenue", "aliases": ["ARR", "bookings"], "body": "Yearly."}
 
 
+def _definition(key: str, value: Any, sha: str) -> SharedDefinition:
+    return SharedDefinition(key, value, ("o", "n"), datetime.now(UTC), "event-1", 1, sha * 64)
+
+
 def _named_arr(kept: list[str]) -> NamedDefinitions:
     """ARR's definition as the term leg serves it, holding `kept` of its names."""
-    d = SharedDefinition(
-        "definition/arr", ARR, ("o", "n"), datetime.now(UTC), "event-1", 1, "a" * 64
-    )
+    d = _definition("definition/arr", ARR, "a")
     return NamedDefinitions("complete", [d], {d.memory_key: kept})
+
+
+def _hit(uri: str, *, lexical: float = 0.0, name: str = "") -> Any:
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    return _SearchHit(
+        source_uri=uri,
+        chunk_idx=0,
+        content=uri,
+        tags=[],
+        distance=0.5,
+        similarity=0.5,
+        lexical_score=lexical,
+        glossary_name=name,
+    )
 
 
 def _ordinary() -> Any:
@@ -92,7 +109,7 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     async def compared(input: KnowledgeSearchInput) -> list[str]:
         return input.glossary_namespaces or [input.namespace]
 
-    async def added(input: Any, served: Any, names: list[str]) -> list[Any]:
+    async def added(input: Any, output: Any, names: list[str], room: int) -> list[Any]:
         passes.append(names)
         return []
 
@@ -151,23 +168,6 @@ async def test_matching_runs_while_the_ordinary_search_does(
     assert searched == [["annual recurring revenue"]]
 
 
-async def test_a_name_another_definition_took_is_not_searched(
-    searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the pass searches a name the definition's value holds but a definition
-    promoted later took from it (`bookings` here)."""
-
-    async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
-        return _named_arr(["annual recurring revenue", "ARR"])
-
-    monkeypatch.setattr(glossary_search, "named_definitions", named)
-    got: Any = await glossary_search.search(
-        _input(query="what is our ARR", glossary=True), _ordinary()
-    )
-    assert got.glossary.status == "expanded"
-    assert searched == [["annual recurring revenue"]]
-
-
 def test_the_names_searched_are_those_the_query_lacks_and_the_index_holds() -> None:
     names = ["annual recurring revenue", "ARR", "Annual Recurring Revenue", "AR"]
     # `ARR` is in the query, the second spelling folds onto the first, `AR` is too short
@@ -200,7 +200,7 @@ async def test_a_failed_pass_over_the_other_names_leaves_the_ordinary_answer(
     async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
         return _named_arr(["annual recurring revenue", "ARR"])
 
-    async def broken(input: Any, served: Any, names: list[str]) -> list[Any]:
+    async def broken(input: Any, output: Any, names: list[str], room: int) -> list[Any]:
         raise RuntimeError("lexical read failed")
 
     monkeypatch.setattr(glossary_search, "named_definitions", named)
@@ -274,3 +274,200 @@ def test_an_ordinary_hit_carries_no_glossary_name() -> None:
     assert "glossary_name" not in _SearchHit(**fields, similarity=0.5).model_dump()
     added = _SearchHit(**fields, similarity=0.5, glossary_name="ARR").model_dump()
     assert added["glossary_name"] == "ARR"
+
+
+def _page(*hits: Any, missed: bool = False) -> KnowledgeSearchOutput:
+    out = KnowledgeSearchOutput(results=list(hits), embedding_model="fake")
+    out._query_vec, out._missed = [0.1, 0.2], missed
+    return out
+
+
+def _arr_defined(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
+        return _named_arr(["annual recurring revenue", "ARR"])
+
+    monkeypatch.setattr(glossary_search, "named_definitions", named)
+
+
+def _passes_add(monkeypatch: pytest.MonkeyPatch, *uris: str) -> list[int]:
+    """Each pass returns the passages `uris`, cut to the room it is given; the rooms
+    asked for are listed."""
+    rooms: list[int] = []
+
+    async def added(input: Any, output: Any, names: list[str], room: int) -> list[Any]:
+        rooms.append(room)
+        return [_hit(u, name="annual recurring revenue") for u in uris][:room]
+
+    monkeypatch.setattr(glossary_search, "_added", added)
+    return rooms
+
+
+def _served(page: Any) -> list[tuple[str, bool]]:
+    return [(h.source_uri, bool(h.glossary_name)) for h in page.results]
+
+
+async def test_an_added_passage_takes_the_place_of_a_hit_only_the_vector_leg_found(
+    searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer holds more than `top_k` hits, or when an added passage
+    displaces a hit the lexical or exact-key leg matched rather than the lowest-ranked
+    hit only the vector leg found."""
+    _arr_defined(monkeypatch)
+    rooms = _passes_add(monkeypatch, "spelled-1", "spelled-2")
+    full = _page(
+        _hit("direct-1", lexical=2.0),
+        _hit("vector-1"),
+        _hit("direct-2", lexical=1.0),
+        _hit("vector-2"),
+    )
+    got: Any = await glossary_search.search(
+        _input(query="what is our ARR", glossary=True, top_k=4), lambda _: _async(full)
+    )
+    assert rooms == [1]  # a quarter of 4
+    assert _served(got) == [
+        ("direct-1", False),
+        ("vector-1", False),
+        ("direct-2", False),
+        ("spelled-1", True),
+    ]
+
+
+async def test_a_page_full_of_direct_matches_gets_nothing_added(
+    searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a passage displaces a hit that matched the query's words, or when the
+    pass runs with no room to add to."""
+    _arr_defined(monkeypatch)
+    rooms = _passes_add(monkeypatch, "spelled-1")
+    full = _page(_hit("direct-1", lexical=2.0), _hit("direct-2", lexical=1.0))
+    got: Any = await glossary_search.search(
+        _input(query="what is our ARR", glossary=True, top_k=2), lambda _: _async(full)
+    )
+    assert rooms == [] and got.glossary.status == "expanded"
+    assert _served(got) == [("direct-1", False), ("direct-2", False)]
+
+
+async def test_an_empty_slot_is_filled_before_any_hit_is_displaced(
+    searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _arr_defined(monkeypatch)
+    _passes_add(monkeypatch, "spelled-1", "spelled-2")
+    short = _page(_hit("direct-1", lexical=2.0), _hit("vector-1"))
+    got: Any = await glossary_search.search(
+        _input(query="what is our ARR", glossary=True, top_k=8), lambda _: _async(short)
+    )
+    assert _served(got) == [
+        ("direct-1", False),
+        ("vector-1", False),
+        ("spelled-1", True),
+        ("spelled-2", True),
+    ]
+
+
+async def _async(value: Any) -> Any:
+    return value
+
+
+@pytest.mark.parametrize(("added", "recorded"), [(("spelled-1",), False), ((), True)])
+async def test_a_gap_is_judged_on_the_answer_the_glossary_returns(
+    added: tuple[str, ...],
+    recorded: bool,
+    searched: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a query the ordinary hits miss is recorded as a gap although the
+    glossary added a passage, or is not recorded when it added none."""
+    _arr_defined(monkeypatch)
+    _passes_add(monkeypatch, *added)
+    misses: list[str] = []
+    monkeypatch.setattr(
+        glossary_search.gaps_app, "record_miss", lambda **kw: misses.append(kw["query"])
+    )
+    await glossary_search.search(
+        _input(query="what is our ARR", glossary=True), lambda _: _async(_page(missed=True))
+    )
+    assert misses == (["what is our ARR"] if recorded else [])
+
+
+async def test_names_one_namespace_defines_differently_are_ambiguous_whatever_the_first(
+    searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when two namespaces that agree on the first name the query holds (MRR) but
+    define a later one (ARR) differently answer `expanded`, or when the alternatives for
+    ARR are not listed."""
+    mrr = _definition("definition/mrr", {"term": "MRR", "aliases": []}, "m")
+    arr = {
+        "home": _definition("definition/arr", ARR, "a"),
+        "sales": _definition("definition/arr", {"term": "ARR", "aliases": []}, "b"),
+    }
+
+    async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
+        d = arr[namespace]
+        return NamedDefinitions(
+            "complete", [mrr, d], {mrr.memory_key: ["MRR"], d.memory_key: ["ARR"]}
+        )
+
+    monkeypatch.setattr(glossary_search, "named_definitions", named)
+    input = _input(query="MRR and ARR", glossary=True, glossary_namespaces=["home", "sales"])
+    got: Any = await glossary_search.search(input, _ordinary())
+    assert got.glossary.status == "ambiguous" and searched == []
+    listed = {(d.namespace, d.content_sha256[0]) for d in got.glossary.definitions}
+    assert listed == {("home", "a"), ("sales", "b")}
+
+
+async def test_the_pass_reuses_the_query_vector(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the glossary's pass embeds its own query: it must take the ordinary
+    search's vector, so an expanded search calls the embedder once."""
+    from server.knowledge.app import knowledge_search
+
+    asked: list[Any] = []
+
+    class Checked:
+        output, proofs = _page(), None
+
+        def discard(self) -> None:
+            pass
+
+    async def resolve(input: KnowledgeSearchInput) -> Any:
+        return knowledge_search.SearchRequest(input=input, namespaces=("n",), skipped=())
+
+    async def prepare(org: str, namespaces: list[str]) -> Any:
+        return None
+
+    async def run(request: Any, plan: Any) -> Any:
+        asked.append(request)
+        return Checked()
+
+    monkeypatch.setattr(glossary_search, "resolve_search", resolve)
+    monkeypatch.setattr(glossary_search, "prepare", prepare)
+    monkeypatch.setattr(glossary_search, "run_checked_search", run)
+    await glossary_search._added(_input(query="ARR"), _page(), ["annual"], 1)
+    assert asked[0].query_vec == (0.1, 0.2) and asked[0].gaps is False
+
+
+async def test_a_search_given_a_vector_does_not_embed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `_run_search` embeds the query although its request carries one."""
+    from server.knowledge.app import knowledge_search
+    from server.knowledge.app.source_access import ReadPlan
+
+    class Refusing:
+        model_name = "fake"
+
+        async def embed(self, text: str) -> list[float]:
+            raise AssertionError("embedded although a vector was given")
+
+    async def nothing(*args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(knowledge_search, "get_embedder", lambda: Refusing())
+    monkeypatch.setattr(knowledge_search, "_search_private_first", nothing)
+    request = knowledge_search.SearchRequest(
+        input=_input(query="annual", search_mode="lexical"),
+        namespaces=("n",),
+        skipped=(),
+        query_vec=(0.1, 0.2),
+        gaps=False,
+    )
+    plan = ReadPlan(org="o")
+    checked = await knowledge_search._run_search(request, plan)
+    assert checked.output.query_vec == [0.1, 0.2]
