@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from contextlib import nullcontext
 from typing import Any
 
 from server.auth import machines
@@ -47,7 +48,7 @@ from server.auth.authz import CachedGate
 from server.auth.context import current_auth
 from server.auth.sharing import is_personal
 from server.core import leases, pg, shielded
-from server.core.ch import get_client, own_write_reads
+from server.core.ch import get_client, own_write_reads, statement_timeout
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
@@ -86,6 +87,8 @@ REQUIRED_MIGRATION = 138  # tests/unit/test_proposal_requirement.py ties it to t
 # writes revisions that state none and serves a suite without its documents.
 DOCUMENTS_MIGRATION = 189  # tests/unit/test_knowledge_suites.py ties it to the file
 REQUIREMENT_EVENT = "knowledge.suites.requirement"
+# The TTL of a publish's claim on its namespace's suites, which bounds the work under it.
+_CLAIM_TTL_S = 30
 
 
 async def handle_knowledge_suites_publish(
@@ -125,15 +128,21 @@ async def _publish(
     # Exclusive: the claim ends before the transaction commits, so a second publish
     # could take it and read the head before this one's revision is visible.
     async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
-        # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
-        # reply was lost can no longer land, so the next publish never reads a head that
-        # an older insert then follows with the same revision number.
-        async with leases.holding(name, ttl_s=30, wait_s=5.0, settle_writes=True) as held:
-            if not held:
-                raise OverloadedError(
-                    "another publish to this namespace's suites is being saved; retry shortly"
-                )
-            return await _publish_held(input, keys, prefixes, cases, write)
+        # Under the Postgres authority the transaction sits idle while the claim is taken
+        # and released too: those statements get the bound of the ones under the claim.
+        claim_bound = leases.statement_bound(_CLAIM_TTL_S)
+        with statement_timeout(claim_bound) if write.conn is not None else nullcontext():
+            # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
+            # reply was lost can no longer land, so the next publish never reads a head
+            # that an older insert then follows with the same revision number.
+            async with leases.holding(
+                name, ttl_s=_CLAIM_TTL_S, wait_s=5.0, settle_writes=True
+            ) as held:
+                if not held:
+                    raise OverloadedError(
+                        "another publish to this namespace's suites is being saved; retry shortly"
+                    )
+                return await _publish_held(input, keys, prefixes, cases, write)
 
 
 async def _publish_held(

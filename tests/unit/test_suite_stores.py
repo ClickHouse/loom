@@ -16,7 +16,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import pg, rmt_carry
+from server.core import ch, leases, pg, rmt_carry
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.erasure.store import steps_ledgers, steps_pg
 from server.knowledge.api.models_suites import (
@@ -38,6 +38,8 @@ ADMIN = principal("admin", namespaces=("ns",), subject="lead@example.com", servi
 AT = datetime(2026, 12, 1, 12, 0, 0)
 KEY = "billing/refunds"
 SHA = "a" * 64
+# The real claim: `_Stores` replaces it with one that records its place in the log.
+_HOLDING = leases.holding
 
 
 def _head(revision: int, **fields: Any) -> dict[str, Any]:
@@ -299,7 +301,9 @@ def test_the_transaction_sets_its_bounds(both: _Stores) -> None:
 
 def test_the_idle_bound_outlasts_a_read_with_the_send_row_and_an_insert() -> None:
     insert_ms = rmt_carry.send_bound_s() * 1000
-    pooled_ms = pg.acquire_wait_s() * 1000 + settings.pg_statement_timeout_ms
+    statement_s = settings.pg_statement_timeout_ms / 1000
+    # a pool place, a new connection, and the statement to the pool's command_timeout
+    pooled_ms = (pg.acquire_wait_s() + statement_s + (statement_s + 1)) * 1000
     # before a result or draft write's Postgres insert, and after it
     assert pg.idle_across_ch_write_ms() >= pg.idle_across_ch_read_ms() + pooled_ms
     assert pg.idle_across_ch_write_ms() >= insert_ms
@@ -310,6 +314,52 @@ def test_the_idle_bound_is_none_when_reads_are_unbounded(
 ) -> None:
     monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 0)
     assert pg.idle_across_ch_write_ms() == 0
+
+
+class _Lease:
+    """A claim the fake take hands out: its release notes its ClickHouse bound."""
+
+    def __init__(self, name: str, bounds: list[float]) -> None:
+        self.name = name
+        self.bounds = bounds
+        self.renewed_at = time.monotonic()
+
+    def let_expire(self) -> None:
+        pass
+
+    async def release(self) -> None:
+        self.bounds.append(ch.class_timeout_s("ddl"))  # an ALTER ... DELETE
+
+
+def _claim_bounds(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A publish through the real `leases.holding`: the ClickHouse bound its claim's
+    take and release run under."""
+    bounds: list[float] = []
+
+    async def take(name: str, **_: Any) -> _Lease:
+        bounds.append(ch.class_timeout_s("write"))
+        return _Lease(name, bounds)
+
+    monkeypatch.setattr(leases, "holding", _HOLDING)
+    monkeypatch.setattr(leases, "take", take)
+    _publish()
+    return bounds
+
+
+def test_a_publish_takes_and_releases_its_claim_within_the_claim_statement_bound(
+    both: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the transaction sits idle across both, before its first read and before its commit
+    assert _claim_bounds(monkeypatch) == [leases.statement_bound(suites_app._CLAIM_TTL_S)] * 2
+
+
+def test_a_clickhouse_only_publish_takes_and_releases_its_claim_as_before(
+    both: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    defaults = [ch.class_timeout_s("write"), ch.class_timeout_s("ddl")]
+    assert _claim_bounds(monkeypatch) == defaults
+    assert both.classes == []
 
 
 def test_the_send_row_deadline_counts_the_insert_bound_it_runs_under(

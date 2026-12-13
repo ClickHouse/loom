@@ -10,6 +10,7 @@ import asyncio
 import os
 import time
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -300,6 +301,10 @@ async def test_two_result_submits_to_one_namespace_do_not_wait_for_each_other(
     stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org, ns = scope
+    # a short session for each submit: the test is about the lock, not the session cap,
+    # and the loop's places are made afresh with it
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
+    monkeypatch.setattr(pg, "_class_places_by_loop", weakref.WeakKeyDictionary())
     await _publish(org, ns, 0, "a")
     real = suite_results.insert_rows
     held = asyncio.Event()
