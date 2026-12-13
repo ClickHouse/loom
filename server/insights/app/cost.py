@@ -202,7 +202,7 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
         raise ValidationError("namespace is required for a user budget")
     if input.namespace:
         snapshot = await budget_snapshot(
-            input.org, input.namespace, user_id=user_id, read_uncapped=True, ch=ch
+            input.org, input.namespace, user_id=user_id, for_status=True
         )
         cap = snapshot.user_cap if user_id else snapshot.cap
         spent = snapshot.user_spent if user_id else snapshot.spent

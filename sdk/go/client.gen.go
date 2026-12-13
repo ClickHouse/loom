@@ -3503,6 +3503,15 @@ type OrgUpdateOutput = wire.OrgUpdateOutput
 // OtherClaim is a model used by Loom operations.
 type OtherClaim = wire.OtherClaim
 
+// OutOfDateGap is a model used by Loom operations.
+type OutOfDateGap = wire.OutOfDateGap
+
+// OutOfDateItem is a model used by Loom operations.
+type OutOfDateItem = wire.OutOfDateItem
+
+// OutOfDateSlot is a model used by Loom operations.
+type OutOfDateSlot = wire.OutOfDateSlot
+
 // Outcomes is a model used by Loom operations.
 type Outcomes = wire.Outcomes
 

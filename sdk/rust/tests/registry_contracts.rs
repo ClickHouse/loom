@@ -6856,6 +6856,11 @@ fn context_pack() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "context.pack:scoped_ended"
     );
+    assert_eq!(
+        encoded["out_of_date"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "context.pack:out_of_date"
+    );
 }
 #[test]
 fn context_offload() {

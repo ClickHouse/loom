@@ -92,12 +92,6 @@
       "description": "both: keep Claude Code auto memory beside Loom; session start then says nothing about it except once when it is newly turned on or written while settings say off.",
       "default": ""
     },
-    "user_corrections": {
-      "type": "boolean",
-      "title": "Count user corrections",
-      "description": "Note the turns where you correct the agent and offer to pin a repeated correction; teammates see totals only.",
-      "default": true
-    },
     "code_repo": {
       "type": "string",
       "title": "Code index repository",

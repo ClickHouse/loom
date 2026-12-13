@@ -3805,6 +3805,7 @@ type ContextPackInput struct {
 	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
+	AttentionSlot        *bool             `json:"attention_slot,omitempty"`
 }
 
 // ContextPackOutput is the response from context.pack.
@@ -3832,6 +3833,7 @@ type ContextPackOutput struct {
 	Partial               *bool                                  `json:"partial,omitempty"`
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
 	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
+	OutOfDate             Optional[OutOfDateSlot]                `json:"out_of_date,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -14208,6 +14210,32 @@ type OtherClaim struct {
 	Term          string            `json:"term"`
 	AppliesTo     map[string]string `json:"applies_to"`
 	Body          *string           `json:"body"`
+}
+
+// OutOfDateGap is a model used by Loom operations.
+type OutOfDateGap struct {
+	State   string `json:"state"`
+	Feature string `json:"feature"`
+	Cause   string `json:"cause"`
+	Fix     string `json:"fix"`
+	Once    *bool  `json:"once,omitempty"`
+}
+
+// OutOfDateItem is a model used by Loom operations.
+type OutOfDateItem struct {
+	MemoryKey string    `json:"memory_key"`
+	MemoryID  string    `json:"memory_id"`
+	Line      string    `json:"line"`
+	Event     EventFlag `json:"event"`
+}
+
+// OutOfDateSlot is a model used by Loom operations.
+type OutOfDateSlot struct {
+	Items       *[]OutOfDateItem       `json:"items,omitempty"`
+	Total       *int64                 `json:"total,omitempty"`
+	Instruction *string                `json:"instruction,omitempty"`
+	Gap         Optional[OutOfDateGap] `json:"gap,omitempty"`
+	Coverage    EventCoverage          `json:"coverage"`
 }
 
 // Outcomes is a model used by Loom operations.

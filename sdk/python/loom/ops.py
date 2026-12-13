@@ -11484,6 +11484,7 @@ class ContextPackInput(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
+    attention_slot: NotRequired[bool]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -11535,6 +11536,7 @@ class ContextPackBody(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
+    attention_slot: NotRequired[bool]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -11557,6 +11559,7 @@ class ContextPackOutput(TypedDict, total=False):
     partial: NotRequired[bool]
     partial_reason: NotRequired[str]
     scoped_ended: NotRequired[Optional["ScopedEnded"]]
+    out_of_date: NotRequired[Optional["OutOfDateSlot"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -11580,6 +11583,49 @@ class ContextUseGuidance(TypedDict, total=False):
 class ScopedEnded(TypedDict, total=False):
     count: NotRequired[int]
     keys: NotRequired[list[str]]
+
+
+class OutOfDateSlot(TypedDict, total=False):
+    "Slot 1 of the plugins' \"Loom: needs attention\" section: the caller's own memories of"
+
+    items: NotRequired[list["OutOfDateItem"]]
+    total: NotRequired[int]
+    instruction: NotRequired[str]
+    gap: NotRequired[Optional["OutOfDateGap"]]
+    coverage: Required["EventCoverage"]
+
+
+class OutOfDateItem(TypedDict, total=False):
+    "One of the caller's own out-of-date memories, as slot 1 prints it."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    line: Required[str]
+    event: Required["EventFlag"]
+
+
+class EventFlag(TypedDict, total=False):
+    "The event that makes a served memory out of date."
+
+    ref: Required[str]
+    kind: Required[Literal["pr", "issue", "branch"]]
+    state: Required[Literal["merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    cue: Required[str]
+    pr: NotRequired[int]
+    writer: NotRequired[str]
+
+
+class OutOfDateGap(TypedDict, total=False):
+    "The startup gap line: why out-of-date checks are off or partial here, and who fixes"
+
+    state: Required[Literal["off", "partial"]]
+    feature: Required[str]
+    cause: Required[str]
+    fix: Required[str]
+    once: NotRequired[bool]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -19398,20 +19444,6 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
-
-
-class EventFlag(TypedDict, total=False):
-    "The event that makes a served memory out of date."
-
-    ref: Required[str]
-    kind: Required[Literal["pr", "issue", "branch"]]
-    state: Required[Literal["merged", "closed"]]
-    state_reason: NotRequired[str]
-    at: Required[str]  # date-time as ISO-8601 text
-    title: NotRequired[str]
-    cue: Required[str]
-    pr: NotRequired[int]
-    writer: NotRequired[str]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):

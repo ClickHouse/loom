@@ -6113,6 +6113,14 @@ class RuntimeSettings(BaseModel):
     default_daily_user_cost_cap_usd: Annotated[float, LIVE] = Field(default=0.0, ge=0)
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)
+    # Seconds a namespace's caps and spend, read in one statement, answer this process's
+    # cost checks before they are read again; also the longest a failed read backs off
+    # before the next. 0 reads on every check.
+    budget_spend_cache_seconds: Annotated[float, LIVE] = Field(default=60.0, ge=0, le=600)
+    # Seconds the last read still answers a check that goes ahead uncapped when its read
+    # fails (a request's paid call) while the next reads fail; at least
+    # budget_spend_cache_seconds.
+    budget_spend_stale_seconds: Annotated[float, LIVE] = Field(default=600.0, ge=0, le=3600)
     # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion
     # embeddings, and rerank only as named, since a reranker is a model call.
     reads_llm_free: bool = False

@@ -436,7 +436,7 @@ async def _budget(org: str, ns: str) -> CuratorBudget:
     The spend is read for a namespace with no cap too. A cap or a spend that cannot be
     read says so, in the section and in `degraded`, and shows no figure."""
     try:
-        snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, read_uncapped=True)
+        snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, for_status=True)
     except Exception as e:  # noqa: BLE001 — an unread budget is said, never shown as nothing spent
         degradations.partial("curator.status", "budget_unread", e)
         return CuratorBudget(unavailable=codes.UNREADABLE)

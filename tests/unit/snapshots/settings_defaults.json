@@ -43,6 +43,8 @@
  "boot_migrate_lease_ttl_s": 300,
  "boot_migrate_lease_wait_s": 900.0,
  "boot_warmup_timeout_s": 30.0,
+ "budget_spend_cache_seconds": 60.0,
+ "budget_spend_stale_seconds": 600.0,
  "budget_violation_audit_burst": 5,
  "budget_violation_audit_interval_s": 60.0,
  "build_commit": "",

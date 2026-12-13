@@ -39,6 +39,7 @@ from server.memory.api.models_context import (
     ContextPackInput,
     ContextPackOutput,
     ContextUseGuidance,
+    OutOfDateSlot,
     ScopedEnded,
 )
 from server.memory.api.models_lifecycle import MemoryStackInput
@@ -99,6 +100,7 @@ from server.memory.domain.evidence_pack import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.read_receipts import MEMORY, Item
+from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
@@ -286,6 +288,24 @@ class _PackState:
     # The weekly count of the caller's ended session and branch memories
     # (`ContextPackOutput.scoped_ended`).
     scoped_ended: ScopedEnded | None = None
+    # The read behind the startup slot (`_start_out_of_date`), running beside the
+    # sections; None when the pack asked for no slot.
+    out_of_date: asyncio.Task[OutOfDateSlot | None] | None = None
+    # The slot as it resolved once the sections were gathered: the plain value the
+    # renders read (`ContextPackOutput.out_of_date`).
+    out_of_date_slot: OutOfDateSlot | None = None
+
+    async def slot_result(self) -> OutOfDateSlot | None:
+        """The startup slot: None when no slot was asked for or its read failed, which
+        is noted and leaves every memory in the pack. Every caller waits for the one
+        read, shielded, so a section the deadline cancels does not cancel it."""
+        if self.out_of_date is None:
+            return None
+        try:
+            return await asyncio.shield(self.out_of_date)
+        except Exception as e:  # noqa: BLE001 — the slot is additive: a failed read keeps the pack's memories
+            degradations.partial("context.pack", "out_of_date_unread", e)
+            return None
 
     async def taken_up_others(self) -> list[str]:
         """The other memory namespaces of the caller's fan-out that the caller took up
@@ -360,6 +380,35 @@ class _PackState:
         return not self.input.only_sections or name in self.input.only_sections
 
 
+# How long the startup slot's read may take, when the request's deadline leaves more.
+_SLOT_TIMEOUT_S = 1.5  # not a setting: bounds what the slot adds to a session start
+
+
+def _start_out_of_date(st: _PackState) -> None:
+    """Start the startup slot's read beside the sections, for a startup pack whose hook
+    prints the attention section (`attention_slot`) in a checkout (X-Loom-Repo). That
+    opt-in alone lets the slot's memories leave the pack: the header alone, which the
+    MCP transport sends too, changes nothing. The read stops at the request's deadline."""
+    from server.memory.app.event_ref_reads import out_of_date_slot
+
+    input = st.input
+    tag = current_request_repo()
+    if input.mode != "startup" or not input.attention_slot or not tag:
+        return
+    seconds = _SLOT_TIMEOUT_S
+    if st.sections_until is not None:
+        left = st.sections_until - asyncio.get_running_loop().time()
+        seconds = max(0.0, min(seconds, left))
+    read = out_of_date_slot(input.org, input.namespace, repo_tag=f"repo:{tag}")
+    st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
+
+
+def _slot_keys(slot: OutOfDateSlot | None) -> set[str]:
+    """The keys of the memories slot 1 prints, in the pack's namespace: they leave the
+    pack's own sections, so each prints once. None for no slot."""
+    return {item.memory_key for item in slot.items} if slot else set()
+
+
 async def _pack_working_memory(st: _PackState) -> None:
     input = st.input
     if not st.wanted("working_memory"):
@@ -403,6 +452,10 @@ async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | N
     )
 
 
+# The stack layers that list the namespace's memories, which slot 1's memories leave.
+_SLOT_STACK_LAYERS = frozenset({"pinned", "recent_recall"})
+
+
 def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     input = st.input
     if not out.entries:
@@ -416,8 +469,15 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     guidance: list[UseGuidance | None] = []
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
+    printed = _slot_keys(st.out_of_date_slot)  # slot 1's memories print there alone
     for entry in out.entries:
         layer = entry.section
+        if (
+            layer in _SLOT_STACK_LAYERS
+            and (entry.namespace or input.namespace) == input.namespace
+            and entry.memory_key in printed
+        ):
+            continue
         if layer not in layers:
             layers.append(layer)
         cite = f"stack:{layer}/{entry.memory_key or entry.memory_type}"
@@ -445,7 +505,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         rows=rows,
         receipts=receipts,
         guidance=guidance,
-        source_count=len(out.entries),
+        source_count=len(citations),
         extra_meta={
             "stack_layers": layers,
             "tokens_used": out.tokens_used,
@@ -589,9 +649,12 @@ async def _pack_startup_recall(st: _PackState) -> None:
     stated = await drop_stated(
         input.org, input.namespace, hits, op="context.pack", surface="startup"
     )
+    # A memory slot 1 prints leaves before the cut too, so the listing still shows k rows.
+    printed = _slot_keys(await st.slot_result())
     by_key: dict[str, Any] = {}
     for h in hits:
-        by_key.setdefault(h.memory_key, h)
+        if h.memory_key not in printed:
+            by_key.setdefault(h.memory_key, h)
     hits = list(by_key.values())[:k]
     if not hits:
         return
@@ -1418,6 +1481,13 @@ async def _pack_memories(st: _PackState) -> None:
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
+    # A memory slot 1 prints leaves both the memories and the decisions sections.
+    if printed := _slot_keys(await st.slot_result()):
+        hits = [
+            h
+            for h in hits
+            if (h.namespace or input.namespace) != input.namespace or h.memory_key not in printed
+        ]
     actors = await _hit_actors(input, hits) if hits else {}
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
@@ -1990,6 +2060,8 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
         cut=list(prefix.cut),
         scoped_ended=prefix.scoped_ended,
+        # the resolved value only: no render waits for the read
+        out_of_date_slot=prefix.out_of_date_slot,
     )
 
 
@@ -2080,6 +2152,7 @@ def _render_checked_pack(
             f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
         scoped_ended=st.scoped_ended,
+        out_of_date=st.out_of_date_slot,
     )
     out._served_rows = served_rows(rendered, shown, st.item_rows)
     # A listed guidance that holds a dispute mark serves the other definitions' text, so
@@ -2245,7 +2318,11 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         else source_access.ReadPlan(input.org)
     )
     with private_work() if plan.marked else nullcontext():
+        _start_out_of_date(st)
         stack, direct = await _gather_sections(st, request, plan, until)
+        # Resolved once, before any render: the renders run on clones and never wait. The
+        # read ran beside the sections, so it is done here in the normal case.
+        st.out_of_date_slot = await st.slot_result()
         return CheckedPack(st, stack, direct, plan.marked)
 
 

@@ -991,6 +991,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await event_refs.code_namespaces_of(ORG, NS, ch=ch)
+    await event_refs.has_cued_refs(ORG, NS, ["code-a", "repo:0123456789"], ch=ch)
     await event_refs.ref_repos(ch=ch)
     head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
     await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)
