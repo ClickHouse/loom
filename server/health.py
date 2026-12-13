@@ -431,6 +431,8 @@ async def health(
         response.headers["Cache-Control"] = "no-store"
     if not ch_ok:
         response.status_code = 503
+    from server.core import pg
+
     out: dict[str, object] = {
         # The server's release, which a coding-agent plugin compares with its
         # MIN_SERVER_VERSION (lib/server-version.mjs).
@@ -449,11 +451,9 @@ async def health(
         "ch_ok": ch_ok,
         "mode": _mode(),
         # Which store holds live memory; under postgres, whether it answers.
-        "storage_authority": settings.storage_authority,
+        "storage_authority": pg.authority(),
         **prov,
     }
-    from server.core import pg
-
     if pg.enabled():
         out["pg_ok"] = await _pg_ok()
         # The detail is opt-in: the default answer stays one ping for a liveness probe.

@@ -96,7 +96,7 @@ async def ch_record(ch: Any) -> dict[str, Any]:
 
 
 def check_settings() -> None:
-    if settings.storage_authority != "clickhouse":
+    if pg.enabled():
         raise Refused("run the mover with the deployment's LOOM_STORAGE_AUTHORITY=clickhouse")
     if not settings.pg_dsn:
         raise Refused("LOOM_PG_DSN must name the Postgres that will hold the memory")

@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.insights.domain import audit_verify as verify
@@ -334,7 +335,7 @@ async def _close_point(cfg: AuditVerifierConfig, now: float) -> float | None:
     """C: windows that end at or before it are closed. The grace, and under the Postgres
     authority the oldest audit row Postgres still owes; None when that cannot be read."""
     close = now - cfg.grace_seconds
-    if settings.storage_authority != "postgres":
+    if not pg.enabled():
         return close
     from server.memory.app import pg_delivery
 

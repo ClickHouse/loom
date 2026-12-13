@@ -56,7 +56,7 @@ def _postgres_hosting(dsn: str) -> str | None:
 
 
 async def _postgres_metadata() -> dict[str, str]:
-    if settings.storage_authority != "postgres":
+    if not pg.enabled():
         return {}
     configured = settings.adoption_telemetry_postgres_hosting
     hosting = _postgres_hosting(settings.pg_dsn) if configured == "auto" else configured

@@ -157,7 +157,7 @@ async def check_configured(ch: Any) -> None:
     (`pg.expect_deployment`), so a command that never touches memory (a token
     revocation) runs while Postgres is down."""
     recorded = await recorded_authority(ch)
-    if settings.storage_authority == "postgres":
+    if pg.enabled():
         if not settings.pg_dsn:
             raise AuthorityMismatch(pg.NO_DSN)
         if recorded is None:
@@ -204,9 +204,7 @@ async def require_authority(ch: Any) -> None:
         await _check_recorded(ch)
         return
     recorded = await _ch_record(ch)
-    if recorded is not None and (
-        settings.storage_authority == "clickhouse" or await _pg_record() is not None
-    ):
+    if recorded is not None and (not pg.enabled() or await _pg_record() is not None):
         await _require_authority(ch)  # both records written: a check, no lease
         return
     # Waits past the lease's life, so a holder that died before writing is outlived.
@@ -222,7 +220,7 @@ async def _check_recorded(ch: Any) -> None:
     checks the record there is; under Postgres one must be there, written by a boot
     that ran its migrations."""
     recorded = await _recorded_matching(ch)
-    if settings.storage_authority == "clickhouse":
+    if not pg.enabled():
         return
     import asyncpg
 
@@ -247,7 +245,7 @@ async def _recorded_matching(ch: Any, *, warn: bool = True) -> dict[str, Any] | 
     """ClickHouse's record (`ch_record_if_migrated`), refused when it names another
     authority than the configured one."""
     recorded = await ch_record_if_migrated(ch, warn=warn)
-    if recorded is not None and recorded["authority"] != settings.storage_authority:
+    if recorded is not None and recorded["authority"] != pg.authority():
         raise _other_authority(recorded)
     return recorded
 
@@ -272,9 +270,8 @@ def _other_authority(recorded: dict[str, Any]) -> AuthorityMismatch:
 
 
 async def _require_authority(ch: Any) -> None:
-    configured = settings.storage_authority
     recorded = await _ch_record(ch)
-    if configured == "clickhouse":
+    if not pg.enabled():
         if recorded is None:
             await _ch_write(ch, "clickhouse", 1, str(uuid.uuid4()))
         elif recorded["authority"] != "clickhouse":

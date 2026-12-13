@@ -117,7 +117,7 @@ def _refusal(status: int, answer: Any) -> ValueError:
 def _args_problem(args: argparse.Namespace) -> str:
     if not cell_identity.is_cell_name(args.cell) or args.cell != settings.cell:
         return "--cell must name this configuration's LOOM_CELL"
-    if settings.storage_authority != "postgres" or not settings.pg_dsn:
+    if not pg.enabled() or not settings.pg_dsn:
         return "restore needs Postgres authority and this cell's LOOM_PG_DSN"
     if not math.isfinite(args.wait) or args.wait <= 0:
         return "--wait must be finite and positive"
