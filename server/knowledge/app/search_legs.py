@@ -12,6 +12,7 @@ from server.knowledge.app import pg_serving, search
 
 if TYPE_CHECKING:
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+    from server.knowledge.domain.search_cursor import Position
     from server.knowledge.store.source_candidates import Leg
 
 
@@ -21,6 +22,9 @@ class LegPools:
     pools: dict[Leg, list[ChunkHit]]
     top_k: int
     lexical_weight: float
+    # Where the order statement of a search ordered by date stopped at its limit
+    # (`search.RecentPage.cut_at`); None when it reached the end, and for any other leg.
+    cut_at: Position | None = None
 
     def ranked(self) -> list[ChunkHit]:
         if len(self.pools) == 1:
@@ -54,6 +58,13 @@ class LegPools:
         return out, [hit for hit in fallback if id(hit) in alive]
 
 
+def fused_rows(top_k: int) -> int:
+    """The rows each leg of a fused search fetches for a page of `top_k`: three times
+    the page, and at least twenty, so a chunk one leg ranks low is still in its pool
+    when another ranks it high."""
+    return max(top_k * 3, 20)
+
+
 async def collect(
     query: HybridSearchQuery,
     mode: Literal["semantic", "lexical", "hybrid"],
@@ -62,11 +73,15 @@ async def collect(
 ) -> LegPools:
     """Preserve ordinary leg widths, cold-statistics behavior and fusion scales."""
     top_k = query.top_k
+    if query.recent:
+        # Ordered by date, not by BM25: the leg reads no corpus statistics.
+        page = await search.recent_page(query)
+        return LegPools(query, {"recent": page.hits}, top_k, lexical_weight, page.cut_at)
     if mode == "semantic" or not query.tokens:
         if not query.keys:
             semantic = await search.hybrid_search(query)
             return LegPools(query, {"semantic": semantic}, top_k, lexical_weight)
-        wide = replace(query, top_k=max(top_k * 3, 20))
+        wide = replace(query, top_k=fused_rows(top_k))
         semantic, keyed = await asyncio.gather(search.hybrid_search(wide), search.keys_search(wide))
         return LegPools(wide, {"semantic": semantic, "keys": keyed}, top_k, lexical_weight)
     avgdl, idfs = await knowledge_bm25.lexical_stats(
@@ -80,7 +95,7 @@ async def collect(
     if mode == "lexical":
         lexical = await search.lexical_search(lexical_query)
         return LegPools(lexical_query, {"lexical": lexical}, top_k, lexical_weight)
-    wide = replace(lexical_query, top_k=max(top_k * 3, 20))
+    wide = replace(lexical_query, top_k=fused_rows(top_k))
     semantic, lexical, keyed = await asyncio.gather(
         search.hybrid_search(wide), search.lexical_search(wide), search.keys_search(wide)
     )

@@ -71,6 +71,22 @@ describe("namespaceState: member / pending / open / approval / closed × classif
       expect(namespaceState(ns({ classification: c, join_policy: "closed" }))).toBe("closed");
     });
   }
+  it("a delegated token joins through its creator off a restricted namespace: closed there, the rule elsewhere", () => {
+    for (const p of ["open", "approval", "closed"] as const) {
+      expect(namespaceState(ns({ classification: "standard", join_policy: p }), true)).toBe("closed");
+    }
+    expect(namespaceState(ns({ classification: "restricted", join_policy: "approval" }), true)).toBe("approval");
+    expect(namespaceState(ns({ classification: "standard", held_role: "viewer" }), true)).toBe("member");
+    expect(namespaceState(ns({ classification: "standard", pending_role: "viewer" }), true)).toBe("pending");
+  });
+  it("the held role decides membership, an own grant included; a server without the field reads member_role", () => {
+    expect(namespaceState(ns({ held_role: "viewer", join_policy: "open" }))).toBe("member");
+    // A delegated token's own grant its gate never reads: held, which no join changes.
+    expect(namespaceState(ns({ member_role: "viewer", held_role: "", join_policy: "open" }))).toBe("held");
+    expect(namespaceState(ns({ member_role: "viewer", held_role: "", pending_role: "admin" }))).toBe("pending");
+    expect(namespaceState(ns({ member_role: "viewer", join_policy: "open" }))).toBe("member");
+    expect(namespaceState(ns({ join_policy: "open" }))).toBe("open");
+  });
   it("an unregistered namespace is registering, even with a rule that would be open", () => {
     expect(namespaceState(ns({ registered: false, join_policy: "open" }))).toBe("registering");
   });
@@ -137,6 +153,12 @@ describe("trackerVerbs", () => {
     expect(trackerVerbs(mixed, "dev", admin)).toEqual({ manage: true, reason: "" });
     expect(trackerVerbs(mixed, "dev", { org: "other", roles: ["admin"] }).manage).toBe(false);
     expect(trackerVerbs(mixed, "dev", null).manage).toBe(false);
+  });
+  it("an admin role read through the creator manages a public tracker, as the server's gate admits it", () => {
+    const inherited = ns({ namespace: "tracker-pub", held_role: "admin" });
+    expect(trackerVerbs(source({ namespaces: [inherited] }), "clickhouse", null).manage).toBe(true);
+    expect(canAdminister(source({ origin: "registry", namespaces: [inherited] }), true)).toBe(true);
+    expect(canAdminister(source({ origin: "registry", namespaces: [ns({ held_role: "viewer" })] }), true)).toBe(false);
   });
   it("managing needs every namespace, public ones too", () => {
     const notPub = ns({ namespace: "tracker-pub2", member_role: "viewer" });

@@ -96,14 +96,12 @@ async def _gh_items_fallback_answer(
         degradations.partial("memory.ask", "items_fallback_dropped", e)
         logger.warning("memory.ask gh-items fallback failed (open): %s", e)
         return None
-    as_of = getattr(search_input, "as_of", None)
-    as_of_date = as_of.date() if (as_of is not None and hasattr(as_of, "date")) else None
     lines: list[str] = []
     keys: list[str] = []
     for num in numbers:
         pr = (prs or {}).get(num)
         if pr:
-            text = describe_pr(num, pr, as_of_date)
+            text = describe_pr(num, pr)
             if text:
                 lines.append(text)
                 keys.append(f"code_pr:{code_ns}:{num}")
@@ -111,7 +109,7 @@ async def _gh_items_fallback_answer(
         row = items.get(num)
         if not row:
             continue
-        text = describe_item(num, row, as_of_date)
+        text = describe_item(num, row)
         if not text:
             continue
         title = str(row.get("title") or "").strip()

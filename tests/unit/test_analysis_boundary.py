@@ -57,12 +57,21 @@ def test_grants_are_the_allowlist_and_the_canary() -> None:
     assert _grants() == expected
 
 
-def test_entity_version_pins_the_catalog() -> None:
+def test_the_digest_is_pinned_at_version_8() -> None:
     # A change to a grant, policy, or view needs a new version and digest.
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (7, "f9e7d5f18cab118eb614d996a9cf7992")
+    ) == (8, "e040a2fb4c2be8c7c5d5eeac71b058dc")
+
+
+def test_documents_grants_name_no_text_column() -> None:
+    # A count groups by a document's tags, source link and date. Its text stays with
+    # knowledge.search: `metadata` is JSON the writer fills, and `content_preview` is
+    # the first characters of the text.
+    granted = set(_grants()["documents"])
+    assert {"tags", "source_link", "dated_at"} <= granted
+    assert not granted & {"content", "content_preview", "metadata", "description", "access_json"}
 
 
 def test_the_pins_come_after_every_policy_and_before_every_grant() -> None:

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, TypedDict, cast
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.knowledge.domain.conversations import (
     metadata_object,
@@ -192,11 +193,16 @@ async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationT
 
         # Recent threads with enough turns in opted-in namespaces. Over-fetch
         # (many already have titles) and stop once the cap's model calls are made.
+        refused = await org_registry.work_refused()
+        if refused is None:  # a shut cell gate: nothing may be taken
+            rec.outcome = {"candidates": 0, "titled": 0}
+            return result
         rows = await conversation_repo.titler_candidates(
             window_hours=int(cfg.window_hours),
             min_turns=int(cfg.min_turns),
             limit=int(max(1, cfg.max_threads_per_pass) * 5),
-            exclude_orgs=await customer.switched_off_orgs(),  # theirs wait, taking no slot
+            # theirs wait, taking no slot
+            exclude_orgs=await customer.switched_off_orgs() | set(refused),
         )
         candidates = cast(list[TitleCandidate], rows)
         stored = await conversation_repo.thread_rows(
@@ -207,6 +213,8 @@ async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationT
             # takes a slot.
             if result.titled + result.refused >= cfg.max_threads_per_pass:
                 break
+            if not org_registry.takes_work(str(row["org"]), refused):
+                continue
             try:
                 # Re-checked on the row itself: the scan's exclusion ran on
                 # a merge state the row read may have moved past.

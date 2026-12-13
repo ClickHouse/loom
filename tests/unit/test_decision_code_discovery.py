@@ -243,6 +243,7 @@ async def test_a_failed_definition_lookup_defers_discovery(monkeypatch, index, l
         "ns",
         "m",
         query="`retry_delay()` waits",
+        long_report=False,
         run=True,
         work=index.result.retrieval_work,
         path_prefix="",

@@ -255,7 +255,7 @@ func TestErrorsCarryTheServersClass(t *testing.T) {
 		t.Run(string(tc.category), func(t *testing.T) {
 			srv, _ := fakeServer(t, tc.status, tc.body, map[string]string{"X-Request-Id": "req-1"})
 
-			_, err := newClient(srv).Set(context.Background(), "k", "v", nil)
+			_, err := newClient(srv).Set(WithIdempotencyKey(context.Background(), "server-class"), "k", "v", nil)
 
 			var e *Error
 			if !errors.As(err, &e) {
@@ -371,5 +371,134 @@ func TestACallersRedirectPolicyIsKept(t *testing.T) {
 
 	if _, err := New(Config{BaseURL: origin.URL, HTTPClient: follow}).Get(context.Background(), "k"); err != nil {
 		t.Fatalf("a client that allows redirects should follow one: %v", err)
+	}
+}
+
+const runHeader = "X-Loom-Run-Id"
+
+// Ids that label a call, and the label each sends.
+var sendableRunIDs = map[string]string{
+	" run-1 ":       "run-1",
+	"\trun-1\r\n":   "run-1",
+	"run 1 ~ {a=b}": "run 1 ~ {a=b}",
+}
+
+// Ids that cannot be a header value: the call is made without a label.
+var unsendableRunIDs = []string{"", "   ", "rün", "a\nb", "a\tb", "a\x7fb"}
+
+func TestWithRunSendsTheRunHeader(t *testing.T) {
+	for id, want := range sendableRunIDs {
+		srv, rec := fakeServer(t, 200, `{"found":false}`, nil)
+
+		// Through a generated service, so every op of the bound client is covered.
+		if _, err := newClient(srv).WithRun(id).Memory.Get(context.Background(), "deploy_window"); err != nil {
+			t.Fatalf("%q: %v", id, err)
+		}
+
+		if got := rec.header.Values(runHeader); len(got) != 1 || got[0] != want {
+			t.Errorf("%q: %s = %q, want %q", id, runHeader, got, want)
+		}
+		// The label is a header only: a body run_id would filter a recall read.
+		assertBody(t, rec, map[string]any{"org": "acme", "namespace": "support", "agent": "assistant", "memory_key": "deploy_window"})
+	}
+}
+
+func TestWithRunLabelsTheHandWrittenCalls(t *testing.T) {
+	srv, rec := fakeServer(t, 200, `{"results":[]}`, nil)
+
+	if _, err := newClient(srv).WithRun("run-1").Search(context.Background(), "deploy window", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := rec.header.Get(runHeader); got != "run-1" {
+		t.Errorf("%s = %q, want run-1", runHeader, got)
+	}
+	if _, named := rec.body["run_id"]; named {
+		t.Errorf("the body names the run: %v", rec.body)
+	}
+}
+
+func TestWithRunLeavesTheParentUnlabelled(t *testing.T) {
+	srv, rec := fakeServer(t, 200, `{"found":false}`, nil)
+	parent := newClient(srv)
+	bound := parent.WithRun("run-1")
+
+	if _, err := bound.Get(context.Background(), "k"); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.header.Get(runHeader); got != "run-1" {
+		t.Fatalf("bound client: %s = %q", runHeader, got)
+	}
+	for _, call := range []func() error{
+		func() error { _, err := parent.Get(context.Background(), "k"); return err },
+		func() error { _, err := parent.Memory.Get(context.Background(), "k"); return err },
+	} {
+		if err := call(); err != nil {
+			t.Fatal(err)
+		}
+		if got, sent := rec.header[runHeader]; sent {
+			t.Errorf("the parent sent %s = %q", runHeader, got)
+		}
+	}
+}
+
+func TestAnUnsendableRunIDSendsNoHeader(t *testing.T) {
+	for _, id := range unsendableRunIDs {
+		srv, rec := fakeServer(t, 200, `{"found":false}`, nil)
+
+		// From a labelled client: the id given replaces its label.
+		bound := newClient(srv).WithRun("run-1").WithRun(id)
+		if _, err := bound.Memory.Get(context.Background(), "k"); err != nil {
+			t.Errorf("%q: the label failed the call: %v", id, err)
+		}
+
+		if got, sent := rec.header[runHeader]; sent {
+			t.Errorf("%q: sent %s = %q", id, runHeader, got)
+		}
+	}
+}
+
+func TestWithRunLabelsEveryAttemptOfARetriedCall(t *testing.T) {
+	var labels [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		labels = append(labels, r.Header.Values(runHeader))
+		if len(labels) < 3 {
+			w.WriteHeader(503)
+			_, _ = io.WriteString(w, `{"detail":{"code":"BACKEND_UNAVAILABLE"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"found":false}`)
+	}))
+	defer srv.Close()
+	bound := New(Config{BaseURL: srv.URL, Retry: fastRetry()}).WithRun("run-1")
+
+	if _, err := bound.Memory.Get(context.Background(), "k"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(labels) != 3 {
+		t.Fatalf("attempts = %d, want 3", len(labels))
+	}
+	for attempt, got := range labels {
+		if len(got) != 1 || got[0] != "run-1" {
+			t.Errorf("attempt %d: %s = %q", attempt+1, runHeader, got)
+		}
+	}
+}
+
+func TestWithRunSharesTheParentsPacingState(t *testing.T) {
+	srv, _ := fakeServer(t, 200, `{"found":false}`, map[string]string{
+		"X-RateLimit-Limit": "100", "X-RateLimit-Remaining": "99", "X-RateLimit-Reset": "1",
+	})
+	parent := newClient(srv)
+	bound := parent.WithRun("run-1")
+
+	if _, err := bound.Get(context.Background(), "k"); err != nil {
+		t.Fatal(err)
+	}
+
+	// One token is one bucket on the server: what the bound client reads paces the parent.
+	if rate := parent.RateLimit("memory.get"); rate == nil || rate.Remaining != 99 {
+		t.Errorf("the parent's reading of memory.get = %+v", rate)
 	}
 }

@@ -13,6 +13,11 @@
 // connection without an implicit checkout scope, as an unindexed checkout does.
 // Claude Code may continue connecting when a headers helper fails.
 //
+// Where the listing holds memory tools it names the checkout's repository and
+// the client (`X-Loom-Repo`, `X-Loom-Client`), so the agent's own memory
+// searches leave out what the repository's instruction file already says, as
+// the hooks' requests do (`repoHeader`, lib/loom-client.mjs).
+//
 // For Claude Code's endpoint on the plugin profile (`schema_profile=plugin`) it
 // also asks the server to mark no tool schema to load up front:
 // `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
@@ -35,37 +40,43 @@
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
 import { ensureCredential } from "../lib/first-session.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
   agentMode,
   claudeEntryInUse,
   envNumber,
   envSwitch,
   gitToplevel,
-  hookClient,
   loomConfigPath,
   planeEnabled,
   readConfigFile,
+  repoHeader,
+  repoIdentity,
+  resolveRemote,
   resolveServerUrl,
   resolveToken,
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
-import { entryIsFixed, sessionContextOn } from "../lib/plugin-options.mjs";
+import { entryIsFixed, projectContextOn, repoContextOn } from "../lib/plugin-options.mjs";
 import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
-import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
+import { noteHeaderScope, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code
- *  waits on this process for the headers, so it is shorter than the shunt's.
- *  A miss costs only the header — the primer's scope line and the
- *  next shunt decision still carry the namespace. */
+ *  waits on this process for the headers, so it is shorter than
+ *  LOOM_SHUNT_RESOLVE_TIMEOUT_MS. A miss costs only the header: the primer's
+ *  scope line still carries the namespace. */
 export const HELPER_LOOKUP_MS = 2500;
 
 /** The entry's calls are the agent's own tool calls, with or without a token. */
 export const TOOL_CALL_HEADERS = { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" };
 
-export function headersFor(token, scope = null) {
+/** The bearer, the code scope header and, for a repository ({id} from
+ *  repoIdentity), its repository headers. The client is the entry's: Codex
+ *  ships the fixed entry, Claude Code the configurable one. */
+export function headersFor(token, scope = null, repo = null, { fixed = entryIsFixed() } = {}) {
   const t = String(token || "").trim();
   const out = t ? { Authorization: `Bearer ${t}` } : {};
-  return { ...out, ...scopeHeader(scope) };
+  return { ...out, ...scopeHeader(scope), ...repoHeader({ repo }, fixed ? "codex" : "claude-code") };
 }
 
 /** `X-Loom-Tool-Loading: on-demand` for Claude Code's endpoint on the plugin
@@ -78,8 +89,10 @@ export function loadingHeader(env = process.env) {
 }
 
 /** The session's indexed repository for the project directory `dir`: the
- *  shared cache, else one bounded lookup (which also fills the cache, and
- *  which the session's first hook shares when it asks in the same instant).
+ *  shared cache (`resolveIndexedRepo`: an unanswered lookup only when it had
+ *  HELPER_LOOKUP_MS or longer), else one bounded lookup (which also fills the
+ *  cache, and which the session's first hook shares when it asks in the same
+ *  instant).
  *  Outside a checkout the repository named by LOOM_CODE_REPO / `code_repo`
  *  stands in; null when there is neither, without a token, in memory mode,
  *  or when disabled. */
@@ -92,7 +105,7 @@ export async function checkoutScope(dir = process.cwd(), { env = process.env, to
   const opts = { env, token, timeoutMs: HELPER_LOOKUP_MS, consumer: "claude-code-mcp-headers" };
   if (post) opts.post = post;
   // The cached answer is the one this server gave this token.
-  return token ? readCache(key, undefined, undefined, { token }) || (await resolveIndexedRepo(root, opts)) : null;
+  return token ? resolveIndexedRepo(root, opts) : null;
 }
 
 /** The token of a first-session sign-up, "" when none happened. */
@@ -118,7 +131,16 @@ export async function helperProject({
   waitMs = envNumber("LOOM_MCP_CONTEXT_WAIT_MS", CONTEXT_WAIT_MS, { min: 0, env }),
   find = sessionProject,
 } = {}) {
-  return sessionContextOn(env) ? await find({ waitMs }) : null;
+  return projectContextOn(env) ? await find({ waitMs }) : null;
+}
+
+/** The checkout X-Loom-Repo names: Codex's fixed entry → its cwd (its listing
+ *  does not follow LOOM_MODE, so it keeps the memory tools in every mode);
+ *  Claude Code → the published project's cwd when repoContextOn; else "" (a
+ *  guessed repository would hide memories in another one). */
+export function repoDir(project, { fixed = entryIsFixed(), env = process.env } = {}) {
+  if (fixed) return process.cwd();
+  return project && repoContextOn(env) ? project.cwd : "";
 }
 
 /** The token the SessionStart hook saves to ~/.loom/config.json. The helper
@@ -158,6 +180,15 @@ export async function connectionScope(project, { token, fixed = entryIsFixed(), 
   return scope;
 }
 
+/** The connection's headers for the session context `project` (null: none):
+ *  the bearer, the checkout's code scope and its repository. */
+export async function connectionHeaders(token, project, { fixed = entryIsFixed(), env = process.env } = {}) {
+  const scope = await connectionScope(project, { token, fixed, env });
+  const dir = repoDir(project, { fixed, env });
+  const repo = dir ? repoIdentity(resolveRemote(dir)) : null;
+  return headersFor(token, scope, repo, { fixed });
+}
+
 async function main() {
   let token = "";
   let out = {};
@@ -166,8 +197,7 @@ async function main() {
     resolveServerUrl();
     const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
-    const project = await helperProject();
-    out = headersFor(token, await connectionScope(project, { token, fixed }));
+    out = await connectionHeaders(token, await helperProject(), { fixed });
   } catch {
     out = headersFor(token);
   }

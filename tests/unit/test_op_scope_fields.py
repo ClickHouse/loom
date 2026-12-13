@@ -10,10 +10,12 @@ exist (by name: that the handler calls it is the reviewer's to read). A
 into `namespace`.
 
 Out of this pattern: names that resolve to a namespace indirectly (`code.repos`'
-`repo` / `repos`, filtered by readability), `namespace_scope` (the `all_mine`
-fan-out, which `server/auth/fanout.py` filters through the gate), a
-collection's `parent` (`collection.create` / `move`, checked for WRITER by
-`server/identity/app/collections.py`), `scope_value` (`erasure.request` /
+`repo` / `repos`, filtered by readability; `repo_group` on `code.search`, `code.grep`,
+`code.symbol`, `code.callers`, `code.impact` and `code.diagram` (refused by
+`code.callees`), whose every member `server.code.app.groups.authorize` checks),
+`namespace_scope` (the `all_mine` fan-out, which `server/auth/fanout.py` filters
+through the gate), a collection's `parent` (`collection.create` / `move`, checked for
+WRITER by `server/identity/app/collections.py`), `scope_value` (`erasure.request` /
 `erasure.export`, whose target `scope_type` decides; checked for an org-wide or
 namespace ADMIN by `server.erasure.app.handlers.handle_erasure_request` and
 `handle_erasure_export`), and fields of nested models.
@@ -36,6 +38,7 @@ _FANOUT = "server.code.app.search_fanout.authorize"
 _PROMOTE = "server.memory.app.copy_ops.handle_memory_cross_promote"
 _COPY = "server.memory.app.copy_ops.handle_memory_copy_to"
 _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
+_INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
@@ -43,6 +46,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
         "server.tasks.app.budget_notifications.inbox_owned_by"
     ),
     ("namespace.register", "budget_alert_inbox"): (
+        "server.tasks.app.budget_notifications.inbox_owned_by"
+    ),
+    ("namespace.register", "reminder_inbox"): (
         "server.tasks.app.budget_notifications.inbox_owned_by"
     ),
     ("code.search", "namespaces"): _FANOUT,
@@ -68,6 +74,12 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    (
+        "run.compare_revisions",
+        "run_namespaces",
+    ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
     ("memory.for_file", "extra_namespaces"): "server.memory.app.for_file._readable_extras",
     ("memory.cross_promote", "from_namespace"): _PROMOTE,
@@ -82,6 +94,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
         "server.memory.app.procedure_evolve._assert_can_read_namespace"
     ),
     ("procedure.fork", "from_org"): "server.memory.app.procedure_evolve._assert_can_read_namespace",
+    ("skill.fork", "from_namespace"): "server.identity.app.skill_fork.handle_skill_fork",
     ("tracker.duplicate_check", "namespaces"): (
         "server.tracker.app.dupcheck_fanout.readable_tracker_namespaces"
     ),
@@ -107,8 +120,17 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # registers the inbox in the gated namespace; a name owned elsewhere is a conflict
     # that names the owner only to its readers
     ("inbox.register", "inbox"): "server.tasks.app.inboxes.handle_inbox_register",
+    # A token that wields platform_admin reaches every org; no other reaches the op
+    ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
+    ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",
+    # each named namespace passes row_reach at the op's role (viewer for a plan, writer
+    # for a sync) or is refused; an optional one that fails is skipped
+    ("memory.instructions_plan", "namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_plan", "optional_namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_sync", "namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_sync", "optional_namespaces"): _INSTRUCTIONS,
 }
 
 

@@ -413,8 +413,11 @@ WITH
      'hey.com', 'yandex.com', 'yandex.ru', 'qq.com', '163.com', '126.com'] AS personal_domains
 SELECT
     activity.* EXCEPT (last_auth_required, unassigned_activity),
-    if(ifNull(activity.last_auth_required, true) AND NOT activity.unassigned_activity,
-        coalesce(nullIf(candidate.domain, ''), '-'), '-') AS domain
+    if(unassigned_reason = '', ifNull(candidate.domain, ''), '-') AS domain,
+    multiIf(NOT ifNull(activity.last_auth_required, true) OR activity.unassigned_activity, 'ineligible_activity',
+            notEmpty(candidate.domain), '',
+            candidate.has_reported_domain, 'ambiguous_domain',
+            'no_reported_domain') AS unassigned_reason
 FROM (
     SELECT *, range_days,
            argMaxIf(auth_required, reported_at, day >= today_utc - range_days) OVER window_scope AS last_auth_required,
@@ -428,7 +431,8 @@ FROM (
 LEFT JOIN (
     SELECT installation_id, range_days,
            multiIf(length(companies) = 1, companies[1],
-                   empty(companies) AND length(reported) = 1, reported[1], '') AS domain
+                   empty(companies) AND length(reported) = 1, reported[1], '') AS domain,
+           notEmpty(reported) AS has_reported_domain
     FROM (
         SELECT installation_id, range_days,
                groupUniqArrayIf(2)(domain, domain NOT IN personal_domains) AS companies,
@@ -439,6 +443,14 @@ LEFT JOIN (
         GROUP BY installation_id, range_days
     )
 ) AS candidate USING (installation_id, range_days);
+
+CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_unassigned_reasons
+SQL SECURITY DEFINER AS
+SELECT range_days, unassigned_reason AS reason, uniqExact(installation_id) AS active_installations,
+       sum(activity.successful_requests) AS successful_requests
+FROM loom_product_analytics.loom_adoption_installation_domains AS activity
+WHERE day >= toDate(now('UTC')) - range_days AND activity.successful_requests > 0 AND unassigned_reason != ''
+GROUP BY range_days, unassigned_reason;
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS

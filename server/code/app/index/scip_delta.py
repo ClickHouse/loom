@@ -8,8 +8,9 @@ code_scip_apply worker. Symbol ids come from the SAME shared hash
 
 Apply semantics per touched file: upsert every symbol/edge the delta
 emits for it, tombstone scip rows in that file the delta no longer emits;
-files in `deleted_files` tombstone entirely. Idempotent — re-applying the
-same delta converges to the same live set.
+files in `deleted_files` tombstone entirely. A file in `skipped_files` (its
+document failed to convert) keeps its rows and is marked stale. Idempotent —
+re-applying the same delta converges to the same live set.
 """
 
 from __future__ import annotations
@@ -24,10 +25,14 @@ from pydantic import BaseModel, Field
 
 from server.code.app.index.entry_lock import check_held
 from server.code.domain.extract.treesitter import symbol_id
+from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
 from server.workers import pass_context
 
 DELTA_VERSION = 1
+# The delta versions this build applies. A version-2 delta lists skipped files, whose
+# stale marks a build that applies version 1 only does not write, so that build refuses it.
+DELTA_VERSIONS = (1, 2)
 
 
 class ScipSymbol(BaseModel):
@@ -71,10 +76,14 @@ class ScipFile(BaseModel):
 
 
 # Producer capabilities a delta may declare. `ctor_calls`: a FULL index converted with
-# its source, so every file's constructor calls through factories are in the delta; the
-# apply records it in code_index_state (`scip_ctor_calls`) and the read side stops
-# labelling a constructor's empty answer `ctor_edges_absent` for scip-covered seeds.
+# its source, so every file's constructor calls through factories are in the delta; a
+# `clang`-tier apply records it in code_index_state (`scip_ctor_calls`) and the read side
+# stops labelling a constructor's empty answer `ctor_edges_absent` for scip-covered seeds.
+# `full`: a C++ index converted whole. Such a delta speaks for the namespace's
+# constructor calls whether it claims them or not: without `ctor_calls` its `clang`-tier
+# apply records "0", which withdraws an earlier claim.
 FEATURE_CTOR_CALLS = "ctor_calls"
+FEATURE_FULL = "full"
 STATE_SCIP_CTOR_CALLS = "scip_ctor_calls"
 
 
@@ -89,6 +98,8 @@ class ScipDelta(BaseModel):
     base: str = Field(default="", max_length=64)
     files: list[ScipFile] = Field(default_factory=list)
     deleted_files: list[str] = Field(default_factory=list)
+    # documents the converter skipped: their rows stay, marked stale
+    skipped_files: list[str] = Field(default_factory=list)
     features: list[Annotated[str, Field(max_length=64)]] = Field(
         default_factory=list, max_length=16
     )
@@ -106,6 +117,7 @@ class _Delta(Protocol):
 
     commit: str
     deleted_files: list[str]
+    skipped_files: list[str]
     features: list[str]
 
     def rounds(self, max_files: int, keep: Callable[[str], bool]) -> Generator[list[ScipFile]]: ...
@@ -116,6 +128,7 @@ class ScipApplyStats(BaseModel):
     symbols_new: int = 0
     symbols_tombstoned: int = 0
     ctor_calls_recorded: bool = False
+    ctor_calls_withdrawn: bool = False
     edges_new: int = 0
     edges_tombstoned: int = 0
     edges_dropped_declarations: int = 0
@@ -233,18 +246,25 @@ def _has_round_reads(repo: Any) -> bool:
     return isinstance(repo, CodeRepo) or getattr(repo, "supports_round_reads", False) is True
 
 
-async def apply_delta(repo: CodeRepo, org: str, ns: str, delta: _Delta) -> ScipApplyStats:
+async def apply_delta(
+    repo: CodeRepo, org: str, ns: str, delta: _Delta, *, tier: str
+) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop;
-    its deleted paths go last."""
+    its deleted paths go last. `tier` is the compiler tier the delta comes from: its
+    skipped files are marked stale under it (`_mark_stale`)."""
     stats = ScipApplyStats()
+    skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
     refused = _path_refusal(org, ns)
+
+    def out_of_scope(path: str) -> bool:
+        return bool(prefixes) and not any(path.startswith(p) for p in prefixes)
 
     def keep(path: str) -> bool:
         # Server-side scope enforcement: a full scip index sweeps the whole compile
         # graph (contrib/, build/, system headers). Only the repo's configured
         # prefixes belong in the index.
-        if prefixes and not any(path.startswith(p) for p in prefixes):
+        if out_of_scope(path):
             stats.files_skipped_out_of_scope += 1
             return False
         # The entry's path denylist (exclude globs, the built-in rules) binds the
@@ -254,17 +274,40 @@ async def apply_delta(repo: CodeRepo, org: str, ns: str, delta: _Delta) -> ScipA
         if refused(path):
             stats.files_skipped_excluded += 1
             return False
-        return True
+        # Two documents of one path, one failed: this entry lacks what the failed one
+        # defined, so a key diff against it would tombstone those rows. They stay.
+        return path not in skipped_paths
 
+    cxx = tier == "clang"  # only scip-clang's converter speaks for constructor calls
+    claims = cxx and FEATURE_CTOR_CALLS in delta.features
+    if cxx and FEATURE_FULL in delta.features and not claims:
+        # A full run that withholds the claim, for any reason, withdraws it. No source, or a
+        # document the scan missed outside its files, leaves no stale mark to stand in; a
+        # skipped document leaves marks, but the claim waits, as the converter's does, for a
+        # full run that skips none. Before the rounds, as a claim is recorded after them: a
+        # run without the claim that stops partway leaves no claim over what it wrote.
+        await _record_ctor_calls(repo, org, ns, delta.commit, "0")
+        stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     reading = False
+    refreshed: set[str] = set()
+    marked: set[str] = set()
     try:
+        # The tier's marks, read before the rounds: `_mark_stale` empties those of the files
+        # this delta applied. A read that fails here aborts the apply with the rounds' file
+        # released.
+        marked = await repo.scip_stale_marks(org, ns, tier)
         while True:
             reading = True
             batch = await asyncio.to_thread(next, rounds, None)
             reading = False
             if batch is None:
                 break
+            # a skipped path keeps its rows, deleted or not (the full run's rule)
+            batch = [f for f in batch if not (f.deleted and f.path in skipped_paths)]
+            if not batch:
+                continue
+            refreshed.update(f.path for f in batch)
             await _apply_files(repo, org, ns, delta.commit, batch, stats)
             del batch  # freed before the next round is read
     finally:
@@ -272,17 +315,81 @@ async def apply_delta(repo: CodeRepo, org: str, ns: str, delta: _Delta) -> ScipA
         # its thread keeps it until that read returns and the rounds are collected
         if not reading:
             rounds.close()
-    if FEATURE_CTOR_CALLS in delta.features:
-        check_held()
-        await repo.set_state(
-            org,
-            ns,
-            STATE_SCIP_CTOR_CALLS,
-            "1",
-            detail=json.dumps({"commit": delta.commit, "at": int(time.time())}),
-        )
+    # a skipped file the entry would not keep is never marked, and a marked one it no
+    # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
+    # file would come to clear it
+    skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
+    refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
+    await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
+    if claims:
+        await _record_ctor_calls(repo, org, ns, delta.commit, "1")
         stats.ctor_calls_recorded = True
     return stats
+
+
+async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
+    """`scip_ctor_calls` at `commit`: "1" records the claim, "0" withdraws it."""
+    check_held()
+    await repo.set_state(
+        org,
+        ns,
+        STATE_SCIP_CTOR_CALLS,
+        value,
+        detail=json.dumps({"commit": commit, "at": int(time.time())}),
+    )
+
+
+async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
+    """The marked `paths` with no file at `commit` in the entry's mirror. Empty when the
+    mirror cannot say (no entry, no mirror, a commit it lacks, a failed or short read),
+    so a failed read keeps every mark. A path holding a line break, which `cat-file`
+    cannot take, is asked of the tree, and the tree answers its blobs only: a path holding
+    a gitlink is not a source file, and a mark kept there outlives every read that could
+    answer it. The tree's names decode with `replace`, so such a path also reads as
+    present while the tree holds a name that is not UTF-8 and decodes to it."""
+    if not paths or not commit:
+        return set()
+    try:
+        from server.code.app.index import gitrepo
+        from server.code.domain.index.repos import repo_for_namespace
+
+        cfg = repo_for_namespace(org, ns)
+        if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, commit):
+            return set()
+        asked = {p for p in paths if "\n" not in p and "\r" not in p}
+        gone = asked - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
+        if unasked := set(paths) - asked:
+            gone |= unasked - set(await gitrepo.ls_tree(cfg.git_dir, commit))
+        return gone
+    except Exception:  # noqa: BLE001 — a failed read can only keep a mark
+        return set()
+
+
+async def _mark_stale(
+    repo: Any,
+    org: str,
+    ns: str,
+    tier: str,
+    commit: str,
+    skipped: set[str],
+    refreshed: set[str],
+    marked: set[str],
+) -> None:
+    """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
+    file marked at `commit`, and the mark of each file in `refreshed` emptied (this delta
+    applied or deleted it, or the entry no longer keeps it), as is the mark of a file the
+    commit holds no file at (one the previous build deleted, which no apply of this build
+    names again). `marked` is the tier's marks read
+    once by the caller (`apply_delta`), before the rounds ran. Another tier's marks are
+    never read or written, so tiers applying side by side keep both."""
+    refreshed -= skipped
+    prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+    gone = await _gone_at(org, ns, commit, marked - refreshed - skipped)
+    rows = {prefix + p: commit for p in sorted(skipped)}
+    rows.update({prefix + p: "" for p in sorted((marked & refreshed) | gone)})
+    if rows:
+        check_held()
+        await repo.set_states(org, ns, rows)
 
 
 async def _apply_files(

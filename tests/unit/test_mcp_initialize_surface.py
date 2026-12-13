@@ -337,6 +337,27 @@ def test_initialize_issues_session_id_and_caches_client(_mcp_client) -> None:
         mcp._MCP_AGENT_BY_SESSION.pop(sid, None)
 
 
+def test_a_session_end_drops_its_cached_client(_mcp_client, monkeypatch) -> None:
+    async def _closed(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(mcp._mcp_runs, "close_session", _closed)
+    resp = _mcp_client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "clientInfo": {"name": "Cursor"}},
+        },
+    )
+    sid = resp.headers["mcp-session-id"]
+    assert sid in mcp._MCP_AGENT_BY_SESSION
+    ended = _mcp_client.delete("/mcp", headers={"Mcp-Session-Id": sid})
+    assert ended.status_code == 200, ended.text
+    assert sid not in mcp._MCP_AGENT_BY_SESSION
+
+
 def test_session_id_echoed_on_subsequent_posts(_mcp_client) -> None:
     resp = _mcp_client.post(
         "/mcp",
@@ -370,7 +391,13 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     schema = loom_search["outputSchema"]
     sections = {"memory", "knowledge", "profile", "conversations"}
     # Strict clients must also accept the optional connected-source section.
-    assert set(schema["properties"]) == sections | {"live"}
+    assert set(schema["properties"]) == sections | {
+        "live",
+        "tracker",
+        "withheld",
+        "namespaces_skipped",
+        "coverage",
+    }
     assert schema["properties"]["live"]["type"] == "object"
     assert "live" not in schema.get("required", [])
 
@@ -504,7 +531,7 @@ def test_the_primer_offers_saving_only_where_a_write_is_reachable(
     assert ("**3. Save.**" in primer) is writes
     assert ("memory writes are not available" in primer) is not writes
     assert ("loom_memory_set" in primer or "op `memory.set`" in primer) is writes
-    assert ("write to Loom" in primer) is writes
+    assert ("save them here." in primer) is writes
 
 
 def test_coding_toolset_initialize_instructions_are_the_compact_form() -> None:

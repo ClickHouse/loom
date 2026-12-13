@@ -173,3 +173,28 @@ async def test_a_stub_naming_no_customer_is_given_up_on_without_a_model_call(
     assert retry["memory_key"] == "k" and retry["embed_last_error"] == customer.NO_CUSTOMER
     assert retry["embed_attempts"] == 1 and retry["embed_failed_at"] is not None
     assert [r["memory_key"] for r in rows if r["embedding_dim"] == 3] == ["k2"]
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_holding_one_org_holds_back_only_its_vectors(
+    worker_env, monkeypatch
+) -> None:
+    """A pass sends every org's vectors together. When an erasure holds one org's refusal
+    lock, the others' vectors are sent again a namespace at a time and land, and the held
+    org's stub waits for the next pass."""
+    from server.memory import store as memory_repo
+    from server.memory.store import refusals
+
+    worker_env["stubs"].append(_stub(org="held", memory_key="k2"))
+    sent: list[set[str]] = []
+
+    async def insert_rows(rows, *a, **kw):
+        sent.append({r["org"] for r in rows})
+        if any(r["org"] == "held" for r in rows):
+            raise refusals.RefusalLocked("an erasure holds the organization")
+        return rows
+
+    monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
+    result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
+    assert result.embedded == [{"namespace": "n", "memory_key": "k"}]
+    assert [orgs for orgs in sent if orgs] == [{"o", "held"}, {"o"}, {"held"}]

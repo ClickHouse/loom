@@ -10,7 +10,14 @@ from uuid import UUID
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from server.knowledge.app.mcp_worker_routes import WorkerProfile, WorkerRoute
 from server.knowledge.domain.mcp_worker_source import WorkerMode
@@ -28,6 +35,8 @@ class _ProfileFile(BaseModel):
     digest: _Digest
     modes: Annotated[list[WorkerMode], Field(min_length=1, max_length=3)]
     team_access: bool = False
+    # The operator's statement that the worker's profile carries an authorization block.
+    person_authorization: bool = False
 
 
 _Profiles = Annotated[list[_ProfileFile], Field(min_length=1, max_length=4096)]
@@ -46,6 +55,17 @@ class _WorkerFile(BaseModel):
     enrollment_verifier_file: Path | None = None
     profiles: Annotated[dict[_Org, _Profiles], Field(min_length=1, max_length=256)]
     max_live_requests: Annotated[int, Field(ge=1, le=64)] = 8
+
+    @model_validator(mode="after")
+    def _person_authorization_enrolls(self) -> _WorkerFile:
+        # An account a person authorizes is linked through the worker's enrollment.
+        if self.enrollment_verifier_file is None and any(
+            profile.person_authorization
+            for profiles in self.profiles.values()
+            for profile in profiles
+        ):
+            raise ValueError("person_authorization needs enrollment_verifier_file")
+        return self
 
 
 class _RoutesFile(BaseModel):
@@ -96,7 +116,13 @@ def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
         worker.issuer,
         _grant_key(root / worker.grant_key_file),
         tuple(
-            WorkerProfile(org, profile.digest, frozenset(profile.modes), profile.team_access)
+            WorkerProfile(
+                org,
+                profile.digest,
+                frozenset(profile.modes),
+                profile.team_access,
+                profile.person_authorization,
+            )
             for org, profiles in worker.profiles.items()
             for profile in profiles
         ),

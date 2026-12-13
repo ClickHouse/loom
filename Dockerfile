@@ -10,7 +10,7 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md hatch_build.py ./
 COPY server ./server
 COPY sdk ./sdk
 # [lemma] (lemmagen3) ships in the image: it is the lexical leg's English
@@ -19,7 +19,7 @@ COPY sdk ./sdk
 # `pip install -e .` without a compiler).
 # [aws] (boto3) ships in the image for `loom export-analytics` and for
 # LOOM_DOCUMENT_OBJECT_STORE=s3 (document originals in a bucket).
-# [code] extras (tree-sitter, numpy) ship in the image: the code-plane
+# [code] extras (tree-sitter) ship in the image: the code-plane
 # workers and the async code.refresh path lazy-import them at runtime,
 # so a plain "." install boots green and then crashes on first ingest.
 # [local-embedder] (fastembed plus onnxruntime) ships in the image: the
@@ -203,8 +203,8 @@ COPY schemas ./schemas
 # harness missing, whatever toolchain the image carries.
 COPY scripts/scip_harness ./scripts/scip_harness
 COPY scripts/serve.sh ./scripts/serve.sh
-# code.calibrate reads its probe corpus from bench/fixtures at a path
-# hard-coded relative to the handler — without this COPY the op 422s
+# code.calibrate reads its probe corpus from bench/fixtures
+# (server.core.paths.CODE_CALIBRATION_PROBES): without this COPY the op 422s
 # in-container ("probe corpus missing").
 COPY bench/fixtures ./bench/fixtures
 # mentor.guide serves the agent guide (SKILL.md, reference.md) from here.
@@ -259,6 +259,7 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=900s --retries=3 \
 # The web tier: scripts/serve.sh says how it starts and stops. On SIGTERM Loom
 # answers not-ready for LOOM_SHUTDOWN_READY_DELAY_S (15 s) while it serves, uvicorn
 # then waits at most LOOM_GRACEFUL_SHUTDOWN_S (10 s) for in-flight requests, the
-# lifespan drains take at most 40 s (server/boot.py SHUTDOWN_DRAIN_BUDGET_S), and
-# participant retirement runs last: compose's stop_grace_period is 75 s.
+# lifespan drains take at most 40 s (server/core/instances.py
+# SHUTDOWN_DRAIN_BUDGET_S), and participant retirement runs last: compose's
+# stop_grace_period is 75 s.
 CMD ["/app/scripts/serve.sh"]

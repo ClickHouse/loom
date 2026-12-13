@@ -99,10 +99,13 @@ def test_a_file_blocks_rows_are_not_repeated_beside_its_rendered_text() -> None:
         "hits": [{"memory_key": "lesson", "value": '"The loader reads rows in batches."'}],
         "rendered": f"Loom: 1 memory anchored to a.py — read before editing:\n{line}",
         "printed": [{"namespace": "n", "memory_key": "lesson", "line": line, "binding": False}],
+        "namespaces_skipped": ["team-d"],
     }
     out = mcp_op_result("memory.for_file", copy.deepcopy(result), {}, None)
     assert "printed" not in out
     assert out["rendered"] == result["rendered"] and out["hits"] == result["hits"]
+    # The taken-up namespaces the read left out stay named: the block does not say them.
+    assert out["namespaces_skipped"] == ["team-d"]
 
 
 def test_another_ops_result_is_only_leaned() -> None:

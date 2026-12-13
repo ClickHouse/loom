@@ -338,7 +338,7 @@ async def test_scip_tier_coexists_and_wins(code_env) -> None:
             ],
         }
     )
-    stats = await apply_delta(repo, org, ns, delta)
+    stats = await apply_delta(repo, org, ns, delta, tier="clang")
     assert stats.symbols_new == 1 and stats.edges_new == 1
 
     rows = await repo.symbols_by_name(org, ns, "DB::Squasher::flush")
@@ -348,7 +348,7 @@ async def test_scip_tier_coexists_and_wins(code_env) -> None:
     assert str(rows[0]["tier"]) == "scip"
 
     # idempotent re-apply converges (no new rows)
-    stats2 = await apply_delta(repo, org, ns, delta)
+    stats2 = await apply_delta(repo, org, ns, delta, tier="clang")
     assert stats2.symbols_new == 0 and stats2.edges_new == 0
 
 
@@ -727,6 +727,32 @@ async def test_edit_context_batch_places_a_method_two_classes_define(code_env, m
         }
         assert not every.candidates
         assert all(not target.candidates for target in every.edit_targets)
+
+
+async def test_edit_context_reads_the_source_lines_a_diff_changes(code_env, monkeypatch) -> None:
+    """A diff's changed lines are read where the index recorded a source language; a
+    docs file the diff also changes takes no read."""
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    reader = b"class Reader:\n    def load(self):\n        return 'reader'\n"
+    await _ingest(repo, org, ns, source=reader, path="pkg/io/reader.py")
+    diff = (
+        "--- a/pkg/io/reader.py\n+++ b/pkg/io/reader.py\n@@ -3 +3 @@\n"
+        "-        return 'reader'\n+        return 'cache'\n"
+        "--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n+new\n"
+    )
+    out = await handle_code_edit_context(
+        CodeEditContextInput(org=org, namespace=ns, diff=diff, include_lessons=False)
+    )
+    assert [unit.symbol for unit in out.definitions] == ["pkg.io.reader::Reader::load"]
+    assert [target.name for target in out.edit_targets] == ["pkg/io/reader.py:3"]
+    assert "names_not_read" not in out.model_dump()
 
 
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
@@ -1510,7 +1536,7 @@ async def test_edit_context_does_not_attach_indirect_example_to_an_overload(
             ],
         }
     )
-    await apply_delta(repo, org, ns, delta)
+    await apply_delta(repo, org, ns, delta, tier="clang")
 
     result = await handle_code_edit_context(
         CodeEditContextInput(org=org, namespace=ns, name="DB::value", include_lessons=False)
@@ -2151,6 +2177,7 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         title="Reject getMergeTreeSetting under a row policy",
         changed_paths=list(facts.paths),
         diff=diff,
+        diff_unread=False,
         parent_sha=parent,
         indexed_commit=merge,
     )
@@ -2184,5 +2211,8 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         assert (out.verdict, out.verdict_causes) == verdict, out.sections
         assert all(r["verdict"] == "covered_by" and r["tests_at_tier"] for r in claims.values())
     else:
-        assert (out.verdict, out.verdict_causes) == ("gaps", ["uncovered_symbol"]), out.sections
+        # what the brief did not read in full follows the gap
+        unread = ["symbols:unmapped_changes"] if changes_outside else []
+        expected = ("gaps", ["uncovered_symbol", *unread])
+        assert (out.verdict, out.verdict_causes) == expected, out.sections
         assert all(r["verdict"] == "uncovered" for r in claims.values())

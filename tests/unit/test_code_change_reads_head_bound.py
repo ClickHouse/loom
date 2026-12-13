@@ -593,10 +593,13 @@ async def test_a_pull_head_that_cannot_be_placed_is_not_read(
 async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
     chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: Any
 ) -> None:
-    """`code.conventions` answers when the state or the record read fails while it
-    places a `head_sha`. No diff is read, at that commit or at the ledger's merge commit
-    in its stead, a note says so, and the failure is logged as a warning."""
+    """`code.conventions` answers when the branch tip, the state or the record read fails
+    while it places a `head_sha`. No diff is read, at that commit or at the ledger's merge
+    commit in its stead, a note says so, `degraded` names it, and the failure is logged as
+    a warning."""
     from server.code.app import conventions
+    from server.code.app.index import gitrepo
+    from server.observability import degradations
 
     git_dir, (first, head, _later) = chain
     opened = _off_branch(git_dir, head)
@@ -620,19 +623,30 @@ async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
     async def mirror(cfg: Any) -> tuple[str, str]:
         return git_dir, ""
 
+    async def tips_unread(*a: Any) -> dict[str, str]:
+        raise gitrepo.GitError("fatal: bad object refs/heads/main", 128)
+
     monkeypatch.setattr(conventions, "history_dir", mirror)
     cfg = SimpleNamespace(git_dir=git_dir, git_branch="main")
     asked = SimpleNamespace(pr_number=2, head_sha=opened, diff="", files=[])
-    for failing in ("state", "record"):
+    for failing, error, message in (
+        ("state", "ConnectionError", "the store did not answer"),
+        ("record", "ConnectionError", "the store did not answer"),
+        ("ref", "GitError", "bad object"),
+    ):
+        if failing == "ref":
+            monkeypatch.setattr(gitrepo, "ref_tips", tips_unread)
         commit_coverage.reset()
         caplog.clear()
+        degradations.begin()
         with caplog.at_level(logging.INFO, logger=conventions.logger.name):
             src = await conventions.resolve_source(_Unread(failing), ORG, NS, cfg, asked)
         assert (src.source, src.post_sha, src.diff.files) == ("ledger", "", {}), failing
         assert src.notes == ["head_sha not placed: diff-dependent rules are unknown"]
+        assert degradations.current() == [f"code_index: head_unplaced ({error})"]
         logged = [r for r in caplog.records if r.name == conventions.logger.name]
         assert [r.levelno for r in logged] == [logging.WARNING], failing
-        assert "the store did not answer" in logged[0].getMessage()
+        assert message in logged[0].getMessage()
 
 
 @pytest.mark.asyncio
@@ -679,3 +693,22 @@ async def test_an_unchanged_pull_head_is_placed_by_one_git_process(
     _git(Path(git_dir).parent, "update-ref", "refs/heads/main", opened)
     assert await read() == "", "on the branch outside the indexed head"
     assert repo.records == 4, "the mirror alone places a head on the branch"
+
+
+@local
+@pytest.mark.asyncio
+async def test_review_comments_read_before_a_time_are_on_prs_merged_before_it() -> None:
+    """Every comment was left 90 days ago. Read before a time, a comment counts once it
+    was left and its PR merged before that time; change 9, which the ledger lacks, never
+    does."""
+    repo = _repo(*_head_at(4))
+
+    async def read(before: datetime) -> list[int]:
+        return _numbers(
+            await repo.review_comments_for(ORG, NS, _PATHS, before=before.replace(tzinfo=None))
+        )
+
+    assert await read(_START - timedelta(days=90)) == []
+    # change 3 merged after the bound: its review is not yet on record
+    assert await read(_merged_at(2) + timedelta(days=1)) == [2]
+    assert await read(_START) == [2, 3]

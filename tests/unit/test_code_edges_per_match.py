@@ -111,3 +111,25 @@ async def test_the_order_is_total_so_a_capped_read_is_reproducible() -> None:
         "tier DESC, confidence DESC, path, line, to_qualified_name, from_qualified_name, "
         "to_symbol_id, from_symbol_id"
     )
+
+
+@pytest.mark.asyncio
+async def test_production_only_leaves_out_test_paths_before_the_limit_in_both_reads() -> None:
+    from server.code.domain.index.test_gate import TEST_PATH_PATTERN
+
+    ch = _StubCH()
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    await repo.edges_for_symbols(
+        "o", "n", ["s1"], direction="callers", limit=500, production_only=True
+    )
+    await repo.live_call_misses_for_names("o", "n", ["get"], limit=500, production_only=True)
+    for sql, params in ch.calls:
+        n = _norm(sql)
+        where = n.index("AND NOT match(path, {test_path_pattern:String})")
+        assert where < n.index("LIMIT {limit:UInt32}")
+        assert params["test_path_pattern"] == TEST_PATH_PATTERN
+
+    with pytest.raises(ValueError):
+        await repo.edges_for_symbols(
+            "o", "n", ["s1"], direction="callers", tests_only=True, production_only=True
+        )

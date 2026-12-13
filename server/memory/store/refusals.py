@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
 from typing import Any
@@ -16,23 +17,33 @@ from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
-from server.erasure.domain.scopes import may_cover
+from server.core.vectors.index import state as index_state
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
+from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
+from server.memory.domain.vector_index import MEMORY_INDEX
 
 # Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
 # organization's too); a publisher one stripe of each of its scopes.
 _STRIPES = 32
 # The most unfinished erasures one policy read lists, erasures of other single namespaces
-# left out; a full page holds back intake (`_wait_for_erasures`).
+# and other namespaces' sessions left out; a full page holds back intake
+# (`_wait_for_erasures`).
 # not a setting: it bounds one read, past which the check fails closed.
 _ERASURE_ROWS = 100
 _writer: Callable[[], str] | None = None
 _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
     "shared_refusal_permit", default=None
 )
+
+
+class RefusalLocked(pg.PostgresUnavailableError):
+    """An erasure holds, or waits for, the organization's or the namespace's refusal lock
+    (`lock_postgres`). Raised before any statement that writes, so nothing was sent; the
+    answer stays the retryable 503 of a Postgres outage."""
 
 
 _CH_SCOPE = (
@@ -84,8 +95,15 @@ def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) 
         stripe = int.from_bytes(hashlib.sha256(encoded.encode()).digest()[:4]) % _STRIPES
         names.add(_name(_scope("org", org, ""), stripe))
         names.add(_name(_scope("namespace", org, ns), stripe))
-        user_scope = _scope("user_id", org, uid)
-        names.update(_name(user_scope, n) for n in (range(_STRIPES) if forgetting else [stripe]))
+        names.add(_name(_scope("user_id", org, uid), stripe))
+        if forgetting:
+            # A forget's refusal binds the writes of its namespace and user id, and each of
+            # them takes a stripe of both scopes. User id '-' is the default agents share
+            # across namespaces, so a '-' forget takes its namespace: narrower when an
+            # org's '-' writes span namespaces, wider in one that also has named-user
+            # writes, which then queue behind the forget though its refusal binds none.
+            whole = _scope("namespace", org, ns) if uid == "-" else _scope("user_id", org, uid)
+            names.update(_name(whole, n) for n in range(_STRIPES))
     return sorted(names)
 
 
@@ -106,6 +124,46 @@ def assert_shared_publication(row: Mapping[str, Any], *, vector: bool = False) -
         raise ValidationError("A promotion requires its live source's admission")
 
 
+async def _refuse_unchecked_publication(
+    ch: _CHClient, source: Any, target_key: str, identity: tuple[str, ...]
+) -> None:
+    """Refuse to publish `source`'s content under `target_key` of the shared layer while
+    a required regression suite of the namespace that will serve it holds that content:
+    409 `CHECKS_REQUIRED`, or 503 when the suites did not answer. Content the live shared
+    row already holds is no new content and passes under any answer, so a repair of a
+    shared row's vector is never refused; that row is read only when the check would
+    otherwise refuse."""
+    from server.memory.domain import suite_gate
+    from server.memory.store import suite_gate as suite_reads
+    from server.memory.store.shared import fetch_shared
+
+    # The hash the publication permit binds and a runner records results under.
+    sha = sha256_value(source.value)
+    pair = (str(source.org), str(source.namespace), target_key, sha)
+    answer = await suite_reads.read_pairs(pair[0], pair[1], [(target_key, sha)], ch)
+    try:
+        check = suite_gate.verdict(pair, answer)
+    except suite_gate.Unanswered:
+        check = None  # not read: 503 below, unless the content is already shared
+    else:
+        if check is None:
+            return
+    shared = await fetch_shared(pair[0], pair[1], target_key, strong=True, ch=ch)
+    if (
+        shared is not None
+        and shared["tombstoned_at"] is None
+        and sha256_value(served_row_value(shared)) == sha
+    ):
+        return
+    if check is None:
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD)
+    # A source graded `high` is refused before this check, so the hash is served.
+    raise ChecksRequiredError(
+        [suite_gate.hold(pair, check, high=False, identity=identity)],
+        narrowed=answer.narrowed,
+    )
+
+
 @asynccontextmanager
 async def source_publication(
     ch: _CHClient, source: Any, target_key: str, *, refusal_users: set[str] | None = None
@@ -124,6 +182,8 @@ async def source_publication(
         raise ValidationError("Only an approved live source can be promoted")
     row = build_memory_version_row(source)
     key = identity_key(row)
+    # Before the fence: a refused promotion takes no admission fence of its source key.
+    await _refuse_unchecked_publication(ch, source, target_key, key)
     async with lease_writes.fenced_many(
         fence_names([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
@@ -203,12 +263,22 @@ async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncItera
 
 
 async def _delete_old_shared(ch: _CHClient, row: Mapping[str, Any]) -> None:
+    """The key's rows below the retirement, in the table and in the history of shared
+    copies: a read at a past record time serves no copy whose source cannot be proved."""
     set_query_tag("memory.retire_orphan_shared")
+    params = {c: row[c] for c in ("org", "namespace", "memory_key", "version")}
     await ch.execute(
         "DELETE FROM loom.shared WHERE org={org:String} "
         "AND namespace={namespace:String} AND memory_key={memory_key:String} "
         "AND version < {version:UInt64}",
-        params={c: row[c] for c in ("org", "namespace", "memory_key", "version")},
+        params=params,
+        settings={"lightweight_deletes_sync": 2},
+    )
+    await ch.execute(
+        "DELETE FROM loom.shared_versions WHERE org = {org:String} "
+        "AND namespace = {namespace:String} AND memory_key = {memory_key:String} "
+        "AND version < {version:UInt64}",
+        params=params,
         settings={"lightweight_deletes_sync": 2},
     )
 
@@ -217,7 +287,7 @@ async def _shared_values_refused(
     ch: _CHClient, conn: Any, sources: Sequence[Mapping[str, Any]], *, erasure_only: bool = True
 ) -> bool:
     refused = False
-    inspected = [refusals.inspect(served_row_value(sources[0]))]
+    inspected = [refusals.inspect(value) for value in _readings(sources[0])]
     keys = {(str(row["org"]), str(row["namespace"]), str(row["user_id"])) for row in sources}
     with sequential_reads():
         for key in sorted(keys):
@@ -228,6 +298,19 @@ async def _shared_values_refused(
                 else await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only)
             )
     return refused
+
+
+def _readings(row: Mapping[str, Any]) -> list[Any]:
+    """The value `row` serves and, where its JSON column alone parses to another value,
+    that one too. A build that reads the column alone records a deleted row under the
+    digest of the column's object and checks a row by it, so a record holds the digests
+    of both readings and a check inspects both."""
+    served = served_row_value(row)
+    encoded = row.get("value_json")
+    if not isinstance(row.get("value"), str) or encoded == row["value"]:
+        return [served]
+    column = served_row_value({"value_json": encoded})
+    return [served] if column is None or column == served else [served, column]
 
 
 def _policy(
@@ -242,14 +325,16 @@ def _policy(
     for row in rows:
         if row.get("value_truncated"):
             raise ValidationError("A complete value is required to record refusal policy")
-        value = served_row_value(row)
-        if row.get("capture_kind") == "metadata" and value in (None, "", {}, []):
+        values = _readings(row)
+        if row.get("capture_kind") == "metadata" and values[0] in (None, "", {}, []):
             continue
-        fingerprints = (
-            refusals.payload_fingerprints(value)
-            if row.get("capture_kind") == "payload"
-            else refusals.fingerprint(value)
-        )
+        fingerprints: set[refusals.Fingerprint] = set()
+        for value in values:
+            fingerprints.update(
+                refusals.payload_fingerprints(value)
+                if row.get("capture_kind") == "payload"
+                else refusals.fingerprint(value)
+            )
         for kind, units, digest in sorted(fingerprints):
             result.append(
                 {
@@ -280,21 +365,43 @@ def _recording_policy(rows: Sequence[Mapping[str, Any]], **scope: Any) -> list[d
     return policy
 
 
-def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str], list[Any]]:
-    groups: dict[tuple[str, str, str], list[Any]] = {}
+_Key = tuple[str, str, str]
+
+
+def _group_key(row: Mapping[str, Any]) -> _Key:
+    return (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
+
+
+def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[_Key, list[Any]]:
+    groups: dict[_Key, list[Any]] = {}
     for row in rows:
         if row.get("tombstoned_at") is None:
-            key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
-            groups.setdefault(key, []).append(refusals.inspect(served_row_value(row)))
+            groups.setdefault(_group_key(row), []).extend(
+                refusals.inspect(v) for v in _readings(row)
+            )
     return groups
 
 
-def _wait_for_erasures(rows: Sequence[Mapping[str, Any]], namespace: str) -> None:
+def _live_sessions(rows: Sequence[Mapping[str, Any]]) -> dict[_Key, frozenset[str]]:
+    """The session ids of each group's live rows: a session erasure holds back intake of
+    its own session's rows only (`scopes.may_cover_intake`)."""
+    found: dict[_Key, set[str]] = {}
+    for row in rows:
+        if row.get("tombstoned_at") is None:
+            found.setdefault(_group_key(row), set()).add(str(row.get("session_id") or "-"))
+    return {key: frozenset(ids) for key, ids in found.items()}
+
+
+def _wait_for_erasures(
+    rows: Sequence[Mapping[str, Any]], namespace: str, sessions: frozenset[str]
+) -> None:
     """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
-    reach `namespace` (`scopes.may_cover`), or a full page of them."""
+    reach rows of `namespace` whose session ids are `sessions` (`scopes.may_cover_intake`),
+    or a full page of them."""
     erasures = [r for r in rows if int(r["units"]) < 0]
     if len(erasures) >= _ERASURE_ROWS or any(
-        may_cover(str(r["erasure_type"]), str(r["erasure_value"]), namespace) for r in erasures
+        may_cover_intake(str(r["erasure_type"]), str(r["erasure_value"]), namespace, sessions)
+        for r in erasures
     ):
         raise BackendUnavailableError(
             "Memory intake waits for an unfinished erasure that may reach it"
@@ -334,31 +441,40 @@ def _refused() -> ValidationError:
 
 def _check_groups(
     rows: Sequence[Mapping[str, Any]],
-) -> Iterator[tuple[tuple[str, str, str], list[Any], bool]]:
-    yield from ((key, values, False) for key, values in _live_groups(rows).items())
+) -> Iterator[tuple[_Key, list[Any], bool, frozenset[str]]]:
+    """Each (org, namespace, user_id) group's inspected values, whether the group is of
+    retired rows, and its session ids: the live rows' groups, then the retired rows'."""
     dead = [{**r, "tombstoned_at": None} for r in rows if r.get("tombstoned_at") is not None]
-    yield from ((key, values, True) for key, values in _live_groups(dead).items())
+    for retired, part in ((False, rows), (True, dead)):
+        sessions = _live_sessions(part)
+        for key, values in _live_groups(part).items():
+            yield key, values, retired, sessions[key]
 
 
-async def _matches_clickhouse(
-    ch: _CHClient, key: tuple[str, str, str], inspected: list[Any], *, erasure_only: bool = False
-) -> bool:
-    scope = _CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE
-    params = {
+def _in_scope(scope: str) -> str:
+    return "FROM loom.memory_refusals WHERE org={org:String} AND " + scope
+
+
+def _probe_params(key: tuple[str, str, str], inspected: list[Any]) -> dict[str, Any]:
+    return {
         "org": key[0],
         "ns": key[1],
         "uid": key[2],
         "max": _max_units(inspected),
         "anchor": refusals.ANCHOR,
     }
-    in_scope = "FROM loom.memory_refusals WHERE org={org:String} AND " + scope
+
+
+def _size_legs(in_scope: str) -> str:
+    """The two legs that read a scope's sizes: each literal length it holds, and 0 when it
+    holds an anchor."""
     # A literal too long to look for everywhere is found through its anchor once it
     # carries the `anchored` mark (`refusals.literal`). The filter names the table's
     # `units`: the bare name is the Int64 output alias.
-    lengths = await ch.query_all(
+    return (
         # Named apart from the table's columns: an alias would shadow `scope_value` in WHERE.
-        f"SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, '' AS erasure_value "
-        f"{in_scope} AND kind='literal' "
+        "SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, "
+        f"'' AS erasure_value {in_scope} AND kind='literal' "
         "AND memory_refusals.units <= {max:UInt32} AND (memory_refusals.units <= "
         "{anchor:UInt32} OR (scope_kind, scope_value, user_id, memory_refusals.units, "
         "digest) NOT IN (SELECT scope_kind, "
@@ -366,15 +482,55 @@ async def _matches_clickhouse(
         "AND units <= {max:UInt32})) "
         "UNION ALL SELECT toInt64(0) AS units, '' AS erasure_type, '' AS erasure_value "
         f"FROM (SELECT 1 {in_scope} AND kind='anchor' AND units <= {{max:UInt32}} LIMIT 1) "
-        "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
-        "FROM loom.erasure_requests FINAL "
-        "WHERE org={org:String} AND status IN ('queued', 'in_progress', 'failed') "
-        "AND NOT startsWith(failure_reason, 'max_attempts (') "
-        "AND (scope_type != 'namespace' OR scope_value = {ns:String}) LIMIT {erasures:UInt32}",
+    )
+
+
+# The unfinished erasures a policy read lists: every one but those of other single
+# namespaces and other namespaces' sessions, and a session's for 6 days only (a checkpoint
+# its ledger TTL leaves behind never fences again). Every write runs it, and the ledger is
+# sorted by id: the org and scope filters go in PREWHERE, so FINAL collapses the org's rows
+# only and the other orgs' rows cost their `org` column. Every version of an id carries
+# the same org and scope, so filtering them before FINAL keeps each id's newest version.
+_CH_OPEN_ERASURES = (
+    "SELECT toInt64(-1) AS units, scope_type, scope_value FROM loom.erasure_requests FINAL "
+    "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session') "
+    "OR (scope_type = 'namespace' AND scope_value = {ns:String}) "
+    "OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) "
+    "WHERE status IN ('queued', 'in_progress', 'failed') "
+    "AND NOT startsWith(failure_reason, 'max_attempts (') "
+    f"AND {LIVE_SESSION_ROWS} LIMIT {{erasures:UInt32}}"
+)
+
+
+async def _matches_clickhouse(
+    ch: _CHClient,
+    key: _Key,
+    inspected: list[Any],
+    *,
+    erasure_only: bool = False,
+    wait: bool = True,
+    sessions: frozenset[str] = frozenset(),
+) -> bool:
+    """Whether the policy of `key` refuses any of `inspected`. With `wait`, refuses first
+    while an unfinished erasure may reach the group's rows, whose session ids are
+    `sessions` (none: a session erasure holds back none of them)."""
+    params = _probe_params(key, inspected)
+    in_scope = _in_scope(_CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE)
+    lengths = await ch.query_all(
+        _size_legs(in_scope) + "UNION ALL " + _CH_OPEN_ERASURES,
         params={**params, "erasures": _ERASURE_ROWS},
     )
-    _wait_for_erasures(lengths, key[1])
-    scans = _scans(inspected, _sizes(lengths))
+    if wait:
+        _wait_for_erasures(lengths, key[1], sessions)
+    return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
+
+
+async def _matches_sizes(
+    ch: _CHClient, in_scope: str, params: dict[str, Any], inspected: list[Any], sizes: list[int]
+) -> bool:
+    """The digest match over a scope whose `sizes` are read: the candidates of each
+    literal length, then the passages its anchors point at."""
+    scans = _scans(inspected, sizes)
     if await _found_clickhouse(ch, in_scope, params, _candidates(scans)):
         return True
     hits: set[tuple[int, str]] = set()
@@ -405,8 +561,10 @@ async def _found_clickhouse(
 
 async def check_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
     with sequential_reads():
-        for key, inspected, erasure_only in _check_groups(rows):
-            if await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only):
+        for key, inspected, erasure_only, sessions in _check_groups(rows):
+            if await _matches_clickhouse(
+                ch, key, inspected, erasure_only=erasure_only, sessions=sessions
+            ):
                 raise _refused()
 
 
@@ -420,11 +578,14 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
     halves inside a refusing group, which costs about `2 * k * log2(n)` probes for `k`
     refused rows of `n`. The answer only says which rows to leave out: the insert's own
     fence still decides what is written."""
-    groups: dict[tuple[tuple[str, str, str], bool], list[_Member]] = {}
+    groups: dict[tuple[_Key, bool], list[_Member]] = {}
+    sessions: dict[tuple[_Key, bool], set[str]] = {}
     for at, row in enumerate(rows):
-        key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
-        retired = row.get("tombstoned_at") is not None
-        groups.setdefault((key, retired), []).append((at, refusals.inspect(served_row_value(row))))
+        group = (_group_key(row), row.get("tombstoned_at") is not None)
+        groups.setdefault(group, []).extend(
+            (at, refusals.inspect(value)) for value in _readings(row)
+        )
+        sessions.setdefault(group, set()).add(str(row.get("session_id") or "-"))
     refused: list[int] = []
     async with AsyncExitStack() as stack:
         conn = None
@@ -434,18 +595,20 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         else:
             stack.enter_context(sequential_reads())
 
-        async def refuses(
-            key: tuple[str, str, str], retired: bool, part: Sequence[_Member]
-        ) -> bool:
+        async def refuses(key: _Key, retired: bool, part: Sequence[_Member]) -> bool:
             inspected = [value for _, value in part]
+            ids = frozenset(sessions[(key, retired)])
             if conn is not None:
-                return await _matches_postgres(conn, key, inspected, erasure_only=retired)
-            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired)
+                return await _matches_postgres(
+                    conn, key, inspected, erasure_only=retired, sessions=ids
+                )
+            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired, sessions=ids)
 
         for group, members in groups.items():
             if await refuses(*group, members):
                 refused += await _refused_members(partial(refuses, *group), members)
-    return sorted(refused)
+    # A row with two readings is a member twice.
+    return sorted(set(refused))
 
 
 async def _refused_members(
@@ -487,30 +650,62 @@ async def lock_postgres(
 ) -> None:
     """Lock scope admission before generation rows, including empty/new namespaces. An
     erasure locks its scope exclusively; a user erasure also locks the organization
-    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers."""
-    scopes: dict[str, bool] = {}
+    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers.
+
+    A writer does not queue for its organization and namespace locks: only an erasure
+    takes them exclusively, and a try-lock fails while one holds or waits for them, so
+    the writer answers `RefusalLocked` rather than holding a pooled connection for the
+    erasure's whole run. Its user locks, which a forget takes exclusively, and every later
+    lock of the transaction wait up to `pg_commit_lock_timeout_ms`. An erasure waits on
+    its own connection, unbounded."""
     orgs = {str(row["org"]) for row in rows}
-    if erasure is not None:
-        orgs.add(erasure[1])
-    exclusive_org = erasure is not None and erasure[0] == "user_id"
-    # Every transaction takes organization locks first, including multi-namespace erasure.
-    for org in sorted(orgs):
-        fn = "pg_advisory_xact_lock" if exclusive_org else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", _scope("org", org, ""))
+    namespaces: dict[str, bool] = {}
+    users: dict[str, bool] = {}
     for row in rows:
         org = str(row["org"])
-        scopes[_scope("namespace", org, str(row["namespace"]))] = False
-        scopes[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
+        namespaces[_scope("namespace", org, str(row["namespace"]))] = False
+        users[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
     if erasure is not None:
-        scopes[_scope(*erasure)] = True
-    for name, exclusive in sorted(scopes.items()):
-        fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+        orgs.add(erasure[1])
+        if erasure[0] == "user_id":
+            users[_scope(*erasure)] = True
+        else:
+            namespaces[_scope(*erasure)] = True
+    exclusive_org = erasure is not None and erasure[0] == "user_id"
+    org_locks = {_scope("org", org, ""): exclusive_org for org in orgs}
+    # Every transaction takes organization locks first, including multi-namespace
+    # erasure, then namespace locks, then user locks.
+    for name, exclusive in [*sorted(org_locks.items()), *sorted(namespaces.items())]:
+        if erasure is not None:
+            await _advisory_lock(conn, name, exclusive=exclusive)
+        elif not await _try_shared_lock(conn, name):
+            raise RefusalLocked("an erasure holds this scope's writes; retry")
+    if erasure is None:
+        await pg.bound_lock_waits(conn)
+    for name, exclusive in sorted(users.items()):
+        await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+
+
+async def _try_shared_lock(conn: Any, name: str) -> bool:
+    sql = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    return bool(await conn.fetchval(sql, name))
 
 
 async def _matches_postgres(
-    conn: Any, key: tuple[str, str, str], inspected: list[Any], *, erasure_only: bool = False
+    conn: Any,
+    key: _Key,
+    inspected: list[Any],
+    *,
+    erasure_only: bool = False,
+    wait: bool = True,
+    sessions: frozenset[str] = frozenset(),
 ) -> bool:
+    """`_matches_clickhouse` on Postgres's policy and ledger."""
     scope = _PG_ERASURE_SCOPE if erasure_only else _PG_SCOPE
     longest = _max_units(inspected)
     # A literal too long to look for everywhere is found through its anchor once it
@@ -527,13 +722,16 @@ async def _matches_postgres(
         "AND units<=$4) "
         "UNION ALL (SELECT -1::bigint, scope_type, scope_value FROM loom.erasure_ledger "
         "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL "
-        "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT $6)",
+        # A CASE: Postgres orders no AND/OR operands, and only a session's value is JSON.
+        "AND CASE scope_type WHEN 'namespace' THEN scope_value = $2 "
+        "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2 ELSE true END LIMIT $6)",
         *key,
         longest,
         refusals.ANCHOR,
         _ERASURE_ROWS,
     )
-    _wait_for_erasures(lengths, key[1])
+    if wait:
+        _wait_for_erasures(lengths, key[1], sessions)
     scans = _scans(inspected, _sizes(lengths))
     if await _found_postgres(conn, key, scope, _candidates(scans)):
         return True
@@ -574,8 +772,10 @@ async def _found_postgres(
 async def check_postgres(
     conn: Any, rows: Sequence[Mapping[str, Any]], *, erasure_only: bool = False
 ) -> None:
-    for key, inspected, retired in _check_groups(rows):
-        if await _matches_postgres(conn, key, inspected, erasure_only=erasure_only or retired):
+    for key, inspected, retired, sessions in _check_groups(rows):
+        if await _matches_postgres(
+            conn, key, inspected, erasure_only=erasure_only or retired, sessions=sessions
+        ):
             raise _refused()
 
 
@@ -593,7 +793,8 @@ async def record_postgres(
 
 
 async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> None:
-    """Refusal rows as they are, each with every column; one the table holds is kept."""
+    """Refusal rows as they are, each with every column; one the table holds is kept.
+    A second statement adds the 'unmarked' hint of each long literal without its mark."""
     if policy:
         columns = tuple(policy[0])
         placeholders = ",".join(f"${n}" for n in range(1, len(columns) + 1))
@@ -602,6 +803,56 @@ async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> Non
             "ON CONFLICT DO NOTHING",
             [tuple(row[c] for c in columns) for row in policy],
         )
+        await hint_unmarked(conn, policy)
+
+
+_HINT_COLUMNS = (
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "scope_kind",
+    "scope_value",
+    "actor",
+    "source_class",
+    "units",
+    "digest",
+    "created_at",
+)
+# The literal's own row under kind 'unmarked', unless the table holds its mark.
+_UNMARKED = (
+    "INSERT INTO loom.memory_refusals (org, namespace, agent, user_id, session_id, "
+    "scope_kind, scope_value, actor, source_class, kind, units, digest, created_at) "
+    "SELECT org, namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
+    "source_class, 'unmarked', units, digest, created_at FROM unnest($1::text[], "
+    "$2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], "
+    "$9::text[], $10::integer[], $11::text[], $12::timestamptz[]) AS h(org, namespace, "
+    "agent, user_id, session_id, scope_kind, scope_value, actor, source_class, units, "
+    "digest, created_at) WHERE NOT EXISTS (SELECT 1 FROM loom.memory_refusals m WHERE "
+    "(m.org, m.scope_kind, m.scope_value, m.user_id, m.kind, m.units, m.digest) = "
+    "(h.org, h.scope_kind, h.scope_value, h.user_id, 'anchored', h.units, h.digest)) "
+    "ON CONFLICT DO NOTHING"
+)
+
+
+async def hint_unmarked(conn: Any, rows: Sequence[Mapping[str, Any]]) -> None:
+    """An 'unmarked' hint beside each literal of `rows` longer than ANCHOR whose mark is
+    neither in `rows` nor in the table (docs/architecture/memory-consent.md)."""
+    marks = {_mark_key(r) for r in rows if r["kind"] == "anchored"}
+    unmarked = [
+        r
+        for r in rows
+        if r["kind"] == "literal"
+        and int(r["units"]) > refusals.ANCHOR
+        and _mark_key(r) not in marks
+    ]
+    if unmarked:
+        await conn.execute(_UNMARKED, *([r[c] for r in unmarked] for c in _HINT_COLUMNS))
+
+
+def _mark_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return tuple(row[c] for c in ("org", "scope_kind", "scope_value", "user_id", "units", "digest"))
 
 
 def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
@@ -627,6 +878,219 @@ async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> N
             await check_postgres(conn, policy)
     else:
         await check_clickhouse(ch, policy)
+
+
+async def refused_values(
+    ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> bool:
+    """Whether the refusal policy of `key` (org, namespace, user_id) matches any of
+    `values`: the digest match the write fence runs, for a read. It takes no lease, lock
+    or transaction and does not wait on an unfinished erasure: the caller has read the
+    erasure ledger itself. `erasure_only` matches refusals an erasure recorded and leaves
+    out those of a point deletion."""
+    inspected = [refusals.inspect(v) for v in values]
+    if not inspected:
+        return False
+    if pg.enabled():
+        async with pg.connection() as conn:
+            return await _matches_postgres(
+                conn, key, inspected, erasure_only=erasure_only, wait=False
+            )
+    with sequential_reads():
+        return await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only, wait=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadProbe:
+    """The values a read would serve for one user of a namespace, as the policy inspects
+    them, and the scope they are looked for in."""
+
+    # (org, namespace, user_id)
+    key: tuple[str, str, str]
+    # Refusals an erasure recorded only, leaving out those of a point deletion.
+    erasure_only: bool
+    inspected: tuple[Any, ...]
+
+
+def read_probe(
+    key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> ReadProbe:
+    return ReadProbe(key, erasure_only, tuple(refusals.inspect(v) for v in values))
+
+
+# The refusal scopes of the users `{uids}` of one namespace: each user's own rows, the
+# rows of a deletion of the user everywhere, and the namespace's own scope, which reaches
+# every user. One range of the table for any number of users.
+_IN_SCOPES = (
+    "FROM loom.memory_refusals WHERE org={org:String} AND ("
+    "(scope_kind IN ('identity','erased_identity') AND scope_value={ns:String} "
+    "AND user_id IN {uids:Array(String)}) "
+    "OR (scope_kind='namespace' AND scope_value={ns:String}) "
+    "OR (scope_kind='user_id' AND scope_value IN {uids:Array(String)}))"
+)
+# Whose scope a row lies in: '' for the namespace's own, else the user. Named apart from
+# the table's columns: an alias would shadow `scope_value` in WHERE.
+_HOLDER = (
+    "toString(scope_kind) AS held_kind, multiIf(scope_kind = 'namespace', '', "
+    "scope_kind = 'user_id', scope_value, user_id) AS holder"
+)
+
+# The `units` of the row that says a probe's scope holds the hash of a whole value. It
+# is no length, so the digest match reads it as neither a size nor an anchor.
+WHOLE_VALUE = -2
+
+
+def _reached(probes: Sequence[ReadProbe], held_kind: str, holder: str) -> Iterator[int]:
+    """The positions of the probes whose scope holds a row of `held_kind` under `holder`
+    (`_HOLDER`): the twin of `_CH_SCOPE` and `_CH_ERASURE_SCOPE` for a row `_IN_SCOPES`
+    read. A point deletion's row (`identity`) lies outside an erasure-only probe."""
+    for at, probe in enumerate(probes):
+        if held_kind == "namespace" or (
+            holder == probe.key[2] and (held_kind != "identity" or not probe.erasure_only)
+        ):
+            yield at
+
+
+def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str, Any]:
+    """What `_IN_SCOPES` binds for `probes`, all of one namespace, under the users `uids`."""
+    scopes = {probe.key[:2] for probe in probes}
+    if len(scopes) != 1:
+        raise ValueError("a read's refusal probes are of the namespace it reads")
+    org, ns = next(iter(scopes))
+    longest = max(_max_units(list(probe.inspected)) for probe in probes)
+    return {"org": org, "ns": ns, "uids": list(uids), "max": longest, "anchor": refusals.ANCHOR}
+
+
+def read_sizes_leg(probes: Sequence[ReadProbe], uids: Sequence[str]) -> tuple[str, dict[str, Any]]:
+    """One ` UNION ALL` leg for a statement of four columns (`units` and three strings)
+    and what it binds: each literal length, anchor and whole-value hash the refusal
+    scopes of the users `uids` hold, with the scope that holds it. `sizes_of` gives
+    each of `probes` the rows of its own scope. The leg reads one range of the table
+    for any number of users: a leg for each probe costs a page of many users more
+    than its other statements together."""
+    # A literal too long to look for everywhere is found through its anchor once it
+    # carries the `anchored` mark (`refusals.literal`). The filter names the table's
+    # `units`: the bare name is the Int64 output alias.
+    leg = (
+        f" UNION ALL SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
+        f"toString(kind) AS held {_IN_SCOPES} AND (kind = 'value' OR (kind IN ('literal', "
+        "'anchor') AND memory_refusals.units <= {max:UInt32})) AND (kind != 'literal' OR "
+        "memory_refusals.units <= {anchor:UInt32} OR (scope_kind, scope_value, user_id, "
+        "memory_refusals.units, digest) NOT IN (SELECT scope_kind, scope_value, user_id, "
+        f"units, digest {_IN_SCOPES} AND kind='anchored' AND units <= {{max:UInt32}}))"
+    )
+    return leg, _scopes_params(probes, uids)
+
+
+def sizes_of(
+    probes: Sequence[ReadProbe], rows: Sequence[tuple[str, str, str, int]]
+) -> list[list[int]]:
+    """The sizes each of `probes` finds in its own scope, from the rows `read_sizes_leg`
+    read, each `(held_kind, holder, kind, units)`: every literal length no longer than
+    the probe's longest text, 0 when the scope holds an anchor that short, and
+    `WHOLE_VALUE` when it holds the hash of a whole value, which no size names. A probe
+    with no size has nothing in its scope that any text could match, and its digest
+    match need not run."""
+    longest = [_max_units(list(probe.inspected)) for probe in probes]
+    sizes: list[set[int]] = [set() for _ in probes]
+    for held_kind, holder, kind, units in rows:
+        for at in _reached(probes, held_kind, holder):
+            if kind == "value":
+                sizes[at].add(WHOLE_VALUE)
+            elif units <= longest[at]:
+                sizes[at].add(0 if kind == "anchor" else units)
+    return [sorted(own) for own in sizes]
+
+
+async def _found_in_scopes(
+    ch: _CHClient,
+    probes: Sequence[ReadProbe],
+    params: dict[str, Any],
+    candidates: Sequence[Sequence[refusals.Fingerprint]],
+) -> set[int]:
+    """The positions of the probes whose scope holds one of the probe's own
+    `candidates`: one statement for all the probes, and one more for each further
+    64 KB of fingerprints. A fingerprint only another probe's scope holds is no match."""
+    own = [set(mine) for mine in candidates]
+    found: set[int] = set()
+    for batch in chunks(sorted(set().union(*own))):
+        rows = await ch.query_all(
+            f"SELECT DISTINCT {_HOLDER}, toString(kind) AS held, toInt64(units) AS size, "
+            f"toString(digest) AS hash {_IN_SCOPES} AND (kind, memory_refusals.units, digest) "
+            "IN {candidates:Array(Tuple(String,UInt32,FixedString(64)))}",
+            params={**params, "candidates": batch},
+        )
+        for r in rows:
+            fingerprint = (str(r["held"]), int(r["size"]), str(r["hash"]))
+            found.update(
+                at
+                for at in _reached(probes, str(r["held_kind"]), str(r["holder"]))
+                if fingerprint in own[at]
+            )
+    return found
+
+
+async def _matched_in_scopes(
+    ch: _CHClient,
+    probes: Sequence[ReadProbe],
+    params: dict[str, Any],
+    scans: Sequence[list[refusals.Scan]],
+) -> set[int]:
+    """The positions of the probes one of whose `scans` matches in the scopes `params`
+    binds: the candidates of every probe in one statement, then the anchors of those
+    still unmatched and the passages the anchors found."""
+    found = await _found_in_scopes(ch, probes, params, [_candidates(own) for own in scans])
+    unmatched = [[] if at in found else own for at, own in enumerate(scans)]
+    hits: list[set[tuple[int, str]]] = [set() for _ in probes]
+    for batch in chunks(sorted({digest for own in unmatched for digest in _anchors(own)})):
+        rows = await ch.query_all(
+            f"SELECT DISTINCT {_HOLDER}, toInt64(units) AS size, toString(digest) AS anchor "
+            f"{_IN_SCOPES} AND kind='anchor' AND memory_refusals.units <= {{max:UInt32}} "
+            "AND digest IN {anchors:Array(FixedString(64))}",
+            params={**params, "anchors": batch},
+        )
+        for r in rows:
+            for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
+                hits[at].add((int(r["size"]), str(r["anchor"])))
+    return found | await _found_in_scopes(
+        ch,
+        probes,
+        params,
+        [_passages(own, hits[at]) if own else [] for at, own in enumerate(unmatched)],
+    )
+
+
+async def refused_sized(
+    ch: _CHClient, reads: Sequence[tuple[ReadProbe, Sequence[int]]]
+) -> list[bool]:
+    """For each `(probe, sizes)`, whether the policy matches any value of the probe, for
+    a caller that has read the sizes of the probes' scopes with `read_sizes_leg`: the
+    rest of the digest match `refused_values` runs, in one statement for every probe,
+    and two more when a scope holds an anchor. No statement is sent when no scope
+    returned a row. User ids past one parameter's size are matched a batch at a time,
+    each batch for the probes of its own users: a probe's scope is its user's rows and
+    the namespace's, which every batch reads."""
+    scans = {
+        at: _scans(list(probe.inspected), list(sizes))
+        for at, (probe, sizes) in enumerate(reads)
+        if probe.inspected and sizes
+    }
+    if not scans:
+        return [False] * len(reads)
+    probes = [reads[at][0] for at in scans]
+    found: set[int] = set()
+    with sequential_reads():
+        for uids in chunks(sorted({probe.key[2] for probe in probes})):
+            batch = set(uids)
+            own = [
+                scan if probe.key[2] in batch else []
+                for probe, scan in zip(probes, scans.values(), strict=True)
+            ]
+            found |= await _matched_in_scopes(ch, probes, _scopes_params(probes, uids), own)
+    matched = [False] * len(reads)
+    for at, position in enumerate(scans):
+        matched[position] = at in found
+    return matched
 
 
 async def without_forgotten[T](
@@ -681,6 +1145,19 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                 )
 
 
+def _holds(head: Mapping[str, Any], digest: str) -> bool:
+    """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
+    verification, a restore) or as its text holds it (every write), which differ where
+    the JSON column does not render the object as written. Never the head's stored hash:
+    a redaction keeps it. A text nested past what the parser reads has one form."""
+    if digest == sha256_value(served_row_value(head)):
+        return True
+    try:
+        return digest == sha256_value(served_row_value({"value": head.get("value")}))
+    except RecursionError:
+        return False
+
+
 async def _embedding_sources(
     ch: _CHClient, rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
@@ -709,10 +1186,11 @@ async def _embedding_sources(
             if head is not None:
                 sources.append(head)
             continue
+        digest = hash_text(row.get("content_sha256"))
         if (
             head is not None
             and head.get("tombstoned_at") is None
-            and hash_text(row.get("content_sha256")) == sha256_value(served_row_value(head))
+            and _holds(head, digest)
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)
@@ -761,8 +1239,12 @@ async def publication(
                     current = await pg_memory.heads_on_connection(
                         conn, [identity_key(r) for r in rows], lock=True
                     )
+                    # A usage fold between the two reads changes only the counters, which
+                    # `pg_memory.unchanged` ignores.
                     unchanged = {
-                        identity_key(r) for r in sources if current.get(identity_key(r)) == r
+                        identity_key(r)
+                        for r in sources
+                        if pg_memory.unchanged(r, current.get(identity_key(r)))
                     }
                     admitted = [
                         r
@@ -820,7 +1302,7 @@ async def _embedding_retirements(
             accepted.append(row)
             continue
         head = heads.get(identity_key(row))
-        values = [served_row_value(head)] if head is not None else []
+        values = _readings(head) if head is not None else []
         if row.get("content_excerpt"):
             values.append(row["content_excerpt"])
         inspected = refusals.inspect(values)
@@ -853,7 +1335,9 @@ async def _embedding_retirements(
 
 
 async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
-    """Clean an orphan without introducing a row after a physical erasure."""
+    """Clean an orphan without introducing a row after a physical erasure, and ask the
+    memory vector index to drop the copies of what it deleted (`request_purge`): the
+    publication holds its locks here, so the drop is left to the index build."""
     set_query_tag("memory.retire_orphan_vector")
     await ch.execute(
         "DELETE FROM loom.memory_embeddings WHERE org={org:String} "
@@ -876,4 +1360,7 @@ async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
             )
         },
         settings={"lightweight_deletes_sync": 2},
+    )
+    await index_state.request_purge(
+        MEMORY_INDEX, str(row["org"]), str(row["namespace"]), actor="process:memory-refusals", ch=ch
     )

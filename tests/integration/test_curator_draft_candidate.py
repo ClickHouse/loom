@@ -1,7 +1,7 @@
 """A curator's draft in the review queue, against a running server: only a namespace
 administrator lists and decides it, a person accepts it by the hash served, the fact is
-the reviewer's, a refused write leaves the draft pending, and it leaves with its
-namespace."""
+the reviewer's and is graded `cited` with a reference to the document the draft names, a
+refused write leaves the draft pending, and it leaves with its namespace."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from server.knowledge.domain import citation_pointer
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from tests.integration._resources import unique_org
 
@@ -23,7 +24,7 @@ POINTER = {
     "key": "handbook/returns",
     "version": 3,
     "sha256": "a" * 64,
-    "recheck": ["handbook/returns"],
+    "recheck": [f"0:24:{'b' * 64}"],
     "run_id": "cur-0000000001",
     "redraft_of": "",
 }
@@ -198,7 +199,21 @@ def test_a_human_admin_promotes_by_hash_and_the_fact_is_served(
     (fact,) = space.facts(ch_client)
     assert fact[:5] == ("loom-curator", "-", "-", "semantic", [])
     assert fact[5:9] == ("human:alice", "derived", f"curator:{cid}", POINTER["key"])
-    assert (fact[9], json.loads(fact[10])) == ("verbatim", POINTER)
+    # The fact keeps the pointer's reference: the namespace is the candidate's, and a
+    # pointer without the document's hash leaves none. The pass stays on the candidate.
+    assert fact[9] == "cited" and "run_id" not in fact[10]
+    assert citation_pointer.parse(fact[9], fact[10], space.ns) == [
+        {
+            "kind": "document",
+            "namespace": space.ns,
+            "key": POINTER["key"],
+            "version": 3,
+            "sha256": "a" * 64,
+            "doc_sha256": "",
+            "recheck": POINTER["recheck"],
+            "missed": 0,
+        }
+    ]
 
     # A viewer reads the accepted fact as any other, with the hash the reviewer approved.
     got = space.ok(space.viewer, "memory.get", agent="loom-curator", memory_key=KEY)

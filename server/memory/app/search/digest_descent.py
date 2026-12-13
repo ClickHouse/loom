@@ -6,6 +6,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import tenant_slots
+from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.context import SearchContext
@@ -95,8 +97,11 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 "model": ctx.embedder.model_name,
             }
             sql = digest_descent_sql(" AND ".join(_digest_descent_where(input, params)))
+            # A scan of a session's vectors, on the request's slot; a refusal drops the
+            # session's rows, as any error does.
             try:
-                return ns, sid, await _ch.query_all(sql, params=params)
+                with tenant_slots.vector_scan(input.org):
+                    return ns, sid, await _ch.query_all(sql, params=params)
             except Exception as e:  # noqa: BLE001 — additive arm
                 degradations.partial("memory.search", "digest_descent_dropped", e)
                 log.warning("digest descent failed for %s/%s (non-fatal): %s", ns, sid, e)
@@ -144,6 +149,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 )
                 _stamp_row_tags(hit, row.get("tags"))
                 hit._row_identity = row_identity(row)
+                hit._row_content_sha256 = hash_text(row.get("content_sha256"))
                 present.add(row_key)
                 ctx.all_hits.append(hit)
                 added += 1

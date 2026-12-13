@@ -114,6 +114,42 @@ jobs:
             exit 1
           fi
           grep -Fq 'enrollmentKeySecret and proxyTlsSecret must name separate Secrets' <<< "$out"
+          # The state key and the client secrets of a person's own authorization are
+          # mounted beside the enrollment key, only when their Secrets are named.
+          if grep -Eq 'state-key|client-docs' <<< "$enrolled"; then
+            echo "rendered: an authorization file without its Secret" >&2
+            exit 1
+          fi
+          authorize=(
+            --set inputs.enrollmentKeySecret=source-worker-enrollment-key
+            --set inputs.stateKeySecret=source-worker-state-key
+            --set 'inputs.clientSecrets[0].secret=source-worker-clients'
+            --set 'inputs.clientSecrets[0].key=client-docs'
+          )
+          helm lint --strict "$chart" -f "$values" "${authorize[@]}"
+          authorized=$(helm template source-worker "$chart" -f "$values" "${authorize[@]}")
+          printf '%s\n' "$authorized" | kubeconform -strict -summary -kubernetes-version 1.30.0
+          grep -Fq '{key: state-key, path: state-key}' <<< "$authorized"
+          grep -Fq '{key: client-docs, path: client-docs}' <<< "$authorized"
+          for case in \
+            'inputs.stateKeySecret=source-worker-proxy-tls-v1|stateKeySecret and proxyTlsSecret must name separate Secrets' \
+            'inputs.clientSecrets[0].secret=source-worker-proxy-tls-v1|a client secret and proxyTlsSecret must name separate Secrets' \
+            'inputs.clientSecrets[1].secret=source-worker-clients,inputs.clientSecrets[1].key=client-docs|two client secrets share a key' \
+            'inputs.stateKeySecret=null|clientSecrets needs stateKeySecret' \
+            'inputs.enrollmentKeySecret=null|stateKeySecret needs enrollmentKeySecret' \
+            'inputs.clientSecrets[0].key=vault-token|a client secret key must match'; do
+            if helm template source-worker "$chart" -f "$values" "${authorize[@]}" \
+              --set "${case%%|*}"; then
+              echo "accepted: ${case%%|*}" >&2
+              exit 1
+            fi
+            if out=$(helm template source-worker "$chart" -f "$values" "${authorize[@]}" \
+              --skip-schema-validation --set "${case%%|*}" 2>&1); then
+              echo "accepted without the schema: ${case%%|*}" >&2
+              exit 1
+            fi
+            grep -Fq "${case#*|}" <<< "$out"
+          done
           # Each value is refused with the schema on and, with it skipped, by the
           # templates themselves, which must name why.
           refused() {

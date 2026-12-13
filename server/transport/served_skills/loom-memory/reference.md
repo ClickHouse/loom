@@ -58,6 +58,31 @@ a `namespace_health` block.
   never remember a class of thing, `blacklist.add` the pattern — that is the
   in-band "refuse" verb and it also filters recall.
 
+## Changing a document someone else may change
+
+A person, another agent or a sync may write the document while you edit it.
+Change it in one loop:
+
+1. Read it: `knowledge.get` answers its `revision` and its text.
+2. Make your edit on that text.
+3. Write it with `knowledge.upsert`: your text with the `title`, `tags` and
+   `metadata` `knowledge.get` answered (an upsert replaces them whole, and
+   clears a description it is not sent), `expected_revision` set to that
+   `revision` (`0` creates only: it stores only when no document is live). A
+   document read at `revision` 0 was stored before Loom numbered revisions, and
+   no `expected_revision` names it: write it once without the field, which
+   numbers it.
+4. Read `outcome`. `published` stored your revision. `unchanged` means the
+   document already held your text. `conflict` stored nothing: `current` names
+   the revision live now and who wrote it. Go back to 1 and redo your edit on
+   what the document holds now.
+
+Never resend unchanged text to force a write. `knowledge.delete` takes
+`expected_revision` too and deletes only that revision. An answer without
+`outcome` came from an older replica that skipped the check and stored the
+write anyway: read the document back and compare its `revision` and text with
+what you meant to write.
+
 ## Reading what Loom hands back
 
 - **Persisted means the response says so.** A `memory.set` reply wrote a
@@ -92,7 +117,8 @@ a `namespace_health` block.
 Ask, in order — and write only what earns a "yes":
 
 1. Did I make or learn a decision, constraint or owner a future session needs?
-2. Did an existing memory turn out to be wrong or outdated? (Update it — same key.)
+2. Did an existing memory turn out to be wrong or outdated? (Yours: update it,
+   same key. Not yours: report it.)
 3. Did the user correct me? (Update the fact; if they rejected it outright,
    `memory.delete` and, if it would recur, `blacklist.add` so it is never
    re-learned.)
@@ -100,11 +126,35 @@ Ask, in order — and write only what earns a "yes":
 5. Did I discover something non-obvious that cost real effort to find?
 6. Did I write anything above as an inference that is now confirmed? (Raise
    `confidence`, drop the "Inferred" prefix.)
+7. Scoped notes: list them with
+   `loom_op memory.list {"tags": ["scope:session", "scope:branch"], "agent": "*", "user_id": "*", "session_id": "*", "limit": 20}`;
+   name the ones from this task to the user and ask whether any should apply
+   everywhere; on yes call
+   `loom_op memory.apply_everywhere {"namespace": "<namespace>", "memory_key": "<key>", "agent": "*"}`.
 
 Then, where the server offers it, call `namespace.validate` for the
 namespace you wrote to and act on findings that name your keys (a
 `conflicted` row you created, a `stale_valid_to` fact you touched). A clean
 task leaves the namespace healthier than it found it, or says why it did not.
+
+Fix the key a finding names (same key, `memory.set`; a conflict between two rows is
+settled by the namespace's owner: in a namespace you own or administer, call
+`conflicts.resolve`; in any other, or where the call is refused (`OP_NOT_ON_MCP` from a
+server that does not serve it over MCP), leave it to the owner's Review queue in the
+dashboard), or say in your report why you left it.
+
+A memory served with `(out of date: …)` names a PR or issue that has since merged or closed.
+If the reply's legend says a line with `by=` is a teammate's and this line names a writer
+(`by=`, or `by <name>` in the head of a pre-edit block line), tell the user and change
+nothing; say that its writer, or a namespace admin in the dashboard's Memory inspector, can
+update it. Otherwise ask the user once per session, for all of them together, whether to
+update, delete or keep each: before you would rely on one, or else in the same end-of-task
+message as this review, never as a separate question. Act only on the answer:
+`loom_memory_update`, `loom_memory_delete`, or, on a keep, `loom_op memory.verify` with the
+`memory_id` and the `content_sha256` from `loom_memory_get` (as `if_match_sha256`) and
+`actor: "process:you"` (a Loom with sign-in takes the actor from your token and ignores this
+one). To list every out-of-date memory in the namespace, call `loom_op memory.health` with
+`events_only: true` and read `staleness.event_flagged_rows` (`by` names each writer).
 
 ## The gate: verify before you claim, and say so when you cannot
 
@@ -135,6 +185,40 @@ carry on. "Cannot check here" is a loud degraded path, never the quiet default.
   `memory.get` before writing again.
 - Nothing in this skill overrides a human's explicit correction. A fact the
   user rejected stays rejected until they reopen it.
+
+## Reporting a problem with knowledge that is not yours to change
+
+Report an item that is not yours to change: a document passage, a fact
+another person wrote (also when your write to it was refused), a shared or
+governed fact. Your own fact: update it.
+
+- File with `knowledge.reports.submit` through `loom_op`, in the namespace
+  that holds the item. `kind`: `incorrect` or `outdated` names the item;
+  `missing` names none and goes to the namespace that should hold the
+  knowledge, the one your search read.
+- A memory: read it with `memory.get` (not found: tell the person), then
+  send `target_kind: "memory"`, `target_key`, `target_version` (the read's
+  `version_text`) and `target_sha256` (its `content_sha256`), with the
+  `namespace` and any `agent`, `user_id` or `session_id` you gave the read.
+- A document: `target_kind: "document"`, `target_key` (the hit's
+  `source_uri`) and, from `knowledge.get` of it, `target_doc_id` (`doc_id`)
+  and `target_version` (`revision`).
+- A search that found nothing usable shows `Request id: <id>` in its text
+  and `request_id` in its result.
+- When the person confirms the knowledge should exist, file a report:
+  `kind: "missing"`, the `problem`, the namespace the search read, and
+  `search` holding that `request_id`, the `op` and the `abstain_code`,
+  `term_leg` and `retrieval_risk` the result showed. For `loom_search` the
+  op is `search.query` and the fields are the memory section's.
+- Send no query text in `search`.
+- `problem`: what is wrong, in the person's words. `suggested_correction`
+  is optional. `run_id` only for a run filed in that namespace.
+- A report changes nothing: still save what the person stated as their own
+  fact with `loom_memory_set`. A personal preference files no report.
+- Tell the person the `report_id`.
+- A refused report (no `writer` in that namespace, a read-only or narrowed
+  token) is not filed elsewhere: tell the person, or the host that runs
+  you, what you would have reported.
 
 ## Namespace guide
 

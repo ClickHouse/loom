@@ -34,6 +34,7 @@ from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ORG, NS = "acme", "code-acme-app"
 TOKEN = "ntn_integration_token_for_tests"
@@ -253,8 +254,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
         }
 
     async def _delete(inp: Any) -> Any:
-        gone = w.docs.pop(inp.source_uri, None)
-        return writes.KnowledgeDeleteOutput(deleted=gone is not None, chunks_tombstoned=1)
+        deleted = w.docs.pop(inp.source_uri, None) is not None
+        return writes.KnowledgeDeleteOutput(
+            deleted=deleted,
+            chunks_tombstoned=1,
+            outcome="deleted" if deleted else "unchanged",
+            revision=0,
+            written=deleted,
+        )
 
     async def _emit(event: str, **kw: Any) -> str:
         w.audits.append({"event": event, **kw})
@@ -1498,3 +1505,18 @@ def test_two_incomplete_data_sources_mark_the_turn_once(world: _Store) -> None:
     world.incomplete = True
     _run(full=True)
     assert _detail(world)["error"] == "listing: incomplete result"
+
+
+def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _Store) -> None:
+    """Fails when a quiet turn of a shared page source (one page and one database of
+    two pages) sends more or fewer requests than tests/unit/source_quiet_turns.py and
+    the page state."""
+    from tests.unit.source_quiet_turns import by_name
+
+    first = _run()
+    assert (first.changed, _detail(world)["status"]) == (3, "ok")
+    world.requests.clear()
+    written = world.upserts
+    quiet = _run()
+    assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, written)
+    assert len(world.requests) == by_name("notion").requests

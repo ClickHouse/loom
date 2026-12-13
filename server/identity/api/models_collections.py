@@ -111,16 +111,16 @@ class CollectionBudgetSetInput(BaseModel):
         ge=0,
         le=1_000_000,
         allow_inf_nan=False,
-        description="Collection cap in USD per rolling 24 hours, at most 1,000,000; "
-        "0 inherits the server default, omit keeps it, null is refused.",
+        description="Collection cap in USD over the current hour and the 24 before it, at "
+        "most 1,000,000; 0 inherits the server default, omit keeps it, null is refused.",
     )
     daily_user_cost_cap_usd: float | None = Field(
         default=None,
         ge=0,
         le=1_000_000,
         allow_inf_nan=False,
-        description="Named-user cap in USD per rolling 24 hours, at most 1,000,000; "
-        "0 inherits the server default, omit keeps it, null is refused.",
+        description="Named-user cap in USD over the current hour and the 24 before it, at "
+        "most 1,000,000; 0 inherits the server default, omit keeps it, null is refused.",
     )
     budget_alert_inbox: str | None = Field(
         default=None,
@@ -201,5 +201,7 @@ class CollectionDeleteOutput(BaseModel):
     erasure_status: str = Field(
         default="",
         description="That erasure's outcome: `completed`, `failed` while the recovery "
-        "worker retries it, or `in_progress` while another run of it is still at work.",
+        "worker retries it, or `in_progress` while another run of it is still at work or "
+        "when the call stopped it a minute before its write deadline, for the recovery "
+        "worker to resume once its row is stale.",
     )

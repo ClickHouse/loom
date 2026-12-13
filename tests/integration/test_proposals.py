@@ -129,6 +129,8 @@ async def test_a_decision_with_the_hash_its_read_served_decides_every_kind_of_va
                     "reason": "",
                     "code": "",
                     "memory_id": ids[key],
+                    # No proposal here cites a document.
+                    "citation_check": None,
                 }
                 for key in _VALUES
             ],
@@ -218,8 +220,8 @@ async def test_a_batch_is_planned_and_applied_over_http(control_plane_url: str) 
 
 async def test_two_decisions_of_one_key_at_once_decide_it_once(control_plane_url: str) -> None:
     """Eight rejections of one proposal sent together, then the same one once more. Fails
-    when two calls both answer decided for the row, a call that lost it answers a code
-    other than `not_proposed` or `changed`, the call sent after them is not told the row is
+    when two calls both answer decided for the row, a call that lost it and answers 200
+    does not name the rejected row, the call sent after them is not told the row is
     rejected, or the audit log names the row twice."""
     async with _review(control_plane_url, "decide-at-once") as review:
         wrote = await review.propose("badge_office", "Badges are issued on the second floor")
@@ -237,14 +239,14 @@ async def test_two_decisions_of_one_key_at_once_decide_it_once(control_plane_url
         assert {r.status_code for r in answers} <= {200, 503}, [r.text[:200] for r in answers]
         results = [r.json()["results"][0] for r in answers if r.status_code == 200]
         assert [r["memory_id"] for r in results if r["decided"]] == [wrote["memory_id"]]
-        # `not_proposed`: the deciding write landed before the call's first read. `changed`:
-        # it landed between the two reads and a merge had dropped the version the call picked.
-        assert {r["code"] for r in results if not r["decided"]} <= {"not_proposed", "changed"}
-        # A reviewer told `changed` reads again: the same decision names the rejected row.
+        # The deciding write landed before the call's first read, or between its two reads
+        # with the version the call picked merged away: either way the call answers from
+        # the row as it is now.
+        lost = ("not_proposed", "rejected", wrote["memory_id"])
+        undecided = {(r["code"], r["status"], r["memory_id"]) for r in results if not r["decided"]}
+        assert undecided <= {lost}
         replay = await review.call("memory.proposal_decide", body, review.reviewer)
-        assert [(r["code"], r["status"], r["memory_id"]) for r in replay["results"]] == [
-            ("not_proposed", "rejected", wrote["memory_id"])
-        ]
+        assert [(r["code"], r["status"], r["memory_id"]) for r in replay["results"]] == [lost]
 
         audited = await review.call(
             "audit.list",
@@ -324,6 +326,8 @@ async def test_a_profile_proposal_is_accepted_from_its_review(control_plane_url:
                 "reason": "",
                 "code": "",
                 "memory_id": wrote["memory_id"],
+                # The proposal cites no document.
+                "citation_check": None,
             }
         ]
 

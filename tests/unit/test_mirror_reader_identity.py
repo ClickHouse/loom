@@ -245,14 +245,9 @@ async def test_personal_mint_binds_the_once_verified_primary_session(
     monkeypatch: pytest.MonkeyPatch, grants: Any
 ) -> None:
     parent = _caller(session_id="sid", first_party=True)
-    checked: list[str] = []
-
-    async def verify(token: str) -> tokens.AuthInfo:
-        checked.append(token)
-        return parent
-
+    verify = AsyncMock(return_value=parent)
     monkeypatch.setattr("server.auth.bearer.verify_bearer", verify)
     request: Any = SimpleNamespace(headers={"Authorization": "Bearer t"}, state=SimpleNamespace())
     result = await me.me_personal_tokens_create(request, {"namespaces": ["a"]})
     assert tokens.verify_token(result["token"]).creator == parent.subject
-    assert checked == ["t"]
+    assert [check.args for check in verify.await_args_list] == [("t",)]

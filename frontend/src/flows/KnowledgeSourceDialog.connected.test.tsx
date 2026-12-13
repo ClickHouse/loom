@@ -485,7 +485,7 @@ describe("connected account to document source", () => {
     const link = await screen.findByRole("link", { name: /Connect Google Drive/ });
     expect(screen.getByText("After connecting, return to this tab. Your source details stay here.")).toBeVisible();
     expect(link).toHaveAttribute("target", "_blank");
-    expect(link).toHaveAttribute("rel", "noreferrer");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(link).toHaveAttribute("href", "/settings/connected-accounts?kind=gdrive");
     fireEvent.input(screen.getByLabelText(/^Content links/), { target: { value: LINK } });
     expect(`${location.href}${JSON.stringify(localStorage)}${JSON.stringify(sessionStorage)}`).not.toContain(LINK);

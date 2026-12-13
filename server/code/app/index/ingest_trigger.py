@@ -35,12 +35,14 @@ _UNTRIGGERED: int | None = None
 async def refresh(ch: Any | None = None) -> None:
     """Re-count the configured entries nothing indexes. With the poller on, code
     intelligence off or no entry configured the count is 0 and nothing is read; else
-    up to two small reads. Until the registry is first read, which entries are configured is
-    unknown, and the count stays as it was. Never raises: a failed read keeps the last
-    count, so a ledger that cannot be read is never taken for an empty one."""
+    up to two small reads. An entry another Loom instance indexes is not counted: no
+    pass of this deployment is owed to it. Until the registry is first read, which
+    entries are configured is unknown, and the count stays as it was. Never raises: a
+    failed read keeps the last count, so a ledger that cannot be read is never taken
+    for an empty one."""
     global _UNTRIGGERED
     from server.code.app.index import repo_registry
-    from server.code.domain.index.repos import configured_repos
+    from server.code.domain.index.repos import local_repos
 
     if settings.code_ingest_enabled or not settings.code_intel_enabled:
         _UNTRIGGERED = 0
@@ -48,7 +50,7 @@ async def refresh(ch: Any | None = None) -> None:
     if not repo_registry.registry_read():
         return
     try:
-        entries = {(c.org, c.namespace) for c in configured_repos()}
+        entries = {(c.org, c.namespace) for c in local_repos()}
         _UNTRIGGERED = len(entries - await _triggered(entries, ch)) if entries else 0
     except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
         logger.warning("ingest trigger: untriggered repositories not re-counted: %s", e)

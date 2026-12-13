@@ -6,6 +6,7 @@ full rows only after the entire batch validates. Source rows stay untouched.
 """
 
 import asyncio
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -44,9 +45,22 @@ SPECIAL_TEXT_TABLES = frozenset({"categories", "chunks", "code_chunks", "qa_item
 PASSAGE_TABLES = frozenset({"conversation_embeddings", "memory_chunks", "session_summaries"})
 _CALL_BATCH = 64
 
+log = logging.getLogger(__name__)
+
+
+def _types(error: BaseException) -> str:
+    """The error's type, or a group's leaf types (a raw target's TaskGroup raises one)."""
+    if isinstance(error, BaseExceptionGroup):
+        return ", ".join(sorted({_types(child) for child in error.exceptions}))
+    return f"{type(error).__module__}.{type(error).__qualname__}"
+
 
 class RebuildBatchError(ValueError):
     """A safe status code, never source content or an upstream provider body."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -302,7 +316,9 @@ async def rebuild_batch(
                 break
             except customer.SwitchUnread:
                 raise  # not a provider failure: the step waits for the switch to be read
-            except Exception:  # noqa: BLE001 — provider errors must not expose keys or source text in status
+            except Exception as error:  # noqa: BLE001 — provider errors must not expose keys or source text in status
+                # The types alone: a message can quote a provider's response or stored text.
+                log.warning("embedding provider failed in a rebuild batch (%s)", _types(error))
                 raise RebuildBatchError("embedding_provider_failed") from None
             _validate_vectors(produced, len(part), target.dim)
             for i, vector in zip(part, produced, strict=True):

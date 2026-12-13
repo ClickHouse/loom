@@ -6,6 +6,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import tenant_slots
+from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.context import SearchContext
@@ -118,8 +120,11 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             where_sql = " AND ".join(where_parts) + " AND (" + " OR ".join(anchor_preds) + ")"
             anchor_sql = anchor_pool_sql(where_sql)
             params["qv"] = ctx.query_vec
+            # A scan of the namespace's vectors, on the request's slot; a refusal drops the
+            # namespace's rows, as any error does.
             try:
-                return ns, await _ch_a.query_all(anchor_sql, params=params)
+                with tenant_slots.vector_scan(input.org):
+                    return ns, await _ch_a.query_all(anchor_sql, params=params)
             except Exception as e:  # noqa: BLE001 — one namespace's anchor pool failure must not fail search
                 degradations.partial("memory.search", "anchor_pool_dropped", e)
                 log.warning("anchor pool fetch failed for ns=%s (non-fatal): %s", ns, e)
@@ -145,6 +150,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                         memory_key=mk,
                         memory_type=str(row.get("memory_type") or "semantic"),
                         version=int(row.get("version") or 0),
+                        status=str(row.get("status") or ""),
                         content_excerpt=excerpt,
                         distance=1.0 - sim,
                         similarity=sim,
@@ -160,6 +166,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                     row.get("tags"),
                 )
                 hit._row_identity = row_identity(row)
+                hit._row_content_sha256 = hash_text(row.get("content_sha256"))
                 ctx.all_hits.append(_stamp_row_owner(hit, row.get("agent"), row.get("scope")))
     except Exception as e:  # noqa: BLE001 — the anchor pool is an optional recall stage
         degradations.partial("memory.search", "anchor_pool_dropped", e)

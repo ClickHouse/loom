@@ -211,6 +211,7 @@ function listEntry(m: DemoMemory) {
     memory_type: m.type,
     confidence: 0.95,
     version: m.version ?? 1,
+    version_text: String(m.version ?? 1),
     created_at: ago(m.hours),
     updated_at: ago(m.hours),
     expires_at: null,
@@ -603,6 +604,10 @@ function recallHitsFor(query: string) {
       memory_key: key,
       memory_type: m?.type ?? "semantic",
       content_excerpt: m?.value ?? "",
+      agent: m?.agent ?? "",
+      user_id: "-",
+      session_id: "-",
+      version_text: String(m?.version ?? 1),
       distance: 1 - sim,
       similarity: sim,
       rank_score: sim + boost,
@@ -1308,6 +1313,8 @@ test.describe("docs screenshots", () => {
     await page.getByRole("button", { name: "New token" }).click();
     await expect(page.getByRole("radio", { name: "Everything you belong to" })).toBeChecked();
     await capture(page, "dashboard-new-token");
+    // A signed-in person picks the credential type before Create token is enabled.
+    await page.getByRole("radio", { name: "Standard token" }).click();
     await page.getByRole("button", { name: "Create token" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Token created")).toBeVisible();

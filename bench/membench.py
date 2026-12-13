@@ -144,6 +144,11 @@ class ItemResult:
     evidence_precision: float = 0.0
     # The namespace the item was ingested into (or reused from --namespace-json).
     namespace: str = ""
+    # Memories the item's ingest wrote. None on a reused namespace: this run
+    # did not build it, and the run that did holds the count. 0 from sessions
+    # that had text (`stored_chars`) is the receipt `--compare` reads as a
+    # build that wrote no memory.
+    memories_written: int | None = None
     # --repeats N: per-run CORRECT/WRONG labels, agreement with
     # the majority written to `correct`, and the retrieval pin (share of runs
     # whose returned keys equalled the first run's).
@@ -470,6 +475,7 @@ async def run_item(
     step_to_session = {step: s.sid for s in sessions for step in s.step_ids}
     try:
         async with sem:
+            written = 0
             for s in [] if reused else sessions:  # time order matters: updates supersede
                 body: dict[str, Any] = {
                     **ident,
@@ -484,10 +490,13 @@ async def run_item(
                 resp = await _post(client, "/v1/memory.set_from_messages", body, a.token)
                 res.write_seconds.append(time.perf_counter() - t0)
                 res.tokens_in += int(resp.get("tokens_in") or 0)
+                written += len(resp.get("written") or [])
                 for w in resp.get("written") or []:
                     k = str(w.get("memory_key") or "")
                     if k:
                         key_to_sessions.setdefault(k, set()).add(s.sid)
+            # A reused namespace has no count: the run that built it holds its build.
+            res.memories_written = None if reused else written
             query = build_query(
                 item.question,
                 item.choices,
@@ -657,10 +666,11 @@ def print_summary(s: dict[str, Any]) -> None:
 
 
 def compare_command(a: argparse.Namespace) -> int:
-    """Paired gate of two result files. A row with `error` is a broken run of
-    its file; a qid one file lacks withholds the comparison. Run health prints
-    whatever the flags, `--gate` adds the statistical verdict block, and
-    `--out` holds the gate's record either way."""
+    """Paired gate of two result files. A row with `error`, or one whose build
+    in that file's run wrote no memory, is a broken run of its file; a qid one
+    file lacks withholds the comparison. Run health prints whatever the flags,
+    `--gate` adds the statistical verdict block, and `--out` holds the gate's
+    record either way."""
     rows_a = json.loads(Path(a.compare[0]).read_text()).get("rows") or []
     rows_b = json.loads(Path(a.compare[1]).read_text()).get("rows") or []
 
@@ -672,10 +682,21 @@ def compare_command(a: argparse.Namespace) -> int:
         return out
 
     def _broken(rows: list[dict[str, Any]]) -> dict[str, str]:
-        # `error` is the one receipt. `evidence_sessions` counts the evidence
-        # steps the dataset annotates for the item, equal in both arms: 0 is
-        # an item with no evidence to score, not a run that evaluated none.
-        return {str(r["qid"]): "execution_error" for r in rows if r.get("error")}
+        # One reason per row. `error` is a run that raised. `memories_written`
+        # of 0 on an item whose sessions had text (`stored_chars`) is a build
+        # this run made that wrote no memory: the item was answered from an
+        # empty namespace. The count is null on a reused namespace and absent
+        # from a file written without it, and neither is a receipt.
+        # `evidence_sessions` counts the evidence steps the dataset annotates
+        # for the item, equal in both arms: 0 is an item with no evidence to
+        # score, not a run that evaluated none.
+        out: dict[str, str] = {}
+        for r in rows:
+            if r.get("error"):
+                out[str(r["qid"])] = "execution_error"
+            elif r.get("memories_written") == 0 and r.get("stored_chars"):
+                out[str(r["qid"])] = "zero_evidence"
+        return out
 
     g = gate_from_args(
         a,
@@ -766,7 +787,8 @@ def main(argv: list[str] | None = None) -> int:
         "qtype). Prints run health; --gate adds the delta, 95%% clustered bootstrap CI "
         "over majority labels, flip rate and verdict, and --out holds the record either "
         "way. Withheld, with no accuracy or delta, when a file lacks a qid the other "
-        "holds or too many of its rows errored (--gate-failure-limit)",
+        "holds or too many of its rows errored or were built with no memory written "
+        "(--gate-failure-limit)",
     )
     add_gate_arguments(ap)  # --repeats / --gate* / --credit / --judge-calibration
     a = ap.parse_args(argv)

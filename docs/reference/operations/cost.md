@@ -34,7 +34,7 @@ The coding agent's own spend (loom.agent_turn_usage) over a date window — the 
 
 ## `cost.budget_status`
 
-This namespace's upstream spend in the last 24 h against its cap.
+This namespace's daily upstream spend against its cap.
 
 `POST /v1/cost.budget_status` · MCP `loom_cost_budget_status` · role `viewer` · read
 
@@ -42,13 +42,13 @@ This namespace's upstream spend in the last 24 h against its cap.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
-| `user_id` | `str \| None` | `None` | Named end user's rolling-24h budget within namespace; omitted returns namespace totals. |
+| `user_id` | `str \| None` | `None` | Named end user's daily budget within namespace; omitted returns namespace totals. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `user_id` | `str \| None` | The selected logical end user, or None for namespace and org totals. |
-| `spent_24h_usd` | `float \| None` | Rolling 24h upstream spend in USD; user mode returns null unless the caller is a platform admin without namespace-role restrictions. |
+| `spent_24h_usd` | `float \| None` | Upstream spend in USD over the current hour and the 24 before it (org-wide: the last 24 hours); user mode returns null unless the caller is a platform admin without namespace-role restrictions. |
 | `cap_usd` | `float` | Effective namespace or named-user cap: namespace override, else server default. 0.0 means uncapped; org-wide rollups are always uncapped. |
 | `cap_source` | `Literal['namespace', 'global', 'namespace_user', 'global_user', 'uncapped', 'org']` | `namespace` / `global` for namespace caps, `namespace_user` / `global_user` for user caps, `uncapped` when disabled, or `org` for an org-wide rollup. |
 | `over_cap` | `bool` | True when real spend reaches the selected cap, even if withheld; false org-wide. |

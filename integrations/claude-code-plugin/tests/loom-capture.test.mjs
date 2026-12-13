@@ -24,6 +24,73 @@ test("an observation carries the server's canonical fields, bounded", () => {
   for (const k of ["files", "is_error", "content"]) assert.equal(k in body, false);
 });
 
+test("an observation keeps the call's duration, id and agent from the host payload", () => {
+  const body = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+      tool_response: { stdout: "a" },
+      duration_ms: 1234.6,
+      tool_use_id: "toolu_01",
+      agent_id: "agent-7",
+      agent_type: "Explore",
+    },
+    scope,
+  );
+  assert.equal(body.metadata.duration_ms, 1235);
+  assert.equal(body.metadata.tool_use_id, "toolu_01");
+  assert.equal(body.metadata.agent_id, "agent-7");
+  assert.equal(body.metadata.agent_type, "Explore");
+});
+
+test("an observation leaves out a host id over 200 characters instead of cutting it", () => {
+  const send = (extra) =>
+    buildObservation("PostToolUse", { session_id: "s1", tool_name: "Bash", tool_input: {}, ...extra }, scope).metadata;
+  // Two long ids that share their first 200 characters would be one id if cut.
+  const a = send({ tool_use_id: "x".repeat(200) + "a", agent_id: "y".repeat(201), agent_type: "z".repeat(300) });
+  const b = send({ tool_use_id: "x".repeat(200) + "b" });
+  for (const k of ["tool_use_id", "agent_id", "agent_type"]) assert.equal(k in a, false, k);
+  assert.equal("tool_use_id" in b, false);
+  // 200 characters is the longest id the server takes, and it is sent whole.
+  assert.equal(send({ tool_use_id: "x".repeat(200) }).tool_use_id, "x".repeat(200));
+  assert.equal("duration_ms" in send({ duration_ms: -5 }), false);
+});
+
+test("an observation redacts a secret in a host id before it sends or bounds it", () => {
+  const secret = "ghp_" + "a1B2".repeat(9);
+  const body = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: {},
+      tool_use_id: `toolu-${secret}`,
+      agent_id: `a-${"q".repeat(150)}-${secret}`,
+      agent_type: `Explore ${secret}`,
+    },
+    scope,
+  );
+  assert.equal(JSON.stringify(body).includes("a1B2"), false);
+  assert.match(body.metadata.tool_use_id, /^toolu-/);
+  assert.match(body.metadata.agent_type, /^Explore /);
+  // The agent id is over 200 characters only before redaction, so it is kept.
+  assert.ok(body.metadata.agent_id.length <= 200 && body.metadata.agent_id.includes("[redacted]"));
+});
+
+test("an observation leaves out a host field that is missing or the wrong kind", () => {
+  const body = buildObservation(
+    "PostToolUse",
+    { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" }, duration_ms: "slow", tool_use_id: 5 },
+    scope,
+  );
+  for (const k of ["duration_ms", "tool_use_id", "agent_id", "agent_type"]) assert.equal(k in body.metadata, false);
+  // `Number(null)` is 0, so a null duration must not read as a call that took no time.
+  const empty = buildObservation("PostToolUse", { session_id: "s1", tool_name: "Bash", duration_ms: null }, scope);
+  assert.equal("duration_ms" in empty.metadata, false);
+});
+
 test("a failed tool call carries its error text", () => {
   const body = buildObservation(
     "PostToolUseFailure",

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -29,7 +29,7 @@ def _live(ch_client: Any, ns: str, uri: str) -> list[tuple[int, str, str]]:
     rows = ch_client.query(
         "SELECT chunk_idx, content, user_id FROM loom.chunks WHERE org = {org:String}"
         " AND namespace = {ns:String} AND source_uri = {uri:String} AND "
-        + LIVE_CHUNK_SQL
+        + live_chunk_sql(namespace="ns")
         + " ORDER BY chunk_idx",
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
@@ -502,6 +502,7 @@ async def test_a_copy_that_lands_after_its_take_back_does_not_serve(
                 to_namespace=copy.dst,
                 to_version=copy.version,
                 to_revision=1,
+                stamp=(0, 0, 0),
             )
         )
 

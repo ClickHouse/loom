@@ -9,7 +9,10 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.fact_scope import SCOPED_SQL
+from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.store.code_links import LinkedMemory
+from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 
 
 async def served_excerpts(
@@ -22,7 +25,9 @@ async def served_excerpts(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The best `limit` served rows of `namespaces` among `memories` (live, unexpired,
-    not `high`), each read by its identity, the table's sort key, and kept only while
+    not `high`, not undecided and not kept for one session, branch or person: a lesson
+    shown on a symbol is standing guidance, the same for every session), each read
+    by its identity, the table's sort key, and kept only while
     that identity still holds its memory_id; with the complete value as text (a JSON
     string value decoded) and when it was first written, for a code read's lessons. Best
     is a memory not in `changed` (its code still matches), then pinned, then the most
@@ -33,18 +38,23 @@ async def served_excerpts(
         return []
     return await query_all_sliced(
         ch or _default_client(),
-        """
-        SELECT toString(memory_id) AS mid, memory_key, namespace,
+        f"""
+        SELECT toString(memory_id) AS mid, memory_id, memory_key, namespace,
+               agent, user_id, session_id, memory_type, version, tags, files,
                if(startsWith(value, '"'), JSONExtractString(value), value) AS excerpt,
-               pinned, confidence, created_at
+               pinned, confidence, conflict_with, CAST(status AS String) AS status_text,
+               source_trace, source_class, source_resource_id, requires_review,
+               verified_by, verified_sha256, verified_at, content_sha256, created_at,
+               {PROCEDURE_GUIDANCE_FIELDS}
         FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
           AND (namespace, agent, user_id, session_id, memory_key, memory_id)
-              IN {memories:Array(Tuple(String, String, String, String, String, UUID))}
-          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
-          AND (expires_at IS NULL OR expires_at > now()) AND sensitivity != 'high'
-        ORDER BY memory_id IN {changed:Array(UUID)}, pinned DESC, confidence DESC
-        LIMIT {limit:UInt32}
+              IN {{memories:Array(Tuple(String, String, String, String, String, UUID))}}
+          AND ({FILE_LISTING_VISIBLE}) AND status IN ('active', 'conflicted')
+          AND NOT {UNDECIDED_SQL}
+          AND NOT {SCOPED_SQL}
+        ORDER BY memory_id IN {{changed:Array(UUID)}}, pinned DESC, confidence DESC
+        LIMIT {{limit:UInt32}}
         """,
         {
             "org": org,

@@ -159,6 +159,14 @@ therefore receives the deployment setting without a source patch.
 For a source-only workload, a `code_search_prose_penalty` below `1.0` can demote prose.
 Measure that choice against both source and documentation questions.
 
+`code.search` returns a Markdown file's sections for someone reading code, with no link
+a person can open and no date. A team chatbot or a design assistant that answers from
+the repository's runbooks and design notes reads them as documents instead: a maintainer
+turns them on with `code.repo.set_documents`, and `knowledge.search` then returns each
+file with a link to the code host and the date of its last commit when `namespaces`
+names the repository's trunk code namespace
+([Markdown files as documents](../features/code-index/repositories.md#markdown-files-as-documents)).
+
 A repository that keeps generated API clients or specifications beside the code that
 serves them can rank the generated copy of a request model above its source. A
 `code_search_generated_penalty` below `1.0` ranks those files lower without removing

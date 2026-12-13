@@ -982,3 +982,364 @@ def test_rejudge_takes_the_gate_flags_of_replay(tmp_path, monkeypatch, capsys):
     for flags in (["--credit"], ["--repeats", "3"]):
         with pytest.raises(SystemExit):
             route_replay.main(command + flags)
+
+
+# ---- a build that wrote no memory -------------------------------------------
+#
+# One rule in the three ingesting harnesses: an item whose namespace this run
+# built, from a history that had something to ingest, and whose build wrote no
+# memory is a broken run of the item (`zero_evidence`). A reused namespace has
+# no count, and an empty history had no evidence to write.
+
+
+def _mb_rows(counts: list[int | None], **fields) -> list[dict]:
+    """One usable membench row per build count: an int for an item this run
+    ingested, None for a namespace reused from --namespace-json. Every item
+    had text to ingest."""
+    return [
+        {"qid": f"q{i}", "correct": True, "stored_chars": 40, "memories_written": count, **fields}
+        for i, count in enumerate(counts)
+    ]
+
+
+def _reasons(gate: dict) -> tuple[dict, dict]:
+    return gate["health_a"]["reasons"], gate["health_b"]["reasons"]
+
+
+def test_membench_build_that_wrote_no_memory_is_a_broken_run_of_its_item(tmp_path, capsys):
+    # File A's run ingested item 0 and its build wrote nothing; file B's run
+    # asked the same namespaces. Read as an ordinary answer, the item stays in
+    # both denominators.
+    reused = _mb_rows([None] * 20)
+    result = _membench_compare(tmp_path, _mb_rows([0] + [7] * 19), reused)
+    # One in twenty is at the limit: published over the usable items.
+    assert (result["verdict"], result["n"], result["excluded"]) == ("unresolved", 19, 1)
+    assert _reasons(result) == ({"zero_evidence": 1}, {})
+    assert "reasons={'zero_evidence': 1}" in capsys.readouterr().out
+    # Two in twenty are above it.
+    result = _membench_compare(tmp_path, _mb_rows([0, 0] + [7] * 18), reused)
+    assert result["verdict"] == "withheld" and _reasons(result) == ({"zero_evidence": 2}, {})
+
+
+def test_membench_absent_count_or_empty_history_is_no_receipt(tmp_path):
+    reused = _mb_rows([None] * 20)
+    # A file written without the column pairs with one that has it.
+    old = [{"qid": f"q{i}", "correct": True} for i in range(20)]
+    # An item with no text to ingest had no evidence to write.
+    empty = _mb_rows([0] * 20, stored_chars=0)
+    for a, b in ((reused, reused), (old, _mb_rows([7] * 20)), (empty, old)):
+        result = _membench_compare(tmp_path, a, b)
+        assert (result["verdict"], result["n"], result["excluded"]) == ("unresolved", 20, 0)
+        assert _reasons(result) == ({}, {})
+
+
+def test_membench_run_that_raised_keeps_its_own_reason(tmp_path):
+    rows = _mb_rows([0] + [7] * 19)
+    rows[0]["error"] = "HTTPStatusError: 503"
+    result = _membench_compare(tmp_path, rows, _mb_rows([None] * 20))
+    # One reason per item: the run that raised, not the count it left behind.
+    assert result["excluded"] == 1 and _reasons(result) == ({"execution_error": 1}, {})
+
+
+async def _membench_row(monkeypatch, *, written: int, sessions: int = 2, reused=False) -> dict:
+    """The row of one item run against a fake server whose every ingest call
+    writes `written` memories."""
+
+    async def post(client, path, body, token, retries=3):
+        if path == "/v1/memory.set_from_messages":
+            return {
+                "written": [{"memory_key": f"{body['session_id']}-{i}"} for i in range(written)]
+            }
+        return {"answer": "A", "results": []}
+
+    async def registered(post, **kwargs):
+        return True
+
+    monkeypatch.setattr(membench, "_post", post)
+    monkeypatch.setattr(membench, "register_bench_namespace", registered)
+    monkeypatch.setattr(membench, "remember_bench_namespace", lambda org, namespace: None)
+    item = membench.Item(
+        scenario="observation",
+        qtype="Simple",
+        subset="",
+        tid=1,
+        question="Where does Ada live?",
+        choices={"A": "Lisbon", "B": "Porto"},
+        ground_truth="A",
+        question_date="2024-10-06",
+        evidence=[],
+        sessions=[
+            membench.Session(
+                sid=f"s{i}", date="", messages=[{"role": "user", "content": "Ada moved to Lisbon"}]
+            )
+            for i in range(sessions)
+        ],
+    )
+    args = argparse.Namespace(seed=1, noise=0, org="o", token="", top_k=5)
+    reuse = {item.qid: "mb-earlier"} if reused else None
+    return asdict(await membench.run_item(None, args, item, [], asyncio.Semaphore(1), reuse))
+
+
+async def test_membench_row_carries_what_its_ingest_wrote(monkeypatch, tmp_path):
+    built = await _membench_row(monkeypatch, written=3)
+    # Two sessions, three memories each.
+    assert (built["memories_written"], built["error"], built["correct"]) == (6, "", True)
+    starved = await _membench_row(monkeypatch, written=0)
+    assert starved["memories_written"] == 0 and starved["stored_chars"] > 0
+    # A namespace --namespace-json names is asked, not ingested: no count, not 0.
+    reused = await _membench_row(monkeypatch, written=3, reused=True)
+    assert (reused["memories_written"], reused["namespace"]) == (None, "mb-earlier")
+    empty = await _membench_row(monkeypatch, written=0, sessions=0)
+    assert (empty["memories_written"], empty["stored_chars"]) == (0, 0)
+
+    # The rows the harness writes are the receipts --compare reads.
+    def compare(last: dict) -> dict:
+        rows_a = [{**built, "qid": f"q{i}"} for i in range(19)] + [{**last, "qid": "q19"}]
+        rows_b = [{**reused, "qid": f"q{i}"} for i in range(20)]
+        return _membench_compare(tmp_path, rows_a, rows_b)
+
+    result = compare(starved)
+    assert result["excluded"] == 1 and _reasons(result) == ({"zero_evidence": 1}, {})
+    for usable in (empty, reused, built):
+        result = compare(usable)
+        assert result["excluded"] == 0 and _reasons(result) == ({}, {})
+
+
+def _locomo_conversations(counts: list[str | None]) -> list[dict[str, str]]:
+    """One question per conversation. `counts[i]` is the `memories_written`
+    cell of conversation i: a count for a conversation this run built, "" for
+    a reused namespace, None for a CSV written without the column."""
+    return [
+        {
+            "sample_id": f"c{i}",
+            "question_index": "0",
+            "question": f"q{i}",
+            "label": "CORRECT",
+            "category_name": "multi_hop",
+            "ingest_errors": "0",
+            **({} if count is None else {"memories_written": count}),
+        }
+        for i, count in enumerate(counts)
+    ]
+
+
+def test_locomo_build_that_wrote_no_memory_is_a_broken_run_of_its_questions(monkeypatch, capsys):
+    # File A's run built conversation 0 and wrote nothing; file B's run reused
+    # the namespaces. Read as an ordinary answer, the question is a WRONG label
+    # of arm A in both denominators.
+    a = _locomo_conversations(["0"] + ["31"] * 19)
+    a[0]["label"] = "WRONG"
+    reused = _locomo_conversations([""] * 20)
+    report, output = _locomo_compare(monkeypatch, capsys, a, reused)
+    gate = report["gate"]
+    # One in twenty is at the limit: published over the usable questions.
+    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
+    assert _reasons(gate) == ({"zero_evidence": 1}, {})
+    assert "reasons={'zero_evidence': 1}" in output
+    assert (report["paired_questions"], report["accuracy_a"], report["delta_pp"]) == (19, 1.0, 0.0)
+    # Two in twenty are above it.
+    report, _ = _locomo_compare(
+        monkeypatch, capsys, _locomo_conversations(["0", "0"] + ["31"] * 18), reused
+    )
+    assert report["gate"]["verdict"] == "withheld"
+    assert _reasons(report["gate"]) == ({"zero_evidence": 2}, {})
+
+
+def test_locomo_absent_count_is_no_receipt(monkeypatch, capsys):
+    reused = _locomo_conversations([""] * 20)
+    # A CSV written without the column pairs with one that has it.
+    old = _locomo_conversations([None] * 20)
+    for a, b in ((reused, reused), (old, _locomo_conversations(["31"] * 20)), (old, old)):
+        gate = _locomo_compare(monkeypatch, capsys, a, b)[0]["gate"]
+        assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+        assert _reasons(gate) == ({}, {})
+
+
+def test_locomo_failed_ingest_that_wrote_no_memory_reports_the_failed_ingest(monkeypatch, capsys):
+    a = _locomo_conversations(["0"] + ["31"] * 19)
+    a[0]["ingest_errors"] = "4"
+    gate = _locomo_compare(monkeypatch, capsys, a, _locomo_conversations([""] * 20))[0]["gate"]
+    # One reason per question: the failed ingest, not the count it left behind.
+    assert gate["excluded"] == 1 and _reasons(gate) == ({"failed_ingest": 1}, {})
+
+
+def test_locomo_build_count_reaches_every_question_row_of_the_conversation(tmp_path, capsys):
+    builds = [
+        locomo_qa.ConversationBuild(sample_id="c1", namespace="ns-1", sessions=4, turns=60),
+        locomo_qa.ConversationBuild(
+            sample_id="c2", namespace="ns-2", sessions=4, turns=60, written=31
+        ),
+        # A conversation with no session: nothing to ingest, so its zero is no count.
+        locomo_qa.ConversationBuild(sample_id="c3", namespace="ns-3"),
+    ]
+    rows: list[locomo_qa.QuestionResult] = []
+    # ns-4 was built by an earlier run: this run holds no build of it.
+    asked = (("c1", "ns-1", 3), ("c2", "ns-2", 2), ("c3", "ns-3", 1), ("c4", "ns-4", 1))
+    for sample_id, namespace, questions in asked:
+        stamped = [_locomo_result(i) for i in range(questions)]
+        locomo_qa.stamp_conversation(stamped, sample_id, namespace, builds)
+        rows.extend(stamped)
+    assert [r.memories_written for r in rows] == [0, 0, 0, 31, 31, None, None]
+
+    # The column the harness writes is the receipt --compare reads: an absent
+    # count is an empty cell.
+    path = tmp_path / "run.csv"
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(asdict(rows[0])))
+        writer.writeheader()
+        writer.writerows(asdict(r) for r in rows)
+    cells = [r["memories_written"] for r in locomo_qa._load_rows(str(path))]
+    assert cells == ["0", "0", "0", "31", "31", "", ""]
+    locomo_qa.compare_command(str(path), str(path), argparse.Namespace())
+    printed = capsys.readouterr().out
+    gate = json.loads(printed[printed.index("\n{\n") :])["gate"]
+    assert gate["verdict"] == "withheld"
+    assert _reasons(gate) == ({"zero_evidence": 3}, {"zero_evidence": 3})
+
+
+def _lme_build(row, written: int, *, built: bool = True, segments: int = 4):
+    """`row` as the first row of its item, the one that carries the build."""
+    row.built, row.memories_written, row.build_segments = built, written, segments
+    return row
+
+
+def _lme_arms(written: list[int], **build) -> list[longmemeval.ItemResult]:
+    """Two arms over one ingest per question, every answer CORRECT. The first
+    arm's rows carry the builds, as the first row of an item does."""
+    labels = ["CORRECT"] * len(written)
+    first = [_lme_build(r, w, **build) for r, w in zip(_lme_arm("a", labels), written, strict=True)]
+    return first + _lme_arm("b", labels)
+
+
+def test_longmemeval_build_that_wrote_no_memory_is_a_broken_run_in_every_arm():
+    # q0 was ingested in this run and its build wrote nothing: both arms
+    # answered it from an empty namespace. Read as an ordinary answer, it stays
+    # in both denominators.
+    report = longmemeval.arm_summary(_lme_arms([0] + [9] * 19))
+    gate = report[1]["gate"]
+    # One in twenty is at the limit: published over the usable items.
+    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
+    assert _reasons(gate) == ({"zero_evidence": 1}, {"zero_evidence": 1})
+    # The baseline reads its own usable items too.
+    assert [r["judge"] for r in report] == ["19/19 (100.0%)", "19/19 (100.0%)"]
+    assert "reasons={'zero_evidence': 1}" in "\n".join(longmemeval.arm_table(report))
+    # Two in twenty are above it.
+    report = longmemeval.arm_summary(_lme_arms([0, 0] + [9] * 18))
+    assert report[1]["gate"]["verdict"] == "withheld"
+    assert _reasons(report[1]["gate"]) == ({"zero_evidence": 2}, {"zero_evidence": 2})
+    assert [r["judge"] for r in report] == ["withheld", "withheld"]
+
+
+def test_longmemeval_reused_namespace_or_empty_haystack_is_no_receipt():
+    # A --reuse-csv namespace was built by an earlier run; a haystack with no
+    # turn made no extraction call and had no evidence to write.
+    for build in ({"built": False}, {"segments": 0}):
+        gate = longmemeval.arm_summary(_lme_arms([0] * 20, **build))[1]["gate"]
+        assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+        assert _reasons(gate) == ({}, {})
+
+
+def test_longmemeval_receipt_order_is_item_error_then_zero_evidence_then_judge_error():
+    rows = _lme_arms([0, 0] + [9] * 18)
+    rows[0].judge_rationale = "item error: 503"  # q0, first arm
+    rows[21].judge_rationale = "judge error: 503"  # q1, second arm
+    limit = argparse.Namespace(gate_failure_limit=0.2)
+    gate = longmemeval.arm_summary(rows, gate_args=limit)[1]["gate"]
+    # One reason per item and arm.
+    assert (gate["n"], gate["excluded"]) == (18, 2)
+    assert _reasons(gate) == ({"item_error": 1, "zero_evidence": 1}, {"zero_evidence": 2})
+
+
+def test_longmemeval_build_row_marks_every_k_and_arm_of_its_question():
+    rows = []
+    for arm in ("a", "b"):
+        for k in (5, 10):
+            rows.extend(_lme_arm(arm, ["CORRECT"] * 20))
+            for row in rows[-20:]:
+                row.sweep_k = k
+    # The build rides the first row of an item: its first arm at its first k.
+    for i, row in enumerate(rows[:20]):
+        _lme_build(row, 0 if i == 0 else 9)
+    gate = longmemeval.arm_summary(rows)[1]["gate"]
+    assert (gate["n"], gate["excluded"]) == (38, 2)
+    assert _reasons(gate) == ({"zero_evidence": 2}, {"zero_evidence": 2})
+
+
+async def _lme_item_rows(monkeypatch, *, written: int, haystack=None, reused=False, repeats=1):
+    """The rows of question q19 under two ask arms, against a fake server whose
+    every ingest call writes `written` memories; every answer is judged CORRECT."""
+
+    async def post(client, url, body, token=""):
+        if url.endswith("/v1/memory.set_from_messages"):
+            return {"written": [{"memory_key": f"k{i}"} for i in range(written)]}
+        return {"results": [], "answer": "x"}
+
+    async def registered(post, **kwargs):
+        return True
+
+    async def judged(*args, **kwargs):
+        return "CORRECT", ""
+
+    monkeypatch.setattr(longmemeval, "_post", post)
+    monkeypatch.setattr(longmemeval, "_llm_judge", judged)
+    monkeypatch.setattr(longmemeval, "register_bench_namespace", registered)
+    monkeypatch.setattr(longmemeval, "remember_bench_namespace", lambda org, namespace: None)
+    monkeypatch.setattr(longmemeval, "_REUSE_NAMESPACES", {"q19": "lme-earlier"} if reused else {})
+    session = [{"role": "user", "content": "Ada moved to Lisbon"}]
+    item = {
+        "question_id": "q19",
+        "question_type": "multi",
+        "question": "Where does Ada live?",
+        "answer": "Lisbon",
+        "haystack_sessions": [session, session] if haystack is None else haystack,
+    }
+    return await longmemeval._run_one_item(
+        None,
+        "http://x",
+        item,
+        5,
+        asyncio.Semaphore(1),
+        judge_model="judge",
+        judge_api_key="key",
+        answerer="loom-ask",
+        ask_arms=[{"label": "a"}, {"label": "b"}],
+        repeats=repeats,
+    )
+
+
+async def test_longmemeval_first_row_of_an_item_says_whether_this_run_built_it(
+    monkeypatch, tmp_path
+):
+    # Two sessions, two memories each, on the item's first row; folding three
+    # repeats keeps the build row's fields.
+    built = await _lme_item_rows(monkeypatch, written=2, repeats=3)
+    assert [(r.arm, r.built, r.memories_written) for r in built] == [
+        ("a", True, 4),
+        ("b", False, 0),
+    ]
+    assert built[0].repeat_labels == "CORRECT|CORRECT|CORRECT"
+    starved = await _lme_item_rows(monkeypatch, written=0)
+    assert [(r.built, r.memories_written, r.build_segments) for r in starved] == [
+        (True, 0, 2),
+        (False, 0, 0),
+    ]
+    empty = await _lme_item_rows(monkeypatch, written=0, haystack=[[], []])
+    assert (empty[0].built, empty[0].memories_written, empty[0].build_segments) == (True, 0, 0)
+    # A --reuse-csv namespace is answered with no ingest: not built here.
+    reused = await _lme_item_rows(monkeypatch, written=2, reused=True)
+    assert [(r.built, r.memories_written, r.namespace) for r in reused] == [
+        (False, 0, "lme-earlier")
+    ] * 2
+    # The CSV cell is `1` on the build row of an item this run built.
+    path = tmp_path / "rows.csv"
+    longmemeval._write_csv(path, built + reused)
+    with path.open(newline="") as f:
+        assert [r["built"] for r in csv.DictReader(f)] == ["1", "", "", ""]
+    # The rows the harness makes are the receipts the arm comparison reads.
+    healthy = _lme_arms([9] * 19)
+    gate = longmemeval.arm_summary(healthy + starved)[1]["gate"]
+    assert (gate["n"], gate["excluded"]) == (19, 1)
+    assert _reasons(gate) == ({"zero_evidence": 1}, {"zero_evidence": 1})
+    for usable in (built, empty, reused):
+        gate = longmemeval.arm_summary(healthy + usable)[1]["gate"]
+        assert (gate["n"], gate["excluded"]) == (20, 0) and _reasons(gate) == ({}, {})

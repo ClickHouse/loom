@@ -1,28 +1,37 @@
 """knowledge.suites.publish / get / list.
 
-A regression suite is a record of one namespace: a name, the memory keys and key
-prefixes it covers, and the cases a change to those keys must not break. An
+A regression suite is a record of one namespace: a name, the memory keys, key prefixes
+and document addresses it covers, and the cases a change to those must not break. An
 evaluation job outside Loom fetches a suite, runs its cases and grades the answers;
 Loom stores the suite and serves it to the namespace's administrators only.
 
 Each publish writes one frozen revision and names the revision it was made from; of
 two publishes made from one revision the second is refused with the current revision.
-A memory key is covered by at most one suite of its namespace. The check and the
-insert run under a deployment-wide claim on the namespace's suites.
+A memory key is covered by at most one suite of its namespace, and so is a document
+address. The check and the insert run under a deployment-wide claim on the namespace's
+suites.
+
+A publish that omits `source_uris` and `source_uri_prefixes` keeps the document
+selection in force, and its revision states none: the row a build without the columns
+writes. A publish that sends either states the selection, and the reads serve the
+selection of the newest revision that states one.
 
 A suite also holds drafts a writer filed (`server/knowledge/app/suite_drafts.py`). A
 read of the current revision serves the pending ones, and a publish takes one by
 holding a case under its id, with the origin its drafter stored.
 
 A revision also states whether the suite is required: whether accepting a proposal on
-a key it covers needs satisfied checks (`server/memory/app/proposals.py`). A publish
-that omits `required` keeps the requirement in force.
+a key it covers needs satisfied checks (`server/memory/app/proposals.py`), and whether
+a write of new text under a document address it covers does
+(`server/knowledge/app/document_gate.py`). A publish that omits `required` keeps the
+requirement in force.
 
 A publish's audit row records counts, the document's length and a keyed hash of it
 (`publish_audit_subject`): the audit log is read by every reader of the namespace and
 outlives an erasure, so no case text or id reaches it. A publish that changes the
-requirement, or takes a key, a prefix or a case out of a required suite, writes one
-more row first, `knowledge.suites.requirement`, and fails when that row is not written.
+requirement, or takes a key, a document address, a prefix of either or a case out of a
+required suite, writes one more row first, `knowledge.suites.requirement`, and fails
+when that row is not written.
 """
 
 from __future__ import annotations
@@ -56,6 +65,7 @@ from server.knowledge.api.models_suites import (
     SuiteDraft,
     _SuiteHead,
 )
+from server.knowledge.app.reports import readable_by_caller
 from server.knowledge.domain import suites
 from server.knowledge.store import suite_drafts as drafts_repo
 from server.knowledge.store import suites as repo
@@ -71,6 +81,9 @@ SUITES_MIGRATION = 130  # tests/unit/test_knowledge_suites.py ties it to the fil
 # 138_knowledge_suite_required.sql added the requirement: a build below it accepts a
 # proposal without reading a suite, so no suite is required while one serves.
 REQUIRED_MIGRATION = 138  # tests/unit/test_proposal_requirement.py ties it to the file
+# 189_knowledge_suite_documents.sql added the document selection: a build below it
+# writes revisions that state none and serves a suite without its documents.
+DOCUMENTS_MIGRATION = 189  # tests/unit/test_knowledge_suites.py ties it to the file
 REQUIREMENT_EVENT = "knowledge.suites.requirement"
 
 
@@ -87,13 +100,8 @@ async def handle_knowledge_suites_publish(
     keys = suites.selection(input.memory_keys)
     prefixes = suites.selection(input.memory_key_prefixes)
     cases = [case.model_dump() for case in input.cases]
-    suites.check_document(input.expected_revision, keys, prefixes, cases)
-    # A build below the requirement's migration accepts a proposal without its checks.
-    gate, serves = (
-        (REQUIRED_MIGRATION, "checks a required suite before an accept")
-        if input.required
-        else (SUITES_MIGRATION, "serves regression suites")
-    )
+    suites.check_cases(cases)
+    gate, serves = _fleet_gate(input)
     if not await machines.fleet_at(get_client(), gate):
         raise OverloadedError(
             f"not every replica {serves} yet; retry once the rollout is done",
@@ -114,14 +122,20 @@ async def handle_knowledge_suites_publish(
             head_cases = suites.parse_cases(head["cases"]) if head else []
             drafts = await _taken_drafts(input, cases, head_cases)
         current = int(head["revision"]) if head else 0
+        had = (list(head["source_uris"]), list(head["source_uri_prefixes"])) if head else ([], [])
+        documents = _documents_after(input, had)
+        suites.check_coverage(
+            input.expected_revision, bool(keys or prefixes or any(documents)), cases
+        )
         cases = suites.with_stored_origins(cases, head_cases, drafts)
         suites.check_origin_namespaces(cases)
         document = suites.canonical(cases)
         was = bool(head["required"]) if head else False
         required = was if input.required is None else input.required
-        if head is not None and (keys, prefixes, document, required) == (
+        if head is not None and (keys, prefixes, documents, document, required) == (
             list(head["memory_keys"]),
             list(head["memory_key_prefixes"]),
+            had,
             head["cases"],
             was,
         ):
@@ -130,13 +144,16 @@ async def handle_knowledge_suites_publish(
             return KnowledgeSuitesPublishOutput(
                 written=False, conflict=True, revision=current, required=was
             )
-        _check_namespace(input.suite, heads, keys, prefixes)
+        _check_namespace(input.suite, heads, (keys, prefixes), documents)
+        states = input.source_uris is not None or input.source_uri_prefixes is not None
         change = suites.requirement_change(
             was,
             required,
             (head["memory_keys"] if head else (), keys),
             (head["memory_key_prefixes"] if head else (), prefixes),
             ([c["case_id"] for c in head_cases], [c["case_id"] for c in cases]),
+            addresses=(had[0], documents[0]),
+            address_prefixes=(had[1], documents[1]),
         )
         if change is not None:
             await _record_requirement(input, current, change)
@@ -152,6 +169,11 @@ async def handle_knowledge_suites_publish(
                 "case_kinds": [case["kind"] for case in cases],
                 "cases": document,
                 "required": int(required),
+                # A revision that states no selection is the row a build without the
+                # columns writes: the reads keep the selection of an earlier one.
+                "source_uris": documents[0] if states else [],
+                "source_uri_prefixes": documents[1] if states else [],
+                "documents_stated": 1 if states else -1,
                 "written_by": writer_actor(),
                 "written_at": naive_utc_now(),
             }
@@ -159,11 +181,39 @@ async def handle_knowledge_suites_publish(
     return KnowledgeSuitesPublishOutput(written=True, revision=current + 1, required=required)
 
 
+def _fleet_gate(input: KnowledgeSuitesPublishInput) -> tuple[int, str]:
+    """The migration every live replica must run before this publish is taken, and what
+    a replica at it does: the highest gate the request needs. A document selection that
+    is not empty waits for the replicas that store one; an omitted or an empty one does
+    not, so a suite without documents publishes during a rollout from the file `get`
+    served."""
+    if input.source_uris or input.source_uri_prefixes:
+        return DOCUMENTS_MIGRATION, "stores a suite's document selection"
+    if input.required:
+        # A build below the requirement's migration accepts a proposal without its checks.
+        return REQUIRED_MIGRATION, "checks a required suite before an accept"
+    return SUITES_MIGRATION, "serves regression suites"
+
+
+def _documents_after(
+    input: KnowledgeSuitesPublishInput, had: tuple[list[str], list[str]]
+) -> tuple[list[str], list[str]]:
+    """The document addresses and address prefixes in force after this publish. `had`
+    is the pair in force before it: a list the request sends replaces its part, and a
+    part it leaves out stays."""
+    addresses, prefixes = (
+        kept if sent is None else suites.selection(sent)
+        for kept, sent in zip(had, (input.source_uris, input.source_uri_prefixes), strict=True)
+    )
+    return addresses, prefixes
+
+
 async def _record_requirement(
     input: KnowledgeSuitesPublishInput, current: int, change: dict[str, Any]
 ) -> None:
     """The audit row of a publish that turns the requirement on or off, or takes a key, a
-    prefix or a case out of a required suite. Written under the claim, before the
+    document address, a prefix of either or a case out of a required suite. Written
+    under the claim, before the
     revision, and waited for: a requirement is never lowered without its record."""
     try:
         await audit.emit_strict(
@@ -208,10 +258,15 @@ async def _taken_drafts(
 
 
 def _check_namespace(
-    suite: str, heads: list[dict[str, Any]], keys: list[str], prefixes: list[str]
+    suite: str,
+    heads: list[dict[str, Any]],
+    keys: tuple[list[str], list[str]],
+    documents: tuple[list[str], list[str]],
 ) -> None:
     """Refuse a revision that would put a 201st suite in the namespace, or that covers
-    a key another suite's current revision covers."""
+    a key or a document address another suite covers. `keys` and `documents` are each
+    the exact entries and the prefixes. The two are separate spaces: a memory key equal
+    to an address overlaps nothing."""
     others = [h for h in heads if h["suite"] != suite]
     if len(others) == len(heads) and len(heads) >= suites.MAX_SUITES:
         raise PreconditionFailedError(
@@ -220,20 +275,27 @@ def _check_namespace(
         )
     hit = suites.overlap(
         suites.coverage((h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in others),
-        keys,
-        prefixes,
+        *keys,
     )
     if hit is not None:
         raise PreconditionFailedError(
             f"{hit[0]!r} overlaps suite {hit[1]!r}: a memory key is covered by one suite"
+        )
+    hit = suites.overlap(
+        suites.coverage((h["suite"], h["source_uris"], h["source_uri_prefixes"]) for h in others),
+        *documents,
+    )
+    if hit is not None:
+        raise PreconditionFailedError(
+            f"{hit[0]!r} overlaps suite {hit[1]!r}: a document address is covered by one suite"
         )
 
 
 async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> KnowledgeSuitesGetOutput:
     """One revision of a suite with its cases; the current one by default, and with it
     the suite's pending drafts. An origin of a case or a draft is served only when the
-    caller can read its run and the run still exists; any other is left out with no
-    marker."""
+    caller can read its run or its report and that still exists; any other is left out
+    with no marker."""
     with own_write_reads():  # a job reads right after a publish, on any replica
         row = await repo.head(input.org, input.namespace, input.suite, input.revision)
         if row is None:
@@ -248,12 +310,15 @@ async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> Knowled
         drafted = [suites.parse_case(draft["content"]) for draft in pending]
         served = await _served_origins(input.org, [*cases, *drafted])
     for case in (*cases, *drafted):
-        case["origin"] = [o for o in case["origin"] if (o["namespace"], o["run_id"]) in served]
+        stored = [(str(o["namespace"]), str(o["run_id"])) for o in case["origin"]]
+        case["origin"] = [suites.served_entry(pair) for pair in stored if pair in served]
     return KnowledgeSuitesGetOutput(
         found=True,
         revision=int(row["revision"]),
         memory_keys=list(row["memory_keys"]),
         memory_key_prefixes=list(row["memory_key_prefixes"]),
+        source_uris=list(row["source_uris"]),
+        source_uri_prefixes=list(row["source_uri_prefixes"]),
         cases=[SuiteCase.model_validate(case) for case in cases],
         written_by=str(row["written_by"]),
         written_at=row["written_at"],
@@ -271,9 +336,11 @@ async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> Knowled
 
 
 async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, str]]:
-    """The `(namespace, run_id)` origins of `cases` the caller is served: those of a
-    namespace the caller holds `viewer` on (every namespace with no auth context, as
-    `authz.row_in_scope`) whose run the ledger still holds."""
+    """The stored `(namespace, run_id)` origins of `cases` the caller is served: those
+    of a namespace the caller holds `viewer` on (every namespace with no auth context,
+    as `authz.row_in_scope`) whose run the ledger still holds, or whose report
+    `knowledge.reports.get` would answer this caller. A report is read by its own rule
+    and never asked of the run ledger."""
     pairs = {(str(o["namespace"]), str(o["run_id"])) for case in cases for o in case["origin"]}
     auth = current_auth()
     if auth is not None:
@@ -284,7 +351,15 @@ async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, 
             if await gate.admits(namespace, Role.VIEWER)
         }
         pairs = {pair for pair in pairs if pair[0] in readable}
-    return await existing_run_ids(org, pairs)
+    runs = {pair for pair in pairs if not pair[1].startswith(suites.REPORT_PREFIX)}
+    reports = {
+        (namespace, stored.removeprefix(suites.REPORT_PREFIX)) for namespace, stored in pairs - runs
+    }
+    served = set(await existing_run_ids(org, runs))
+    if reports:
+        found = await readable_by_caller(org, reports)
+        served |= {(namespace, suites.REPORT_PREFIX + report_id) for namespace, report_id in found}
+    return served
 
 
 async def handle_knowledge_suites_list(
@@ -302,6 +377,8 @@ async def handle_knowledge_suites_list(
                 revision=int(r["revision"]),
                 memory_keys=list(r["memory_keys"]),
                 memory_key_prefixes=list(r["memory_key_prefixes"]),
+                source_uris=list(r["source_uris"]),
+                source_uri_prefixes=list(r["source_uri_prefixes"]),
                 case_counts=suites.kind_counts(r["case_kinds"]),
                 written_by=str(r["written_by"]),
                 written_at=r["written_at"],
@@ -318,8 +395,17 @@ def publish_audit_subject(
 ) -> dict[str, Any]:
     """What a publish's audit row records, never a case's text or id: the suite, what
     the publish was made from and what it answered, counts of what the document covers
-    and holds, and the length and keyed hash of its cases as sent."""
+    and holds, and the length and keyed hash of its cases as sent. A document list the
+    request stated is counted; one it left out is absent."""
     document = suites.canonical([case.model_dump() for case in input.cases])
+    stated = {
+        name: len(set(sent))
+        for name, sent in (
+            ("source_uris", input.source_uris),
+            ("source_uri_prefixes", input.source_uri_prefixes),
+        )
+        if sent is not None
+    }
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -330,6 +416,7 @@ def publish_audit_subject(
         "conflict": bool(response["conflict"]),
         "memory_keys": len(set(input.memory_keys)),
         "memory_key_prefixes": len(set(input.memory_key_prefixes)),
+        **stated,
         "cases": suites.kind_counts(case.kind for case in input.cases),
         "chars": len(document),
         "content_hmac": keyed_hash(document),

@@ -83,11 +83,27 @@ as replicas.
 
 ## Rate limits
 
-The configured caps are deployment-wide. Each replica's share is the cap
-divided by the hosts with a live `loom.instances` row, so adding or removing a
-replica resizes every bucket within a heartbeat. `LOOM_REPLICA_COUNT` is the
-floor of that count, and the count while the rows cannot be read. Web workers of
-one host share one bucket table ([deployment](deployment.md)).
+The configured rates are deployment-wide. Web workers of one host share one bucket table
+([deployment](deployment.md)), so each replica holds one copy of every bucket. With
+`LOOM_RATELIMIT_SHARED=off`, or a table that cannot be opened (`/v1/health` names the
+backend and its reason), each web process holds its own copy instead. A copy refills at
+the configured rate divided by the hosts with a live `loom.instances` row, or by those
+hosts times `LOOM_WEB_WORKERS` with per-process buckets, so adding or removing a replica
+resizes every bucket within a heartbeat. `LOOM_REPLICA_COUNT` is the floor of that host
+count, and the count while the rows cannot be read.
+
+Each copy keeps the configured capacity. A load balancer deals requests to replicas at
+random, so one caller's requests reach a replica in uneven gaps, and a capacity divided
+by the replica count would refuse a namespace that stays inside its limit: at fifty
+replicas, about a quarter of the memory ops a namespace sends at its limit. The sustained
+rate still holds across the replicas; a caller can spend each copy's capacity once before
+the divided rate bounds it, at most the number of copies times the configured burst. The
+per-tenant in-flight cap bounds how many of those calls run at once, not how many run.
+
+`skill.delete` divides its capacity too, never under one token. Each call queues a
+rewrite of the one table that holds every org's skills and answers before the rewrite
+runs, so every copy keeping the configured burst would pile up rewrites until ClickHouse
+delays, then refuses, every org's next one.
 
 ## Code repositories
 
@@ -97,7 +113,12 @@ every replica within that time.
 
 A host that should serve no git history (an edge with no disk for mirrors) sets
 `LOOM_GIT_HISTORY=none`: blame, commit checks and PR history then answer without
-it.
+it. The `memory_code_links` worker on such a host follows no links, and its pass
+outcome says so under `skipped`: run it on a host that keeps the mirrors.
+
+An entry whose `indexer` is `external` has no mirror on any replica, and the warm-up
+clones none for it
+([an entry indexed by another Loom instance](code-index-operations.md#an-entry-indexed-by-another-loom-instance)).
 
 ## Stopping a replica
 

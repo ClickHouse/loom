@@ -1,0 +1,75 @@
+"""U20, what a run saw and what it could have seen."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
+from tests.integration.past_time_scenarios._harness import (
+    AGENT,
+    Place,
+    Scenario,
+    Store,
+    World,
+    covered,
+)
+
+READ, UNREAD = "berth-read", "tide-unread"
+OLD = "the Sines berth is number twelve"
+EDIT = "the Sines berth is number nineteen"
+OTHER = "high tide at Peniche is at dawn"
+
+
+async def _write(store: Store, place: Place, order: Sequence[int]) -> dict[str, Any]:
+    await store.set(place, READ, OLD)
+    await store.set(place, UNREAD, OTHER)
+    run = await store.ok("run.begin", namespace=place.namespace, agent=AGENT, goal="berth a ship")
+    served = await store.post(
+        "memory.get", store.key(place, READ), headers={"X-Loom-Run-Id": run["run_id"]}
+    )
+    assert served.status_code == 200 and served.json()["value"] == OLD, served.text
+    done = {"namespace": place.namespace, "run_id": run["run_id"], "status": "completed"}
+    await store.ok("run.complete", **done)
+    listed = await store.ok("run.list", namespace=place.namespace)
+    closed = datetime.fromisoformat(listed["runs"][0]["completed_at"])
+    await store.set(place, READ, EDIT)
+    return {"run_id": run["run_id"], "closed": closed}
+
+
+async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
+    run = {"namespace": place.namespace, "run_id": facts["run_id"]}
+    out = await store.ok("run.reliance", **run, include_content=True)
+    covered(out)
+    assert [item["key"] for item in out["items"]] == [READ], out
+    item = out["items"][0]
+    revision = item["revisions"][0]
+    assert revision["match"] == "hash" and revision["served"]["value"] == OLD, item
+    assert revision["served"]["since"] == "changed" and item["now"]["value"] == EDIT, item
+    scope = store.scope(place)
+    listed = await store.ok("memory.list", **scope, known_as_of=facts["closed"])
+    # What the run could have seen at its close: the old text, and the key it never read.
+    assert {e["memory_key"]: e["value"] for e in listed["entries"]} == {READ: OLD, UNREAD: OTHER}
+    for key, runs in ((READ, [facts["run_id"]]), (UNREAD, [])):
+        served = await store.ok("run.list", namespace=place.namespace, served_key=key)
+        assert [r["run_id"] for r in served["runs"]] == runs, (key, served)
+    when = ["--known-as-of", facts["closed"].isoformat(), "--user-id", place.user_id]
+    printed = await store.cli("list", *when, namespace=place.namespace)
+    assert {e["memory_key"] for e in printed["entries"]} == {READ, UNREAD}, printed
+    report = await store.cli("run", facts["run_id"], "--content", namespace=place.namespace)
+    assert [i["key"] for i in report["items"]] == [READ], report
+    return {}
+
+
+async def _search(store: Store, place: Place, facts: dict[str, Any]) -> World:
+    await store.found(place, UNREAD, [facts["closed"]])
+    await store.found(place, READ, [facts["closed"]])
+    return {}
+
+
+SCENARIO = Scenario(
+    id="U20",
+    write=_write,
+    checks={"exact": _exact, "search": _search},
+    commands=frozenset({"list", "run"}),
+)

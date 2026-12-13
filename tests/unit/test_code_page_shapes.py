@@ -35,6 +35,7 @@ class _FakeRepo:
         _FakeRepo.calls["coverage"] += 1
         return {
             "files": [{"lang": "py", "files": 3, "errored": 0, "first_at": None, "last_at": None}],
+            "text_exts": [],
             "chunks": [],
             "symbols": [],
             "edges": [],
@@ -90,6 +91,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mirror_here")
 async def test_recent_commits_decorates_every_row_with_one_git_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -5,17 +5,19 @@
 // the namespace audit, the session's hand-offs) prints nothing the host
 // reads, so one process runs an event's recording scripts, and the host
 // waits for it only before a compaction, whose primer reads what they write.
-// The scripts whose answer the host does wait for (a prompt's two lookups,
-// the context and the test line after a tool call, the gates at Stop) run
-// in the hook itself, side by side, and what they answer goes to the host as
-// one answer: what has come when the wait for each is over, so one that is
-// still running then has no answer and the others keep theirs. Of those it
-// starts only the ones wired for the call's tool whose plane the install's
-// mode runs, of a prompt's two lookups and the test gate at Stop only the
-// ones the install's options turn on, and after a shell command the tests
-// line only when the command may have written a file and the test report only
-// when it starts a test runner or shows a pytest refusing the report's
-// option: where none is, the hook loads no script.
+// The scripts whose answer the host does wait for (a prompt's two lookups, a
+// bug report's test cost, command conventions and command cost lines, the
+// context and the test line after a tool call, the gates at Stop) run in the
+// hook itself,
+// side by side, and what they answer goes to the host as one answer: what has
+// come when the wait for each is over, so one that is still running then has
+// no answer and the others keep theirs. Of those it starts only the ones
+// wired for the call's tool whose plane the install's mode runs, of a
+// prompt's three scripts and the test gate at Stop only the ones the
+// install's options turn on, and after a shell command the tests line only
+// when the command may have written a file and the test report only when it
+// starts a test runner or shows a pytest refusing the report's option: where
+// none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -36,6 +38,15 @@
 //       runs the event's recording scripts in this one process, each as if
 //       the host had started it, then removes the job file.
 //
+// A prompt's `loom:` switch (lib/session-switches.mjs) is applied first. A
+// prompt that is only a switch is blocked with the person's answer; one with
+// text after it runs on without the switch line, the answer as the
+// systemMessage and the agent's line first in the context. While the session
+// is off the record, and at the prompt that carries an `off-record` whatever
+// could be written, the hook starts only the scripts the host waits for that
+// send nothing (`local`), before a compaction none, and a copy only at a
+// prompt and at the end, which runs OFF_RECORDERS: the run's mark.
+//
 // A hand-off outlives the hook and the host process: the job file is on disk
 // before the hook returns, and the copy runs in its own session with no
 // inherited stdio (lib/flush-job.mjs), so neither's exit ends it, and the
@@ -53,48 +64,71 @@
 // moved, so the next Stop sends the conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `gateMode`); the
-// launcher reads the planes and switches of the scripts the host waits for
-// (WAITED) only to leave one unloaded. What the launcher does itself is the
-// ledger's, keeping the run's begin, and memory's, reading the test report
-// at SessionEnd for the cost of a run that outlived its command.
+// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `promptContextOn`,
+// `gateMode`); the launcher reads the planes and switches of the scripts the
+// host waits for (WAITED) only to leave one unloaded. What the launcher does
+// itself is the ledger's, keeping the run's begin and counting which store a
+// tool call saved to, and memory's: reading the test report at SessionEnd for
+// the cost of a run that outlived its command, and noting the runs of a shell
+// command for the repository's command conventions and what a slow one took
+// for its command cost.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
-  commandText,
   envSwitch,
   gateHoldsStop,
   parsePayload,
   planeEnabled,
   printHookAnswer,
+  promptContextOn,
   promptPointersMode,
   promptRecallMode,
-  readStdinText,
   resolveScope,
   resolveServerUrl,
   resolveToken,
   runHooksTogether,
 } from "../lib/loom-client.mjs";
-import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
-import { readsOnly } from "../lib/shell-command.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
+import { readStdinText } from "../lib/hook-stdin.mjs";
+import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
+import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
+import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
-import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
+import { countsRuns, endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
  *  SessionEnd loom-run reads the recalled-key stash before
- *  loom-session-memory removes it. */
+ *  loom-session-memory removes it, and loom-working-memory writes the note
+ *  only of a session that ended inside a turn just then, which no Stop wrote. */
 export const RECORDERS = {
   UserPromptSubmit: ["loom-run", "loom-namespace-health"],
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
   PreCompact: ["loom-capture", "loom-working-memory", "loom-session-memory", "loom-session-brief", "loom-file-context"],
   Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory", "loom-session-memory"],
-  SessionEnd: ["loom-capture", "loom-conversation", "loom-run", "loom-session-memory", "loom-session-brief"],
+  SessionEnd: [
+    "loom-capture",
+    "loom-conversation",
+    "loom-run",
+    "loom-working-memory",
+    "loom-session-memory",
+    "loom-session-brief",
+  ],
 };
+
+/** What a session off the record still records: the run's mark at a prompt
+ *  and at its end (lib/off-record-gate.mjs lets nothing else out). At the end
+ *  capture and session memory send nothing and remove the session's local
+ *  state, as they do for a session on the record. */
+export const OFF_RECORDERS = {
+  UserPromptSubmit: ["loom-run"],
+  SessionEnd: ["loom-capture", "loom-run", "loom-session-memory"],
+};
+const recordersFor = (event, off) => (off ? (OFF_RECORDERS[event] ?? []) : RECORDERS[event]);
 
 /** Whether `event`'s recording scripts run in the hook, which exits when they
  *  have returned: before a compaction, and at SessionEnd where
@@ -113,6 +147,7 @@ const TEST_REPORT = {
   script: "loom-test-report",
   tools: "Bash",
   planes: ["ledger"],
+  local: true,
   on: testReportOn,
   when: (payload) =>
     startsRunner(commandText(payload.tool_input)) ||
@@ -127,17 +162,35 @@ const TEST_REPORT = {
  *  without, read as the script reads it; `when` reads the payload for a call
  *  the script has nothing to say about; `waitMs` is how long its answer is
  *  waited for where that is less than the launcher's own wait
- *  (`runHooksTogether`). */
+ *  (`runHooksTogether`). `recall` marks a lookup a `loom: no-recall` skips,
+ *  and `local` a script that sends nothing, the only kind that runs while
+ *  the session is off the record. */
 export const WAITED = {
   UserPromptSubmit: [
-    { script: "loom-prompt-pack", planes: ["code"], on: (env) => promptPointersMode(env) !== "off" },
-    { script: "loom-prompt-recall", planes: ["memory"], on: (env) => promptRecallMode(env) !== "off" },
+    { script: "loom-prompt-pack", planes: ["code"], recall: true, on: (env) => promptPointersMode(env) !== "off" },
+    // A bug report's test cost, command conventions and command cost lines
+    // need neither the code plane nor the pointers: they come after the
+    // pointer block, or alone where there is none.
+    {
+      script: "loom-prompt-rows",
+      planes: ["memory"],
+      recall: true,
+      on: (env) => promptContextOn(env) && testReportOn(env),
+    },
+    { script: "loom-prompt-recall", planes: ["memory"], recall: true, on: (env) => promptRecallMode(env) !== "off" },
   ],
   PostToolUse: [
     // A read's result is held no longer than the script holds it as a hook of
     // its own (its READ_EXIT_MS).
-    { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], waitMs: 2000 },
-    { script: "loom-mentor-hint", tools: "mcp__plugin_loom_loom__.*", planes: ["memory", "code"] },
+    { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], recall: true, waitMs: 2000 },
+    // The directory validator allows a plugin server's tools
+    // (mcp__plugin_<plugin>_<server>__) and warns on mcp__loom__, a user-scope server.
+    {
+      script: "loom-mentor-hint",
+      tools: "mcp__plugin_clickhouse-loom_loom__.*",
+      planes: ["memory", "code"],
+      local: true,
+    },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
     // The test line rides a command that may have written a file. One that only
     // reads wrote none: a file changed out of the hooks' sight waits for the next
@@ -169,13 +222,17 @@ export function matchesTool(tools, toolName) {
 
 /** The rows of `event` the host waits for on `payload`, in this mode and
  *  with these switches. A payload that names no tool starts no script wired
- *  for one. */
-function waitedRows(event, payload, env = process.env) {
+ *  for one. With the session's `view`, an off session starts only the local
+ *  rows and a no-recall prompt (`noRecallNow`, which reads the raw payload's
+ *  switch) no lookup. */
+function waitedRows(event, payload, env = process.env, view = null) {
   return (WAITED[event] || [])
     .filter((row) => row.planes.every((plane) => planeEnabled(plane, env)))
     .filter((row) => !row.on || row.on(env))
     .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""))
-    .filter((row) => !row.when || row.when(payload));
+    .filter((row) => !row.when || row.when(payload))
+    .filter((row) => !view?.off || row.local)
+    .filter((row) => !row.recall || !view || !noRecallNow(payload, view, event));
 }
 
 /** The scripts of those rows. */
@@ -203,24 +260,28 @@ function records(event, payload) {
 /** One answer for the host from what each script answered, in their order,
  *  each on a line of its own: the reasons of the gates that hold a stop as one
  *  block, else the context the scripts add as one context; null when none
- *  answered. */
-export function mergedAnswer(event, answers) {
+ *  answered. A switch's lines (`switched`, from applyPromptSwitch) lead: the
+ *  person's as the systemMessage, which the model never sees, so the agent's
+ *  line, or the person's where the switch has none, opens the context. */
+export function mergedAnswer(event, answers, switched = {}) {
   const all = (answers || []).filter(Boolean);
   const reasons = all.filter((a) => a.decision === "block" && a.reason).map((a) => a.reason);
   if (reasons.length) return { decision: "block", reason: reasons.join("\n") };
-  const texts = all.map((a) => a.hookSpecificOutput?.additionalContext).filter(Boolean);
-  if (!texts.length) return null;
-  return { hookSpecificOutput: { hookEventName: event, additionalContext: texts.join("\n") } };
+  const { person, agent } = switched;
+  const texts = [person && (agent || person), ...all.map((a) => a.hookSpecificOutput?.additionalContext)];
+  const context = texts.filter(Boolean).join("\n");
+  const answer = context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : null;
+  return person ? { systemMessage: person, ...answer } : answer;
 }
 
 /** The run's begin goes to the session's run state before the copy that asks
  *  it is started (loom-run has the rules): a SessionEnd that comes before
  *  that copy has run finds the begin, asks it and closes the run, and the
  *  copy then asks nothing. */
-function keepBegin(payload) {
+function keepBegin(payload, view) {
   try {
     if (!planeEnabled("ledger") || !runLedgerEnabled() || !resolveToken()) return;
-    if (payload.session_id) keepRunBegin(payload, () => resolveScope(payload.cwd || process.cwd()));
+    if (payload.session_id) keepRunBegin(payload, () => resolveScope(payload.cwd || process.cwd()), { view });
   } catch {
     /* nothing kept: the copy asks no begin, and the hook still hands off and looks up */
   }
@@ -230,36 +291,86 @@ async function hook(script, event, client) {
   // An invalid endpoint throws here, before a job file is written or a copy started.
   resolveServerUrl();
   const raw = await readStdinText();
+  // Parsed once: the hook reads the switch, the tool's name and the run's begin
+  // from it, and the scripts it runs read it too.
+  const payload = parsePayload(raw);
+  // A prompt's `loom:` switch is applied before anything else reads the
+  // session; the scripts get the prompt without it, and the job of an off
+  // session says so (`loom_off_record`). Under Claude Code the argv names no
+  // client, so the switch's words are hookClient()'s. The view is read toward
+  // off: an `off-record` prompt is off whatever could be written.
+  const switched =
+    event === "UserPromptSubmit"
+      ? applyPromptSwitch(payload, { client: hookClient(), context: () => switchContext(payload) })
+      : { view: offView(payload) };
+  const { off } = switched.view;
+  const base = switched.stripped ?? payload;
+  const sent = off ? { ...base, loom_off_record: true } : base;
+  const job = sent === payload ? raw : JSON.stringify(sent);
+  if (switched.block) {
+    // A prompt that is only a switch: the person reads the answer, and nothing else runs.
+    process.stdin.destroy();
+    return printHookAnswer({ decision: "block", reason: switched.person }, () => process.exit(0));
+  }
   // The session's test report goes with the session, whatever else is recorded. A
   // run that had not ended when its command returned wrote the report since: what
   // it cost is read first, for the session's hand-off to memory. The library
   // that reads it is loaded for this event only.
   if (event === "SessionEnd") {
-    const sessionId = parsePayload(raw).session_id;
-    if (planeEnabled("memory") && testReportOn()) (await import("../lib/test-cost.mjs")).settleRun(sessionId);
-    endReport(sessionId);
+    if (planeEnabled("memory") && testReportOn()) (await import("../lib/test-cost.mjs")).settleRun(payload.session_id);
+    endReport(payload.session_id);
   }
   if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.
     process.stdin.destroy();
-    return run(raw, RECORDERS[event]);
+    return run(job, recordersFor(event, off));
   }
-  // Parsed once: the hook reads the tool's name and the run's begin from it,
-  // and the scripts it runs read it too.
-  const payload = parsePayload(raw);
   // Started first: they share what the hook looks up about the checkout below.
-  const rows = waitedRows(event, payload);
+  // The raw payload: a no-recall prompt is told by its switch line.
+  const rows = waitedRows(event, payload, process.env, switched.view);
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
-  const waited = names.length ? run(raw, names, payload, waits) : null;
-  // An agent's token is left to the copy, or at a prompt to what the hook runs
-  // anyway: renewing one is a request.
-  if (records(event, payload) && (agentMode() || resolveToken())) {
-    if (event === "UserPromptSubmit") keepBegin(payload);
-    spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
+  const waited = names.length ? run(job, names, sent, waits) : null;
+  // The runs of a shell command, failed or not, where the session's commands
+  // are counted for the command conventions (`countsRuns`), asked here to
+  // leave the library unloaded where they are not. The plane it asks for is
+  // named here too, as each script names the planes of what it does. An off
+  // session's commands are not noted.
+  if (
+    !off &&
+    event.startsWith("PostToolUse") &&
+    payload.tool_name === "Bash" &&
+    planeEnabled("memory") &&
+    countsRuns()
+  ) {
+    const { noteRuns } = await import("../lib/command-flags.mjs");
+    noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
+    // And what the call cost, for the repository's command cost row.
+    const { noteCall } = await import("../lib/command-cost.mjs");
+    noteCall(payload.session_id, payload);
   }
-  const answer = waited ? mergedAnswer(event, await waited) : null;
+  // Which store a call saved to, for the run's close (lib/store-writes.mjs); an
+  // off session's calls are not counted.
+  if (event === "PostToolUse" && !off && planeEnabled("ledger") && runLedgerEnabled()) {
+    (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
+  }
+  // An agent's token is left to the copy, or at a prompt to what the hook runs
+  // anyway: renewing one is a request. An off session's copy runs only at a
+  // prompt and at the end, for the run's mark.
+  const copies = !off || event === "UserPromptSubmit" || event === "SessionEnd";
+  const copied = copies && records(event, sent) && (agentMode() || resolveToken());
+  if (copied) {
+    if (event === "UserPromptSubmit") keepBegin(sent, switched.view);
+    spawnDetached([script, event, client || "-"], job, { kind: `record-${event}` });
+  }
+  if (event === "SessionEnd" && !copied) {
+    // loom-session-memory removes the session's command conventions and
+    // command cost state at its end; it runs in no copy with no credential.
+    (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
+    (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
+  }
+  const answer = mergedAnswer(event, waited ? await waited : [], switched);
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));
   else process.exit(0);
@@ -274,7 +385,10 @@ async function replay(event, jobPath) {
   } catch {
     /* missing, or not a file of ours: nothing to record */
   }
-  if (raw !== null) await run(raw, RECORDERS[event]);
+  if (raw !== null) {
+    const payload = parsePayload(raw);
+    await run(raw, recordersFor(event, offView(payload).off));
+  }
   removeFile(jobPath);
 }
 

@@ -17,12 +17,13 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_reads import RepoReads
 from server.code.domain.anchor import (
     Definition,
     Mention,
@@ -33,8 +34,12 @@ from server.code.domain.anchor import (
     names_symbol,
     resolve,
 )
+from server.code.domain.anchor_rows import FileRead
 from server.code.domain.declaration import fingerprint_version
+from server.core import org_registry
+from server.core.ch import sequential_reads
 from server.memory.app import code_link_pass as link_pass
+from server.memory.app import event_refs
 from server.memory.app.code_link_reads import (
     SERVED,
     code_namespace_for,
@@ -45,6 +50,7 @@ from server.memory.domain import fix_record, session_change
 from server.memory.domain.code_link_keys import IDENTITY, QueuePosition
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
+from server.memory.store.key_write_lock import LeaseBusy
 from server.settings import settings
 
 # names and links read of one memory at most
@@ -55,7 +61,11 @@ AWAITING_INDEX = "*"
 
 
 async def link_queued(
-    after: QueuePosition | None, limit: int, result: link_pass.PassResult
+    after: QueuePosition | None,
+    limit: int,
+    result: link_pass.PassResult,
+    *,
+    refused: Collection[str],
 ) -> QueuePosition | None:
     """Link the memories queued after `after`: a new or rewritten memory gets the links
     its text and files name; a deleted or no longer served one, and a raw tool
@@ -67,21 +77,32 @@ async def link_queued(
     if not positions:
         return cutoff
     result.queued += len(positions)
-    await link_memories(heads, result)
+    await link_memories(heads, result, refused=refused)
     return positions[-1]
 
 
-async def link_memories(heads: list[dict[str, Any]], result: link_pass.PassResult) -> None:
-    """Link these memory heads, org by org."""
+async def link_memories(
+    heads: list[dict[str, Any]], result: link_pass.PassResult, *, refused: Collection[str]
+) -> None:
+    """Link these memory heads, org by org, and keep the PRs and issues their text names
+    (`event_refs`). An org that is not active on this cell (in `refused`, the pass's
+    `org_registry.work_refused`) is passed over: its memories are linked again by a later
+    write or the backfill."""
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in heads:
         by_org[str(r["org"])].append(r)
     for org, org_rows in by_org.items():
-        await _link_org(org, org_rows, result)
+        if org_registry.takes_work(org, refused):
+            await _link_org(org, org_rows, result)
+            await event_refs.extract_org(org, org_rows, result)
 
 
 async def backfill(
-    after: tuple[str, ...] | None, limit: int, result: link_pass.PassResult
+    after: tuple[str, ...] | None,
+    limit: int,
+    result: link_pass.PassResult,
+    *,
+    refused: Collection[str],
 ) -> tuple[str, ...] | None:
     """Link a page of the memories the queue did not deliver (the first pass, or a worker
     that fell behind the queue's TTL), and drop the links of memories no longer stored.
@@ -91,7 +112,7 @@ async def backfill(
     gone = await store.for_identities([i for i in idents if i not in stored])
     await store.insert(store.tombstones(gone))
     result.unlinked += len(gone)
-    await link_memories(heads, result)
+    await link_memories(heads, result, refused=refused)
     return idents[-1] if len(idents) == limit else None
 
 
@@ -105,12 +126,11 @@ async def _link_org(
         existing[a["memory_id"]].append(a)
     todo: dict[str, list[dict[str, Any]]] = defaultdict(list)
     stale: list[LinkRow] = []
-    unlinkable: set[str] = set()
     for r in rows:
         links = existing.get(r["mid"], [])
-        if r.get("tombstoned_at") is not None or is_observation(r):
-            if links:
-                unlinkable.add(r["mid"])  # its links go outright, not as tombstones
+        if r.get("tombstoned_at") is not None or link_pass.is_observation(r):
+            # tombstoned with the pass's other links; the sweep deletes them a page at a time
+            stale.extend(links)
             continue
         tags = [str(t) for t in r.get("tags") or []]
         cns = code_namespace_for(org, str(r["namespace"]), tags)
@@ -125,33 +145,79 @@ async def _link_org(
             todo[cns].append(r)
         else:
             stale.extend(links)
-    if unlinkable:
-        result.unlinked += await store.drop_unlinkable(org, unlinkable)
     out = store.tombstones(stale)
     result.unlinked += len(stale)
     linked: list[str] = []
     for cns, memories in todo.items():
-        files = link_pass.RepoReads(org, cns)
-        try:
-            rows_out, gone, unparsed = await link_each(org, cns, memories, existing, files)
-        except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass
-            result.failed(f"link {org}/{cns}: {e}", e, f"{cns}:link")
-            out += [_awaiting(r, cns) for r in memories]
-            continue
-        if unparsed:
-            paths = ", ".join(sorted({path for _, path in unparsed}))
-            result.errors.append(f"link {org}/{cns}: did not parse: {paths}")
-            out += [_awaiting(r, cns) for r, _ in unparsed]
-            waiting = {r["mid"] for r, _ in unparsed}
-            memories = [r for r in memories if r["mid"] not in waiting]
-        out += rows_out + store.tombstones(gone)
-        result.linked += len(rows_out)
-        result.unlinked += len(gone)
-        linked += [r["mid"] for r in memories]
+        waiting, made = await _link_repository(org, cns, memories, existing, result)
+        out += waiting
+        linked += made
     await store.insert(out)
     if linked and rereads:
         read = {r["mid"]: r["inputs"] for memories in todo.values() for r in memories}
         await _relink_rewritten(org, linked, read, result, rereads - 1)
+
+
+async def _link_repository(
+    org: str,
+    cns: str,
+    memories: list[dict[str, Any]],
+    existing: dict[str, list[LinkRow]],
+    result: link_pass.PassResult,
+) -> tuple[list[LinkRow], list[str]]:
+    """Link one repository's `memories`: the `*` markers of those that must wait, and the
+    ids of those linked. On a host without the repository's mirror they all wait behind
+    the marker, for a pass on a host that has it, and `result` names the repository and
+    why: no failure of the pass."""
+    if gap := await code.mirror_gap(org, cns):
+        result.skip(f"link {org}/{cns}", gap)
+        return [_awaiting(r, cns) for r in memories], []
+    files = link_pass.repo_reads(org, cns)
+    try:
+        rows_out, gone, unparsed = await link_each(org, cns, memories, existing, files)
+    except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass
+        result.failed(f"link {org}/{cns}: {e}", e, f"{cns}:link")
+        return [_awaiting(r, cns) for r in memories], []
+    waiting = [_awaiting(r, cns) for r, _ in unparsed]
+    if unparsed:
+        paths = ", ".join(sorted({path for _, path in unparsed}))
+        result.errors.append(f"link {org}/{cns}: did not parse: {paths}")
+        parked = {r["mid"] for r, _ in unparsed}
+        memories = [r for r in memories if r["mid"] not in parked]
+    if not await _insert_at_head(org, cns, rows_out + store.tombstones(gone)):
+        # its pending scan, under the lease, links them at its own head
+        link_pass.log.debug("link %s/%s: a recheck is ahead of these links", org, cns)
+        return waiting + [_awaiting(r, cns) for r in memories], []
+    result.linked += len(rows_out)
+    result.unlinked += len(gone)
+    return waiting, [r["mid"] for r in memories]
+
+
+async def _insert_at_head(org: str, cns: str, inserted: list[LinkRow]) -> bool:
+    """Insert one repository's `inserted` links under its recheck lease, if its indexed
+    head is still the one they were built at. False, nothing inserted, when a pass holds
+    the lease or checked a later head: it never saw these links, and the caller leaves
+    them to its pending scan. A pass that starts after the insert reads them
+    (docs/architecture/code-index-architecture.md)."""
+    built = {
+        r["checked_commit"]
+        for r in inserted
+        if r["path"] and r["state"] != "pending" and r["tombstoned_at"] is None
+    }
+    if not built:
+        if inserted:
+            await store.insert(inserted)
+        return True
+    try:
+        async with link_pass.repository_locks.lease(link_pass.lock_name(org, cns)):
+            with sequential_reads():
+                now = await code.indexed_head(org, cns)
+            if built != {now}:
+                return False
+            await store.insert(inserted)
+    except LeaseBusy:
+        return False
+    return True
 
 
 async def _relink_rewritten(
@@ -163,12 +229,6 @@ async def _relink_rewritten(
     newer = [h for h in heads if inputs_now(org, h) != read.get(h["mid"])]
     if newer:
         await _link_org(org, newer, result, rereads=rereads)
-
-
-def is_observation(row: Mapping[str, Any]) -> bool:
-    """Whether `row` (a memory head or a link) is of a raw tool observation: any memory
-    whose key starts `obs:`, as `observe.record` writes it."""
-    return str(row["memory_key"]).startswith("obs:")
 
 
 def _names_a_repository(memory: dict[str, Any], tags: list[str], links: list[LinkRow]) -> bool:
@@ -183,12 +243,13 @@ async def link_each(
     cns: str,
     memories: list[dict[str, Any]],
     existing: dict[str, list[LinkRow]],
-    files: link_pass.RepoReads,
+    files: RepoReads,
 ) -> tuple[list[LinkRow], list[LinkRow], list[tuple[dict[str, Any], str]]]:
     """`_link`, and the memories it could not link, each with the file it names that does
     not parse; the others are linked all the same."""
+    head = await code.indexed_head(org, cns)  # one head for the batch, as its insert checks
     try:
-        return *await _link(org, cns, memories, existing, files), []
+        return *await _link(org, cns, memories, existing, files, head), []
     except code.ParseFailed:
         pass
     rows: list[LinkRow] = []
@@ -196,7 +257,7 @@ async def link_each(
     unparsed: list[tuple[dict[str, Any], str]] = []
     for m in memories:
         try:
-            made, dropped = await _link(org, cns, [m], existing, files)
+            made, dropped = await _link(org, cns, [m], existing, files, head)
         except code.ParseFailed as e:
             unparsed.append((m, e.path))
             continue
@@ -210,12 +271,13 @@ async def _link(
     cns: str,
     memories: list[dict[str, Any]],
     existing: dict[str, list[LinkRow]],
-    files: link_pass.RepoReads,
+    files: RepoReads,
+    head: str | None = None,
 ) -> tuple[list[LinkRow], list[LinkRow]]:
     """The link rows of `memories` (one repository's) at its indexed head, and their
     existing links that no longer hold. Before the repository's first index each memory
     gets a `*` marker instead, resolved once the index exists."""
-    head = await code.indexed_head(org, cns)
+    head = await code.indexed_head(org, cns) if head is None else head
     if not head:
         markers = [_awaiting(r, cns) for r in memories]
         old = [a for r in memories for a in existing.get(r["mid"], [])]
@@ -273,7 +335,7 @@ def _awaiting(memory: dict[str, Any], cns: str) -> LinkRow:
 
 
 async def at_head(
-    files: link_pass.RepoReads, head: str, d: Definition, cited: Sequence[str] = ()
+    files: RepoReads, head: str, d: Definition, cited: Sequence[str] = ()
 ) -> Definition | None:
     """`d` as the head has it: its first overload, or for a file link the file,
     fingerprinted by its lines that hold one of the `cited` names; None when the head
@@ -288,26 +350,13 @@ async def at_head(
     return replace(d, body_hash=await asyncio.to_thread(cited_fingerprint, file.lines, cited))
 
 
-@dataclass(frozen=True)
-class FileLink:
-    """A file link read at a head."""
-
-    # the fingerprint of the file's lines that hold a name its memory cites
-    cited: str
-    # the definitions its memory names that the file holds there and the memory has no
-    # link for: each gets one
-    defined: list[Definition]
-    # a finer link takes its place: one of `defined`, or one the memory has already
-    replaced: bool
-
-
 async def file_links(
     org: str,
     cns: str,
     links: Sequence[tuple[LinkRow, str]],
     head: str,
-    files: link_pass.RepoReads,
-) -> list[FileLink | None]:
+    files: RepoReads,
+) -> list[FileRead | None]:
     """Each of `links` (a link's row and its file's path at `head`) as a file link read
     there; None for a symbol link, and for a file link whose file or memory is gone. A
     name the memory has no link for resolves as when the memory is linked (`_plan`),
@@ -378,7 +427,7 @@ def _file_link(
     return named, cited_fingerprint(file.lines, cited_names(names))
 
 
-def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> FileLink:
+def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> FileRead:
     """The file link of a memory that names the file's definitions `named` and has the
     symbol links `held`. A definition linked already keeps its link, and a name another
     link was made for (it names where that link was written) stays with that link: a
@@ -390,7 +439,7 @@ def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> Fi
         if (d.path, d.qualified_name) not in at and not theirs:
             new.setdefault(d.qualified_name, d)
     linked = any((d.path, d.qualified_name) in at for d in named.values())
-    return FileLink(cited, list(new.values()), replaced=bool(new) or linked)
+    return FileRead(cited, replaced=bool(new) or linked, defined=list(new.values()))
 
 
 async def cited(org: str, memory_ids: Sequence[str]) -> dict[str, list[str]]:
@@ -541,24 +590,26 @@ def _link_row(
         anchored_hash=d.body_hash if d else "",
         anchored_name=qualified_name,
         fingerprint_version=fingerprint_version(),
+        covered=1,  # inserted under the repository lease, which a recheck pass cannot overlap
     )
 
 
 async def sweep_unlinkable(
-    cursor: dict[str, Any], limit: int, result: link_pass.PassResult
-) -> dict[str, Any]:
-    """Drop the links of unlinkable memories (`store.sweep_page`) in the next page of the
-    link table, a page a pass, a new cycle `memory_code_links_sweep_interval_s` after the
-    last; the cursor to store."""
+    cursor: dict[str, Any], limit: int, result: link_pass.PassResult, *, table: str = store.TABLE
+) -> tuple[dict[str, Any], int]:
+    """Drop the rows of unlinkable memories (`store.sweep_page`) in the next page of
+    `table`: the link table unless given, or the PR and issue refs. A page a pass, a new
+    cycle `memory_code_links_sweep_interval_s` after the last; returns the cursor to store
+    and the memories whose rows it dropped."""
     if time.time() - float(cursor.get("done_at", 0)) < settings.memory_code_links_sweep_interval_s:
-        return cursor
+        return cursor, 0
+    after = tuple(cursor.get("after") or ()) or None
     try:
-        nxt, dropped = await store.sweep_page(tuple(cursor.get("after") or ()) or None, limit)
+        nxt, dropped = await store.sweep_page(after, limit, table=table)
     except Exception as e:  # noqa: BLE001 — the same page is swept next pass
-        result.errors.append(f"sweep: {e}")
-        return cursor
-    result.unlinked += dropped
-    return {"after": list(nxt)} if nxt else {"done_at": time.time()}
+        result.errors.append(f"sweep {table}: {e}")
+        return cursor, 0
+    return ({"after": list(nxt)} if nxt else {"done_at": time.time()}), dropped
 
 
 def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[None]:

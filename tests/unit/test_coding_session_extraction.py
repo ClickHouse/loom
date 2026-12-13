@@ -5,11 +5,14 @@ the verifier's prompt and the code-location rule."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from server.llm.client import LLMResult
-from server.memory.app import durability_verifier, pipeline, pipeline_state
+from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.memory.app import bulk_set, durability_verifier, pipeline, pipeline_state
 from server.memory.app.extract import ExtractionResult, extract_from_messages
 from server.memory.app.extract.extract import _extraction_system_prompt
 from server.memory.app.extract.parse import _parse_fact_list
@@ -52,8 +55,8 @@ def test_a_coding_session_is_extracted_with_its_own_prompt_at_every_size(compact
     assert "EXAMPLE 1" not in prompt
     # Most captures hold nothing to keep, so this prompt is what their call costs: the
     # sizes the extraction page states, against the conversation prompt's shortest form.
-    assert len(prompt) < 9000
-    assert 6 * len(prompt) < len(system_prompt(None, session=False))
+    assert len(prompt) < 10500
+    assert 5 * len(prompt) < len(system_prompt(None, session=False))
     # Shown existing memories, which only a short capture is, it ends with the
     # fence note: the one other system text a session capture is sent.
     existing = [{"memory_key": "k0", "value": "User lives in Lyon."}]
@@ -70,7 +73,7 @@ def test_the_coding_session_prompt_ends_with_a_schema_the_parser_reads() -> None
     assert fact.source_message_indices == [0]
     assert len(fact.entities) == 4 and fact.tags == ["code", "pitfall"]
     # The schema is the last section, so a sweep's prompt takes it without the rules.
-    slim = slim_sweep_system_prompt(prompt)
+    slim = slim_sweep_system_prompt(prompt, "")
     assert "source_message_indices" in slim and "DO NOT EXTRACT" not in slim
 
 
@@ -92,9 +95,110 @@ def test_the_session_schema_names_every_field_the_write_step_acts_on() -> None:
         "foresight",
         "relations",
         "about",
+        "stage",
         "forget",
+        "scope",
     ):
         assert f'\n  "{name}": ' in schema, name
+
+
+def test_prompt_asks_scope() -> None:
+    """The user list keeps an instruction the user limits to this session or branch, with
+    `scope` set, and still drops a request for one step; unsure stays everywhere."""
+    rules = _CODING_SESSION_SYSTEM_PROMPT.partition("WHAT THE USER STATES")[2]
+    rules = " ".join(rules.partition(CODING_SESSION_ANCHOR)[0].split())
+    assert "limits to the rest of this session or to this branch" in rules
+    assert '"skip the tests this time"' in rules and "is a fact with `scope` set" in rules
+    assert "When unsure whether it outlives the current step, it is not a fact." in rules
+    dont = _CODING_SESSION_SYSTEM_PROMPT.partition("DO NOT EXTRACT:")[2].partition("\n\n")[0]
+    assert "a request for one step of the task" in " ".join(dont.split())
+    assert "instructions that hold for this session only" not in " ".join(dont.split())
+    schema = _CODING_SESSION_SYSTEM_PROMPT.partition("OUTPUT SCHEMA")[2]
+    field = " ".join(schema.partition('\n  "scope": ')[2].partition('\n  "')[0].split())
+    assert field.startswith('"session" when') and '"branch" when' in field
+    assert "whenever you are unsure (it applies everywhere)" in field
+
+
+def test_parse_scope_values() -> None:
+    def scope_of(raw: object) -> str:
+        reply = {"facts": [{"key": "k", "value": "Skip the tests.", "scope": raw}]}
+        (fact,) = _parse_fact_list(json.dumps(reply))
+        return fact.scope
+
+    assert [scope_of(v) for v in ("session", " Session ", "SESSION")] == ["session"] * 3
+    assert [scope_of(v) for v in ("branch", "Branch")] == ["branch"] * 2
+    assert [scope_of(v) for v in ("everywhere", "person", "", None, 1, ["session"])] == [""] * 6
+    (fact,) = _parse_fact_list(json.dumps({"facts": [{"key": "k", "value": "v"}]}))
+    assert fact.scope == ""
+
+
+def test_existing_memories_explains_scope_marks() -> None:
+    def system_prompt(session: bool) -> str:
+        return _extraction_system_prompt(
+            False,
+            existing_memories=[{"memory_key": "k0", "value": "Skip the tests.", "scope": "s|a"}],
+            namespace_categories=None,
+            custom_instructions="",
+            agent_learnings=False,
+            coding_session=session,
+        )
+
+    section = system_prompt(True).partition("\nEXISTING MEMORIES\n")[2]
+    section = section.partition("\nOUTPUT SCHEMA\n")[0]
+    section = " ".join(section.split())
+    assert "A memory marked [this session only] or [this branch only] holds only" in section
+    assert "emit that fact without `scope`" in section
+    conversation = system_prompt(False)
+    assert "[this session only]" not in conversation and '"scope":' not in conversation
+
+
+def test_the_user_list_asks_for_a_proposed_option_and_for_a_users_decision_of_one() -> None:
+    """A schema field alone extracts nothing: the list of what a user turn states asks
+    for an undecided option as a proposed fact, and for a user turn that accepts or
+    rejects one for the project, even phrased as "do it now", as a decision."""
+    rules = _CODING_SESSION_SYSTEM_PROMPT.partition("WHAT THE USER STATES")[2]
+    rules = " ".join(rules.partition(CODING_SESSION_ANCHOR)[0].split())
+    assert '"stage": "proposed"' in rules
+    assert "accepts or rejects an option for the project" in rules
+    assert '"do it now"' in rules and "is a decision: one fact citing that turn" in rules
+    # The task-only sentence still follows the list: "for this spike" is no fact.
+    assert rules.index('"stage": "proposed"') < rules.index("for this task alone")
+
+
+def test_parse_reads_stage_in_any_case_and_nothing_else() -> None:
+    def stage_of(raw: object) -> str:
+        reply = {"facts": [{"key": "k", "value": "Use pnpm.", "stage": raw}]}
+        (fact,) = _parse_fact_list(json.dumps(reply))
+        return fact.stage
+
+    assert [stage_of(v) for v in ("proposed", " Proposed ", "PROPOSED")] == ["proposed"] * 3
+    assert [stage_of(v) for v in ("decided", "", None, 1, ["proposed"])] == [""] * 5
+    (fact,) = _parse_fact_list(json.dumps({"facts": [{"key": "k", "value": "v"}]}))
+    assert fact.stage == ""
+
+
+_OPTION = "Move CI caching to a Redis sidecar"
+
+
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        (f"{_OPTION}—floated by the assistant", f"{_OPTION} — floated by the assistant"),
+        (
+            f"{_OPTION} (floated by the assistant; the user said maybe later)",
+            f"{_OPTION} — floated by the assistant; the user said maybe later",
+        ),
+        (f"{_OPTION}, suggested by the assistant", f"{_OPTION} — floated by the assistant"),
+        (f"{_OPTION} — floated by the user", f"{_OPTION} — floated by the user"),
+    ],
+)
+def test_parse_canonicalizes_hedge(written: str, stored: str) -> None:
+    """A proposed fact is stored with its hedge in the one form the prompt asks for,
+    whatever form the model wrote; a fact with no stage keeps its value as written."""
+    proposed = {"key": "ci_cache", "value": written, "stage": "proposed"}
+    plain = {"key": "ci_cache", "value": written}
+    got = _parse_fact_list(json.dumps({"facts": [proposed, plain]}))
+    assert [(f.value, f.stage) for f in got] == [(stored, "proposed"), (written, "")]
 
 
 async def _calls_for_no_facts(
@@ -273,3 +377,189 @@ def test_a_fact_that_is_one_code_location_is_not_durable(text: str) -> None:
 )
 def test_a_claim_that_also_says_where_a_definition_is_may_be_durable(text: str) -> None:
     assert durable_facts.non_durable_class({"value": text}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The extractor's `constraint` tag on a fact of a session capture or a trajectory
+    replay does not make the row a rule printed whole and first for its files. A
+    conversation's fact keeps the tag, and so does a capture whose caller sent it."""
+    stored: list[list[str]] = []
+
+    async def bulk(input: MemoryBulkSetInput, **_kw: Any) -> object:
+        stored.extend(list(e.tags) for e in input.entries)
+        return SimpleNamespace(written=[], stage_ms={})
+
+    async def never_newest_wins(state: object) -> bool:
+        return False
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
+    monkeypatch.setattr(pipeline, "_newest_wins", never_newest_wins)
+
+    async def tags_of(extra: list[str], fact_tags: list[str], instructions: str = "") -> list[str]:
+        stored.clear()
+        state = _capture(extra, instructions)
+        state.extracted_facts = [
+            {
+                "key": "binder_version_cache",
+                "value": "`Binder.version` keys a cache.",
+                "tags": fact_tags,
+            }
+        ]
+        await pipeline._step_bulk_write(state, {})
+        (tags,) = stored
+        return tags
+
+    session = await tags_of(["source:claude-code"], ["code", "constraint"])
+    assert "code" in session
+    assert "constraint" not in session
+    replay = ["crystallized", "from_observation"]
+    assert "constraint" not in await tags_of(
+        replay, ["code", "constraint"], TRAJECTORY_EXTRACTION_INSTRUCTIONS
+    )
+    assert "constraint" in await tags_of(["topic:life"], ["diet", "constraint"])
+    assert "constraint" in await tags_of(["source:codex", "constraint"], ["code", "constraint"])
+
+
+@pytest.mark.parametrize(
+    ("extra", "fact_tags", "stage", "expected"),
+    [
+        # A session capture's proposed fact is a decision tagged as proposed (FR9).
+        (
+            ["source:claude-code"],
+            ["ci"],
+            "proposed",
+            (
+                "decision",
+                [
+                    "ci",
+                    "source:claude-code",
+                    "source_role:assistant",
+                    "decision",
+                    "decision:proposed",
+                ],
+            ),
+        ),
+        # A proposed preference is a decision too; its own tags stay.
+        (
+            ["source:codex"],
+            ["preference", "preference:editor"],
+            "proposed",
+            (
+                "decision",
+                [
+                    "preference",
+                    "preference:editor",
+                    "source:codex",
+                    "source_role:assistant",
+                    "decision",
+                    "decision:proposed",
+                ],
+            ),
+        ),
+        # Decided facts keep today's tags and type.
+        (
+            ["source:claude-code"],
+            ["ci"],
+            "",
+            ("semantic", ["ci", "source:claude-code", "source_role:assistant"]),
+        ),
+        (
+            ["source:claude-code"],
+            ["preference", "decision"],
+            "",
+            (
+                "preference",
+                ["preference", "decision", "source:claude-code", "source_role:assistant"],
+            ),
+        ),
+        (
+            ["source:claude-code"],
+            ["decision", "constraint"],
+            "",
+            ("decision", ["decision", "source:claude-code", "source_role:assistant"]),
+        ),
+        # A conversation capture never reads the stage.
+        (
+            ["topic:life"],
+            ["diet", "constraint"],
+            "proposed",
+            ("semantic", ["diet", "constraint", "topic:life", "source_role:assistant"]),
+        ),
+        # Nor does a trajectory replay.
+        (
+            ["from_observation"],
+            ["code"],
+            "proposed",
+            ("semantic", ["code", "from_observation", "source_role:assistant"]),
+        ),
+    ],
+)
+def test_fact_row_types_and_tags_a_fact_as_the_write_does(
+    extra: list[str], fact_tags: list[str], stage: str, expected: tuple[str, list[str]]
+) -> None:
+    instructions = TRAJECTORY_EXTRACTION_INSTRUCTIONS if "from_observation" in extra else ""
+    state = _capture(
+        extra,
+        instructions,
+        messages=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "idea"}],
+    )
+    fact = {
+        "key": "k",
+        "value": "v",
+        "tags": fact_tags,
+        "stage": stage,
+        "source_message_indices": [1],
+    }
+    assert pipeline._fact_row(state, fact) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_fact_moves_only_its_tags_and_type_on_the_written_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Write-path rule: the entry a session capture writes for a proposed fact equals the
+    one for the same fact undecorated in every field but `tags` and `memory_type`; a
+    conversation capture writes both the same."""
+    entries: list[Any] = []
+
+    async def bulk(input: MemoryBulkSetInput, **_kw: Any) -> object:
+        entries.extend(input.entries)
+        return SimpleNamespace(written=[], stage_ms={})
+
+    async def never_newest_wins(state: object) -> bool:
+        return False
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
+    monkeypatch.setattr(pipeline, "_newest_wins", never_newest_wins)
+
+    async def entry(extra: list[str], stage: str) -> dict[str, Any]:
+        entries.clear()
+        state = _capture(
+            extra,
+            messages=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "x"}],
+        )
+        state.extracted_facts = [
+            {
+                "key": "ci_cache",
+                "value": "Move CI caching to a Redis sidecar — floated by the assistant",
+                "tags": ["ci"],
+                "entities": ["redis"],
+                "topics": ["ci caching"],
+                "source_message_indices": [1],
+                "stage": stage,
+            }
+        ]
+        await pipeline._step_bulk_write(state, {})
+        (written,) = entries
+        return written.model_dump()
+
+    decided = await entry(["source:claude-code"], "")
+    proposed = await entry(["source:claude-code"], "proposed")
+    moved = {k for k in decided if decided[k] != proposed[k]}
+    assert moved == {"tags", "memory_type"}
+    assert (decided["memory_type"], proposed["memory_type"]) == ("semantic", "decision")
+    assert proposed["tags"] == [*decided["tags"], "decision", "decision:proposed"]
+    assert await entry(["topic:life"], "proposed") == await entry(["topic:life"], "")

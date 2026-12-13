@@ -228,6 +228,134 @@ def test_unknown_dates_use_first_write_and_say_so() -> None:
     assert (kept.verdict, kept.valid_basis, kept.date_not_stated) == ("value", "stated", False)
 
 
+def test_a_fact_that_ended_with_no_start_holds_until_its_end() -> None:
+    """A fact said to have ended on a date, with no start given, anchors to that date
+    and is first written after it: neither is its start, so it holds at every world time
+    before its end and has ended at it, with no start and the basis it would have taken.
+    Fails when such a stand-in is taken as the start, which no world time is inside."""
+    ended = Row(k(20), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    got = ask([ended], k(21), day(1))
+    assert (got.verdict, got.valid_from, got.valid_basis) == ("value", None, "anchor")
+    assert text(ask([ended], k(21), day(15) - US)) == "A"
+    assert text(ask([ended], k(21), day(15))) == "ended"
+    unanchored = replace(ended, temporal_anchor=None)
+    assert ask([unanchored], k(21), day(1)).valid_basis == "first_write"
+    assert text(ask([unanchored], k(21), day(14))) == "A"
+    # An anchor before the end is the start, as before.
+    bounded = replace(ended, temporal_anchor=day(5))
+    assert text(ask([bounded], k(21), day(4))) == "no_recorded_assertion"
+    assert ask([bounded], k(21), day(6)).valid_from == world_start(bounded)[0]
+    # A stated start is kept, even on the end day: it never holds, as before.
+    stated = replace(ended, temporal_anchor=None, valid_at=day(15))
+    assert text(ask([stated], k(21), day(1))) == "no_recorded_assertion"
+
+
+def test_an_ended_revision_reaches_back_only_to_the_keys_first_write() -> None:
+    """A revision that ended with no start, of a key first written before that end,
+    holds from the key's first write. Fails when the anchor on the end is taken as the
+    start: the revision then never answers before its end, and the older version answers
+    at day 12."""
+    older = Row(k(10), "A", created_at=day(10), valid_at=day(5))
+    ended = Row(k(20), "B", created_at=day(10), temporal_anchor=day(15), valid_to=day(15))
+    assert world_start(ended) == (
+        world_start(replace(ended, temporal_anchor=None))[0],
+        "first_write",
+    )
+    assert [text(ask([older, ended], k(21), day(d))) for d in (2, 7, 12, 15)] == [
+        "no_recorded_assertion",
+        "A",
+        "B",
+        "ended",
+    ]
+
+
+def test_a_later_version_with_no_known_start_answers_before_its_end() -> None:
+    """A revision that held from an unknown time reads as one stated to hold from the
+    earliest time: it answers at any date before its end, ahead of an older version's
+    stated start, as a revision stated from an earlier date does, and no older version
+    resumes after its end. Fails when it answers nothing before its end, so the key's
+    newest belief is not served there."""
+    older = Row(k(20), "A", created_at=day(20), valid_at=day(5))
+    ended = Row(k(21), "B", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    got = [text(ask([older, ended], k(22), day(d))) for d in (2, 7, 15)]
+    assert got == ["B", "B", "ended"]
+    assert ask([older, ended], k(22), day(7)).valid_from is None
+    early = replace(ended, valid_at=day(1))
+    assert [text(ask([older, early], k(22), day(d))) for d in (2, 7, 15)] == got
+    unknown = Row(k(10), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
+    copy = replace(unknown, version=k(20) + 2, valid_at=day(10))
+    later = Row(k(22), "C", created_at=day(20), valid_to=day(8))
+    got = [text(ask([unknown, fix, copy, later], k(23), day(d))) for d in (3, 7, 9)]
+    assert got == ["C", "C", "ended"]
+
+
+def test_a_status_change_on_a_fact_that_ended_with_no_start_answers_before_its_end() -> None:
+    """A status change copies the version it changes, unknown start and all, so the copy
+    answers wherever that version did, with its own status; so does a revision with no
+    known start over it. Fails when the copy starts at its end and the version below
+    answers with a status it no longer has."""
+    first = Row(k(10), "A", created_at=day(30), temporal_anchor=day(15), valid_to=day(15))
+    rejected = replace(first, version=k(11), status="rejected")
+    assert text(ask([first, rejected], k(12), day(3))) == "withdrawn"
+    proposed = replace(first, status="proposed")
+    accepted = replace(first, version=k(11))
+    assert text(ask([proposed, accepted], k(12), day(3))) == "A"
+    moved_end = replace(first, version=k(11), value="B", temporal_anchor=day(25), valid_to=day(25))
+    got = [text(ask([first, moved_end], k(12), day(d))) for d in (3, 20, 25)]
+    assert got == ["B", "B", "ended"]
+
+
+def test_an_amend_of_a_head_with_no_known_start_changes_only_its_span() -> None:
+    """`memory.amend` moves the copy of a head with no known start to the span's end, and
+    a copy an older build left unmoved reads from there too, so only the span's answers
+    change. Fails when the copy answers inside the span and hides the correction."""
+    older = Row(k(20), "A", created_at=day(20), valid_at=day(5))
+    ended = Row(k(21), "B", created_at=day(20), valid_to=day(15))
+    fix = Row(k(22), "C", valid_at=day(1), valid_to=day(3), source_trace="amend:1")
+    days = (2, 4, 14)
+    assert [text(ask([older, ended], k(23), day(d))) for d in days] == ["B", "B", "B"]
+    for copy_start in (day(3), None):
+        copy = replace(ended, version=k(22) + 2, valid_at=copy_start)
+        got = [text(ask([older, ended, fix, copy], k(23), day(d))) for d in days]
+        assert got == ["C", "B", "B"]
+    # A head an older build started at its anchor, read here from the key's first write.
+    head = Row(k(10), "A", created_at=day(1), temporal_anchor=day(15), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
+    copy = replace(head, version=k(20) + 2)
+    assert [text(ask([head, fix, copy], k(21), day(d))) for d in (3, 7, 12)] == ["A", "B", "A"]
+
+
+def test_an_unmoved_copy_of_an_ended_head_lets_its_correction_answer() -> None:
+    """A copy above a correction that keeps its head's unknown start starts at its end:
+    the correction answers inside its span and the head around it. Fails when the copy
+    answers every date before its end and hides the correction."""
+    unknown = Row(k(10), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
+    copy = replace(unknown, version=k(20) + 40)
+    assert [text(ask([unknown, fix, copy], k(21), day(d))) for d in (3, 7, 12, 15)] == [
+        "A",
+        "B",
+        "A",
+        "ended",
+    ]
+
+
+def test_a_correction_of_an_ended_head_answers_inside_its_span() -> None:
+    """`memory.amend` re-emits the head above a correction, with a stated start at the
+    span's end when the span ends after the head's start. Fails when the copy's start on
+    its own end is dropped, so the copy hides the correction at every date before its
+    end."""
+    head = Row(k(10), "A", valid_at=day(1), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(15), source_trace="amend:1")
+    copy = Row(k(20) + 40, "A", valid_at=day(15), valid_to=day(15))
+    assert [text(ask([head, fix, copy], k(21), day(d))) for d in (3, 7, 15)] == [
+        "A",
+        "B",
+        "ended",
+    ]
+
+
 def test_record_basis_serves_any_status_when_served_is_none() -> None:
     """On a record question the op passes what its own read with no time field applies:
     with no served set a head answers whatever its status, and a passed `valid_to`
@@ -343,3 +471,87 @@ def test_not_retained_needs_first_write_before_k() -> None:
         assert text(ask([], k(15), world, settled=False)) == "pending"
     # A counted row decides whatever the settle window says.
     assert text(ask(rows, k(21), settled=False)) == "B"
+
+
+def test_change_kind_table() -> None:
+    """The six rules of `change_kind`, one case each, and the ties between them: a
+    wrong order of the rules fails a tie."""
+    from server.memory.domain.past_time import CHANGE_KINDS, change_kind
+
+    def kind(
+        before: str | None,
+        after: str,
+        *,
+        before_deleted: bool = False,
+        after_deleted: bool = False,
+        deleted_between: bool = False,
+    ) -> str:
+        return change_kind(
+            before_status=before,
+            before_deleted=before_deleted,
+            after_status=after,
+            after_deleted=after_deleted,
+            deleted_between=deleted_between,
+        )
+
+    # 1. The after version is a delete, whatever came before.
+    assert kind("active", "tombstoned", after_deleted=True) == "deleted"
+    # 2. No counted version at the earlier time.
+    assert kind(None, "active") == "added"
+    assert kind(None, "proposed") == "added"
+    # 3. Live again after a delete: the before version, or one between the two.
+    assert kind("tombstoned", "active", before_deleted=True) == "restored"
+    assert kind("active", "conflicted", deleted_between=True) == "restored"
+    # 4. Live now, and not live before without a delete.
+    assert kind("proposed", "active") == "added"
+    assert kind("superseded", "conflicted") == "added"
+    # 5. Live before, not live now.
+    assert kind("active", "superseded") == "retired"
+    assert kind("conflicted", "duplicate") == "retired"
+    # 6. Otherwise.
+    assert kind("active", "active") == "revised"
+    assert kind("active", "conflicted") == "revised"
+    assert kind("proposed", "rejected") == "revised"
+
+    # Rule 1 before rule 2: a key written and deleted inside the window.
+    assert kind(None, "tombstoned", after_deleted=True) == "deleted"
+    # Rule 1 before rule 3: deleted, restored and deleted again.
+    assert kind("active", "tombstoned", after_deleted=True, deleted_between=True) == "deleted"
+    # Rule 2 before rule 3: a first write has no delete to be restored from.
+    assert kind(None, "active", deleted_between=True) == "added"
+    # Rule 3 before rule 4: a delete of a version that was not live.
+    assert kind("proposed", "active", deleted_between=True) == "restored"
+    # Rule 3 needs a live after version: a delete between two versions that are not live.
+    assert kind("active", "superseded", deleted_between=True) == "retired"
+    assert kind("tombstoned", "proposed", before_deleted=True) == "revised"
+    # A deleted before version is not live, whatever status its row carries.
+    assert kind("active", "superseded", before_deleted=True) == "revised"
+    assert {
+        kind(b, a, before_deleted=bd, after_deleted=ad, deleted_between=db)
+        for b in (None, "active", "proposed")
+        for a in ("active", "superseded")
+        for bd in (False, True)
+        for ad in (False, True)
+        for db in (False, True)
+    } == set(CHANGE_KINDS)
+
+
+def test_a_version_records_a_retirement_dated_at_or_after_its_stamp() -> None:
+    """A judged retirement is stamped one above the version it retires and dated later;
+    a retirement written with its own stamp is dated in that second. A later write of
+    a retired key carries the key's `invalid_at` forward: it records no retirement, and
+    dating it by that time would put the write before it happened."""
+    from datetime import UTC
+
+    from server.memory.domain.past_time import retirement_time
+
+    written = datetime(2030, 3, 1, 9, 0, 0)
+    stamp = record_bound_ns(written)
+    assert retirement_time(stamp, None) is None
+    judged = written + timedelta(days=2)
+    assert retirement_time(stamp + 1, judged) == judged.replace(tzinfo=UTC)
+    # Stamped inside the second its `invalid_at` names: a whole-second column.
+    assert retirement_time(stamp + 400_000_000, written) == written.replace(tzinfo=UTC)
+    # A delete two days after the retirement carries the retirement's time.
+    assert retirement_time(record_bound_ns(judged + timedelta(days=2)), judged) is None
+    assert retirement_time(record_bound_ns(written + timedelta(seconds=1)), written) is None

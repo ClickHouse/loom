@@ -169,16 +169,17 @@ class ConversationsClient:
         confirm_thread_id: str,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Soft-delete one thread (ADMIN role).
+        """Delete one session for good: every agent's turns, the thread row, their
+        embeddings and the turns kept for memory extraction. Memories learned from
+        it stay.
 
-        Tombstones the thread row, its messages, and the embeddings no other
-        agent of the thread still holds with the same text, as a user, assistant
-        or summary turn. Read paths filter tombstoned rows out, and the retention
-        TTL on the messages table, when set, hard-deletes the messages.
+        An admin of the namespace may delete any session; any other writer only
+        one they wrote all of (403 when they wrote part of it, 404 when none). The
+        answer names the erasure saga (`erasure_id`, `status`); `erasure.status`
+        follows one that has not finished.
 
         `confirm_thread_id` must equal `thread_id`, guarding against
-        accidental deletes. This is the bounded "remove this one chat"
-        primitive; for user- or namespace-wide erasure use the
+        accidental deletes. For user- or namespace-wide erasure use the
         `erasure.*` family.
         """
         payload: dict[str, Any] = self._identity(agent_id)
@@ -219,14 +220,14 @@ class ConversationsClient:
         agent_id: str | None = None,
         top_k: int = 20,
     ) -> dict[str, Any]:
-        """Semantic search across the namespace's conversations.
+        """Search the namespace's recorded user and assistant turns.
 
-        The query is embedded and hits are ranked by cosine similarity
-        over the stored turn embeddings (server-side minimum similarity,
-        recency breaks ties); the server falls back to a case-insensitive
-        substring match only when the embedder is unavailable. Scope to
-        one thread by passing `thread_id`; filter by speaker by passing
-        `role` or by work item by passing `run_id`.
+        Hits are ranked by their words (BM25 over the whole turn) and by
+        meaning (cosine similarity over the turn embeddings, above a
+        server-side minimum), fused. Each hit carries a `ref`, who `said`
+        it and an excerpt centred on the match. Scope to one thread by
+        passing `thread_id`; filter by speaker by passing `role` or by
+        work item by passing `run_id`.
         """
         payload: dict[str, Any] = self._identity(agent_id)
         payload.update(

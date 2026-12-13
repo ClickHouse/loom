@@ -694,6 +694,7 @@ test("a command runs a file's test when a pytest run of it names the file", () =
     "pytest tests/test_a.py --help",
     "pytest --version tests/test_a.py",
     "pytest tests --ignore=tests/test_a.py",
+    "pytest tests --ignore-glob tests/test_a.py",
     'echo "pytest tests/test_a.py"',
     "docker exec app pytest tests/test_a.py",
     "ssh host 'cd repo; pytest tests/test_a.py'",

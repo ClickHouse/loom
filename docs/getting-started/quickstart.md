@@ -41,7 +41,7 @@ indexers are included and enabled, and so is the C++ one (`scip-clang`) on `amd6
 repository indexed with the TypeScript indexer gets its dependencies installed
 automatically. Both images support Linux `amd64` and `arm64`, including Docker Desktop
 on Apple Silicon. Use `jq` if you want to format the example HTTP responses below.
-The Python SDK supports Python 3.11 or newer, and the TypeScript SDK needs Node.js 20 or later.
+The Python SDK supports Python 3.11 or newer, and the TypeScript SDK needs Node.js 22.13.0 or later.
 
 Once Loom answers, the installer:
 
@@ -499,7 +499,8 @@ capture at the end) and skills on top of the MCP tools:
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
-claude plugin install loom@loom
+claude plugin marketplace update loom
+claude plugin install clickhouse-loom@loom
 ```
 
 On a single-user server on this machine, keep the default server URL and leave the token

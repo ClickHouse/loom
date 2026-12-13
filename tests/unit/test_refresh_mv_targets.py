@@ -22,6 +22,7 @@ from tests.unit.schema_ddl import ddl, tables, views
 # Every refreshable view in the dump: target table and whether it appends.
 REFRESH_VIEWS = {
     "agent_cost_rollup_refresh": ("agent_cost_rollup_daily", True),
+    "agent_spend_hourly_refresh": ("agent_spend_hourly", True),
     "code_term_df_refresh": ("code_term_df", False),
     "memory_doc_stats_refresh": ("memory_doc_stats", True),
     "memory_exposure_breadth_hourly_refresh": ("memory_exposure_breadth_hourly", True),

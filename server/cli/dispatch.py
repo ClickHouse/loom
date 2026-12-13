@@ -88,3 +88,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         query_tag_var.reset(tag_token)
         if token is not None:
             reset_traffic_class(token)
+        # A command that exits within one flush interval lands its meter totals here.
+        from server.observability import usage_meter
+
+        usage_meter.flush_final()

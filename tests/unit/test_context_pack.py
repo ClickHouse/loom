@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_knowledge import _SearchHit
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.context_layout import _ordered_section_names
 from tests.unit.checked_pack_fakes import (
     install_pack_knowledge,
@@ -22,6 +23,7 @@ def test_ordered_section_names_honors_valid_custom_order_and_appends_rest() -> N
         "namespace_guide",
         "mentor",
         "memory_stack",
+        "taken_up_memories",
         "procedures",
         "decisions",
         "knowledge",
@@ -93,7 +95,8 @@ def test_context_pack_section_order_is_independent_of_completion_order(
     # `runs` is opt-in and not requested here, so it is not built;
     # `namespace_health` renders only for an unhealthy namespace, `namespace_guide`
     # only for one with a guide, `other_namespaces` only for a caller who took up
-    # another namespace, `skills` only where a skill is published.
+    # another namespace, `skills` only where a skill is published, `taken_up_memories`
+    # only for a pack that asks with `namespace_scope`.
     skipped = (
         "runs",
         "namespace_health",
@@ -101,6 +104,7 @@ def test_context_pack_section_order_is_independent_of_completion_order(
         "mentor",
         "other_namespaces",
         "skills",
+        "taken_up_memories",
     )
     order = [n for n in _DEFAULT_SECTION_ORDER if n not in skipped]
     delay = {name: (len(order) - i) * 0.01 for i, name in enumerate(order)}
@@ -145,6 +149,7 @@ def test_context_pack_section_order_is_independent_of_completion_order(
                         namespace="ns",
                         memory_key="m1",
                         content_excerpt="hello",
+                        _row_tags=(),
                         source="fact",
                         source_resource_id="",
                         rank_score=0.9,
@@ -156,6 +161,7 @@ def test_context_pack_section_order_is_independent_of_completion_order(
                         namespace="ns",
                         memory_key="d1",
                         content_excerpt="chose clickhouse",
+                        _row_tags=(),
                         source="fact",
                         source_resource_id="",
                         rank_score=0.8,
@@ -215,16 +221,41 @@ def test_context_pack_section_order_is_independent_of_completion_order(
             ),
         ),
     )
-    monkeypatch.setattr(
-        "server.knowledge.app.conversations.handle_conversation_search",
-        _stub("conversations", NS(hits=[NS(thread_id="t1", msg_id="m1", content_excerpt="chat")])),
+    from datetime import UTC, datetime
+
+    from server.auth.fanout import Split
+    from server.knowledge.app.session_search import SessionPage
+    from server.knowledge.domain.session_refs import SessionHit
+
+    turn = SessionHit(
+        namespace="ns",
+        session_id="t1",
+        msg_id="m1",
+        content_hash=None,
+        said="user",
+        ts=datetime(2026, 11, 1, tzinfo=UTC),
+        writer="",
+        source="conversation",
+        match="lexical",
+        rare_matched=2,
+        turn=1,
+        excerpt="chat",
     )
+    monkeypatch.setattr(
+        "server.knowledge.app.session_search.search",
+        _stub("conversations", SessionPage(hits=[turn])),
+    )
+
+    async def _ns(org: str, ns: str, scope: str | None) -> Split:
+        return Split([ns], [])
+
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", _ns)
 
     inp = ContextPackInput(
         org="o",
         namespace="ns",
         agent="a",
-        query="q",
+        query="the deploy queue",
         situation="release",
         include_knowledge=True,
         include_conversations=True,
@@ -263,7 +294,7 @@ def test_context_pack_cites_the_knowledge_section_when_the_hit_carries_one(
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.search.handle_memory_search",
         "server.memory.app.procedure.handle_procedure_match",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
     ):
         install_pack_target(monkeypatch, target, _dead)
 
@@ -360,6 +391,7 @@ def _stub_all_sections(monkeypatch: pytest.MonkeyPatch) -> None:
                         namespace="ns",
                         memory_key="m1",
                         content_excerpt=f"hit for {inp.query}",
+                        _row_tags=(),
                         source="fact",
                         source_resource_id="",
                         rank_score=0.9,
@@ -494,7 +526,7 @@ def test_context_pack_marks_a_conflicted_memory_on_the_query_path(
         "server.memory.app.stack.handle_memory_stack",
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.procedure.handle_procedure_match",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
         "server.knowledge.app.knowledge_search.handle_knowledge_search",
     ):
         install_pack_target(monkeypatch, target, _dead)
@@ -502,14 +534,17 @@ def test_context_pack_marks_a_conflicted_memory_on_the_query_path(
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 
     def _hit(key: str, status: str) -> Any:
-        return _MemorySearchHit(
-            memory_key=key,
-            memory_type="semantic",
-            content_excerpt=f"fact {key}",
-            distance=0.2,
-            similarity=0.8,
-            status=status,
-            namespace="ns",
+        return stamp_row_tags(
+            _MemorySearchHit(
+                memory_key=key,
+                memory_type="semantic",
+                content_excerpt=f"fact {key}",
+                distance=0.2,
+                similarity=0.8,
+                status=status,
+                namespace="ns",
+            ),
+            (),
         )
 
     async def _search(*a: Any, **k: Any) -> Any:
@@ -550,7 +585,7 @@ def test_a_recalled_fact_carries_only_what_its_reader_acts_on(
         "server.memory.app.stack.handle_memory_stack",
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.procedure.handle_procedure_match",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
         "server.knowledge.app.knowledge_search.handle_knowledge_search",
     ):
         install_pack_target(monkeypatch, target, _dead)
@@ -562,11 +597,14 @@ def test_a_recalled_fact_carries_only_what_its_reader_acts_on(
 
     def _hit(key: str, **over: Any) -> Any:
         fields = {"distance": 0.1, "similarity": 0.9, "namespace": ns, **link, **over}
-        return _MemorySearchHit(
-            memory_key=key,
-            memory_type="semantic",
-            content_excerpt=build_excerpt(text, memory_key=key),
-            **fields,
+        return stamp_row_tags(
+            _MemorySearchHit(
+                memory_key=key,
+                memory_type="semantic",
+                content_excerpt=build_excerpt(text, memory_key=key),
+                **fields,
+            ),
+            (),
         )
 
     hits = [

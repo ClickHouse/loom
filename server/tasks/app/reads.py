@@ -21,14 +21,17 @@ from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
     _caller_subject,
     _event_payload,
+    _hidden_kinds,
     _invalid,
     _load_readable_inbox,
     _loads,
     _payload,
+    _poster_cursor_subject,
     _readable,
     _warning_read_filters,
 )
 from server.tasks.domain import cursors as task_cursors
+from server.tasks.domain.reminders import REMINDER_KIND
 from server.tasks.store import repo as repo
 
 
@@ -49,6 +52,8 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             from_subject=subject,
             statuses=list(input.statuses) or None,
             kinds=input.kinds or None,
+            # A reminder has no poster side, whatever the token's subject is.
+            exclude_kinds=[REMINDER_KIND],
             limit=input.limit + 1,
             fields=input.fields or None,
             newest_first=input.newest_first,
@@ -62,6 +67,7 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             inbox=input.inbox,
             statuses=list(input.statuses) or None,
             kinds=input.kinds or None,
+            exclude_kinds=_hidden_kinds(),
             posted_by=input.posted_by,
             owner=input.owner,
             limit=input.limit + 1,
@@ -125,9 +131,7 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
         key = task_wakeups.inbox_key(input.org, input.inbox)
         subject = None
     else:
-        subject = _caller_subject(input.from_subject)
-        if not subject:
-            raise _invalid("no caller subject; name from_subject in dev mode")
+        subject = _poster_cursor_subject(input.from_subject)
         key = task_wakeups.poster_key(input.org, subject)
     started = time.monotonic()
     deadline = started + input.wait_seconds

@@ -6,11 +6,16 @@ import { act, render, screen, fireEvent, waitFor } from "../test/rtl";
 import { MembersDialog } from "./MembersDialog";
 import { useStore } from "../lib/state";
 import * as api from "../api";
+import { invite } from "../api/invites";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, listGrants: vi.fn(), approveGrant: vi.fn(async () => ({})), createGrant: vi.fn() };
+  return { ...actual, listGrants: vi.fn(), approveGrant: vi.fn(async () => ({})) };
 });
+vi.mock("../api/invites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/invites")>()),
+  invite: vi.fn(),
+}));
 
 // The namespace here holds no document source.
 vi.mock("../api/knowledgeSources", () => ({
@@ -96,13 +101,15 @@ describe("MembersDialog opened on the add field", () => {
 
   it("describes the field by a refused add's error, then the help", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
-    vi.mocked(api.createGrant).mockRejectedValueOnce(new Error("That subject is not allowed here"));
+    vi.mocked(invite).mockRejectedValueOnce(new Error("No account in clickhouse signs in as pat"));
     render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" startAdding />);
     const field = await screen.findByRole("textbox", { name: /member to add/ });
     fireEvent.change(field, { target: { value: "pat" } });
     fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() =>
-      expect(field).toHaveAccessibleDescription(/^That subject is not allowed here.*A login handle is the name/),
+      expect(field).toHaveAccessibleDescription(
+        /^No account in clickhouse signs in as pat.*A login handle is the name/,
+      ),
     );
   });
 

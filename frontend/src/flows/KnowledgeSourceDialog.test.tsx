@@ -14,6 +14,7 @@ import {
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
+  updateKnowledgeSource,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
@@ -21,10 +22,13 @@ import { listTimeTitle } from "../lib/format";
 import {
   sourceAddBody,
   type AccessRule,
+  type KnowledgeSource,
   type KnowledgeSourceSyncNowResult,
   type SourceForm,
+  type WorkerKind,
 } from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
+import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import {
   AddSourceDialog,
   CheckSourceDialog,
@@ -42,6 +46,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => {
     removeKnowledgeSource: vi.fn(),
     rotateKnowledgeSource: vi.fn(),
     syncKnowledgeSourceNow: vi.fn(),
+    updateKnowledgeSource: vi.fn(),
   };
 });
 vi.mock("../components/Toast", async (importOriginal) => {
@@ -317,7 +322,96 @@ describe("AddSourceDialog", () => {
     expect(screen.getByText(FORM_CHANGED)).toBeInTheDocument();
     expect(screen.queryByText(NO_RULE)).toBeNull();
   });
+
+  // A switch the request dropped would leave mining on; one shown for a source that is
+  // never mined would offer a choice the server refuses.
+  it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const mining = screen.getByRole("switch", { name: MINING });
+    expect(mining).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    // On is the server's default: the body names the switch only when it is off.
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    await userEvent.click(mining);
+    expect(mining).not.toBeChecked();
+    // The check answered for the form with mining on.
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
+    expect(sentBody(2)).toMatchObject({ mine_decisions: false, dry_run: false });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A connected account's copies are mirrored and never mined: no switch.
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+
+    const shared = { ...EDITED, credential_mode: "shared", access: "namespace", mine_decisions: true };
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({
+      ...addResult(false),
+      items: [],
+      include: [],
+      added: [],
+      removed: [],
+    });
+    const edit = (source: KnowledgeSource) =>
+      render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={() => {}} onUpdated={() => {}} />);
+    edit(shared);
+    await userEvent.click(screen.getByRole("switch", { name: MINING }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(await screen.findByText(/decision mining turned off\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "decks", { mine_decisions: false });
+    cleanup();
+    // An assigned source, a mirrored one and an older server's answer have no switch.
+    edit({
+      ...shared,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:w",
+      managed_by: "sa:h",
+      mine_decisions: false,
+    });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+    edit({ ...shared, access: "mirrored", mine_decisions: false });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+    edit({ ...shared, mine_decisions: undefined });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+  });
 });
+
+const MINING = "Mine decisions from these documents";
+/** A source as the list answers it, for the item editor. */
+const EDITED: KnowledgeSource = {
+  name: "decks",
+  kind: "gdrive",
+  credential_mode: "shared",
+  access: "namespace",
+  items: [{ type: "folder", id: FOLDER, recursive: true }],
+  include: ["docs"],
+  config: {},
+  created_by: "",
+  created_at: "",
+  sync: {
+    requested_at: "",
+    last_synced_at: "",
+    status: "",
+    documents_seen: 0,
+    changed: 0,
+    removed: 0,
+    unconverted: 0,
+    unconverted_reasons: {},
+    skipped: 0,
+    error: "",
+  },
+};
 
 /** The request body the dialog's `n`th add call sends. */
 function sentBody(n: number) {
@@ -622,6 +716,7 @@ describe("SyncNowDialog", () => {
     vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: false });
     const onRequested = vi.fn();
     render(<SyncNowDialog open onOpenChange={() => {}} {...NS} name="design-docs" onRequested={onRequested} />);
+    expect(screen.getByText(/this source is the next one Loom syncs/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: /List every document/ }));
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(onRequested).toHaveBeenCalled());
@@ -633,35 +728,91 @@ describe("SyncNowDialog", () => {
   const PAST = "2026-01-01T00:02:00+00:00";
   const LATER = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "+00:00");
   const NEXT_PASS = "Requested. It starts at the next scheduled pass.";
-  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, boolean, string]>([
-    ["now", { starts_after: PAST }, false, "Sync starts within a minute"],
-    ["later", { starts_after: LATER }, false, `Sync starts at ${listTimeTitle(LATER)}`],
-    ["empty", { starts_after: "" }, false, NEXT_PASS],
+  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, WorkerKind | null, string]>([
+    ["now", { starts_after: PAST }, null, "Sync starts within a minute"],
+    ["later", { starts_after: LATER }, null, `Sync starts at ${listTimeTitle(LATER)}`],
+    ["empty", { starts_after: "" }, null, NEXT_PASS],
     // A server that does not answer the time yet: read as an empty one.
-    ["a server without the time", {}, false, NEXT_PASS],
+    ["a server without the time", {}, null, NEXT_PASS],
     // Nothing starts with sync off, whatever time the server answered.
     [
       "sync disabled",
       { enabled: false, starts_after: PAST },
-      false,
+      null,
       "Requested. Sync is off on this deployment: nothing runs until it is on.",
     ],
     // A worker subject starts an assigned source's turn, not the sync worker.
-    ["an assigned source", { starts_after: "" }, true, "Requested. Its worker starts it at its next check."],
-  ])("the confirmation states the start: %s", async (_case, answer, assigned, words) => {
+    ["an assigned source", { starts_after: "" }, "assigned", "Requested. Its worker starts it at its next check."],
+    // The answer's word for the copies follows the start.
+    [
+      "an assigned source whose answer words its copies",
+      { starts_after: "", copies: "kept" },
+      "assigned",
+      "Requested. Its worker starts it at its next check. Stored copies are kept.",
+    ],
+  ])("the confirmation states the start: %s", async (_case, answer, worker, words) => {
     vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: true, ...answer });
     render(
-      <SyncNowDialog
-        open
-        onOpenChange={() => {}}
-        {...NS}
-        name="design-docs"
-        assigned={assigned}
-        onRequested={() => {}}
-      />,
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="design-docs" worker={worker} onRequested={() => {}} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
+  });
+
+  // Fails when a registration is offered a full listing the server ignores, or when its
+  // request is said to start at the sync worker's pass with nothing said of its copies.
+  it("a registered source's sync request offers no full listing", async () => {
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({
+      name: "wiki",
+      enabled: true,
+      starts_after: "",
+      copies: "kept",
+    });
+    const onRequested = vi.fn();
+    render(
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="wiki" worker="registered" onRequested={onRequested} />,
+    );
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    // The request waits for the source's turn: it is not moved ahead of the others.
+    expect(
+      screen.getByText(
+        "Records a request: Loom reads every selected resource again at this source's next turn. Nothing is fetched while you wait.",
+      ),
+    ).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() => expect(onRequested).toHaveBeenCalled());
+    expect(syncKnowledgeSourceNow).toHaveBeenCalledWith(NS, "wiki", false);
+    expect(toast).toHaveBeenCalledWith("Requested. It is read again at its next turn. Stored copies are kept.", "ok");
+  });
+
+  // Fails when a source paused after the list was read refuses with words that do not say
+  // it is paused, or when a replica that serves no refresh reads as the caller's fault.
+  it("a paused refusal reads as paused", async () => {
+    vi.mocked(syncKnowledgeSourceNow).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "SOURCE_PAUSED",
+        message: "source 'wiki' is paused; resume it with knowledge.source.update (paused: false), then ask again",
+      }),
+    );
+    const onRequested = vi.fn();
+    render(
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="wiki" worker="registered" onRequested={onRequested} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Paused: resume it first\./);
+    expect(onRequested).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    vi.mocked(syncKnowledgeSourceNow).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "SOURCE_WORKER_OWNED", message: "source 'wiki' is owned by a source worker" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Not changed: the server that answered does not pause or refresh worker sources yet. Try again.",
+      ),
+    );
   });
 });
 
@@ -681,12 +832,22 @@ describe("RetireSourceDialog", () => {
     return onRetired;
   }
 
+  // Fails when the toast drops the count of an assigned source's copies still live, or
+  // says they will be removed once none is left.
   it.each([
-    { pending: 0, said: "Retired design-docs; its copies are removed" },
-    { pending: 1, said: "Retired design-docs; 1 copy is still being removed" },
-    { pending: 40, said: "Retired design-docs; 40 copies are still being removed" },
-  ])("retires an assigned source with its copies, $pending left", async ({ pending, said }) => {
-    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: pending });
+    { pending: 0, word: "retiring", said: "Retired design-docs; its copies are removed" },
+    { pending: 1, word: "retiring", said: "Retired design-docs; 1 copy is still being removed" },
+    { pending: 40, word: "retiring", said: "Retired design-docs; 40 copies are still being removed" },
+    // An answer without the word keeps the count too.
+    { pending: 40, word: "", said: "Retired design-docs; 40 copies are still being removed" },
+    // A source that held no copy: the word says so.
+    { pending: 0, word: "none", said: "Retired design-docs. Nothing is stored for this source." },
+  ])("retires an assigned source with its copies, $pending left after $word", async ({ pending, word, said }) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: pending,
+      ...(word ? { copies: word } : {}),
+    });
     const onRetired = vi.fn();
     render(
       <RetireSourceDialog
@@ -696,7 +857,7 @@ describe("RetireSourceDialog", () => {
         name="design-docs"
         enabled
         access="namespace"
-        assigned
+        worker="assigned"
         onRetired={onRetired}
       />,
     );

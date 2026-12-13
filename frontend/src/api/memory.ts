@@ -1,11 +1,18 @@
 // The memory rows' client behind the `api.ts` barrel: the list, the reads by key and by id,
-// and the writes a card or the drawer makes. Only lazily loaded views call these, so they
-// load with those views; their wire shapes stay in `api.ts`.
-import { post } from "../api";
+// and the writes a card, the drawer or a bulk expire makes. Only lazily loaded views call
+// these, so they load with those views; their wire shapes stay in `api.ts`.
+import { LONG_CALL_MS, post } from "../api";
 import type {
+  ApplyEverywhereResult,
   CopyToResult,
   Identity,
+  MemoryApplyBody,
+  MemoryApplyKeys,
+  MemoryApplyResult,
+  MemoryApplyWrite,
   MemoryById,
+  MemoryChangeKind,
+  MemoryChangesResponse,
   MemoryDetail,
   MemoryListEntry,
   MemoryListResponse,
@@ -26,6 +33,7 @@ export async function listMemories(
     known_version?: string;
     fields?: string[];
     previewChars?: number;
+    prefix?: string;
     // Only rows whose value or key holds this text, any case.
     contains?: string;
     // Only rows carrying every one of these tags, in any case.
@@ -36,6 +44,21 @@ export async function listMemories(
     pinnedOnly?: boolean;
     // Only rows whose status is `conflicted`.
     conflictedOnly?: boolean;
+    // Only rows whose stage is `undecided`.
+    undecidedOnly?: boolean;
+    // Only memories a repository's instruction file carries (`present`) or whose line a
+    // review declined (`declined`).
+    instructionState?: "present" | "declined";
+    // Only the memory a pasted instruction-file marker (`loom:<12 hex>.<8 hex>`) names.
+    marker?: string;
+    // Only memories kept for one session, one branch or one person, or those of them whose
+    // session idled or whose branch merged (`ended`).
+    applies?: "session" | "branch" | "person" | "ended";
+    // A list at another time: the record time, the world time, and the cursor of the page
+    // after the first. Such a list is in key order and takes no offset.
+    knownAsOf?: string;
+    asOf?: string;
+    cursor?: string;
   } & RequestOpts = {},
 ): Promise<MemoryListResponse> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
@@ -55,9 +78,17 @@ export async function listMemories(
       // carries nothing else.
       ...(opts.fields ? { fields: opts.fields } : {}),
       ...(opts.previewChars ? { preview_chars: opts.previewChars } : {}),
+      ...(opts.prefix ? { prefix: opts.prefix } : {}),
       ...(opts.contains ? { contains: opts.contains } : {}),
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
+      ...(opts.undecidedOnly ? { undecided_only: true } : {}),
+      ...(opts.instructionState ? { instruction_state: opts.instructionState } : {}),
+      ...(opts.marker ? { marker: opts.marker } : {}),
+      ...(opts.applies ? { applies: opts.applies } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+      ...(opts.asOf ? { as_of: opts.asOf } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
       // Tags as typed; the server matches them in any case. Two or more must all match (a
       // build that predates `tags_every` matches any one, and the page then requires every tag
       // itself).
@@ -74,6 +105,31 @@ export async function listMemories(
     };
   }
   return out;
+}
+
+/** The keys of the namespace that changed after `since` (a record time), every agent's,
+ *  user's and session's the caller may read: no agent is sent, so none narrows the list.
+ *  A later page sends the first page's `since` and `until` as they were sent, with the
+ *  cursor: the cursor holds the time of a read that sent no `until`. */
+export async function memoryChanges(
+  id: Identity,
+  since: string,
+  opts: { until?: string; cursor?: string; limit?: number; kinds?: MemoryChangeKind[] } & RequestOpts = {},
+): Promise<MemoryChangesResponse> {
+  return post<MemoryChangesResponse>(
+    "/v1/memory.changes",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      since,
+      limit: opts.limit ?? 200,
+      ...(opts.until ? { until: opts.until } : {}),
+      // The kinds narrow the page, never the counts; a cursor reads back under the same kinds.
+      ...(opts.kinds?.length ? { kinds: opts.kinds } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+    },
+    opts.signal,
+  );
 }
 
 /** Bring a row back live: undo a tombstone within the 14-day grace window, or undo a
@@ -113,10 +169,21 @@ export async function restoreMemory(
 export async function getMemory(
   id: Identity,
   key: string,
-  opts: { include_recall_breakdown?: boolean } & RequestOpts = {},
+  opts: {
+    include_recall_breakdown?: boolean;
+    known_as_of?: string;
+    as_of?: string;
+    version?: string;
+  } & RequestOpts = {},
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
+  // A read at another time: the answer carries `verdict` and `coverage`, and is today's
+  // row from a server that does not read the fields, which answers without `coverage`.
+  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
+  if (opts.as_of) body["as_of"] = opts.as_of;
+  // That exact revision, by its version as a decimal string: the number is past 2^53.
+  if (opts.version) body["version"] = opts.version;
   return post<MemoryDetail>("/v1/memory.get", body, opts.signal);
 }
 
@@ -194,8 +261,12 @@ const DECLARABLE_SOURCE_CLASSES = new Set(["derived", "external", "imported"]);
 
 /** The identity of a row read with `getMemory`, for a write back to that row:
  *  memory.get may answer with another agent's or session's row, and a write under
- *  the caller's identity would land on a second row beside it. */
-export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_id: string; session_id: string } {
+ *  the caller's identity would land on a second row beside it. A list row that carries
+ *  its writer gives the identity its read by key takes. */
+export function rowIdentity(
+  id: Identity,
+  row: Pick<MemoryDetail, "agent" | "user_id" | "session_id">,
+): Identity & { user_id: string; session_id: string } {
   return {
     ...id,
     agent: row.agent || id.agent,
@@ -204,10 +275,14 @@ export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_
   };
 }
 
+/** The `source_trace` prefixes the server writes itself and refuses from a caller
+ *  (`server.memory.domain.delete_marks.caller_trace`). */
+const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:"];
+
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
  *  back. memory.set and memory.pin build the whole version from their input, so a field
  *  the body leaves out is reset on the new row; leaving ttl_seconds out keeps the row's
- *  expiry. */
+ *  expiry. A `source_trace` the server reserves stays out: the write would be refused. */
 export function rowFields(row: MemoryDetail): Record<string, unknown> {
   const body: Record<string, unknown> = {
     memory_type: row.memory_type,
@@ -216,7 +291,8 @@ export function rowFields(row: MemoryDetail): Record<string, unknown> {
   };
   if (row.confidence != null) body.confidence = row.confidence;
   if (row.sensitivity) body.sensitivity = row.sensitivity;
-  if (row.source_trace) body.source_trace = row.source_trace;
+  const trace = row.source_trace;
+  if (trace && !RESERVED_TRACES.some((reserved) => trace.startsWith(reserved))) body.source_trace = trace;
   if (row.source_resource_id) body.source_resource_id = row.source_resource_id;
   if (row.source_class && DECLARABLE_SOURCE_CLASSES.has(row.source_class)) {
     body.source_class = row.source_class;
@@ -227,7 +303,9 @@ export function rowFields(row: MemoryDetail): Record<string, unknown> {
   return body;
 }
 
-/** Pin a row read with `getMemory`, at `rowIdentity`, with its value and `rowFields`. */
+/** Pin a row read with `getMemory`, at `rowIdentity`, with its value and `rowFields`. A row
+ *  that reads undecided by its tags is written with its `kept_tags`, so it stays decided
+ *  after a later unpin. */
 export async function pinMemory(
   id: Identity,
   key: string,
@@ -239,9 +317,27 @@ export async function pinMemory(
     value: row.value,
     ...rowFields(row),
   };
+  if (row.kept_tags?.length) body.tags = row.kept_tags;
   // A change to the value since the read answers 409 instead of being reverted.
   if (row.content_sha256) body.if_match_sha256 = row.content_sha256;
   return post<{ version: number; pinned: boolean }>("/v1/memory.pin", body);
+}
+
+/** Make a memory kept for one session, branch or person apply everywhere, as a new version,
+ *  or with `undo` give it back the scope that removed. `ifMatchSha256` is the hash of the
+ *  content the page shows: a memory changed since answers 409. A server a release behind
+ *  answers 404. */
+export async function applyEverywhere(
+  org: string,
+  memoryId: string,
+  opts: { undo?: boolean; ifMatchSha256?: string } = {},
+): Promise<ApplyEverywhereResult> {
+  return post<ApplyEverywhereResult>("/v1/memory.apply_everywhere", {
+    org,
+    memory_id: memoryId,
+    undo: !!opts.undo,
+    if_match_sha256: opts.ifMatchSha256 || undefined,
+  });
 }
 
 /** `id` may name the row's user and session (`rowIdentity`); they default to '-'. */
@@ -328,4 +424,21 @@ export async function copyMemoryTo(
     target_key: opts.targetKey ?? null,
     rationale: opts.rationale ?? "",
   });
+}
+
+// Change memories in bulk (memory.apply): a preview lists what a filter or a list of keys
+// selects and writes nothing, and the write names the previewed rows to change. The write
+// changes its rows one at a time, so it gets the long-call bound. With `idempotencyKey` a
+// write sent again with the same body answers what the first one did.
+export async function applyMemories(
+  id: Pick<Identity, "org" | "namespace">,
+  body: MemoryApplyBody | MemoryApplyKeys | MemoryApplyWrite,
+  opts: RequestOpts & { idempotencyKey?: string } = {},
+): Promise<MemoryApplyResult> {
+  return post<MemoryApplyResult>(
+    "/v1/memory.apply",
+    { org: id.org, namespace: id.namespace, ...body },
+    opts.signal ?? (body.dry_run ? undefined : AbortSignal.timeout(LONG_CALL_MS)),
+    { idempotencyKey: opts.idempotencyKey },
+  );
 }

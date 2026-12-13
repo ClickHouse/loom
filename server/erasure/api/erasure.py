@@ -7,7 +7,8 @@ Ops:
   - `erasure.list`     — recent sagas the caller may see
 
 Scopes (`ScopeType`): `user_id` (one user across the org's namespaces),
-`namespace` (one namespace) and `namespace_list` (several, one saga).
+`namespace` (one namespace), `namespace_list` (several, one saga) and `session` (one
+session's raw turns in one namespace).
 """
 
 from __future__ import annotations
@@ -17,9 +18,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from server.erasure.domain.scopes import parse_namespace_list
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope
 
-ScopeType = Literal["user_id", "namespace", "namespace_list"]
+ScopeType = Literal["user_id", "namespace", "namespace_list", "session"]
+# An export reads a user or namespaces, never one session.
+ExportScopeType = Literal["user_id", "namespace", "namespace_list"]
 ErasureStatus = Literal["in_progress", "completed", "failed"]
 
 
@@ -31,12 +35,14 @@ ErasureStatus = Literal["in_progress", "completed", "failed"]
 class ErasureRequestInput(BaseModel):
     org: str
     # What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only),
-    # `namespace` (one namespace, admin on it) or `namespace_list` (several, org admin only).
+    # `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or
+    # `session` (one session's raw turns and its queued extraction, admin on its namespace).
     scope_type: ScopeType
-    # The user id, namespace or (for `namespace_list`) a JSON array of 1–500 names or
-    # {"namespaces": [...], "purge": bool}; only a platform admin with auth on may name a
-    # mirror or a code store (`acl-` or `crs-` and 24 hex digits). A list is one saga, one
-    # mutation per table.
+    # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
+    # {"namespaces": [...], "purge": bool}, or (for `session`) {"namespace": ..., "session_id":
+    # ...}, whose session id is never "-"; only a platform admin with auth on may name a
+    # mirror or a code store (`acl-` or `crs-` and 24 hex digits), and no session scope does.
+    # A list is one saga, one mutation per table. A session scope always purges.
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")
     # `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way.
@@ -71,6 +77,16 @@ class ErasureRequestInput(BaseModel):
             raise ValueError("external=false is only allowed for scope_type namespace_list")
         return self
 
+    @model_validator(mode="after")
+    def _session_scope_is_valid(self) -> ErasureRequestInput:
+        # `external` is not read: a session saga runs no backend, so it keeps the default,
+        # which every path that rebuilds the input from a ledger row also takes.
+        if self.scope_type == "session":
+            scope = parse_session_scope(self.scope_value)  # its ValueError names the field
+            if is_reserved_name(scope.namespace):
+                raise ValueError(f"session scope_value: {RESERVED_REFUSED}")
+        return self
+
 
 # The user ids no person has: a row written by no end user carries `-` (or, from
 # older writers, ''), so a scope of one of them would reach every such row.
@@ -92,7 +108,9 @@ class ErasureRequestOutput(BaseModel):
     # Id of the saga; pass it to `erasure.status`.
     erasure_id: str
     # `completed`, `failed` when a step or the residue check failed (the recovery worker
-    # retries a failed saga), or `in_progress` when another run of the saga is still at work.
+    # retries a failed saga), or `in_progress` when another run of the saga is still at work
+    # or the call stopped it a minute before its write deadline, for the recovery worker to
+    # resume once its row is stale.
     status: ErasureStatus
     # Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage.
     # A step done by an earlier attempt reads `rows_affected` 0 and a `skipped` note.
@@ -104,7 +122,8 @@ class ErasureRequestOutput(BaseModel):
     # Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
     # Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`.
+    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
+    # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld;
     # only status/list to a flat platform admin expose marked evidence.
@@ -131,16 +150,26 @@ class ErasureStatusInput(BaseModel):
     erasure_id: str
 
 
+class SourceWithoutReader(BaseModel):
+    # The collection that holds the source.
+    namespace: str
+    # The source's name in that collection, as `knowledge.source.remove` takes it.
+    name: str
+    # The source's kind, as `knowledge.source.list` answers it (`mcp` for a worker source).
+    kind: str
+
+
 class ErasureStatusOutput(BaseModel):
     # False for an unknown id and for a saga the caller may not read (the two look alike).
     found: bool
     # The saga id asked about.
     erasure_id: str
     org: str | None = None
-    # The saga's scope kind (`user_id`, `namespace` or `namespace_list`); `None` when not found.
+    # The saga's scope kind (`user_id`, `namespace`, `namespace_list` or `session`); `None`
+    # when not found.
     scope_type: str | None = None
-    # The saga's scope (user id, namespace, or the JSON list); a list leaves out any
-    # mirror's or code store's name but for a platform admin.
+    # The saga's scope (user id, namespace, the JSON list, or the session's JSON object); a
+    # list leaves out any mirror's or code store's name but for a platform admin.
     scope_value: str | None = None
     # Who asked for the erasure, as given in the request.
     requester: str | None = None
@@ -158,7 +187,8 @@ class ErasureStatusOutput(BaseModel):
     # Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
     # Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`.
+    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
+    # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld;
     # a flat platform admin retains marked evidence.
@@ -168,6 +198,14 @@ class ErasureStatusOutput(BaseModel):
     # The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever
     # was asked); a scope that holds a mirror is deleted whatever this says.
     purge: bool = False
+    # For a `user_id` erasure, the org's active sources (at most 100) in collections no person,
+    # group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it
+    # could not be read. The org's state at the call and no part of the receipt: a service
+    # account's grant is no reader, and the sources keep syncing.
+    sources_without_reader: list[SourceWithoutReader] | None = Field(default_factory=list)
+    # True when the list is not whole: the org's collections hold more than the 1000 sources
+    # examined, or more than 100 of those have no reader.
+    sources_without_reader_truncated: bool = False
 
 
 # ============================================================
@@ -178,8 +216,9 @@ class ErasureStatusOutput(BaseModel):
 class ErasureExportInput(BaseModel):
     org: str
     # `user_id` exports one user's rows across the org (org admin only); `namespace` exports
-    # one namespace (admin on it). Any other value is read as a namespace name.
-    scope_type: ScopeType
+    # one namespace (admin on it). `namespace_list` is read as a namespace name; there is no
+    # session export.
+    scope_type: ExportScopeType
     # The user id or namespace to export; never a mirror's or code store's name (`acl-` or
     # `crs-` and 24 hex digits).
     scope_value: str
@@ -210,7 +249,7 @@ class ErasureExportOutput(BaseModel):
     exported_at: datetime
     org: str
     # Echo of the requested scope kind.
-    scope_type: ScopeType
+    scope_type: ExportScopeType
     # Echo of the requested user id or namespace.
     scope_value: str
     # Echo of who asked for the export.
@@ -240,9 +279,11 @@ class ErasureExportOutput(BaseModel):
 
 class ErasureListInput(BaseModel):
     org: str
-    # At most this many sagas, newest first; the server caps it at 500.
+    # Sagas per page, newest first; 1 to 500.
     limit: int = Field(default=50, ge=1, le=500)
     status: ErasureStatus | None = None  # filter to one status if needed
+    # Resume after the previous page with the same status; unset for the first page.
+    cursor: str | None = None
 
 
 class ErasureListRow(BaseModel):
@@ -269,6 +310,11 @@ class ErasureListRow(BaseModel):
 
 
 class ErasureListOutput(BaseModel):
-    # Recent sagas, newest first: org-wide for an org admin, otherwise only
-    # `namespace` sagas on namespaces the caller belongs to.
+    # Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace`
+    # sagas on namespaces the caller belongs to and the caller's own `session` sagas there.
+    # A `session` saga shows for 6 days.
     rows: list[ErasureListRow]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more sagas follow this page (`next_cursor` is set).
+    truncated: bool = False

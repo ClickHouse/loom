@@ -252,10 +252,23 @@ def _records_served(handler: Any) -> bool:
     """True when `records_served` is among the handler's wrappers (a wrapper keeps the
     handler's name, so it is told by the file its code is in)."""
     while handler is not None:
-        if handler.__code__.co_filename == served_reads.__file__:
+        # A handler that is a callable object has no code of its own.
+        code = getattr(handler, "__code__", None)
+        if code is not None and code.co_filename == served_reads.__file__:
             return True
         handler = getattr(handler, "__wrapped__", None)
     return False
+
+
+def test_recall_ops_are_the_ops_whose_handler_records_a_served_day() -> None:
+    """A count of recall reads over the read record names `RECALL_OPS`. Fails when an op
+    whose handler records a served day is missing from it, so its reads would count for
+    days and not for readers, or when it names an op that records none."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    wrapped = {name for name, op in OPERATIONS_BY_NAME.items() if _records_served(op.handler)}
+    assert wrapped == set(served_reads.RECALL_OPS)
+    assert len(served_reads.RECALL_OPS) == len(set(served_reads.RECALL_OPS)) == 7
 
 
 def test_key_lookups_and_own_use_searches_record_nothing() -> None:

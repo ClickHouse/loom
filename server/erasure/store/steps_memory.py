@@ -6,22 +6,32 @@ evidence, the events scrub and the code index of a code namespace."""
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Any
+from datetime import datetime
+from itertools import groupby
+from typing import Any, NamedTuple
+
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import object_store
 from server.core.background import gather_or_cancel
-from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
+from server.core.ch_errors import error_code
+from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.schema.preflight import ACCESS_DENIED, lacks
+from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import (
     count_then_mutate,
     delete_scoped,
     namespaces_of,
+    ns_list_predicate,
     purge_mode,
     purge_scope,
+    run_lightweight_delete,
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
@@ -32,8 +42,11 @@ from server.erasure.store.predicates import (
     ORG_NS,
     ORG_UID,
     PARENT_KEYS_IN,
+    PROMOTED_FROM_USER,
+    SHARED_VERSION_BEFORE,
     SUMMARY_CHUNKS_IN,
     UID,
+    session_pred,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
@@ -42,10 +55,13 @@ from server.erasure.store.scope_reads import (
     user_key_pairs,
     user_summary_rows,
 )
+from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_ROWS, TERMS
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY
+from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 
 async def purge_code_index_by_namespace(
@@ -169,7 +185,9 @@ async def scrub_events_by_user(
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
     names them (`user:<user_id>`) too. Preserves aggregate cost rollups;
-    removes the identity and what it pointed at."""
+    removes the identity and what it pointed at. Then the user's rows of the hourly
+    spend rollup (`_delete_user_spend`), which hold the user_id in their sort key."""
+    ch = ch or _default_client()
     where = "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String})"
     total = 0
     for table in ("loom.agent_events", "loom.agent_events_private"):
@@ -183,7 +201,44 @@ async def scrub_events_by_user(
             final=False,
             ch=ch,
         )
-    return total
+    return total + await _delete_user_spend(org, user_id, ch)
+
+
+# A named user's rows of the hourly spend rollup.
+_USER_SPEND = "org = {org:String} AND scope = 'u' AND user_id = {uid:String}"
+# SYSTEM WAIT VIEW's answer when the latest refresh failed: none is running then either.
+_REFRESH_FAILED = 730
+
+
+class RefreshGrantMissing(Exception):
+    """The ClickHouse user lost SYSTEM REFRESH VIEW after boot."""
+
+
+async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
+    """Delete the user's spend rollup rows once every refresh that read the user's events
+    before the scrub has finished (docs/architecture/cost-budgets.md, "Erasure")."""
+    try:
+        await ch.execute("SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh")
+    except DatabaseError as e:
+        if error_code(e) == ACCESS_DENIED:
+            # Boot checks the grant, so it was revoked since. The message names the
+            # GRANT, not the erased user or org; the ledger keeps only the class name.
+            reason = lacks(settings.ch_user, "SYSTEM REFRESH VIEW").reason
+            raise RefreshGrantMissing(reason) from e
+        if error_code(e) != _REFRESH_FAILED:
+            raise
+    # The refresh may have committed on another replica: count with sequential
+    # consistency, or a stale count of 0 skips the delete.
+    with sequential_reads():
+        return await count_then_mutate(
+            "loom.agent_spend_hourly",
+            count_where=_USER_SPEND,
+            mutation="DELETE",
+            mutation_where=_USER_SPEND,
+            params={"org": org, "uid": user_id},
+            final=False,
+            ch=ch,
+        )
 
 
 async def delete_last_seen_by_user(
@@ -207,14 +262,10 @@ async def delete_last_seen_by_user(
     )
 
 
-# A shared row promoted from one of the user's memories: an entry of
-# `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
-# fourth segment is the user.
-_PROMOTED_FROM_USER = "arrayExists(x -> splitByChar('/', x)[4] = {uid:String}, promoted_from)"
-# Or from a summary of the user's memories, by the whole entry: a key or a session may
-# hold slashes.
+# A shared row promoted from one of the user's memories (`PROMOTED_FROM_USER`), or from
+# a summary of them, by the whole entry: a key or a session may hold slashes.
 _PROMOTED_FROM_SUMMARY = "hasAny(promoted_from, {sources:Array(String)})"
-_PROMOTED_FROM = f"({_PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
+_PROMOTED_FROM = f"({PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
 
 
 async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dict[str, Any]]:
@@ -243,6 +294,39 @@ async def tombstone_shared_by_user(
     for params in await _promoted_slices(org, user_id, ch=ch):
         total += await tombstone_scoped(
             "loom.shared", org=org, scope_where=_PROMOTED_FROM, params=params, ch=ch
+        )
+    return total
+
+
+def _versions_before(
+    where: str, params: dict[str, Any], before: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """`where` over the history of shared copies: every version, or those stamped
+    before the second `before` falls in."""
+    if before is None:
+        return where, params
+    return f"({where} AND {SHARED_VERSION_BEFORE})", {**params, "verified_at": before}
+
+
+async def delete_shared_versions_by_user(
+    org: str,
+    user_id: str,
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete every version of a shared copy promoted from the user's memories, or
+    from a summary of them, in the history of shared copies (loom.shared_versions),
+    across namespaces: the rows `shared.tombstone` matches, by the same predicate. A
+    read at a past record time serves a shared copy from this history, so the rows go,
+    not a tombstone. With `before`, only the versions stamped before that second: the
+    step a re-verify of a completed erasure runs."""
+    ch = ch or _default_client()
+    total = 0
+    for slice_params in await _promoted_slices(org, user_id, ch=ch):
+        where, params = _versions_before(_PROMOTED_FROM, slice_params, before)
+        total += await delete_scoped(
+            "loom.shared_versions", org=org, scope_where=where, params=params, ch=ch
         )
     return total
 
@@ -316,6 +400,62 @@ async def tombstone_shared_by_namespace(
     return await tombstone_scoped(
         "loom.shared", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+async def delete_shared_versions_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete the namespace's history of shared copies (loom.shared_versions); with
+    `before`, only the versions stamped before that second."""
+    where, params = _versions_before(NS_EQ, {"ns": namespace}, before)
+    return await delete_scoped(
+        "loom.shared_versions", org=org, scope_where=where, params=params, ch=ch
+    )
+
+
+async def count_shared_versions_before(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    *,
+    verified_at: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """The rows of the history of shared copies in a completed erasure's scope that its
+    bounded `shared_versions.delete` deletes: the versions stamped before `verified_at`,
+    of a namespace's copies or of the copies promoted from a user's memories or from a
+    summary of them. An erasure run by a build with no such step leaves them."""
+    ch = ch or _default_client()
+    if scope_type == "namespace":
+        where, params = _versions_before(NS_EQ, {"ns": scope_value}, verified_at)
+        if not isinstance(scope_value, str):  # as the step's own count rewrites it
+            where = ns_list_predicate(where)
+            params["ns"] = [str(x) for x in scope_value]
+        counted = [(where, params)]
+    else:
+        # A copy promoted from the user's own memory matches every slice: it is counted
+        # once, and a slice counts the copies of its summaries alone.
+        slices = await _promoted_slices(org, str(scope_value), ch=ch)
+        counted = [_versions_before(PROMOTED_FROM_USER, {"uid": str(scope_value)}, verified_at)]
+        counted += [
+            _versions_before(
+                f"({_PROMOTED_FROM_SUMMARY} AND NOT {PROMOTED_FROM_USER})", part, verified_at
+            )
+            for part in slices
+            if part["sources"]
+        ]
+    total = 0
+    for where, params in counted:
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM loom.shared_versions WHERE org = {{org:String}} AND {where}",
+            params={"org": org, **params},
+        )
+        total += int((row or {}).get("n") or 0)
+    return total
 
 
 async def tombstone_working_memory_by_namespace(
@@ -402,6 +542,170 @@ async def supersede_chunks_by_user(
         final=False,
         ch=ch,
     )
+
+
+# What is left of the fence since the newest fill start the `terms` rows of an org
+# hold, or of some of its namespaces: the postings worker records the start of each
+# fill statement there before it sends it.
+_TERMS_FILL_WAIT = fill_wait_sql("loom.chunk_vector_state", slot=TERMS, limit_s=FENCE_SECONDS)
+TERMS_FILL_WAIT = _TERMS_FILL_WAIT.replace("<of>", " AND namespace IN {ns:Array(String)}")
+TERMS_FILL_WAIT_ORG = _TERMS_FILL_WAIT.replace("<of>", "")
+
+
+async def chunk_terms_fill_wait_seconds(
+    org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
+) -> float:
+    """How long until no fill statement of the postings worker in these namespaces can
+    still write a posting, or in any namespace of the org for None: what is left of
+    `FENCE_SECONDS` since the newest fill start their `terms` rows hold, by
+    ClickHouse's clock. 0.0 with no such row or none that filled inside the fence."""
+    client = ch or _default_client()
+    if namespaces is not None and not namespaces:
+        return 0.0
+    with own_write_reads():
+        if namespaces is None:
+            row = await client.query_one(TERMS_FILL_WAIT_ORG, params={"org": org})
+        else:
+            row = await client.query_one(
+                TERMS_FILL_WAIT, params={"org": org, "ns": list(namespaces)}
+            )
+    return int((row or {}).get("wait_ms") or 0) / 1000
+
+
+async def _term_rows_left(where: str, params: dict[str, Any], *, ch: _CHClient) -> int:
+    """The term rows `where` names that are still stored, counted after their delete. A
+    wait that never saw its mutation, or saw it removed, returns as it does for one that
+    ran. A term row carries no writer: with its chunk row gone, no run of the step and no
+    census of the writer reaches it. So the chunk rows are deleted only once this is 0,
+    and until then the census counts them. The delete that follows names both kinds of
+    row: a chunk written after this count has its term rows in no earlier delete, and a
+    delete of chunk rows alone would leave them."""
+    # The sort key orders a namespace's rows by term, so the count reads every term range
+    # of the namespace: it takes the DDL class's deadline, as the delete it reads back
+    # does, where the read deadline would fail the step on a large namespace. With
+    # `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        row = await ch.query_one(
+            f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {where}", params=params
+        )
+    left = int((row or {}).get("term_rows") or 0)
+    if left:
+        log.warning(
+            "erasure: %d term rows of loom.chunk_terms are stored after their delete; "
+            "their chunk rows stay for the census and the next run",
+            left,
+        )
+    return left
+
+
+async def delete_chunk_terms_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the namespace's postings: the term rows, then every row left once no term
+    row of the namespace is stored (`_term_rows_left`). It reads no row of loom.chunks,
+    so it runs after a purge and any number of times. Returns the rows deleted."""
+    rows, _every = await delete_namespace_chunk_terms(org, namespace, ch=ch)
+    return rows
+
+
+async def delete_namespace_chunk_terms(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[int, bool]:
+    """`delete_chunk_terms_by_namespace`, answering the rows deleted and whether the
+    second delete ran: False when term rows were stored after the first, so the chunk
+    rows stay."""
+    ch = ch or _default_client()
+    term_rows = await delete_scoped(
+        "loom.chunk_terms",
+        org=org,
+        scope_where=f"{NS_EQ} AND {TERM_ROWS}",
+        params={"ns": namespace},
+        lightweight=True,
+        ch=ch,
+    )
+    left = await _term_rows_left(
+        f"org = {{org:String}} AND {NS_IN} AND {TERM_ROWS}",
+        {"org": org, "ns": namespaces_of(namespace)},
+        ch=ch,
+    )
+    if left:
+        return max(0, term_rows - left), False
+    every = await delete_scoped(
+        "loom.chunk_terms",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        lightweight=True,
+        ch=ch,
+    )
+    return term_rows + every, True
+
+
+# A user's chunk rows after the key bound as `after_*`, in key order: a chunk row alone
+# carries the writer, and names the chunk whose term rows leave with it.
+_USER_CHUNK_ROWS = (
+    "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms"
+    f" WHERE {ORG_UID} AND {CHUNK_ROWS} AND (namespace, version_id, chunk_idx)"
+    " > ({after_ns:String}, {after_id:UInt64}, {after_idx:UInt32})"
+    " ORDER BY namespace, version_id, chunk_idx LIMIT {page:UInt32}"
+)
+_CHUNKS_IN = "(version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))}"
+# The most chunks one delete names; `ch_params.chunks` cuts a list to what one bound
+# parameter carries, which is fewer.
+_CHUNK_TERMS_PAGE = 10_000  # not a setting: bounds one read and one statement
+
+
+async def delete_chunk_terms_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the postings of every chunk the user wrote, in any namespace of the org.
+    The chunk rows name them: read a page at a time in key order, then deleted per
+    namespace by the chunks' ids, the term rows first and every row left of those chunks
+    once no term row of them is stored (`_term_rows_left`). It reads no row of
+    loom.chunks, so it runs after a purge and any number of times; a run that stopped
+    between the two deletes, or whose term rows stayed, finds the chunk rows again.
+    Returns the chunks whose postings were deleted."""
+    ch = ch or _default_client()
+    after: tuple[Any, Any, Any] = ("", 0, 0)
+    total = 0
+    while True:
+        page = await ch.query_all(
+            _USER_CHUNK_ROWS,
+            params={
+                "org": org,
+                "uid": user_id,
+                "after_ns": after[0],
+                "after_id": after[1],
+                "after_idx": after[2],
+                "page": _CHUNK_TERMS_PAGE,
+            },
+        )
+        for namespace, held in groupby(page, key=lambda r: r["namespace"]):
+            for pairs in chunks([(r["version_id"], r["chunk_idx"]) for r in held]):
+                params = {"org": org, "ns": namespace, "pairs": pairs}
+                term_rows = f"{ORG_NS} AND {TERM_ROWS} AND {_CHUNKS_IN}"
+                await run_lightweight_delete(
+                    "loom.chunk_terms", where=term_rows, params=params, ch=ch
+                )
+                if await _term_rows_left(term_rows, params, ch=ch):
+                    continue
+                await run_lightweight_delete(
+                    "loom.chunk_terms", where=f"{ORG_NS} AND {_CHUNKS_IN}", params=params, ch=ch
+                )
+                total += len(pairs)
+        if len(page) < _CHUNK_TERMS_PAGE:
+            return total
+        last = page[-1]
+        after = (last["namespace"], last["version_id"], last["chunk_idx"])
 
 
 async def delete_derived_facts_by_namespace(
@@ -519,13 +823,15 @@ async def delete_session_outcomes_by_user(
 
 # Derived-text aggregates: every distinct term of every memory excerpt and
 # knowledge chunk in a namespace, plus per-row lengths. The words ARE the
-# content, so they sit inside the erasure boundary. Plain AggregatingMergeTree
-# / ReplacingMergeTree with no soft-delete column → ALTER DELETE. No user_id
-# on any of them: namespace scope only.
+# content, so they sit inside the erasure boundary. session_term_freq holds
+# only term hashes and counts of session turns, and leaves with its namespace
+# too. Plain AggregatingMergeTree / ReplacingMergeTree with no soft-delete
+# column → ALTER DELETE. No user_id on any of them: namespace scope only.
 TERM_AGGREGATE_TABLES: tuple[str, ...] = (
     "loom.memory_term_freq",
     "loom.memory_doc_stats",
     "loom.chunk_term_freq",
+    "loom.session_term_freq",
 )
 
 
@@ -597,6 +903,29 @@ async def delete_raw_evidence_by_namespace(
             mutation="DELETE",
             mutation_where="org = {org:String} AND namespace = {ns:String}",
             params={"org": org, "ns": namespace},
+            ch=ch,
+        )
+    return total
+
+
+async def delete_raw_evidence_by_session(
+    org: str,
+    namespace: str,
+    session_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete one session's raw transcript (evidence rows + queued extraction
+    requests). Returns rows deleted."""
+    where = f"org = {{org:String}} AND {session_pred('session_id')}"
+    total = 0
+    for table in _RAW_EVIDENCE_TABLES:
+        total += await count_then_mutate(
+            table,
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params={"org": org, "ns": namespace, "sid": session_id},
             ch=ch,
         )
     return total
@@ -686,19 +1015,29 @@ async def delete_memory_versions_by_user(
     return total
 
 
-# A memory's links to code, and the queue of memory writes the link worker reads.
-_CODE_LINK_TABLES = ("loom.memory_code_links", "loom.memory_code_link_queue")
+# A memory's links to code, the PRs and issues it names, its refs from instruction files,
+# and the queue of memory writes the link worker reads.
+_CODE_LINK_TABLES = (
+    "loom.memory_code_links",
+    "loom.memory_event_refs",
+    "loom.memory_code_link_queue",
+    "loom.memory_instruction_refs",
+)
 
 
 _CURSORS = "loom.code_index_state"
-_LINK_CURSOR_NS = "memory_code_links"  # the link worker's cursors (`code_link_pass.Cursor`)
-_LINK_CURSOR_KEYS = ("queue", "backfill", "sweep")
+_LINK_CURSOR_NS = "memory_code_links"  # the link worker's cursors (`memory_links.MEMORY_CURSOR_NS`)
+_LINK_CURSOR_KEYS = ("queue", "backfill", "sweep", "event_backfill", "event_sweep")
+_SEEN_PREFIX = "seen/"  # one checkpoint per repository, its name the org and namespace
 _NO_MEMORY = "00000000-0000-0000-0000-000000000000"
 # A queue position is (queued_at, version, *IDENTITY); backfill's `after` is an IDENTITY,
-# sweep's a link key.
+# sweep's and each `seen/<org>/<namespace>` checkpoint's a link key. event_backfill holds
+# an IDENTITY (`after`) and a queue position (`catch_up`); event_sweep's `after` is a ref
+# key.
 _QUEUED = 2
 _ORG, _NS, _UID = (IDENTITY.index(c) for c in ("org", "namespace", "user_id"))
 _LINK_ORG, _LINK_NS = (LINK_KEY.index(c) for c in ("org", "namespace"))
+_REF_ORG, _REF_NS = (REF_KEY.index(c) for c in ("org", "namespace"))
 
 
 def _scrubbed(key: str, value: str, org: str, namespaces: set[str], user_id: str) -> str | None:
@@ -713,18 +1052,42 @@ def _scrubbed(key: str, value: str, org: str, namespaces: set[str], user_id: str
         )
 
     if key == "queue" and isinstance(data, list) and data and names(data[_QUEUED:]):
-        return json.dumps([*data[:_QUEUED], *[""] * len(IDENTITY)])
+        return json.dumps(_position_scrubbed(data))
+    if key == "event_backfill" and isinstance(data, dict):
+        # before the test for `after` below: its catch-up runs once the scan is done and
+        # `after` is gone
+        scrubbed = dict(data)
+        if (after := data.get("after")) and names(after):
+            scrubbed["after"] = _identity_scrubbed(after)
+        if (catch_up := data.get("catch_up")) and names(catch_up[_QUEUED:]):
+            scrubbed["catch_up"] = _position_scrubbed(catch_up)
+        return json.dumps(scrubbed) if scrubbed != data else None
     if not isinstance(data, dict) or not (after := data.get("after")):
         return None
     if key == "backfill" and names(after):
-        kept = [
-            v if c in ("org", "namespace") else "" for c, v in zip(IDENTITY, after, strict=True)
-        ]
-        return json.dumps({**data, "after": kept})
-    if key == "sweep" and after[_LINK_ORG] == org and (after[_LINK_NS] in namespaces or user_id):
+        return json.dumps({**data, "after": _identity_scrubbed(after)})
+    is_link_key = key == "sweep" or key.startswith(_SEEN_PREFIX)
+    if is_link_key and after[_LINK_ORG] == org and (after[_LINK_NS] in namespaces or user_id):
         kept = [_NO_MEMORY if c == "memory_id" else v for c, v in zip(LINK_KEY, after, strict=True)]
         return json.dumps({**data, "after": kept})
+    if (
+        key == "event_sweep"
+        and after[_REF_ORG] == org
+        and (after[_REF_NS] in namespaces or user_id)
+    ):
+        kept = [_NO_MEMORY if c == "memory_id" else v for c, v in zip(REF_KEY, after, strict=True)]
+        return json.dumps({**data, "after": kept})
     return None
+
+
+def _position_scrubbed(position: Sequence[Any]) -> list[Any]:
+    """A queue position with its identity blanked: its time and version are kept."""
+    return [*position[:_QUEUED], *[""] * len(IDENTITY)]
+
+
+def _identity_scrubbed(identity: Sequence[str]) -> list[str]:
+    """An identity with only its org and namespace kept."""
+    return [v if c in ("org", "namespace") else "" for c, v in zip(IDENTITY, identity, strict=True)]
 
 
 async def _scrub_link_cursors(
@@ -732,12 +1095,18 @@ async def _scrub_link_cursors(
 ) -> None:
     """Rewrite the link worker's cursors that name an erased memory, and delete every
     older version of them: one not yet merged away may name it while the current one
-    does not."""
+    does not. Of the per-repository checkpoints it reads `org`'s alone: another org's
+    names no memory of this one, and every cursor read costs a synchronous delete."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-        "WHERE org = '' AND namespace = {ns:String} AND state_key IN {keys:Array(String)}",
-        params={"ns": _LINK_CURSOR_NS, "keys": list(_LINK_CURSOR_KEYS)},
+        "WHERE org = '' AND namespace = {ns:String} "
+        "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
+        params={
+            "ns": _LINK_CURSOR_NS,
+            "keys": list(_LINK_CURSOR_KEYS),
+            "seen": f"{_SEEN_PREFIX}{org}/",
+        },
     )
     for r in rows:
         version = int(r["version"])
@@ -771,8 +1140,8 @@ async def delete_code_links_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a namespace's memory-to-code links and queued writes: they carry the
-    memories' keys."""
+    """Hard-delete a namespace's memory-to-code links, PR and issue refs, instruction-file
+    refs and queued writes: they carry the memories' keys."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(
@@ -795,7 +1164,8 @@ async def delete_code_links_by_user(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a user's memory-to-code links and queued writes across namespaces."""
+    """Hard-delete a user's memory-to-code links, PR and issue refs, instruction-file refs
+    and queued writes across namespaces."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(
@@ -959,6 +1329,7 @@ _USERS_OWN_BLOBS = (
     "org = {org:String} AND (namespace, toString(sha256)) IN {pairs:Array(Tuple(String, String))}"
 )
 _USERS_UNERASED = ORG_UID + " AND blob_path != '' AND blob_erased_at IS NULL"
+_Original = tuple[str, str]  # (namespace, sha)
 
 
 async def _erasure_bucket(scope_where: str, params: dict[str, object], ch: _CHClient) -> str:
@@ -992,7 +1363,7 @@ async def _erasure_bucket(scope_where: str, params: dict[str, object], ch: _CHCl
 
 
 async def _listed(
-    org: str, pairs: list[tuple[str, str]], bucket: str
+    org: str, pairs: list[_Original], bucket: str
 ) -> tuple[list[str], list[list[str]]]:
     """Each original's prefix of `pairs` and the keys listed under it; a prefix holds
     a write or two, and the listings share the store's listing threads."""
@@ -1001,60 +1372,200 @@ async def _listed(
     return prefixes, found
 
 
-async def _erase_user_objects(org: str, pairs: list[tuple[str, str]], bucket: str) -> None:
-    """Delete every object holding bytes of the originals `pairs` names (each
-    write of them, named by a row or not), and check the store kept none."""
-    prefixes, found = await _listed(org, pairs, bucket)
-    await object_store.delete(bucket, [k for listed in found for k in listed])
-    # A prefix that listed nothing has nothing to recount.
-    left = sum(
-        await gather_or_cancel(
-            *(
-                object_store.count_under(bucket, p)
-                for p, listed in zip(prefixes, found, strict=True)
-                if listed
-            )
-        )
+# The objects other users' uploads of the same bytes stored or are about to store.
+# A record is in before its object, so a read that starts after a listing holds the
+# record of every object listed. A record with no location (an older build's) keeps
+# nothing. A record younger than the sweep's minimum age may belong to a write whose
+# catalog row is still to land: that age outlasts a write.
+_OTHERS_UPLOADS = (
+    "SELECT namespace, toString(sha256) AS sha, location,"
+    " max(created_at) > now64(3) - toIntervalSecond({age:UInt32}) AS young"
+    " FROM loom.blob_uploads"
+    " WHERE org = {org:String} AND user_id != {uid:String}"
+    " AND (namespace, toString(sha256)) IN {pairs:Array(Tuple(String, String))}"
+    " AND location != ''"
+    " GROUP BY namespace, sha, location"
+)
+
+
+class _Upload(NamedTuple):
+    original: _Original
+    location: str
+    young: bool
+
+
+async def _others_uploads(
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> list[_Upload]:
+    """The objects other users' upload records of `pairs` locate."""
+    rows = await ch.query_all(
+        _OTHERS_UPLOADS,
+        params={
+            "org": org,
+            "uid": user_id,
+            "pairs": pairs,
+            "age": settings.document_blob_min_age_seconds,
+        },
     )
+    return [
+        _Upload((str(r["namespace"]), str(r["sha"])), str(r["location"]), bool(r["young"]))
+        for r in rows
+    ]
+
+
+async def _others_locations(
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> set[str]:
+    return {u.location for u in await _others_uploads(org, user_id, pairs, ch)}
+
+
+async def _named(org: str, pairs: list[_Original], ch: _CHClient) -> set[tuple[_Original, str]]:
+    """The objects the catalog rows of `pairs` name, with their original."""
+    rows = await ch.query_all(
+        "SELECT DISTINCT namespace, toString(sha256) AS sha, location FROM loom.document_blobs"
+        f" WHERE {_USERS_OWN_BLOBS} AND location != ''",
+        params={"org": org, "pairs": pairs},
+    )
+    return {((str(r["namespace"]), str(r["sha"])), str(r["location"])) for r in rows}
+
+
+async def _erase_user_objects(
+    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
+) -> list[str]:
+    """Delete every object holding bytes of the originals `pairs` names (each write
+    of them, named by a row or not) but those another user's upload record locates,
+    and check the store kept none it deleted. Returns the locations deleted."""
+    prefixes, found = await _listed(org, pairs, bucket)
+    others = await _others_locations(org, user_id, pairs, ch)  # after the listing it decides
+    doomed = [
+        k for keys in found for k in keys if object_store.Location(bucket, k).uri() not in others
+    ]
+    await object_store.delete(bucket, doomed)
+    # Only the deleted keys are recounted: another user's write may land under a prefix.
+    gone = set(doomed)
+    touched = [p for p, keys in zip(prefixes, found, strict=True) if gone.intersection(keys)]
+    again = await gather_or_cancel(*(object_store.keys_under(bucket, p) for p in touched))
+    left = len(gone.intersection(k for keys in again for k in keys))
     if left:
         raise object_store.ObjectStoreError(
             f"the object store still holds {left} erased object(s)", operation="erase"
         )
+    return [object_store.Location(bucket, k).uri() for k in doomed]
+
+
+async def _kept(
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> dict[_Original, set[str]]:
+    """The writes the delete of `pairs`' catalog rows keeps, by original: each one
+    another user's upload record locates, where a row read here names it or the record
+    is young enough that its row may still land. The rows are read first: a row's
+    record is in before it. A write is its id, the last segment of its location: a
+    uuid, so one id is one write."""
+    named = await _named(org, pairs, ch)
+    kept: dict[_Original, set[str]] = {}
+    for up in await _others_uploads(org, user_id, pairs, ch):
+        if up.young or (up.original, up.location) in named:
+            kept.setdefault(up.original, set()).add(up.location.rsplit("/", 1)[-1])
+    return kept
+
+
+async def _delete_user_rows(
+    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
+) -> int:
+    """Delete the catalog rows of `pairs` but those naming a write another user's
+    upload record locates, so that user's row stays while their document is still to
+    land. The kept writes are read right before the mutation and bound by value, as a
+    replicated table refuses a subquery in a mutation. An old record binds a write only
+    when a row names it; a young one binds its write either way, so an original binds
+    one write per upload other users made of it within the sweep's minimum age. The
+    batch splits where those outgrow one parameter, each later part read again right
+    before its delete. One original's writes alone (about 1,800 of them) fail the step
+    until they age."""
+    kept = await _kept(org, user_id, pairs, ch) if bucket else {}
+
+    def widths(pair: _Original) -> tuple[int, int]:
+        return rendered_width(pair), sum(rendered_width(w) for w in kept.get(pair, ()))
+
+    where = _USERS_OWN_BLOBS + " AND splitByChar('/', location)[-1] NOT IN {kept:Array(String)}"
+    n = 0
+    for i, part in enumerate(chunks_multi(pairs, widths=widths)):
+        part_kept = await _kept(org, user_id, part, ch) if bucket and i else kept
+        keep = sorted({w for pair in part for w in part_kept.get(pair, ())})
+        if not fits(keep):
+            raise RuntimeError(
+                f"other users' uploads keep {len(keep)} writes of {len(part)} original(s),"
+                " more than one ClickHouse parameter carries: each upload of the same bytes"
+                f" in the last {settings.document_blob_min_age_seconds} s keeps one; retry"
+                " once they are older"
+            )
+        # A mutation: a row from before a store switch holds its bytes in `data`.
+        n += await count_then_mutate(
+            "loom.document_blobs",
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params={"org": org, "pairs": part, "kept": keep},
+            final=False,
+            ch=ch,
+        )
+    return n
 
 
 async def _clear_unnamed_user_objects(
-    org: str, pairs: list[tuple[str, str]], bucket: str, ch: _CHClient
-) -> None:
+    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
+) -> list[str]:
     """After the batch's rows are gone: delete the objects under `pairs`' prefixes
-    that no catalog row names. A write whose row the mutation took is one; a write
-    whose row is in by the read below keeps its object. A write of those bytes still in
-    flight, by anyone (object stored, row not yet in), loses its object, and its row,
-    when it lands, names a deleted one: its download answers 410."""
+    that no catalog row names and no other user's upload record locates. A write
+    whose row the mutation took is one; a write whose row is in by the read below
+    keeps its object, and so does another user's write still in flight. Returns the
+    locations deleted."""
     _, found = await _listed(org, pairs, bucket)
     keys = [k for listed in found for k in listed]
     if not keys:
-        return
-    rows = await ch.query_all(
-        "SELECT DISTINCT location FROM loom.document_blobs"
-        f" WHERE {_USERS_OWN_BLOBS} AND location != ''",
-        params={"org": org, "pairs": pairs},
-    )
-    named = {str(r["location"]) for r in rows}
-    unnamed = [k for k in keys if object_store.Location(bucket, k).uri() not in named]
+        return []
+    # Both reads after the listing they decide.
+    keep = {loc for _, loc in await _named(org, pairs, ch)}
+    keep |= await _others_locations(org, user_id, pairs, ch)
+    unnamed = [k for k in keys if object_store.Location(bucket, k).uri() not in keep]
     await object_store.delete(bucket, unnamed)
+    return [object_store.Location(bucket, k).uri() for k in unnamed]
+
+
+async def _delete_rows_naming(
+    org: str, pairs: list[_Original], gone: list[str], ch: _CHClient
+) -> int:
+    """Delete the catalog rows of `pairs` naming an object the step deleted: a write
+    of the user's bytes, or one with no record, whose row landed after the mutation.
+    Left, it would be the original's latest row, and every document of those bytes,
+    another user's too, would answer 410. Usually none: no mutation is sent."""
+    where = _USERS_OWN_BLOBS + " AND location IN {gone:Array(String)}"
+    n = 0
+    for part in chunks(gone):
+        n += await count_then_mutate(
+            "loom.document_blobs",
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params={"org": org, "pairs": pairs, "gone": part},
+            final=False,
+            ch=ch,
+        )
+    return n
 
 
 async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Delete the user's uploaded originals no other writer shares (their
     objects first, then the rows naming them), stamp `blob_erased_at` on every
     document of the user's that had one, then delete the record of their
-    uploads. Returns the originals deleted.
+    uploads. Returns the catalog rows deleted.
 
     The originals are the user's while no other writer's live document names
     the same bytes; each batch is read again right before its delete. Another
-    writer storing the same bytes in the same namespace between that read and the
-    delete can lose them, as with the ClickHouse store, where the bytes are the
-    row the step deletes.
+    user's upload of the same bytes whose document has not landed yet keeps its
+    object and its catalog row, which that user's upload record locates. A write
+    whose record carries no location loses them (a service's write records nothing;
+    an older build's record has no location), as does any write with the ClickHouse
+    store, where the bytes are the row the step deletes.
 
     Every read runs with sequential consistency: the pairs decide what is
     deleted and the counts decide whether a delete is sent, while the upload
@@ -1084,8 +1595,8 @@ async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = 
 
 
 async def _still_own(
-    org: str, user_id: str, pairs: list[tuple[str, str]], ch: _CHClient
-) -> list[tuple[str, str]]:
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> list[_Original]:
     """The originals of `pairs` that are still the user's alone. Under the Postgres
     authority another writer's commit whose document row has not landed (owed, or
     parked) may name one; it is read before ClickHouse, so a row it publishes in
@@ -1099,9 +1610,7 @@ async def _still_own(
     return sorted(pair for r in rows if (pair := (str(r["namespace"]), str(r["sha"]))) not in owed)
 
 
-async def _others_owed_originals(
-    org: str, user_id: str, pairs: list[tuple[str, str]]
-) -> set[tuple[str, str]]:
+async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original]) -> set[_Original]:
     """Under the Postgres authority, which of `pairs` (namespace, sha) the originals and
     extraction artifacts of other writers' unpublished commits in the org are, or the
     originals their open ingestion jobs read: one batch's worth at most, however many
@@ -1131,8 +1640,10 @@ async def _others_owed_originals(
 
 async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) -> int:
     """The user's originals, read, then a batch at a time, each batch read again right
-    before it is deleted, so an original another writer's document named since stays;
-    with a bucket, its objects go before and after its rows."""
+    before it is deleted, so an original another writer's document named since stays.
+    With a bucket, its objects go before and after its rows, but for the writes other
+    users' upload records locate, which keep their objects and rows; a row left naming
+    a deleted object goes last."""
     rows = await ch.query_all(_USERS_OWN_ORIGINALS, params={"org": org, "uid": user_id})
     pairs = sorted((str(r["namespace"]), str(r["sha"])) for r in rows)
     n = 0
@@ -1141,22 +1652,14 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
         batch = await _still_own(org, user_id, part, ch)
         if not batch:
             continue
-        batch_params: dict[str, object] = {"org": org, "pairs": batch}
-        bucket = await _erasure_bucket(_USERS_OWN_BLOBS, batch_params, ch)
+        bucket = await _erasure_bucket(_USERS_OWN_BLOBS, {"org": org, "pairs": batch}, ch)
+        gone: list[str] = []
         if bucket:
-            await _erase_user_objects(org, batch, bucket)
-        # A mutation: a row from before a store switch holds its bytes in `data`.
-        n += await count_then_mutate(
-            "loom.document_blobs",
-            count_where=_USERS_OWN_BLOBS,
-            mutation="DELETE",
-            mutation_where=_USERS_OWN_BLOBS,
-            params=batch_params,
-            final=False,
-            ch=ch,
-        )
+            gone = await _erase_user_objects(org, user_id, batch, bucket, ch)
+        n += await _delete_user_rows(org, user_id, batch, bucket, ch)
         if bucket:
-            await _clear_unnamed_user_objects(org, batch, bucket, ch)
+            gone += await _clear_unnamed_user_objects(org, user_id, batch, bucket, ch)
+            n += await _delete_rows_naming(org, batch, gone, ch)
     return n
 
 

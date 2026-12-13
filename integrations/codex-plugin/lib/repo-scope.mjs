@@ -7,14 +7,16 @@
 // server, or as another principal, keeps its own file.
 //
 // Entry shape: {ts, indexed:false} | {ts, indexed:false, unreadable} |
-// {ts, indexed:false, unresolved:true, by} | {ts, indexed:true, org, namespace,
-// repo, branch, prefixes, asOf, fetchedAt, matchedVia, own, keyed, source,
-// stage, searchable, coverage, status}. `unreadable` is the row of an index
+// {ts, indexed:false, unresolved:true, by, boundMs} | {ts, indexed:true, org, namespace,
+// repo, branch, defaultBranch, remoteName, prefixes, asOf, fetchedAt,
+// matchedVia, own, keyed, source, stage, searchable, coverage, status}. `unreadable` is the row of an index
 // that holds a candidate and that this caller may not read (`refusedRow`);
 // `own` says the hit is the repository at the checkout's `origin`
 // (`ownRepository`).
 // A definite answer is trusted CACHE_TTL_MS; an unresolved one (the server
-// did not answer) UNRESOLVED_TTL_MS, then the next caller retries.
+// did not answer) UNRESOLVED_TTL_MS, then the next caller retries. Within it,
+// an unresolved entry stands only for a caller whose bound is no longer than
+// the lookup's (`boundMs`, `standsFor`).
 //
 // One process asks at a time (`lookupIndexedRepo`): a session's first hook
 // and its MCP headers helper start in the same instant with nothing cached,
@@ -25,6 +27,7 @@ import path from "node:path";
 import {
   askedStatePath,
   checkoutStatePath,
+  decodeTokenClaims,
   git,
   postBounded,
   resolveCodeRepo,
@@ -32,14 +35,10 @@ import {
   shuntCachePath,
 } from "./loom-client.mjs";
 import { repoSlug } from "./code-shunt.mjs";
+import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { readJsonFile, readPrivateFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
 
 export const CACHE_TTL_MS = 10 * 60 * 1000;
-/** The repository lookup (`code.repos` + `code.index_status`)
- *  runs once per cache window, so it gets its own bound — long enough for a
- *  listing the server takes 1–2 s to build plus a remote round trip — where
- *  the per-tool-call hooks keep the 3 s default. `LOOM_SHUNT_RESOLVE_TIMEOUT_MS`. */
-export const DEFAULT_RESOLVE_TIMEOUT_MS = 8000;
 /** How long a cache entry that records "the lookup did not answer" is trusted
  *  before the next tool call retries. Seconds, not the ten minutes a definite
  *  answer gets: a lookup that ran out of time must not be cached as "not
@@ -51,6 +50,15 @@ export const UNRESOLVED_TTL_MS = 60 * 1000;
 export function cacheIsFresh(entry, now, ttlMs, unresolvedTtlMs = UNRESOLVED_TTL_MS) {
   if (!entry || typeof entry.ts !== "number") return false;
   return now - entry.ts < (entry.unresolved ? unresolvedTtlMs : ttlMs);
+}
+
+/** Does the fresh `entry` answer a caller whose lookup would wait
+ *  `timeoutMs`? A definite one does. An unresolved one does only when its own
+ *  lookup had as long (`boundMs`): one cut short by a lower bound, the code
+ *  hook's 2 s or the file context's 1 s, leaves a hook that would wait longer
+ *  to ask for itself. */
+export function standsFor(entry, timeoutMs) {
+  return !entry.unresolved || entry.boundMs >= timeoutMs;
 }
 
 /** A repository's name as `code.repos` matches it on the server (`repo_slug`
@@ -159,12 +167,16 @@ function onAnotherHost(repo, at) {
 /** What a `code.repos` answer says about `slug` (lowercase owner/name):
  *  `{ unresolved: true }` when the call did not answer (null, no `repos`
  *  array) — the caller must not treat that as "not indexed";
- *  `{ hit }` for the first readable entry whose repo is the slug, as the
- *  server matches it (`nameSlug`), and is not on another host than the
- *  candidate's remote (`at`, when it has one); where an entry names that
- *  remote's own repository, only such entries are picked among;
+ *  `{ hit }` for a readable entry whose repo is the slug, as the server
+ *  matches it (`nameSlug`), and is not on another host than the candidate's
+ *  remote (`at`, when it has one); where an entry names that remote's own
+ *  repository, only such entries are picked among. Of those, the checkout's
+ *  `branch` picks its own index; a branch with none reads the repository's
+ *  default branch, as the server names it (`default_branch`, its mirror's
+ *  HEAD) or else as the checkout's remote does (`localDefault`), then main,
+ *  then master, then the first readable row.
  *  `{ indexed: false }` when the listing answered and holds no such entry. */
-export function repoLookupOutcome(repos, slug, branch = "", at = "") {
+export function repoLookupOutcome(repos, slug, branch = "", at = "", localDefault = "") {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   const readable = repos.repos.filter((r) => r && r.readable !== false);
   const want = slug.includes("/") ? nameSlug(slug) : slug;
@@ -185,11 +197,19 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
     if (new Set(mine.map((r) => String(r.repo).toLowerCase())).size !== 1) mine = [];
   }
   if (mine.length === 0) return { indexed: false };
-  // The checkout's branch picks the branch's own index; else
-  // the base branch, else the first readable row.
   const b = String(branch || "").toLowerCase();
+  const def = String(mine.find((r) => r.default_branch)?.default_branch || localDefault || "").toLowerCase();
   const byBranch = (name) => mine.find((r) => String(r.branch || "").toLowerCase() === name);
-  return { hit: (b && byBranch(b)) || byBranch("master") || byBranch("main") || mine[0] };
+  return { hit: (b && byBranch(b)) || (def && byBranch(def)) || byBranch("main") || byBranch("master") || mine[0] };
+}
+
+/** The git remote a candidate's `via` names: `origin`, `upstream` or the
+ *  `<name>` of `remote:<name>`; "" for a fork's parent and a configured
+ *  repository, which no one remote names. */
+export function remoteNameOf(via) {
+  const v = String(via || "");
+  if (v === "origin" || v === "upstream") return v;
+  return v.startsWith("remote:") ? v.slice("remote:".length) : "";
 }
 
 /** What a `code.repos` answer to the checkout's candidate
@@ -197,35 +217,42 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
  *  candidate with a readable entry wins (`via` = its remote: origin |
  *  upstream | remote:<name> | override); else a row the server matched as
  *  `fork_of` a candidate names the upstream (`via: "fork_of"`). The hit's
- *  branch is picked exactly as `repoLookupOutcome` does, so
- *  a fork's feature branch reads the upstream's default-branch index.
+ *  branch is picked exactly as `repoLookupOutcome` does, with the default
+ *  branch of the candidate's remote (`localDefaults`, {remote: branch}; the
+ *  upstream's, else origin's, for a fork's parent), so a fork's feature
+ *  branch reads the upstream's default-branch index.
  *  Returns `{ unresolved }`, `{ indexed: false }`, or
  *  `{ hit, via, checkoutSlug, matchedSlug }`. A miss carries `unreadable`
- *  when the answer lists a candidate's index that the caller may not read. */
-export function candidateLookupOutcome(repos, remotes, branch = "") {
+ *  when the answer lists a candidate's index that the caller may not read;
+ *  `delegated` says the caller's token acts by the grants of the account that
+ *  created it. */
+export function candidateLookupOutcome(repos, remotes, branch = "", delegated = false, localDefaults = {}) {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   for (const r of remotes || []) {
-    const o = repoLookupOutcome(repos, r.slug, branch, r.at);
+    const o = repoLookupOutcome(repos, r.slug, branch, r.at, localDefaults[remoteNameOf(r.via)]);
     if (o.hit) return { hit: o.hit, via: r.via, checkoutSlug: r.slug, matchedSlug: r.slug };
   }
   const fork = repos.repos.find((r) => r && r.matched_via === "fork_of" && r.readable !== false);
   const up = fork ? String(fork.repo || "").toLowerCase() : "";
   // The parent is the row the server marked, on its own host: GitHub for a name without one.
   const upAt = up.split("/").length > 2 ? plainName(up) : `github.com/${up}`;
-  const o = up ? repoLookupOutcome(repos, up, branch, upAt) : { indexed: false };
+  const upDefault = localDefaults.upstream || localDefaults.origin;
+  const o = up ? repoLookupOutcome(repos, up, branch, upAt, upDefault) : { indexed: false };
   if (o.hit) return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
   // A bare configured name is the last segment of an entry's name.
   const named = (r, c) => (c.slug.includes("/") ? nameSlug(r.repo) : plainName(r.repo).split("/").pop()) === c.slug;
   const refused = (remotes || [])
     .map((c) => repos.repos.find((r) => r && r.readable === false && named(r, c) && !onAnotherHost(r.repo, c.at)))
     .find(Boolean);
-  return refused ? { indexed: false, unreadable: refusedRow(refused) } : { indexed: false };
+  return refused ? { indexed: false, unreadable: refusedRow(refused, delegated) } : { indexed: false };
 }
 
 /** What the entry keeps of a row the caller may not read: the repository and
  *  its namespace, why the server refused (`not_member`, `token_scope`,
- *  `closed`), how the namespace is joined and where the caller stands. */
-function refusedRow(row) {
+ *  `closed`, or none where a grant read failed), how the namespace is joined, where the caller stands, and whether
+ *  its token is delegated: such a token's standing is its own rows, while the
+ *  server refuses it by the grants of the account that created it. */
+function refusedRow(row, delegated) {
   const word = (v) => String(v || "").slice(0, 200);
   return {
     repo: word(row.repo),
@@ -233,6 +260,7 @@ function refusedRow(row) {
     reason: word(row.unreadable_reason),
     joinPolicy: word(row.join_policy),
     standing: word(row.my_status),
+    delegated: Boolean(delegated),
   };
 }
 
@@ -241,11 +269,6 @@ function refusedRow(row) {
 const MIN_STATUS_MS = 500;
 /** The header the MCP connection carries: `org/namespace`. */
 export const SCOPE_HEADER = "X-Loom-Code-Scope";
-
-export function resolveTimeoutMs(env = process.env) {
-  const n = Number(env.LOOM_SHUNT_RESOLVE_TIMEOUT_MS || DEFAULT_RESOLVE_TIMEOUT_MS);
-  return Math.max(1000, Number.isFinite(n) && n > 0 ? n : DEFAULT_RESOLVE_TIMEOUT_MS);
-}
 
 /** The cache key for a session: the checkout's root, or — outside a checkout
  *  — the named repository (`resolveCodeRepo`), so the hooks and the MCP
@@ -391,20 +414,23 @@ function remoteLines(root) {
   return out;
 }
 
-/** owner/name as the remote spells it (the primer prints it); "" if none. */
+/** owner/name as the remote spells it (the primer prints it), read from the
+ *  shapes `repoSlug` reads; "" if none. */
 function displaySlug(remoteUrl) {
   const m = String(remoteUrl || "")
     .trim()
+    .replace(/\/+$/, "")
     .replace(/\.git$/, "")
     .match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}` : "";
 }
 
-/** A remote on github.com whose path is the owner and the name: a URL or
- *  `[user@]github.com:owner/name`. The host may be `ssh.github.com` or
- *  `www.github.com`, which the server reads as github.com too. */
+/** A remote on github.com whose path is the owner and the name, with or
+ *  without a trailing `/`: a URL or `[user@]github.com:owner/name`. The host
+ *  may be `ssh.github.com` or `www.github.com`, which the server reads as
+ *  github.com too. */
 const GITHUB_REMOTE =
-  /^(?:(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+\/[^/]+$/i;
+  /^(?:(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+\/[^/]+\/*$/i;
 
 /** The candidate as `code.repos` is told it. A remote on github.com is named
  *  with its host (`github.com/owner/name`), which lets the server ask GitHub
@@ -460,6 +486,17 @@ export function checkoutRepoSlugs(root, env = process.env) {
   return checkoutRemotes(root, env).map((r) => r.slug);
 }
 
+/** Each remote's default branch as the checkout knows it
+ *  (`refs/remotes/<remote>/HEAD`), {remote: branch}: one git call. */
+function remoteDefaults(root) {
+  const out = {};
+  for (const line of git(["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/*/HEAD"], root).split("\n")) {
+    const m = line.match(/^refs\/remotes\/([^/]+)\/HEAD refs\/remotes\/\1\/(.+)$/);
+    if (m) out[m[1]] = m[2];
+  }
+  return out;
+}
+
 /** The cache entry for a resolved hit, with how it matched. `originAt` is
  *  the `origin` remote's `host/path`. */
 function hitEntry(ts, match, st, originAt) {
@@ -471,6 +508,11 @@ function hitEntry(ts, match, st, originAt) {
     namespace: hit.namespace,
     repo: hit.repo || "",
     branch: hit.branch || "",
+    // The repository's default branch as the server names it, and the remote
+    // the hit was matched through: the code hook's unchanged check takes its
+    // base commit from that remote's copy of `branch`.
+    defaultBranch: String(hit.default_branch || ""),
+    remoteName: remoteNameOf(match.via),
     prefixes: st?.path_prefixes || [],
     asOf: st?.git_head || hit.git_head || "",
     fetchedAt: st?.clone_fetched_at || "",
@@ -626,13 +668,15 @@ export async function lookupIndexedRepo(root, opts = {}) {
   }
   try {
     const timeoutMs = Math.max(MIN_STATUS_MS, since + budget - Date.now());
-    return await askIndexedRepo(root, remotes, bearer, { ...opts, timeoutMs });
+    return await askIndexedRepo(root, remotes, bearer, { ...opts, timeoutMs, boundMs: budget });
   } finally {
     if (mine) removeFile(claimPath(key, tmp, asked));
   }
 }
 
-/** The lookup's requests, and its cache write. */
+/** The lookup's requests, and its cache write. `timeoutMs` bounds the
+ *  requests; `boundMs`, the whole lookup's bound (unset, the requests'), is
+ *  what an unresolved entry keeps. */
 async function askIndexedRepo(
   root,
   remotes,
@@ -645,11 +689,13 @@ async function askIndexedRepo(
     serverUrl = undefined,
     post = postBounded,
     timeoutMs = undefined,
+    boundMs = undefined,
     cache = true,
   } = {},
 ) {
   const slugs = remotes.map((r) => r.slug);
   const branch = root ? git(["rev-parse", "--abbrev-ref", "HEAD"], root) : "";
+  const localDefaults = root ? remoteDefaults(root) : {};
   const started = now();
   let entry = { ts: started, indexed: false };
   if (slugs.length && bearer) {
@@ -662,18 +708,23 @@ async function askIndexedRepo(
     const budget = timeoutMs ?? resolveTimeoutMs(env);
     const deadline = Date.now() + budget;
     const full = remotes.filter((r) => r.slug.includes("/")).map((r) => r.stated);
+    // Read from the token itself, unverified: it only picks the refusal's words. A token
+    // minted for its creator's own subject has one set of rows, as `code.repos` reads it.
+    const { sub, creator } = decodeTokenClaims(bearer);
+    const delegated = Boolean(creator) && creator !== sub;
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, serverUrl, timeoutMs: budget });
-    let match = candidateLookupOutcome(repos, remotes, branch);
+    let match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
       // A bare configured name needs the whole readable listing to match on.
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       repos = await post("code.repos", { consumer, repos: [] }, { token: bearer, serverUrl, timeoutMs: left });
-      match = candidateLookupOutcome(repos, remotes, branch);
+      match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     }
     if (match.unresolved) {
       // `by` names the hook whose lookup went unanswered: the prompt hook asks
-      // again after one a session made as it started, and after no other.
-      entry = { ts: now(), indexed: false, unresolved: true, by: consumer };
+      // again after one a session made as it started. `boundMs` is how long
+      // it had: a hook with a longer bound asks again (`standsFor`).
+      entry = { ts: now(), indexed: false, unresolved: true, by: consumer, boundMs: boundMs ?? budget };
     } else if (match.hit) {
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       const status = await post(
@@ -704,7 +755,8 @@ async function askIndexedRepo(
 
 /**
  * Resolve (and cache) the indexed repository for the checkout at `root`:
- * the shared cache, else `lookupIndexedRepo`. Every hook that needs the
+ * the shared cache where its entry stands for this caller's bound
+ * (`standsFor`), else `lookupIndexedRepo`. Every hook that needs the
  * checkout's index (shunt, MCP headers, primer, blast radius, prompt pack,
  * test gate) goes through here, so they agree.
  * `post` and `token` are injectable for tests.
@@ -714,7 +766,7 @@ export async function resolveIndexedRepo(root, opts = {}) {
   if (!key) return { ts: Date.now(), indexed: false };
   const asked = { serverUrl: opts.serverUrl, token: opts.token };
   const cached = readCache(key, (opts.now || Date.now)(), opts.tmp || os.tmpdir(), asked);
-  if (cached) return cached;
+  if (cached && standsFor(cached, opts.timeoutMs ?? resolveTimeoutMs(opts.env || process.env))) return cached;
   return (await lookupIndexedRepo(root, opts)).entry;
 }
 

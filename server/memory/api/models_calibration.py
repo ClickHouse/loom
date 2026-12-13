@@ -55,3 +55,12 @@ class CalibrationGetOutput(BaseModel):
     similar_pairs_n: int = Field(default=0)
     # Distractor pairs the probe embedded; 0 when `source` is `scalar`.
     distractor_pairs_n: int = Field(default=0)
+
+    # Cosine at or above which `memory.instructions_plan` lists a rule as close to a file
+    # line instead of adding it: max(`rule_paraphrase_p10`, `rule_distractor_p90` + 0.02);
+    # 0 without a probe.
+    instruction_close_threshold: float = Field(default=0.0)
+    # 10th percentile cosine of instruction-file rules against reworded memories of them.
+    rule_paraphrase_p10: float = Field(default=0.0)
+    # 90th percentile cosine of two different rules of one instruction file.
+    rule_distractor_p90: float = Field(default=0.0)

@@ -3,7 +3,9 @@ ClickHouse: the four write ops store the two fields in the document's metadata, 
 `source_link` and `dated_at` columns read them there on the document row and on its
 chunks, a write that omits a field stores a document without it, a refused field
 writes nothing, and eight concurrent upserts of one address leave the link of the
-version that is live."""
+version that is live. `knowledge.get` and `knowledge.list` answer both fields, the same
+on each, through a metadata edit, a reindex, a rechunk, a move and a restore, and while
+eight upserts of one address run."""
 
 from __future__ import annotations
 
@@ -295,3 +297,150 @@ async def test_eight_writers_of_one_address_leave_one_link(
         winner["source_link"],
         dated,
     )
+
+
+async def _read(
+    c: httpx.AsyncClient, org: str, uri: str, *, namespace: str = NS, **listing: Any
+) -> tuple[str | None, str | None] | None:
+    """The (link, date) `knowledge.get` and `knowledge.list` both answer for `uri`, or
+    None when neither read finds it. Fails when the two reads differ."""
+    scope = {"org": org, "namespace": namespace}
+    got = await c.post("/v1/knowledge.get", json={**scope, "source_uri": uri})
+    listed = await c.post("/v1/knowledge.list", json={**scope, "uri_prefix": [uri], **listing})
+    assert got.status_code == 200 and listed.status_code == 200, (got.text, listed.text)
+    document = got.json()
+    rows = [r for r in listed.json()["rows"] if r["source_uri"] == uri]
+    if not document["found"]:
+        assert rows == [], "the list serves a document the get does not find"
+        return None
+    [row] = rows
+    served = (document["source_link"], document["source_modified_at"])
+    assert (row["source_link"], row["source_modified_at"]) == served, (document, row)
+    return served
+
+
+async def _rechunk(org: str, uri: str) -> dict[str, Any]:
+    """`loom rechunk` of one document, in this process as the command runs it."""
+    from server.cli.ops import rechunk_namespace
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        return await rechunk_namespace(org, NS, source_uri=uri)
+    finally:
+        await ch.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_get_and_list_return_both_after_rechunk_move_and_restore(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when `knowledge.get` or a `knowledge.list` row drops the link or the date,
+    when the two reads differ, when a metadata edit, a reindex, a rechunk, a move or a
+    restore loses either, when a projected list row leaves them out, or when a stored
+    link that is not https is served. Seven writes: the namespace's write bucket holds
+    ten."""
+    org = unique_org("source-fields")
+    both = (LINK, STORED)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await _op(
+            c,
+            "knowledge.add",
+            org,
+            source_uri="plan",
+            title="Plan",
+            content="The retention plan. " * 40,
+            source_link=LINK,
+            source_modified_at=SENT,
+        )
+        assert await _read(c, org, "plan") == both
+        # A projected row carries both, named or not.
+        assert await _read(c, org, "plan", fields=["title"]) == both
+        assert await _read(c, org, "plan", fields=["source_link", "source_modified_at"]) == both
+
+        await _op(c, "knowledge.update_metadata", org, source_uri="plan", title="Retention")
+        assert await _read(c, org, "plan") == both
+        await _op(c, "knowledge.update_metadata", org, source_uri="plan", tags=["a"], reindex=True)
+        assert await _read(c, org, "plan") == both
+
+        rechunked = await _rechunk(org, "plan")
+        assert (rechunked["rechunked"], rechunked["failed"]) == (1, []), rechunked
+        assert await _read(c, org, "plan") == both
+
+        moved = await _op(c, "knowledge.move", org, to_namespace="archive", source_uris=["plan"])
+        assert [m["moved"] for m in moved["results"]] == [True], moved
+        assert await _read(c, org, "plan") is None
+        assert await _read(c, org, "plan", namespace="archive") == both
+        restored = await _op(c, "knowledge.restore", org, source_uri="plan")
+        assert restored["restored"], restored
+        assert await _read(c, org, "plan") == both
+
+        # A metadata written whole may name any text under the two keys: the document
+        # keeps it, and neither read serves a link no reader may be shown.
+        held = {"source_link": "http://pages.example.com/page-1", "source_modified_at": STORED}
+        await _op(c, "knowledge.add", org, source_uri="plain", content="Notes.", metadata=held)
+        assert _stored(ch_client, org, "plain")["source_link"] == held["source_link"]
+        assert await _read(c, org, "plain") == (None, STORED)
+        await _op(c, "knowledge.add", org, source_uri="bare", content="No source.")
+        assert await _read(c, org, "bare") == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_get_and_list_agree_during_eight_upserts_of_one_address(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Eight concurrent upserts of one address, each with its own link and date, read
+    while they run: fails when `knowledge.get` or `knowledge.list` answers the link of
+    one version with the date of another, when a get's link is not the one its
+    version's writer sent, or when the two reads name different links once the writes
+    are over."""
+    org = unique_org("source-fields")
+    writers = [
+        (f"https://pages.example.com/writer-{i}", f"2024-05-0{i + 1}T00:00:00+00:00")
+        for i in range(8)
+    ]
+    scope = {"org": org, "namespace": NS}
+    seen: list[tuple[str, tuple[str | None, str | None]]] = []
+
+    async def read(c: httpx.AsyncClient) -> None:
+        got, listed = await asyncio.gather(
+            c.post("/v1/knowledge.get", json={**scope, "source_uri": "plan"}),
+            c.post("/v1/knowledge.list", json={**scope, "uri_prefix": ["plan"]}),
+        )
+        assert got.status_code == 200 and listed.status_code == 200, (got.text, listed.text)
+        rows = [got.json()] if got.json()["found"] else []
+        for row in [*rows, *listed.json()["rows"]]:
+            seen.append((row.get("doc_id") or "", (row["source_link"], row["source_modified_at"])))
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        results = await asyncio.gather(
+            *(
+                _post(
+                    c,
+                    "knowledge.upsert",
+                    org,
+                    source_uri="plan",
+                    content=f"draft {i}",
+                    source_link=link,
+                    source_modified_at=date,
+                )
+                for i, (link, date) in enumerate(writers)
+            ),
+            *(read(c) for _ in range(8)),
+        )
+        answers = results[:8]
+        assert {r.status_code for r in answers} <= {200, 409}, [r.text for r in answers]
+        wrote = {
+            r.json()["doc_id"]: w
+            for r, w in zip(answers, writers, strict=True)
+            if r.status_code == 200
+        }
+        assert wrote
+        # Every read named one writer's link with that writer's date, and a get named
+        # the pair of the version it served.
+        for doc_id, pair in seen:
+            assert pair in writers, pair
+            assert not doc_id or wrote[doc_id] == pair, (doc_id, pair)
+        live = _stored(ch_client, org, "plan")
+        assert await _read(c, org, "plan") == wrote[live["doc_id"]]

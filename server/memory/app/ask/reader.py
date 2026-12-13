@@ -27,7 +27,6 @@ class _AskReader:
     question: str
     answer_chars: int
     hedge_ident: str
-    as_of: Any
     stage: str
     recent_block: str
     presupposition: bool
@@ -50,7 +49,6 @@ class _AskReader:
         return dict(
             raw_evidence=self.order_turns_text,
             hedge_ident=self.hedge_ident,
-            as_of=self.as_of,
             stage=self.stage,
             recent_block=self.recent_block,
             presupposition=self.presupposition,

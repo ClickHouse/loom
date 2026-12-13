@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installApi, NAMESPACE, ROUTES, SMALL_SEED, TASK_INBOX } from "./fixtures";
+import { HEALTH_WARNING, installApi, NAMESPACE, ROUTES, SMALL_SEED, TASK_INBOX } from "./fixtures";
 
 // Every focus ring fits inside each box that clips it; after Tab a scroll box counts its whole
 // scrollable area, after an arrow key only its visible area.
@@ -457,6 +457,16 @@ for (const phone of [false, true]) {
       });
     }
 
+    test("a health warning's banner: every focus ring is drawn whole", async ({ page }) => {
+      await installApi(page, { memoryRows: 8 });
+      await page.route("**/v1/health", (r) => r.fulfill({ json: HEALTH_WARNING }));
+      await page.goto("/memories");
+      await expect(page.getByTestId("problems-banner")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      await page.waitForFunction(() => document.getAnimations().length === 0);
+      await expectWhole(page, "/memories banner", { targets: ["[data-testid='problems-banner'] summary"] });
+    });
+
     test("Namespaces in your org with a member's guide summary: every focus ring is drawn whole", async ({ page }) => {
       // A member of team-002, the last row, which carries a guide summary: its link sits
       // above the row's open button and truncates its own text. The walk arrows down the
@@ -596,7 +606,7 @@ for (const phone of [false, true]) {
 
     // Two lists whose last control is not an arrow-key item, at the list's clipped bottom edge.
     const owned = { ...ns(NAMESPACE, "memory"), role: "admin" };
-    const pending = { ...ns("team-notes", "memory"), role: "viewer", status: "pending", pending_role: "writer" };
+    const pending = { ...ns("team-notes", "memory"), role: "viewer", status: "active", pending_role: "writer" };
     for (const [list, mine, last] of [
       ["ends on a pending request", [owned, pending], "pending writer"],
       ["has nothing joined", [owned], "Find public namespaces"],

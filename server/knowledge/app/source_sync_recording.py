@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.clients import recording
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import KnowledgeSource, json_object
@@ -261,6 +261,8 @@ async def _fetch_and_write(
     await sync.require_current(src)
     try:
         written = await sync.write_document(src, f, f["uri"], text, ingested_format="transcript")
+    except ChecksRequiredError as e:
+        return sync.hold_for_checks(f, result, e)
     except ValidationError as e:
         # The write refuses this transcript whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"

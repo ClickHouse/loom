@@ -13,15 +13,18 @@ let the two go out of sync.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core.ch_writes import mirrored_insert_settings
+from server.core.hashing import served_row_value, sha256_value
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.search_types import SHARED_AGENT
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
 # Every persisted column of loom.shared, in DDL order. `ch.insert` takes its
 # column list from the row, and FINAL serves the DDL default of a column the
@@ -55,7 +58,11 @@ async def insert_shared_row(
     """Insert one full loom.shared version row: promote (a new row) and
     demote (the live row again with `tombstoned_at` set and a higher
     version). A row missing a persisted column, or naming an unknown one,
-    raises ValueError before anything is written."""
+    raises ValueError before anything is written.
+
+    `loom.shared_versions_mv` copies each inserted row to the history of shared copies,
+    so the insert is committed with `mirrored_insert_settings`: a retried block lands
+    in the history once."""
     missing = sorted(set(SHARED_PERSISTED_COLS) - set(row))
     unknown = sorted(set(row) - set(SHARED_PERSISTED_COLS))
     if missing or unknown:
@@ -69,16 +76,10 @@ async def insert_shared_row(
     if row.get("tombstoned_at") is not None:
         async with shared_retirement(ch, row) as publish:
             if publish:
-                await ch.insert(
-                    "loom.shared", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
-                )
+                await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
         return
     assert_shared_publication(row)
-    await ch.insert(
-        "loom.shared",
-        [row],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
+    await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
 
 
 async def insert_shared_embedding(
@@ -94,15 +95,19 @@ async def insert_shared_embedding(
     a raw dict leaves the app-side lemma column empty (the lemma lexical leg
     never finds the row) and every unnamed column at its DDL default.
     """
+    from server.memory.store import vector_index
     from server.memory.store.rows import build_embedding_row
 
     ch = ch or _default_client()
     from server.memory.store.refusals import assert_shared_publication
 
     assert_shared_publication(row, vector=True)
+    built = build_embedding_row(**row)
+    targets = await vector_index.read_targets([built])
+    await vector_index.write_index_rows([built], targets, ch=ch)  # the vector copy first
     await ch.insert(
         "loom.memory_embeddings",
-        [build_embedding_row(**row)],
+        [built],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 
@@ -112,7 +117,6 @@ async def shared_embedding_source(
 ) -> tuple[dict[str, Any], Any, set[str]] | None:
     """The complete approved source behind this shared cache row, if it still agrees."""
     from server.core import pg
-    from server.core.hashing import served_row_value, sha256_value
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.promotion_source import promotion_keys, promotion_users
     from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -193,6 +197,34 @@ async def repair_shared_embeddings(
             mark(False)
             written.append(row)
     return written
+
+
+async def guidance_heads(
+    org: str, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Current lifecycle of shared rows named by the authorized search window."""
+    if not keys:
+        return {}
+    rows = await query_all_sliced(
+        _default_client(),
+        f"""
+        SELECT namespace, memory_key, value, version, superseded_by, tombstoned_at
+        FROM loom.shared FINAL
+        PREWHERE org = {{org:String}}
+          AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
+    )
+    # The body a shared hit serves is hashed as `shared_embedding_source` hashes it.
+    return {
+        (str(r["namespace"]), str(r["memory_key"])): {
+            **{k: v for k, v in r.items() if k != "value"},
+            "content_sha256": sha256_value(served_row_value(r)),
+        }
+        for r in rows
+    }
 
 
 async def fetch_shared(

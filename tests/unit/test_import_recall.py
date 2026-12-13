@@ -385,6 +385,52 @@ def test_cmd_import_recall_executes_plan_with_mocked_writer(tmp_path, monkeypatc
     assert ops.count("conversation.append") == 4
 
 
+def test_a_suite_refusal_is_printed_and_the_exit_code_is_1(tmp_path, monkeypatch, capsys) -> None:
+    """Fails when a write a required regression suite refused ends the run, is not
+    printed with the hash to record results under, or leaves the exit code 0."""
+    from server.core.errors import ChecksRequiredError
+    from server.memory.domain.suite_gate import Held
+
+    p = tmp_path / "recall.sqlite"
+    _build_fixture(str(p))
+    calls: list[str] = []
+    refused: list[str] = []
+
+    async def _writer(op, payload):
+        calls.append(op)
+        if op == "memory.set" and not refused:
+            key = payload["memory_key"]
+            refused.append(key)
+            identity = ("o", "n", "recall", "-", "-", key)
+            held = Held(key, "deploys", 3, "missing", 0, 0, 0, "c" * 64, False, identity)
+            raise ChecksRequiredError([held]).mark_value_carried()
+
+    async def _close():
+        pass
+
+    async def _make_writer(args):
+        return _writer, _close
+
+    monkeypatch.setattr("server.cli.import_recall._recall_make_writer", _make_writer)
+
+    class _Args:
+        sqlite = str(p)
+        org = "o"
+        namespace = "n"
+        agent = "recall"
+        base_url = None
+        token = None
+        dry_run = False
+
+    assert _cmd_import_recall(_Args()) == 1
+    # The writes after the refused one still went out.
+    assert calls.count("memory.set") == 2 and calls.count("conversation.append") == 4
+    printed = capsys.readouterr()
+    assert f"'{refused[0]}' is held by required regression suite 'deploys'" in printed.err
+    assert "content hash " + "c" * 64 in printed.err
+    assert "1 failed" in printed.out
+
+
 def test_cmd_import_recall_dry_run_writes_nothing(tmp_path, monkeypatch) -> None:
     p = tmp_path / "recall.sqlite"
     _build_fixture(str(p))

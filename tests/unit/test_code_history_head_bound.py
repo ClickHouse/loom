@@ -262,6 +262,17 @@ async def test_a_read_of_the_whole_ledger_lifts_the_bound() -> None:
 
 @local
 @pytest.mark.asyncio
+async def test_a_history_read_before_a_time_keeps_the_prs_merged_before_it() -> None:
+    repo = _repo()
+    naive = _merged_at(3).replace(tzinfo=None)
+    rows = await repo.pr_history_for(
+        ORG, NS, paths=["src/x.py"], limit=10, within_head=False, before=naive
+    )
+    assert _numbers(rows) == [1, 2]
+
+
+@local
+@pytest.mark.asyncio
 async def test_the_newest_merge_among_commits_is_read_in_the_ledgers_clock() -> None:
     repo = _repo()
     merged = int(_merged_at(2).timestamp())
@@ -378,6 +389,19 @@ async def test_an_earlier_checkout_is_bound_before_the_changes_merged_after_it(
     assert repo.state[HISTORY_UNTIL_KEY] == {"value": str(_COMMITTED + 1), "detail": first}
 
 
+@pytest.mark.asyncio
+async def test_bound_of_takes_the_newest_ledger_merge_else_the_heads_time() -> None:
+    """The head's first-parent commits are given, head first, so no mirror is read. The
+    newest merge the ledger records among them bounds the head; a chain the ledger
+    names no commit of is bound by the head's committer time."""
+    head, parent, root = "c" * 40, "b" * 40, "a" * 40
+    chain = [(head, _COMMITTED + 7200), (parent, _COMMITTED + 3600), (root, _COMMITTED)]
+    merged = {parent: _COMMITTED + 3640, root: _COMMITTED + 9}
+    cfg = _cfg("")
+    assert await history_bound.bound_of(cfg, _Ledger(head, merged), chain) == _COMMITTED + 3640
+    assert await history_bound.bound_of(cfg, _Ledger(head, {}), chain) == _COMMITTED + 7200
+
+
 @local
 @pytest.mark.asyncio
 async def test_the_row_a_pass_writes_bounds_the_reads_of_the_same_store(
@@ -434,6 +458,54 @@ async def test_publishing_never_fails_the_pass(chain: tuple[str, list[str]]) -> 
             raise RuntimeError("no ClickHouse")
 
     await history_bound.publish(_cfg(git_dir), _Down(head, {}))
+
+
+@pytest.mark.parametrize("history", ["local", "none"])
+@pytest.mark.asyncio
+async def test_a_host_without_the_mirror_directory_publishes_nothing_and_logs_no_warning(
+    chain: tuple[str, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    history: str,
+) -> None:
+    """The mirror directory is not on this host, under either LOOM_GIT_HISTORY: no git
+    is started, and the row is left as it was for a pass on a host that has the mirror,
+    with nothing logged."""
+    from server.code.app.index import gitrepo
+    from server.settings import settings
+
+    _, (_, _, head) = chain
+    started: list[str] = []
+
+    async def chain_of(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
+        started.append(git_dir)
+        raise AssertionError("git started on a host without the mirror")
+
+    monkeypatch.setattr(gitrepo, "first_parent_times", chain_of)
+    monkeypatch.setattr(settings, "git_history", history)
+    repo = _Ledger(head, {head: _COMMITTED + 2 * 3600 + 5})
+    with caplog.at_level("WARNING", logger="loom.code_index.history_bound"):
+        await history_bound.publish(_cfg(str(tmp_path / "absent.git")), repo)
+    assert started == [] and repo.writes == 0 and HISTORY_UNTIL_KEY not in repo.state
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_keeps_no_mirrors_publishes_from_the_directory_it_holds(
+    chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LOOM_GIT_HISTORY=none is about the host's history reads. The ingest pass clones
+    and reads its mirror under either value, and the bound of the head it indexed is
+    part of what it writes: the directory alone decides."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "git_history", "none")
+    git_dir, (_, _, head) = chain
+    landed = _COMMITTED + 2 * 3600 + 5
+    repo = _Ledger(head, {head: landed})
+    await history_bound.publish(_cfg(git_dir), repo)
+    assert repo.state[HISTORY_UNTIL_KEY] == {"value": str(landed), "detail": head}
 
 
 @pytest.mark.asyncio

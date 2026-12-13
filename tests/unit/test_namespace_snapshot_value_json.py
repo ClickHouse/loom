@@ -14,6 +14,7 @@ bytes back. CH-free.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -33,6 +34,7 @@ from server.identity.app import namespace_snapshot as ns
 from server.memory import store as mr
 from server.memory.app import snapshot_rows
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
+from tests.unit.test_head_state_stored_text import _deepest_parsed, _nested
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -362,6 +364,122 @@ def test_a_restore_refuses_what_a_column_cannot_hold_before_it_writes(
     ):
         with pytest.raises(ValidationError):
             snapshot_rows.checked_rows([_restored(**bad)])
+
+
+# `value` texts nested past the depth the reads' parser reaches, closed and not.
+_TOO_DEEP = {
+    "arrays": "[" * 20_000 + "]" * 20_000,
+    "objects": '{"a":' * 20_000 + "1" + "}" * 20_000,
+    "unterminated": "[" * 20_000,
+}
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("value_json", ["{}", '{"a":1}'])
+@pytest.mark.parametrize("shape", sorted(_TOO_DEEP))
+def test_a_restore_refuses_a_value_nested_deeper_than_a_read_parses(
+    monkeypatch: pytest.MonkeyPatch, shape: str, value_json: str, postgres: bool
+) -> None:
+    """Fails when a restore accepts a `value` text the reads' parser raises on for its
+    depth, beside either JSON column, under either authority: the refusal names the
+    memory by id and key."""
+    from server.core import pg
+    from server.core.errors import ValidationError
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    with pytest.raises(ValidationError) as refused:
+        snapshot_rows.checked_rows([_restored(value=_TOO_DEEP[shape], value_json=value_json)])
+    assert str(refused.value) == (
+        "memory 33333333-3333-3333-3333-333333333333 ('k'): its value is nested deeper "
+        "than Loom reads"
+    )
+
+
+def test_a_restore_refuses_a_value_within_the_headroom_of_the_parser_s_depth() -> None:
+    """Fails when the check parses the text as it is: the deepest text the parser accepts
+    here raises at a read made further down the stack, and from the sorted dump of its
+    object. That text and one 60 levels shallower are refused; one 80 levels shallower is
+    stored as given, read, compared and hashed."""
+    from server.core.errors import ValidationError
+    from server.core.hashing import sha256_value
+    from server.memory.store import rows
+
+    accepted = _deepest_parsed()
+    for depth in (accepted, accepted - 60):
+        with pytest.raises(ValidationError):
+            snapshot_rows.checked_rows([_restored(value=_nested(depth), value_json='{"a":1}')])
+    text = _nested(accepted - 80)
+    (row,) = snapshot_rows.checked_rows([_restored(value=text, value_json='{"a":1}')])
+    assert row["value"] == text
+    read = rows._hydrate(row)
+    assert rows.compared_value(read) == text
+    # The sorted compact dump of the object is the text.
+    assert sha256_value(read.value) == hashlib.sha256(text.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Alice likes coffee", '"v"', "[" * 200 + "]" * 200, "[" * 200],
+    ids=["raw-text", "json-string", "200-arrays", "200-unterminated"],
+)
+def test_a_restore_keeps_a_value_a_read_parses(value: str) -> None:
+    """Fails when the depth check refuses or rewrites a text the reads serve: one that is
+    not JSON, a JSON string, a text nested far below the parser's depth."""
+    (row,) = snapshot_rows.checked_rows([_restored(value=value)])
+    assert row["value"] == value
+
+
+def test_the_depth_check_passes_an_empty_text() -> None:
+    """Fails when the check refuses a memory with no value text, which an import's merge
+    hands it as the bundle holds it: the checks after it judge that row."""
+    snapshot_rows.refuse_unreadable_value("", memory_id="m", memory_key="k")
+
+
+@pytest.mark.asyncio
+async def test_a_restore_holding_a_value_nested_too_deep_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the depth check runs after a write: a restore refused for one memory's
+    value among good ones leaves no namespace row, grant, memory or audit row, where the
+    same payload without that value writes each of them."""
+    from server.core.errors import ValidationError
+    from server.observability import audit
+
+    rows = [_ch_row(name, raw_json_column=False) for name in sorted(_CASES)]
+    for i, r in enumerate(rows):
+        r["memory_id"] = f"00000000-0000-0000-0000-00000000000{i + 1}"
+        r["memory_key"] = f"k{i + 1}"
+    ch = _wire(monkeypatch, rows)
+    audited: list[str] = []
+
+    async def emit_strict(**event: Any) -> str:
+        audited.append(event["event_type"])
+        return ""
+
+    monkeypatch.setattr(audit, "emit_strict", emit_strict)
+    payload = await ns.handle_namespace_snapshot(_snapshot_input())
+    restore = NamespaceRestoreInput(
+        org="clickhouse", target_namespace="ops-alerts-copy", payload=payload
+    )
+
+    ch.inserts.clear()
+    audited.clear()
+    await ns.handle_namespace_restore(restore)
+    assert {table for table, _ in ch.inserts} == {
+        "loom.namespaces",
+        "loom.namespace_grants",
+        "loom.memory",
+    }
+    assert audited == ["namespace.restore"]
+
+    ch.inserts.clear()
+    audited.clear()
+    payload.memories[1] = payload.memories[1].model_copy(update={"value": _TOO_DEEP["arrays"]})
+    with pytest.raises(ValidationError) as refused:
+        await ns.handle_namespace_restore(restore)
+    assert refused.value.status_code == 422
+    assert "00000000-0000-0000-0000-000000000002 ('k2')" in str(refused.value)
+    assert ch.inserts == [] and audited == []
 
 
 @pytest.mark.parametrize("snapshot_id", ["", "snap-1"])

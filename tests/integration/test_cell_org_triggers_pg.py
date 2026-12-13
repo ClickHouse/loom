@@ -173,25 +173,32 @@ async def test_an_unmarked_session_is_refused_an_unheld_org_on_an_enforced_cell(
 
 
 @pytest.mark.asyncio
-async def test_a_marked_session_writes_every_org_and_keeps_its_marker_through_release() -> None:
-    import asyncpg
+async def test_a_marked_session_writes_every_org_and_keeps_its_marker_through_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loom's pool with LOOM_CELL set: the release ends only the transaction, so the one
+    pooled connection keeps the startup marker for the next block."""
+    from server.settings import settings
 
     async with _cell("enforced") as (dsn, conn):
         await cell_triggers.ensure(conn)
         await conn.execute(_INSERT, "unheld-org", "marked")
-        pool = await asyncpg.create_pool(
-            dsn, min_size=1, max_size=1, server_settings={"loom.tenancy_checked": "on"}
-        )
+        await pg.close_pool()
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "cell", "eu-1")
+        monkeypatch.setattr(settings, "pg_pool_min_size", 1)
+        monkeypatch.setattr(settings, "pg_pool_max_size", 1)
+        monkeypatch.setattr(pg, "_expected", None)
         try:
-            async with pool.acquire() as c:
-                await c.execute(_INSERT, "other-unheld", "a")
-            async with pool.acquire() as c:  # the same connection, after RESET ALL
-                assert (
-                    await c.fetchval("SELECT current_setting('loom.tenancy_checked', true)") == "on"
-                )
-                await c.execute(_INSERT, "other-unheld", "b")
+            for scope in ("a", "b"):  # "b" runs on the connection "a" released
+                async with pg.connection() as c:
+                    marker = await c.fetchval(
+                        "SELECT current_setting('loom.tenancy_checked', true)"
+                    )
+                    assert marker == "on", scope
+                    await c.execute(_INSERT, "other-unheld", scope)
         finally:
-            await pool.close()
+            await pg.close_pool()
 
 
 @pytest.mark.asyncio

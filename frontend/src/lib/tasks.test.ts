@@ -28,11 +28,18 @@ import {
   passesFilters,
   posterKind,
   posterName,
+  menuLabel,
   rel,
+  reminderBrief,
   resolvePolicy,
   sortTasks,
   sublineOf,
   tallyRecord,
+  DIALOG_ACTIONS,
+  GROUPS,
+  REMINDER_KIND,
+  STATUS_META,
+  WAITING_LABEL,
   type Filters,
 } from "./tasks";
 import { attentionByInbox, bellCount } from "./taskBell";
@@ -342,6 +349,163 @@ describe("a drop on a board column", () => {
     expect(dropAction("triage", "in_progress")).toBeNull();
     expect(dropAction("blocked", "waiting")).toBeNull();
     expect(dropAction("done", "todo")).toBeNull();
+  });
+});
+
+describe("the weekly reminder (kind namespace_reminder)", () => {
+  const STATUSES = Object.keys(STATUS_META) as TaskStatus[];
+  /** A brief as the server writes it. */
+  const BRIEF = {
+    objective: "Waiting in support: 3 overdue, 1 due soon, 4 pending proposals (oldest 15 days).",
+    namespace: "support",
+    week: "2027-W03",
+    stewardship: {
+      missing: 0,
+      never_reviewed: 0,
+      out_of_date: 0,
+      correction_requested: 0,
+      needs_evidence: 0,
+      overdue: 3,
+      due: 1,
+      nobody_to_act: 2,
+    },
+    responsible: [
+      { account: "ana@example.com", items: 3 },
+      { account: "lead@example.com", items: 1 },
+    ],
+    accounts: ["ana@example.com", "lead@example.com"],
+    more_accounts: 4,
+    waiting: { drafts_pending: 0, proposals_oldest_days: 15, proposals_pending: 4, reports_open: 1 },
+    url: "https://loom.example/admin/review_queue?namespace=support&tab=stewardship",
+  };
+
+  // Fails when a number is recomputed or relabelled, or the order differs from the brief's.
+  it("a reminder's brief gives the objective, the counts and the accounts", () => {
+    expect(reminderBrief(BRIEF)).toEqual({
+      objective: BRIEF.objective,
+      week: "2027-W03",
+      namespace: "support",
+      counts: [
+        { label: "Overdue", n: 3 },
+        { label: "Due soon", n: 1 },
+        { label: "Nobody to act", n: 2 },
+        { label: "Proposals waiting", n: 4 },
+        { label: "Oldest proposal, days", n: 15 },
+        { label: "Open reports", n: 1 },
+      ],
+      accounts: BRIEF.responsible,
+      moreAccounts: 4,
+      url: BRIEF.url,
+      sources: null,
+    });
+    expect(Object.keys(WAITING_LABEL).sort()).toEqual(Object.keys(BRIEF.waiting).sort());
+  });
+
+  // Fails when a key another build adds is dropped or breaks the panel.
+  it("a waiting key without a label is shown as its name", () => {
+    const { counts } = reminderBrief({ ...BRIEF, stewardship: {}, waiting: { checks_failed: 2, reports_open: 1 } });
+    expect(counts).toEqual([
+      { label: "Open reports", n: 1 },
+      { label: "checks failed", n: 2 },
+    ]);
+  });
+
+  // Fails when the deletion time is listed as a count of sources, the count is listed twice,
+  // or the time is not the brief's epoch second.
+  it("the two source keys leave the count rows and give one sentence's parts", () => {
+    const due = Date.UTC(2027, 0, 20, 9, 30) / 1000;
+    const said = reminderBrief({
+      ...BRIEF,
+      stewardship: {},
+      waiting: { reports_open: 1, sources_delete_at: due, sources_withheld: 2 },
+    });
+    expect(said.counts).toEqual([{ label: "Open reports", n: 1 }]);
+    expect(said.sources).toEqual({ withheld: 2, deleteAt: "2027-01-20T09:30:00.000Z" });
+  });
+
+  // Fails when a missing or unreadable time is drawn as a date.
+  it("a count without a date gives no date", () => {
+    const sources = (waiting: Record<string, unknown>) => reminderBrief({ waiting }).sources;
+    expect(sources({ sources_withheld: 1 })).toEqual({ withheld: 1, deleteAt: null });
+    for (const at of [0, -5, "1800000000", null, Number.NaN, 1e18])
+      expect(sources({ sources_withheld: 3, sources_delete_at: at })).toEqual({ withheld: 3, deleteAt: null });
+  });
+
+  // Fails when a time alone says a source is withheld, or is listed as a count.
+  it("a date without a count gives nothing", () => {
+    for (const withheld of [undefined, 0, "2", -1]) {
+      const said = reminderBrief({ waiting: { sources_withheld: withheld, sources_delete_at: 1800000000 } });
+      expect(said.sources).toBeNull();
+      expect(said.counts).toEqual([]);
+    }
+  });
+
+  // Fails when a zero is drawn as something that waits.
+  it("a count of zero is left out", () => {
+    const { counts } = reminderBrief({
+      stewardship: { overdue: 0, due: 2, nobody_to_act: 0 },
+      waiting: { proposals_pending: 0, drafts_pending: 0 },
+    });
+    expect(counts).toEqual([{ label: "Due soon", n: 2 }]);
+  });
+
+  // Fails when a brief of another shape throws in the panel.
+  it("a malformed brief reads as empty", () => {
+    const empty = {
+      objective: "",
+      week: "",
+      namespace: "",
+      counts: [],
+      accounts: [],
+      moreAccounts: 0,
+      url: "",
+      sources: null,
+    };
+    expect(reminderBrief(null)).toEqual(empty);
+    expect(reminderBrief({})).toEqual(empty);
+    expect(
+      reminderBrief({
+        objective: 7,
+        week: null,
+        namespace: ["support"],
+        stewardship: "overdue",
+        waiting: [1, 2],
+        responsible: [{ account: 3, items: 1 }, "ana@example.com", null, { account: "ana@example.com", items: "many" }],
+        more_accounts: "4",
+        url: {},
+      }),
+    ).toEqual({ ...empty, accounts: [{ account: "ana@example.com", items: 0 }] });
+    expect(reminderBrief({ stewardship: { overdue: "3", due: -1, nobody_to_act: Number.NaN } }).counts).toEqual([]);
+  });
+
+  // Fails when a reminder offers Unblock or Reopen (which queue it for an agent's pull), the
+  // Won't do dialog, or an edit or a reassign the server refuses.
+  it("a reminder offers Dismiss and Cancel while blocked and nothing otherwise", () => {
+    expect(actionsFor("blocked", REMINDER_KIND)).toEqual(["dismiss", "cancel"]);
+    for (const status of STATUSES.filter((s) => s !== "blocked")) expect(actionsFor(status, REMINDER_KIND)).toEqual([]);
+    // Dismiss fires on the click: it asks for no reason.
+    expect(DIALOG_ACTIONS.has("dismiss")).toBe(false);
+    expect(menuLabel("dismiss")).toBe("Dismiss");
+    expect(actionDone("dismiss", "Weekly reminder for support")).toBe("Dismissed “Weekly reminder for support”");
+  });
+
+  // Fails when the reminder's rule leaks into another kind.
+  it("another kind's actions are unchanged", () => {
+    for (const status of STATUSES) {
+      expect(actionsFor(status, "bug_report")).toEqual(actionsFor(status));
+      expect(actionsFor(status, "bug_report")).not.toContain("dismiss");
+    }
+    expect(actionsFor("blocked", "bug_report")).toEqual(["unblock", "wont_do", "cancel", "edit"]);
+    expect(dropAction("blocked", "todo", "bug_report")).toBe("unblock");
+    expect(dropAction("blocked", "closed", "bug_report")).toBe("wont_do");
+  });
+
+  // Fails when a drag can queue a reminder, or a drop on Closed opens the reason dialog.
+  it("a reminder dropped on Closed is dismissed and has no move to To do", () => {
+    expect(dropAction("blocked", "closed", REMINDER_KIND)).toBe("dismiss");
+    for (const to of GROUPS.filter((g) => g !== "closed")) expect(dropAction("blocked", to, REMINDER_KIND)).toBeNull();
+    for (const status of ["wont_do", "cancelled"] as const)
+      for (const to of GROUPS) expect(dropAction(status, to, REMINDER_KIND)).toBeNull();
   });
 });
 

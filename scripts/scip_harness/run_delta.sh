@@ -115,54 +115,56 @@ if [[ "$BASE" == "--full" ]]; then
   reconfigure "full index"
   echo ">> full-index mode: whole compile_commands.json"
   cp build/compile_commands.json "$WORK/compdb.json"
-  git_paths ls-files 'src/*' 'base/*' 'programs/*' >"$WORK/changed.txt"
+  git_paths ls-files -z 'src/*' 'base/*' 'programs/*' >"$WORK/changed.txt"
   : >"$WORK/deleted.txt"
 else
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA"
   # a window that adds a translation unit or edits the build changes what the
   # compile database must list
-  git_paths diff --name-only --no-renames --diff-filter=A --end-of-options "$BASE" "$HEAD_SHA" \
+  git_paths diff --name-only -z --no-renames --diff-filter=A --end-of-options "$BASE" "$HEAD_SHA" \
     >"$WORK/added.txt"
-  if grep -qE '\.(cpp|cc|cxx)$' "$WORK/added.txt" \
-    || grep -qE '(^|/)CMakeLists\.txt$|\.cmake$' "$WORK/changed.txt" "$WORK/deleted.txt"; then
+  if grep -qzE '\.(cpp|cc|cxx)$' "$WORK/added.txt" \
+    || grep -qzE '(^|/)CMakeLists\.txt$|\.cmake$' "$WORK/changed.txt" "$WORK/deleted.txt"; then
     reconfigure "the window adds a translation unit or edits the build"
   fi
 
-  grep -E '\.(cpp|cc|cxx)$' "$WORK/changed.txt" >"$WORK/tus.txt" || true
+  grep -zE '\.(cpp|cc|cxx)$' "$WORK/changed.txt" >"$WORK/tus.txt" || true
   # headers: every TU that includes them (text search on the checkout)
   # `|| true`: a window with no header changes is normal — under
   # pipefail a matchless grep otherwise kills the whole harness with a silent
   # "exit 1" whenever a merge window touches only .cpp files.
-  { grep -E '\.(h|hpp|inl|ipp)$' "$WORK/changed.txt" || true; } | while read -r hdr; do
-    base_hdr=$(basename "$hdr")
-    git_paths grep -l -F -e "$base_hdr" -- 'src/*.cpp' 'programs/*.cpp' 'base/*.cpp' || true
-  done | sort -u >>"$WORK/tus.txt"
-  sort -u "$WORK/tus.txt" -o "$WORK/tus.txt"
+  { grep -zE '\.(h|hpp|inl|ipp)$' "$WORK/changed.txt" || true; } \
+    | while IFS= read -r -d '' hdr; do
+      base_hdr=$(basename "$hdr")
+      git_paths grep -lz -F -e "$base_hdr" -- 'src/*.cpp' 'programs/*.cpp' 'base/*.cpp' || true
+    done | sort -zu >>"$WORK/tus.txt"
+  sort -zu "$WORK/tus.txt" -o "$WORK/tus.txt"
 
-  N_TUS=$(wc -l <"$WORK/tus.txt")
+  N_TUS=$(path_count "$WORK/tus.txt")
   if ((N_TUS > MAX_TUS)); then
     echo ">> $N_TUS TUs exceed cap $MAX_TUS — degrading to changed .cpp only" >&2
-    { grep -E '\.(cpp|cc|cxx)$' "$WORK/changed.txt" || true; } | sort -u >"$WORK/tus.txt"
+    { grep -zE '\.(cpp|cc|cxx)$' "$WORK/changed.txt" || true; } | sort -zu >"$WORK/tus.txt"
     echo ">> skipped header-driven TUs are healed by the next --full run" >&2
   fi
   if [[ ! -s "$WORK/tus.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no C++ TUs changed — nothing to index"
     exit 0
   fi
-  echo ">> $(wc -l <"$WORK/tus.txt") TUs to index"
+  echo ">> $(path_count "$WORK/tus.txt") TUs to index"
   # the delta carries the window's files and every TU re-read for them: an
   # includer of a changed header gets its edges refreshed too
-  sort -u "$WORK/changed.txt" "$WORK/tus.txt" -o "$WORK/changed.txt"
+  sort -zu "$WORK/changed.txt" "$WORK/tus.txt" -o "$WORK/changed.txt"
   # compile_commands.json carries ABSOLUTE paths; git paths are relative —
   # match on suffix (an exact match gave an empty compdb, and scip-clang
   # crashes on a <4-byte input file).
   N_COMPDB=$(
     "$PYTHON" - "$WORK/tus.txt" build/compile_commands.json "$WORK/compdb.json" <<'PYEOF'
-import json, sys
-want = tuple("/" + ln.strip() for ln in open(sys.argv[1]) if ln.strip())
+import json, os, sys
+# the lists are NUL-separated and a name need not be UTF-8: compare the bytes
+want = tuple(b"/" + name for name in open(sys.argv[1], "rb").read().split(b"\0") if name)
 with open(sys.argv[2]) as fh:
-    keep = [e for e in json.load(fh) if want and e["file"].endswith(want)]
+    keep = [e for e in json.load(fh) if want and os.fsencode(e["file"]).endswith(want)]
 with open(sys.argv[3], "w") as fh:
     json.dump(keep, fh)
 print(len(keep))

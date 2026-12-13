@@ -21,6 +21,8 @@ import {
   asksForTests,
   checkPointer,
   codeLookup,
+  historyCue,
+  historyQuery,
   issueShaped,
   lookupBody,
   memoryRequested,
@@ -43,6 +45,8 @@ const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", 
 // tests/unit/test_sdk_pointer_block.py and sdk/typescript/src/pointers.test.ts
 // run the same cases.
 const BLOCKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-block.json", import.meta.url), "utf8"));
+// Prompts that ask about past sessions, and prompts that only look like they do.
+const HISTORY_CUES = JSON.parse(readFileSync(new URL("./fixtures/history-cues.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
@@ -115,6 +119,30 @@ test("a unit of any other file speaks with no definition in the answer", () => {
       assert.equal(speaks([unit(kind, path)]), true, `${kind} ${path}`);
       assert.equal(speaks([unit("other", "setup.py"), unit(kind, path)]), true, `${kind} ${path}`);
     }
+});
+
+test("in C#, PHP, Kotlin and Swift source every unit speaks but the file's preamble", () => {
+  const fixture = "which pytest fixture builds the temporary database";
+  const query = "uploaded files get the wrong permissions";
+  for (const path of INTENT.lane_source_paths) {
+    const at = (kind, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
+    const header = at("file_header", 1, 4);
+    // A class's head and fields: the lane writes the lines between its methods as `other`.
+    const members = at("other", 5, 8);
+    // A file indexed as text is line windows, and each is a place.
+    const windows = [at("other", 1, 30), at("other", 31, 60)];
+    assert.deepEqual(sent(windows), windows, path);
+    assert.equal(speaks([header]), false, path);
+    for (const kind of INTENT.definition_kinds) {
+      const definition = at(kind, 9, 12, "Upload.S3Uploader.Put");
+      assert.deepEqual(sent([header, members, definition]), [members, definition], `${kind} ${path}`);
+    }
+    // The same for a tests request and as a picked answer's first result, where a preamble is no place either.
+    const method = at("function", 9, 12, "Upload.S3Uploader.Put");
+    assert.deepEqual(sent([header, members, method], fixture), [members, method], path);
+    assert.deepEqual(places({ results: [members, method] }, { query, picked: true }), [members, method], path);
+    assert.deepEqual(places({ results: [header, method] }, { query, picked: true }), [], path);
+  }
 });
 
 // The documents of the fixture: by suffix or place, and by a change-log name the index's ranking reads too.
@@ -403,7 +431,7 @@ test("the first result of a picked answer is a place when it is source outside t
   assert.deepEqual(picks([source, skeleton, create], "Derivative reports the wrong kind"), [skeleton, create]);
   assert.deepEqual(picks([source, skeleton, create]), [source, create]);
 
-  // By the model's word: `high` and `medium` send it, `low` nothing, and no word the answer under the plain rules.
+  // By the model's word: `high` and `medium` send it, `low` none, and no word the answer under the plain rules.
   const report = "why do uploaded files get the wrong permissions";
   const body = searchBody({ org: "o", namespace: "code-x" }, report, { token: "" });
   assert.equal(body.rerank, PICK);
@@ -1055,7 +1083,7 @@ test("a picked answer is sent by the model's word: high and medium its first thr
     assert.deepEqual(block.pointers, results.slice(0, 3), word);
     assert.match(block.text, /src\/upload3\.py:10-14 send3$/, word);
   }
-  // the model says probably none of its picks is the place: nothing is sent, the ranking it replaced included
+  // the model says probably none of its picks is the place: none is sent, the ranking it replaced included
   assert.deepEqual(sent(answer("low")), { pointers: [], text: "" });
   // no word (no pick model, a skipped, cut or failed call): the answer as served, under the plain rules
   for (const word of ["", undefined]) assert.deepEqual(sent(answer(word)).pointers, results, String(word));
@@ -1172,4 +1200,33 @@ test("the cause sentence is the last line of a block built from a high pick, and
   assert.deepEqual(block.pointers, [results[0], results[2]]);
   assert.equal(block.text, `${text(answer("high", undefined, tested))}\n${LABEL} ${cause}`);
   assert.doesNotMatch(block.text, /test_upload2/);
+});
+
+test("a history cue is a prompt about past sessions, and a present-tense question is none", () => {
+  assert.equal(HISTORY_CUES.match.length, 20);
+  assert.equal(HISTORY_CUES.no_match.length, 22);
+  assert.ok(HISTORY_CUES.no_match.includes("why did I get this error"));
+  for (const prompt of HISTORY_CUES.match) assert.equal(historyCue(prompt), true, prompt);
+  for (const prompt of HISTORY_CUES.no_match) assert.equal(historyCue(prompt), false, prompt);
+});
+
+test("a history cue is no memory request: the code pointers search the prompt as any other", () => {
+  for (const prompt of [
+    "have we seen this ECONNRESET error before?",
+    "why did we drop Redis from the cache layer",
+    // A task that names a last time is no cue either.
+    "store the last time the user logged in in the session table",
+  ]) {
+    assert.equal(memoryRequested(prompt), false, prompt);
+    assert.deepEqual(codeLookup(prompt), { op: "code.search", prompt }, prompt);
+  }
+});
+
+test("historyQuery drops every cue phrase and keeps the topic", () => {
+  assert.equal(historyQuery("why did we drop Redis"), "drop Redis");
+  assert.equal(historyQuery("Why did we pin the parser last time?"), "pin the parser ?");
+  assert.equal(historyQuery("Have we ever seen this ECONNRESET error?"), "this ECONNRESET error?");
+  // A prompt without a cue is its search query; one of cue phrases alone has no search words.
+  assert.equal(historyQuery("why does this test fail"), searchQuery("why does this test fail"));
+  assert.equal(historyQuery("why did we, last time?"), "");
 });

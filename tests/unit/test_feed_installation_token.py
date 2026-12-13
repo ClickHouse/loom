@@ -126,7 +126,7 @@ def _comment(ident, number=1):
 
 @pytest.fixture
 def env(monkeypatch, keys, tmp_path, caplog):
-    """A version-3 record that holds one repository with no sealed token, a code host
+    """A current record that holds one repository with no sealed token, a code host
     for it and the key file an operator mounts."""
     (private, public), _ = keys
     key_file = tmp_path / "application.pem"
@@ -161,6 +161,16 @@ def env(monkeypatch, keys, tmp_path, caplog):
     ch.on("AS now_ms", lambda sql, params: [{"now_ms": NOW_MS + next(ticks), "prior_ms": 0}])
     ch.on("AS ms", [{"ms": NOW_MS}])
     ch.on("FROM feed_providers FINAL", [{"provider": "github"}])
+    # What a turn composes its documents from: the issues it wrote, with no comment.
+    ch.on(
+        "FROM feed_issues FINAL",
+        lambda sql, params: [
+            row for row in ch.inserted("feed_issues") if row["number"] in params["numbers"]
+        ],
+    )
+    ch.on("FROM feed_comments FINAL", [])
+    # The record ignores no label and no login.
+    ch.on("FROM feed_filters FINAL", [])
 
     @asynccontextmanager
     async def fence(name, **kwargs):
@@ -395,11 +405,11 @@ async def test_a_record_ahead_of_the_build_is_refused(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
 async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version):
     """Fails when `init` leaves an older record's version, writes the marker before a
     table, or rewrites a record that is current."""
-    assert app.SCHEMA_VERSION == 3
+    assert app.SCHEMA_VERSION == 5
     env.version = version
     events = []
 
@@ -420,10 +430,10 @@ async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version)
     monkeypatch.setattr(app.store, "database_uuid", AsyncMock(return_value=TARGET))
     monkeypatch.setattr(app.store, "owner", lambda ch: _owner(env))
     await app.initialize(ch, "team", OWNER)
-    marker = ("feed_owner", 3)
-    assert events.count(marker) == int(version != 3)
-    assert env.version == 3 and await app.require_owner(ch, "team", OWNER) == 3
-    if version != 3:
+    marker = ("feed_owner", 5)
+    assert events.count(marker) == int(version != 5)
+    assert env.version == 5 and await app.require_owner(ch, "team", OWNER) == 5
+    if version != 5:
         assert events[-1] == marker and len(events) == len(app.store.statements()) + 1
 
 
@@ -463,7 +473,7 @@ async def test_a_refused_token_mid_sync_is_minted_once_and_the_run_resumes_from_
         assert pages == dict(items=["1", "1"], comments=["1", "2"], review_comments=["1"])
     else:
         assert pages == dict(items=["1"], comments=["1", "2", "1", "2"], review_comments=["1"])
-    # The refused token's observation is void: the stream is observed again.
+    # The refused token's observation publishes nothing: the repository is observed again.
     assert len(env.host.gets("/repos/widgets/repo")) == len(client.STREAMS) + 1
 
     assert [row["number"] for row in env.ch.inserted("feed_issues")] == [1]

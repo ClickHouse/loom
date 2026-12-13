@@ -17,6 +17,7 @@ from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
 from server.memory.app.read_receipts import note_memory, note_row
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
+from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of_hit
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
@@ -24,7 +25,8 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
-from server.memory.domain.trust import live_sha256
+from server.memory.domain.trust import live_sha256, row_content_sha256
+from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -84,19 +86,28 @@ def _usage_rows_sql(input: Any) -> tuple[str, dict[str, Any]]:
 
 
 # The usage ledger's sums for those ids: a primary-key read on
-# (org, namespace, memory_id); `recall` (the bulk of the table) is not summed.
-_USAGE_COUNTS_SQL = """
-    SELECT namespace, toString(memory_id) AS mid,
-           sumIf(event_count, event_type = 'used') AS used_count,
-           sumIf(event_count, event_type = 'used_cited') AS used_cited_count,
-           sumIf(event_count, event_type = 'harm') AS harm_count,
-           sumIf(event_count, event_type = 'evidence') AS evidence_count,
-           sumIf(event_count, event_type = 'acted') AS acted_count
-    FROM loom.memory_usage_events
-    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND memory_id IN {ids:Array(UUID)}
-      AND event_type IN ('used', 'used_cited', 'harm', 'evidence', 'acted')
-    GROUP BY namespace, memory_id
+# (org, namespace, memory_id); `recall` (the bulk of the table) is not summed. Each
+# credit counts inside the usage window while it holds its label, and at least zero: a
+# retention change can take an over-cancel's put-back and keep its compensations.
+_USAGE_COUNTS_SQL = f"""
+    SELECT namespace, mid,
+           sumIf(credit, event_type = 'used') AS used_count,
+           sumIf(credit, event_type = 'used_cited') AS used_cited_count,
+           sumIf(credit, event_type = 'harm') AS harm_count,
+           sumIf(credit, event_type = 'evidence') AS evidence_count,
+           sumIf(credit, event_type = 'acted') AS acted_count
+    FROM (
+        SELECT namespace, toString(memory_id) AS mid, event_type,
+               greatest(sum(event_count), 0) AS credit
+        FROM loom.memory_usage_events
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND memory_id IN {{ids:Array(UUID)}}
+          AND event_type IN ('used', 'used_cited', 'harm', 'evidence', 'acted')
+          AND {USAGE_WINDOW}
+        GROUP BY namespace, memory_id, event_type, credited_at
+        HAVING {LABEL_KEPT}
+    )
+    GROUP BY namespace, mid
 """
 
 
@@ -155,7 +166,12 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         if key_of_mid:
             counts = await ch.query_all(
                 _USAGE_COUNTS_SQL,
-                {"org": input.org, "nss": nss, "ids": [m for _ns, m in key_of_mid]},
+                {
+                    "org": input.org,
+                    "nss": nss,
+                    "ids": [m for _ns, m in key_of_mid],
+                    **usage_window_params(),
+                },
             )
             for c in counts:
                 owner = key_of_mid.get((str(c["namespace"]), str(c["mid"])))
@@ -191,9 +207,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         summed = counts_by_key.get(ident) or {}
         for name in _USAGE_COUNTERS:
             setattr(h, name, int(summed.get(name) or 0))
-        # The promote gate's counter carries a +1 write-time credit on the
-        # row; the ledger's sum is what the fold adds. Serve the larger.
-        h.evidence_count = max(int(row.get("evidence_count") or 0), int(h.evidence_count or 0))
+        # The row's counter (its write's +1 credit, or a seeded count) raised to that credit
+        # plus the ledger's sum, as every read of loom.memory takes it (`usage_counters`).
+        h.evidence_count = max(int(row.get("evidence_count") or 0), 1 + int(h.evidence_count or 0))
         h.reinforcement_count = max(
             int(row.get("reinforcement_base") or 1), folded_by_key.get(ident, 0)
         )
@@ -226,11 +242,14 @@ async def _fill_hit_tags(
     or anchor row (dense, lexical, key-match, anchor, digest descent, tiers) selects the
     row's tags and stamps them on the hit (`_row_tags`). A fact hit without them, a row on
     a page parked without its tags, is point-read here in one statement over the served
-    keys only, and chunk / digest / derived hits read as []. Off (the default) this
-    touches nothing, so a client that never asked sees its payload unchanged. Fail-open:
-    a failed read leaves [] on the gaps rather than failing the search; `work["tags_unread"]`
-    counts the fact hits whose tags were not read (a failed read, or a key it missed);
-    a parked page, which reports no work, passes no `work`."""
+    keys only, and stamped when the read tells its row from another writer's under the key
+    (`tags_of_hit`); chunk / digest / derived hits read as []. Off (the default) this
+    touches nothing, so a client that never asked sees its payload unchanged. Fail-open: a
+    failed read leaves [] on the gaps rather than failing the search, and stamps nothing,
+    so a scope check still sees the tags as unread (`serve_line.drop_out_of_line`);
+    `work["tags_unread"]` counts the fact hits whose tags were not read (a failed read, or
+    a row it missed or could not tell apart); a parked page, which reports no work, passes
+    no `work`."""
     if not bool(getattr(input, "include_tags", False)) or not hits:
         return 0
     # A hit whose leg read the row's tags (`_row_tags`) needs no
@@ -245,7 +264,7 @@ async def _fill_hit_tags(
         # loom.shared holds no tags; a read by a governed hit's key would return other rows'
         and not getattr(h, "governed", None)
     ]
-    by_key: dict[tuple[str, str], list[str]] = {}
+    by_key: RowTags = {}
     if gaps:
         nss = sorted(
             {str(getattr(h, "namespace", "") or input.namespace) for h in gaps}
@@ -257,19 +276,20 @@ async def _fill_hit_tags(
             degradations.partial("memory.search", "tags_unread", e)
             log.warning("memory.search: include_tags read failed: %s", e)
             by_key = {}
+        unread = 0
+        for h in gaps:
+            got = tags_of_hit(h, by_key, input.namespace)
+            if got is None:
+                unread += 1
+            else:
+                stamp_row_tags(h, got)
         if work is not None:
-            work["tags_unread"] = sum(
-                (str(getattr(h, "namespace", "") or input.namespace), str(h.memory_key))
-                not in by_key
-                for h in gaps
-            )
+            work["tags_unread"] = unread
     filled = 0
     for h in hits:
         if getattr(h, "tags", None) is not None:
             continue
-        ns = str(getattr(h, "namespace", "") or input.namespace)
-        stamped = getattr(h, "_row_tags", None)
-        got = list(stamped) if stamped is not None else by_key.get((ns, str(h.memory_key)))
+        got = getattr(h, "_row_tags", None)
         try:
             h.tags = list(got) if got else []
         except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
@@ -529,6 +549,8 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
                 elided += 1
             continue
         if id(h) in served:
+            if getattr(h, "use_guidance", None) is not None and not _guidance_read(h, read):
+                h.use_guidance = None  # built on another revision than the body served
             h.content_excerpt = text
             h.body_truncated = False
             _note_served(h, read)
@@ -562,6 +584,20 @@ def _note_served(h: Any, read: Any) -> None:
     elif read is not None:
         h._row_version = int(getattr(read, "version", 0) or 0)
         note_row(read)
+
+
+def _guidance_read(h: Any, read: Any) -> bool:
+    """Whether the hit's guidance was built on the revision `read` holds: the head's
+    version and content hash, each hash as its store's head read gives it (a copy's hash
+    of its value, a loom.memory row's `row_content_sha256`). A governed hit has no read
+    here: it carried its whole value, so the text its guidance was built on is served."""
+    if read is None:
+        return True
+    if isinstance(read, _Copy):
+        version, digest = read.version, read.sha256
+    else:
+        version, digest = int(getattr(read, "version", 0) or 0), row_content_sha256(read)
+    return bool(version == h._guidance_head_version and digest == h._guidance_content_sha256)
 
 
 def _value_text(v: Any) -> str:
@@ -715,6 +751,8 @@ async def _expand_source_bodies(
         # served its passage: the `next` the unit step left names nothing to read
         h.body_truncated, h.next = False, ""
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
+        if getattr(h, "use_guidance", None) is not None:
+            h.use_guidance = None
         served.add(eid)
         spent += cost
         n_served += 1

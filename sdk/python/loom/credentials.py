@@ -449,6 +449,16 @@ def _endpoints(
     if r.status_code not in (200, 404):
         raise _failed(r, "reading the server's sign-in endpoints")
     meta = _json(r) if r.status_code == 200 else {}
+    if own := _handed_to(r):
+        # An org host whose sign-in runs at the deployment's own host still serves its
+        # token and revocation endpoints, so a session signed in here keeps them.
+        if signed_in:
+            base = str(client.base_url).rstrip("/")
+            return {
+                "token_endpoint": f"{base}/oauth/token",
+                "revocation_endpoint": f"{base}/oauth/revoke",
+            }
+        raise LoomError(f"sign in at {own}: {client.base_url} hands sign-in to it")
     if "device_authorization_endpoint" not in meta:  # no sign-in, or none of `loom login`'s
         if signed_in:
             # It signed this session in, so a previous build answered: ask again later.
@@ -469,13 +479,32 @@ def _endpoints(
     return endpoints
 
 
+def _handed_to(r: httpx.Response) -> str:
+    """The issuer a 404 for the sign-in metadata names (`authorization_server`): an org
+    host that hands sign-in to its deployment's own host. '' for any other answer."""
+    if r.status_code != 404:
+        return ""
+    try:
+        body = r.json()
+    except ValueError:
+        return ""
+    own = body.get("authorization_server") if isinstance(body, dict) else None
+    return own if isinstance(own, str) else ""
+
+
 def _failed(r: httpx.Response, doing: str) -> LoomError:
     """The typed SDK error for a refused sign-in request: a caller catches
     LoomError, never an httpx one."""
-    error = _oauth_error(r) or f"HTTP {r.status_code}"
+    code = _oauth_error(r)
+    error = code or f"HTTP {r.status_code}"
+    if why := _oauth_description(r):
+        error += f" ({why})"
     if r.status_code == 429 or r.status_code >= 500:
         return _busy(f"{doing}: {error}; retry", r.status_code)
-    if r.status_code in (401, 403) or error == "invalid_grant":
+    if r.status_code == 403 and code == "access_denied":
+        # Refused while it lasts, such as a suspended org: signing in again is refused too.
+        return AuthInvalid(f"{doing}: {error}")
+    if r.status_code in (401, 403) or code == "invalid_grant":
         return AuthInvalid(f"{doing}: {error}; run `loom login` again")
     return LoomError(f"{doing}: {error}")
 
@@ -701,7 +730,10 @@ def _poll(
             interval += 5  # RFC 8628 §3.5
             continue
         if error == "access_denied":
-            raise AuthInvalid("the sign-in was denied")
+            why = _oauth_description(r)
+            raise AuthInvalid(
+                f"the sign-in was refused: {why}" if why else "the sign-in was denied"
+            )
         if error == "expired_token":
             break
         raise _failed(r, "sign-in failed")
@@ -845,7 +877,7 @@ def _end_session(entry: dict[str, Any]) -> bool:
     try:
         with _server(entry["server"]) as client:
             r = client.post(
-                _endpoints(client)["revocation_endpoint"],
+                _endpoints(client, signed_in=True)["revocation_endpoint"],
                 data={
                     "token": entry.get("refresh_token") or entry["access_token"],
                     "client_id": CLIENT_ID,
@@ -886,7 +918,7 @@ class StoredLogin(httpx.Auth):
 
     def __init__(self, profile: str, server: str) -> None:
         self.profile = profile
-        self.server = server.rstrip("/")
+        self.server: str = server.rstrip("/")
 
     def current_token(self) -> str:
         entry = _read()["profiles"].get(self.profile) or {}

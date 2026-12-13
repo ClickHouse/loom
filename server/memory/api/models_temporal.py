@@ -7,7 +7,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from server.memory.api.models_common import MemoryType, _Identity
+from server.core.past_time import Coverage
+from server.memory.api.models_common import IdentityName, MemoryType, _Identity
+from server.memory.domain.past_time import ChangeKind, StartBasis
+from server.operations.base import MCP_HIDDEN
 
 # ============================================================
 # memory.history — list version history for a memory_key
@@ -20,7 +23,7 @@ class MemoryDigestsInput(_Identity):
     session id lists that one."""
 
     # One session's digests; "*" or "-" = every session.
-    session_id: str = "*"
+    session_id: IdentityName = "*"
     # At most this many digests, oldest session first; `truncated` says more exist.
     limit: int = Field(default=200, ge=1, le=2000)
 
@@ -160,6 +163,22 @@ class MemoryHistoryInput(_Identity):
     memory_key: str
     # At most this many versions, newest first.
     limit: int = Field(default=50, ge=1, le=500)
+    # Record time, exclusive: only versions recorded after it are listed.
+    since: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Record time, inclusive: only versions recorded at or before it are listed.
+    until: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # `next_cursor` of the page before, sent with the same identity, key, `since` and
+    # `until`; the page continues below the last version that page covered.
+    cursor: str | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+
+
+class HeldFor(BaseModel):
+    """The record-time period one revision was the key's newest listed revision."""
+
+    # When the revision was recorded.
+    start: datetime
+    # When the next revision the history lists was recorded; null for the newest one.
+    end: datetime | None = None
 
 
 class _MemoryHistoryRow(BaseModel):
@@ -191,6 +210,10 @@ class _MemoryHistoryRow(BaseModel):
     # State a version can change with the value unchanged: a reader tells
     # such a version from the one before it by these.
     status: str = "active"
+    # The stored reason of a rejected version: `memory.reject`'s, or a proposal's
+    # (`proposal rejected` when its reviewer gave none). Null for a version that is not
+    # rejected or stores none, and for one whose text is not returned (redacted, `withheld`).
+    rejection_reason: str | None = None
     conflict_with: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     verified_at: datetime | None = None
@@ -201,6 +224,23 @@ class _MemoryHistoryRow(BaseModel):
     lock_mode: str = ""
     lock_reason: str = ""
     lock_until: datetime | None = None
+    # `refused` when the revision's text matches a deletion and is not returned.
+    withheld: Literal["refused"] | None = None
+    # When the revision's content starts to hold in the world, and where that time
+    # came from: the stated start, else the time its text anchors to, else the key's
+    # first write, each stand-in only when it is before the revision's end. Null when
+    # none is: it held from an unknown time until its end.
+    valid_from: datetime | None = None
+    valid_basis: StartBasis | None = None
+    # When the content stops holding, when the revision states it.
+    valid_to: datetime | None = None
+    # When the retirement this revision records took effect; null for a revision that
+    # records none, a delete or a later write of a retired key among them.
+    retired_at: datetime | None = None
+    # The revision is a correction bounded to its own world span.
+    amend: bool = False
+    # The record-time period the revision stood for.
+    held_for: HeldFor | None = None
 
     @model_validator(mode="after")
     def _version_text(self) -> _MemoryHistoryRow:
@@ -210,8 +250,107 @@ class _MemoryHistoryRow(BaseModel):
 
 class MemoryHistoryOutput(BaseModel):
     # Every recorded version of the key, newest first, tombstoned and redacted
-    # ones included; empty when the key was never written.
+    # ones included; empty when the key was never written. A revision's text is
+    # returned only where memory.get of that `version` would return it: a key whose
+    # head is gone or past its retention window, or that an erasure reaches, lists no
+    # version; a revision at or below one an expiry anonymized is a redaction marker;
+    # a text that matches a deletion has `withheld: "refused"` and no value.
     rows: list[_MemoryHistoryRow]
+    # Present while older revisions remain: send it back as `cursor`, with the same
+    # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
+    next_cursor: str | None = None
+
+
+# ============================================================
+# memory.changes — the keys that changed between two record times
+# ============================================================
+
+
+class MemoryChangesInput(BaseModel):
+    """List the keys of a namespace that changed between two record times, how each
+    changed and who wrote the change. No entry carries a value: read the two texts
+    with memory.get and `version`."""
+
+    org: str
+    namespace: str
+    # Record time, exclusive: the state the changes are measured from.
+    since: datetime
+    # Record time, inclusive, that the changes are measured to; unset reads at the time
+    # of the first page.
+    until: datetime | None = None
+    # Keep to one agent's keys; unset or `*` reads every agent the caller may read.
+    agent: str | None = None
+    # Keep to one user's keys, `-` for keys of no user; unset or `*` reads every user
+    # the caller may read.
+    user_id: str | None = None
+    # Keep to one session's keys, `-` for keys of no session; unset or `*` reads every
+    # session the caller may read.
+    session_id: str | None = None
+    # Keep the page to these kinds. Default: every kind. `counts` is not narrowed.
+    kinds: list[ChangeKind] = Field(default_factory=list)
+    # At most this many changes a page, in key order.
+    limit: int = Field(default=500, ge=1, le=5000)
+    # `next_cursor` of the page before, sent with the same `since`, `until`, `agent`,
+    # `user_id`, `session_id` and `kinds`; `limit` may differ.
+    cursor: str | None = None
+
+
+class MemoryChange(BaseModel):
+    """One key whose newest version differs between the two record times."""
+
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    # `deleted`: the newest version at `until` is a delete. `added`: no version at
+    # `since`, or one that was not in force. `restored`: in force again after a delete.
+    # `retired`: in force at `since` and not at `until`. `revised`: any other change.
+    kind: ChangeKind
+    # The key's newest version at `since`, as a number and as a decimal string, and
+    # when it was recorded; null when the key had none.
+    version_before: int | None = None
+    version_before_text: str | None = None
+    recorded_before: datetime | None = None
+    # The key's newest version at `until`, likewise.
+    version_after: int
+    version_after_text: str = ""
+    recorded_after: datetime
+    # When the change took effect: the time a judged retirement names, else
+    # `recorded_after`.
+    changed_at: datetime
+    # Who wrote the after version, and its source, as stored.
+    actor: str = ""
+    source_class: str = ""
+    source_trace: str = ""
+    # The texts of the two versions differ; false for a change of state alone.
+    text_changed: bool
+    # How many versions of the key were recorded inside the window.
+    versions_in_window: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _version_texts(self) -> MemoryChange:
+        self.version_after_text = str(self.version_after)
+        if self.version_before is not None:
+            self.version_before_text = str(self.version_before)
+        return self
+
+
+class MemoryChangesOutput(BaseModel):
+    # The two record times used; `until` is the first page's now when it was not sent.
+    since: datetime
+    until: datetime
+    # One entry a changed key, in key order.
+    changes: list[MemoryChange]
+    # How many keys changed, by kind, over the whole window, whatever `kinds` and
+    # `limit` say: the same on every page, except under a retention window, where each
+    # page counts again without the keys that have passed their deadline.
+    counts: dict[str, int]
+    # True when more changes of the asked kinds follow this page.
+    truncated: bool = False
+    # Present exactly when `truncated`: send it back as `cursor`.
+    next_cursor: str | None = None
+    # What the answer covers and every reason it may be incomplete.
+    coverage: Coverage
 
 
 # ============================================================
@@ -224,20 +363,22 @@ class MemoryTimelineInput(_Identity):
     temporal order — newest first, with optional since/until windows. Serves
     the temporal-reasoning case vector search can't.
 
-    Sort key is coalesce(valid_at, created_at): operator-dated events position
-    by valid_at, undated events by insertion time. At least one of `entity` /
-    `tags` / `memory_key_prefix` must be set to scope the scan.
+    Each event's time is its valid_at, else when it was written, except that an
+    undated fact that ended before it was written takes its valid_to. At least one of
+    `entity` / `tags` / `memory_key_prefix` must be set to scope the scan.
     """
 
-    # Only memories tagged with this entity (matched lowercased); empty = no filter.
+    # Only memories tagged with this entity, in any spelling a stored node can have for it
+    # (`repo` for `repos`); empty = no filter.
     entity: str = ""
     # Only memories carrying at least one of these tags; empty = no filter.
     tags: list[str] = Field(default_factory=list)
     # Only memories whose key starts with this; empty = no filter.
     memory_key_prefix: str = ""
-    # Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded.
+    # Inclusive lower bound on each event's time (`valid_at`, else when it was written; an
+    # undated fact that ended before it was written, its `valid_to`); `None` = unbounded.
     since: datetime | None = None
-    # Inclusive upper bound on `coalesce(valid_at, created_at)`; `None` = unbounded.
+    # Inclusive upper bound on the same time; `None` = unbounded.
     until: datetime | None = None
     # At most this many events; `total_matching` counts them all.
     top_k: int = Field(default=50, ge=1, le=500)
@@ -291,7 +432,7 @@ class MemoryOutcomeInput(BaseModel):
     # The row's key, used when `memory_id` is empty; resolved under `agent`/`user_id`.
     memory_key: str = ""
     agent: str = "*"
-    user_id: str = "-"
+    user_id: IdentityName = "-"
     # `positive` adds evidence, `negative` records harm (and counts toward the
     # auto-quarantine threshold), `used` adds search-side reinforcement.
     outcome: Literal["positive", "negative", "used"]
@@ -353,18 +494,25 @@ class MemoryRecallInput(_Identity):
     the messages `memory.set_from_messages` extracted from — by text and by
     time. This is the read for what the extractor did not keep as a fact:
     the exact wording, the date a statement was made, a detail that became
-    no memory. `memory.search` ranks facts; this returns turns.
+    no memory. `memory.search` ranks facts; this returns turns: the user and
+    assistant messages, never a kept document or other evidence row.
 
     At least one of `query` (with a non-stop-word token), `since`/`until`,
     or `thread` is required so the read is scoped. `match="all"` requires
     every query token in a turn (precise); `"any"` admits a turn carrying
-    any of them (broad, ranked by how many it carries). `order="auto"` is
-    relevance when there is a query and newest-first otherwise. Newest-first
-    pages by `cursor`; relevance pages by `offset`. `total_matched` and
-    `has_more` say whether another page exists.
+    any of them (broad). Relevance is BM25 over the kept turns.
+    `order="auto"` is relevance when there is a query and newest-first
+    otherwise. Newest-first pages by `cursor`; relevance pages by `offset`.
+    A turn several extraction windows kept is one turn. In a namespace that
+    is not the caller's own and does not record conversations, only the
+    caller's own sessions are read, and only turns inside the namespace's
+    retention window. `total_matched` and `has_more` say whether another
+    page exists.
     """
 
-    # Text to match in turns: lowercased tokens of 2+ characters, stop words dropped,
+    # `*` or `-` reads every agent the caller may read; any other value, that agent's turns.
+    agent: str
+    # Text to match in turns: lowercased tokens of 3+ characters, stop words dropped,
     # at most 32 kept; empty reads by time window or thread alone.
     query: str = Field(default="", max_length=2000)
     # Inclusive lower bound on the turn's observed time; `None` = unbounded.
@@ -374,11 +522,11 @@ class MemoryRecallInput(_Identity):
     # Restrict to one conversation (the session_id the turns were ingested
     # under). Distinct from the identity `session_id`, which read scope binds.
     thread: str = Field(default="", max_length=200)
-    # Only turns of this speaker role; empty returns turns of every role.
+    # Only turns of this speaker (user or assistant); empty returns both.
     role: Literal["", "user", "assistant"] = ""
     # `all`: a turn must carry every query token; `any`: at least one of them.
     match: Literal["all", "any"] = "all"
-    # `recent` = newest first, `relevance` = most matched tokens first,
+    # `recent` = newest first, `relevance` = best BM25 score first,
     # `auto` = relevance with a query, else recent.
     order: Literal["auto", "recent", "relevance"] = "auto"
     # At most this many turns per page.
@@ -409,7 +557,7 @@ class MemoryRecallOutput(BaseModel):
     # The matching turns of this page, each with content cut to `max_chars`.
     turns: list[_RecallTurn]
     # Turns matching the filter in the whole namespace scope, not just this
-    # page: "showing 20 of 124".
+    # page, each counted once: "showing 20 of 124".
     total_matched: int = 0
     # Number of turns in this page.
     returned: int = 0

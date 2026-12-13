@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Agent, Datapack, SENTINEL } from "./agent.js";
 import { LoomClient } from "./client.js";
-import { GENERATED_OP_COUNT, OP_BY_NAME, OPS } from "./generated/ops.js";
+import { OP_BY_NAME, OPS } from "./generated/ops.js";
 import { Transport } from "./transport.js";
 
 function client() {
@@ -16,7 +16,6 @@ function client() {
 
 describe("generated table", () => {
   it("covers every op with a unique name, a group and a camelCase method", () => {
-    expect(OPS.length).toBe(GENERATED_OP_COUNT);
     expect(OPS.length).toBeGreaterThan(200);
     expect(new Set(OPS.map((o) => o.name)).size).toBe(OPS.length);
     for (const o of OPS) {
@@ -98,6 +97,21 @@ describe("LoomClient", () => {
     const read = await c.call("knowledge.reports.get", { ...scope, report_id: "r1" });
     expect(read.report?.target_version_text).toBe(exact);
     expect(read.report?.target_changed).toBe(false);
+  });
+
+  it("keeps a category register answer without written apart from a checked write", async () => {
+    // A server that does not check `if_match_sha256` answers without `written`.
+    const answers = [
+      '{"category_id":"c","embedded":true,"ignored_args":["if_match_sha256"]}',
+      '{"category_id":"c","embedded":true,"written":true}',
+    ];
+    const fetch = async () => new Response(answers.shift(), { status: 200 });
+    const c = new LoomClient(new Transport({ baseUrl: "http://x", fetch }));
+    const input = { org: "o", namespace: "n", name: "billing", if_match_sha256: "absent" };
+    const unchecked = await c.call("namespace.register_category", input);
+    const checked = await c.call("namespace.register_category", input);
+    expect(unchecked.written).toBeUndefined();
+    expect(checked.written).toBe(true);
   });
 
   it("exposes every generated group as a property", () => {

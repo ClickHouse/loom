@@ -25,17 +25,18 @@ Remove the scope's policy.
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope` | `Literal['org', 'namespace']` | `org` or `namespace`, as asked. |
 | `namespace` | `str` | The namespace for scope `namespace`; "" for scope `org`. |
-| `policy` | `str` | This scope's policy; "" when none is set. |
+| `policy` | `str` | This scope's policy: the org's for scope `org`, what was added for the namespace for scope `namespace`; "" when none is set. |
 | `updated_by` | `str` | Who set it; "" when none is set. |
 | `updated_at` | `datetime \| None` | When it was set (UTC); None when none is set. |
+| `org_policy` | `str` | The org's own policy, which every namespace follows; "" when none is set. |
 | `effective` | `str` | What extractions in this scope run under: the org's policy, then the namespace's; "" when neither is set. |
 | `namespace_policies` | `list[NamespacePolicy]` | For scope `org`: every namespace of the org that holds a policy of its own, by name, including a deleted namespace's, which still counts toward LOOM_EXTRACTION_POLICY_MAX_NAMESPACES until it is cleared. |
 
 ## `extraction_policy.get`
 
-The scope's policy and the one its extractions run under.
+The scope's policy and the one its extractions run under: the org's admin reads either scope, an admin of a namespace reads that namespace's.
 
-`POST /v1/extraction_policy.get` · MCP `loom_extraction_policy_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
+`POST /v1/extraction_policy.get` · MCP `loom_extraction_policy_get` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -48,9 +49,10 @@ The scope's policy and the one its extractions run under.
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope` | `Literal['org', 'namespace']` | `org` or `namespace`, as asked. |
 | `namespace` | `str` | The namespace for scope `namespace`; "" for scope `org`. |
-| `policy` | `str` | This scope's policy; "" when none is set. |
+| `policy` | `str` | This scope's policy: the org's for scope `org`, what was added for the namespace for scope `namespace`; "" when none is set. |
 | `updated_by` | `str` | Who set it; "" when none is set. |
 | `updated_at` | `datetime \| None` | When it was set (UTC); None when none is set. |
+| `org_policy` | `str` | The org's own policy, which every namespace follows; "" when none is set. |
 | `effective` | `str` | What extractions in this scope run under: the org's policy, then the namespace's; "" when neither is set. |
 | `namespace_policies` | `list[NamespacePolicy]` | For scope `org`: every namespace of the org that holds a policy of its own, by name, including a deleted namespace's, which still counts toward LOOM_EXTRACTION_POLICY_MAX_NAMESPACES until it is cleared. |
 
@@ -72,9 +74,10 @@ Set the scope's policy, replacing the one it held.
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope` | `Literal['org', 'namespace']` | `org` or `namespace`, as asked. |
 | `namespace` | `str` | The namespace for scope `namespace`; "" for scope `org`. |
-| `policy` | `str` | This scope's policy; "" when none is set. |
+| `policy` | `str` | This scope's policy: the org's for scope `org`, what was added for the namespace for scope `namespace`; "" when none is set. |
 | `updated_by` | `str` | Who set it; "" when none is set. |
 | `updated_at` | `datetime \| None` | When it was set (UTC); None when none is set. |
+| `org_policy` | `str` | The org's own policy, which every namespace follows; "" when none is set. |
 | `effective` | `str` | What extractions in this scope run under: the org's policy, then the namespace's; "" when neither is set. |
 | `namespace_policies` | `list[NamespacePolicy]` | For scope `org`: every namespace of the org that holds a policy of its own, by name, including a deleted namespace's, which still counts toward LOOM_EXTRACTION_POLICY_MAX_NAMESPACES until it is cleared. |
 

@@ -1,12 +1,14 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getConversationThread, getConversationWindow } from "../api";
 import { getBrief } from "../api/briefs";
 import { useStore } from "../lib/state";
 import { Conversations } from "./Conversations";
 
 // The open thread is the page's URL: opening one writes `?thread=` into the entry (no new
-// entry), closing drops it, and a `?thread=` link opens it on arrival.
+// entry), closing drops it, and a `?thread=` link opens it on arrival. The turns around a
+// search hit are too, as `?ref=`.
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -38,6 +40,45 @@ vi.mock("../api", async (importOriginal) => {
     })),
     listMemories: vi.fn(async () => ({ entries: [], truncated: false, total: 0, today: 0 })),
     getNamespace: vi.fn(async () => ({ conversation_logging_enabled: true })),
+    searchConversations: vi.fn(async () => ({
+      hits: [
+        {
+          thread_id: "t-7",
+          msg_id: "m2",
+          said: "user",
+          content_excerpt: "ship it",
+          ts: "2026-09-18T09:00:00Z",
+          ref: "session:t-7#2",
+          title: "Deploy chat",
+        },
+      ],
+    })),
+    getConversationWindow: vi.fn(async () => ({
+      found: true,
+      thread_id: "t-7",
+      title: "Deploy chat",
+      source: "conversation",
+      namespace: "ns",
+      deletable: false,
+      turns: [
+        {
+          ref: "session:t-7#1",
+          said: "assistant",
+          ts: "2026-09-18T08:59:00Z",
+          by: "",
+          content: "ready",
+          truncated: false,
+        },
+        {
+          ref: "session:t-7#2",
+          said: "user",
+          ts: "2026-09-18T09:00:00Z",
+          by: "",
+          content: "ship it",
+          truncated: false,
+        },
+      ],
+    })),
   };
 });
 vi.mock("../api/briefs", () => ({ getBrief: vi.fn() }));
@@ -78,6 +119,72 @@ describe("Conversations keeps the open thread in its URL", () => {
     render(<Conversations />);
     const dialog = await screen.findByRole("dialog", { name: "Deploy chat" });
     expect(await within(dialog).findByText("ship it")).toBeInTheDocument();
+  });
+
+  // Fails when the close leaves `?namespace=other` behind: the next thread opened on the
+  // page would be addressed, and after a reload read, in the namespace the page does not show.
+  it("closing a thread read in another namespace makes the entry the page's again", async () => {
+    history.replaceState({ loomNamespace: "ns" }, "", "/memories?namespace=ns");
+    useStore.setState({ view: "memories" });
+    useStore.getState().openConversationThread("t-7", "other");
+    render(<Conversations />);
+    const dialog = await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(location.search).toBe("?namespace=other&thread=t-7");
+    expect(vi.mocked(getConversationThread).mock.calls[0][0]).toMatchObject({ namespace: "other" });
+    await userEvent.click(within(dialog).getByRole("button", { name: /close/i }));
+    await waitFor(() => expect(location.search).toBe("?namespace=ns"));
+    expect(history.state).toMatchObject({ loomNamespace: "ns", loomThread: null });
+    // A thread of the page's own, opened next, is addressed and read in the page's namespace.
+    await userEvent.click(await screen.findByRole("button", { name: /^Deploy chat/ }));
+    await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(location.search).toBe("?namespace=ns&thread=t-7");
+    expect(vi.mocked(getConversationThread).mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "ns" });
+  });
+
+  it("a ?ref= link opens the turns around it on arrival, and closing drops it", async () => {
+    history.replaceState(null, "", `/conversations?ref=${encodeURIComponent("session:t-7#2")}`);
+    useStore.getState().bootView("sessions");
+    render(<Conversations />);
+    const dialog = await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(await within(dialog).findByText("ship it")).toBeInTheDocument();
+    expect(vi.mocked(getConversationWindow)).toHaveBeenCalledWith(
+      { org: "dev", namespace: "ns" },
+      "session:t-7#2",
+      expect.objectContaining({ window: 10 }),
+    );
+    // Boot names the page's namespace in the address; closing leaves it alone.
+    expect(location.search).toBe("?namespace=ns&ref=session%3At-7%232");
+    await userEvent.click(within(dialog).getByRole("button", { name: /close/i }));
+    await waitFor(() => expect(location.search).toBe("?namespace=ns"));
+  });
+
+  it("opening a hit writes ?ref=, and Open the whole thread puts ?thread= in its place, adding no entry", async () => {
+    history.replaceState(null, "", "/conversations");
+    const before = history.length;
+    render(<Conversations />);
+    const box = screen.getByLabelText("Search conversation transcripts");
+    await userEvent.type(box, "ship{Enter}");
+    await userEvent.click(await screen.findByRole("button", { name: /^You ship it/ }));
+    const turns = await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(new URLSearchParams(location.search).get("ref")).toBe("session:t-7#2");
+    await userEvent.click(await within(turns).findByRole("button", { name: "Open the whole thread" }));
+    await waitFor(() => expect(location.search).toBe("?thread=t-7"));
+    expect(history.length).toBe(before);
+  });
+
+  // Fails when a namespace switch leaves the turns open, or `?ref=` in the address: a reload
+  // would read namespace A's ref under B.
+  it("a namespace switch closes a hit's turns and drops ?ref=", async () => {
+    history.replaceState(null, "", "/conversations");
+    render(<Conversations />);
+    const box = screen.getByLabelText("Search conversation transcripts");
+    await userEvent.type(box, "ship{Enter}");
+    await userEvent.click(await screen.findByRole("button", { name: /^You ship it/ }));
+    await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(new URLSearchParams(location.search).get("ref")).toBe("session:t-7#2");
+    act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy chat" })).toBeNull());
+    expect(new URLSearchParams(location.search).has("ref")).toBe(false);
   });
 
   it("opens the pinned handoff in Conversations after a reload", async () => {

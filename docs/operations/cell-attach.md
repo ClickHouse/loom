@@ -1,10 +1,12 @@
-# Attaching the first cell
+# Attaching a cell
 
-`loom cell attach` turns a prepared first cell (`loom cell prepare`, mode `recording`,
-directory row `attaching`) into a `serving` one: it places every org the cell holds in the
-router's directory, raises the cell's mode to `enforced` and creates its org triggers. This
-page is the operator's procedure; the design is
-[cells](../architecture/cells.md#attaching-a-cell).
+`loom cell attach` turns a prepared cell (`loom cell prepare`, directory row `attaching`)
+into a `serving` one. On the first cell (mode `recording`) it places every org the cell
+holds in the router's directory, raises the cell's mode to `enforced` and creates its org
+triggers. A later cell, `enforced` from prepare, attaches once the first cell serves
+([a later cell](#a-later-cell)). This page is the operator's procedure; the design is
+[cells](../architecture/cells.md#attaching-a-cell). A ClickHouse-only deployment runs no
+cells: attach refuses it.
 
 ## Before attach
 
@@ -179,7 +181,47 @@ org held or lower the mode (`cell_tenancy_privilege`). Attach exempts the role i
 the operator's; doctor does not exempt the role it runs as, so a CI or monitoring role
 holding such a right is named. It warns too on a role or database setting or a subscription
 that passes an unchecked writer (`cell_unchecked_writers`). A grant or a writer added after
-`serving` passes attach's checks, which ran once; doctor is how it is found.
+`serving` passes attach's checks, which ran once; doctor is how it is found. With payload
+clearing on, it warns on a Postgres below 17 or an `autovacuum_work_mem` that is unset or
+under 1 GB, and names the backup interval and horizon the workers clear with
+(`cell_payload_clearing`;
+[payload clearing on a cell](clickhouse-cloud.md#payload-clearing-on-a-cell)).
+
+## A later cell
+
+A later cell's attach has no scan, no mode commit and no step 4 wait: it places the orgs
+its configuration pair reserves, writes the tenancy rows of its configured orgs and marks
+the cell `serving` ([design](../architecture/cells.md#a-later-cells-attach)). Before it:
+
+1. Every `loom router serve` replica runs the release that attaches a later cell. A replica
+   of an earlier build refuses each attach call for a later cell and writes nothing; rerun
+   attach once every replica runs it, and it resumes by the directory row.
+2. The first cell is `serving`, and the later cell is prepared (`loom cell prepare` with
+   `--probe-url` and `--upstream-url`), its host reaching it through the router: attach
+   reads `https://<its host>/v1/health/deployment`.
+3. Items 2 and 4 to 12 of [before attach](#before-attach) hold for it. Item 2's
+   `recording` clauses are the first cell's: a later cell is `enforced` from prepare.
+
+```bash
+# --dry-run prints the configured and end-user orgs it would place
+loom cell attach --cell <cell> --dry-run \
+  --ch-allow-user <servers' ClickHouse user> --pg-allow-role <servers' Postgres role>
+loom cell attach --cell <cell> \
+  --ch-allow-user <servers' ClickHouse user> --pg-allow-role <servers' Postgres role>
+```
+
+It places the configured orgs of both values of its pair (`oidc_jit_org`, the
+`self_signup_org` of a cell with signup on, its code and tracker orgs), past its closed mark
+and `placements_max`, and its end-user issuers' exact orgs while it has room; an end-user
+org it does not place, and every org of a trailing-star pattern, is placed at its first
+sign-in. Prepare refuses a configured or exact end-user org another cell holds, and
+another spelling of a configured one. One another cell took since prepare refuses the
+attach before any placement, naming the org and the cell: clear the cell's state
+([fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state)), run
+`loom cell remove --cell <cell>`, and prepare it again without that configured or end-user
+org. Once it serves, a later cell serves the orgs it places itself, and takes created orgs
+(`org.create`, self-service sign-up) when neither it nor the first cell signs in through an
+IdP ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
 
 ## Related
 

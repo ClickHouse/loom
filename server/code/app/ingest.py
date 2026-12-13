@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import math
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -28,12 +29,17 @@ from server.code.store.index import CodeRepo
 from server.core import errors, leases
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError, NotFoundError, ValidationError, stored_caller_text
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
-_REFRESH_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+# (org, ns) -> the lock a refresh here holds. One dropped while held lets one more trigger
+# past it to the lease.
+_REFRESH_LOCKS: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
+    math.inf, name="code.refresh_locks", maxsize=10_000
+)
 _REFRESH_TASKS = TaskSet()
 # A refresh holds the namespace's lease while it runs, so CI calls that land on
 # different replicas run one pass, not one each; a dead holder's lease expires.
@@ -100,18 +106,30 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     Only a CONFIGURED namespace can be refreshed: the addressed identity
     must match a repo entry (scalar config or LOOM_CODE_REPOS_JSON), else
     404. Branch choice lives in that config — CI can fire for any push,
-    but only branches an operator configured ever get indexed.
+    but only branches an operator configured ever get indexed. An entry another
+    Loom instance indexes is refused (`INDEXED_ELSEWHERE`): this deployment runs
+    no pass for it, and nothing is written.
 
     Works even when the poller worker is disabled, so a deployment can be
     trigger-only (LOOM_CODE_INGEST_ENABLED=false + CI calls after merge).
     """
     from server.code.app.index.ingest_pass import run_pass
-    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.domain.index.repos import (
+        INDEXED_ELSEWHERE,
+        externally_indexed,
+        repo_for_namespace,
+    )
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
-    if repo_for_namespace(org, ns) is None:
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None:
         raise NotFoundError(f"namespace {org}/{ns} is not configured for code indexing")
+    if externally_indexed(cfg):
+        raise ValidationError(
+            f"{org}/{ns} {INDEXED_ELSEWHERE}: this deployment runs no ingest pass for it",
+            code="INDEXED_ELSEWHERE",
+        )
     if await erasing.being_erased(org, ns):
         raise errors.ErasureRunningError(f"{org}/{ns} is being erased; refresh it after that")
     repo = CodeRepo()
@@ -131,7 +149,10 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
         ),
     )
 
-    lock = _REFRESH_LOCKS.setdefault((org, ns), asyncio.Lock())
+    lock = _REFRESH_LOCKS.get((org, ns))
+    if lock is None:
+        lock = asyncio.Lock()
+        _REFRESH_LOCKS.put((org, ns), lock)
     try:
         # A fast answer for a pass already running here, not exclusion: two triggers
         # can both get past it; the lease, or without one the lock, orders them.

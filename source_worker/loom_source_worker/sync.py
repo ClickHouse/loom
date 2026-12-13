@@ -6,11 +6,16 @@ The engine is the only caller of a reader and of the Loom client. It sends one o
 time, holds one document in memory, writes no file, keeps no sync state between turns
 and logs no claim, title or text. The server's state row is the truth: a turn that
 stops anywhere is resumed by the next claim from the last committed checkpoint.
+
+A claim names the documents on the source's exclusion list. The turn drops them from
+each page of the listing before anything else, so one costs no fetch and no upload and
+is in no count and no observation. The list is that claim's: the next turn reads its own.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import gzip
 import hashlib
 import json
@@ -21,7 +26,7 @@ from typing import Any, NamedTuple
 
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
-from .sync_types import Listed, ReaderError, SourceReader, SyncDocument
+from .sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +36,10 @@ COMMIT_RESERVE_S = 30
 POLL_INTERVAL_S = 300
 # Observations one commit carries at most: the commit op's bound.
 OBSERVATIONS_PER_COMMIT = 40
+# Document ids one `stored` call names at most, and the longest id it takes, in
+# characters: the stored op's bounds.
+STORED_IDS_PER_CALL = 500
+_ID_CHARS = 2048
 # A text over this many bytes is sent as one gzip member.
 GZIP_ABOVE_BYTES = 64 * 1024
 # The put op's bounds on a title and a link, in characters, and on a modified time.
@@ -38,7 +47,18 @@ _TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS = 4096, 2048, 40
 # How often a line about a claim that got no turn is logged again.
 _CLAIM_LOG_EVERY_S = 86_400
 
-_COUNTS = ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget")
+_COUNTS = (
+    "listed",
+    "uploaded",
+    "unchanged",
+    "too_large",
+    "failed",
+    "over_cap",
+    "over_budget",
+    # The copies a full listing that completed no longer names, all of them: the server
+    # measures that total against the share of a source one turn may retire.
+    "absent",
+)
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
@@ -58,8 +78,11 @@ _TURN_ERRORS = frozenset(
         "internal",
     }
 )
-# A put the server refused for the one document it carries.
-_ONE_PUT = frozenset({"SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
+# A put the server refused for the one document it carries: the address is taken, the
+# document is invalid, or a required regression suite holds its text until results for
+# it are recorded. The document is counted failed, the turn goes on, and it is sent
+# again when a listing names it: the next full listing at the latest.
+_ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 
@@ -212,6 +235,11 @@ class _Turn:
         self._full: bool = _read(source, "full", bool)
         # The cursor the server holds: the claim's, then that of each commit that landed.
         self._checkpoint: str = _read(source, "checkpoint", str)
+        # The upstream ids on the source's exclusion list. A server that names none
+        # excludes nothing here: its answer to an upload is what keeps a document out.
+        self._excluded = frozenset(
+            one for one in _read(source, "excluded", list) if isinstance(one, str)
+        )
         self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
@@ -220,6 +248,11 @@ class _Turn:
         # After the first `over_cap` no new address is sent; after the first
         # `over_budget`, no put.
         self._at_cap = self._over_budget = False
+        # Whether the server holds the turn's `absent` observations: it retires none of
+        # them, so no further one is sent.
+        self._absent_held = False
+        # Every copy the source holds, once the turn has read them all.
+        self._whole: dict[str, _Copy] | None = None
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -300,6 +333,8 @@ class _Turn:
         retired = answer.get("retired")
         if type(retired) is int:
             self._retired += retired
+        held = answer.get("absent_held")
+        self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
     async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
@@ -309,30 +344,72 @@ class _Turn:
             observations = observations[OBSERVATIONS_PER_COMMIT:]
         await self._commit(observations=observations, checkpoint=checkpoint)
 
-    async def _stored(self) -> dict[str, _Copy]:
-        """What the source holds, by document id."""
+    async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
+        """The source's copies by document id: those of the documents `ids`, at most
+        STORED_IDS_PER_CALL, or every copy for None. The answer may hold more than was
+        asked for. A server that does not read `document_ids` answers a page of every
+        copy: at the first copy of a document the call did not name, every copy is
+        read, and kept for the rest of the turn. The read of every copy raises `_Spent`
+        at the turn's deadline: its length follows what the source holds, and a claim
+        that ended inside it would refuse the turn's last commit."""
+        if self._whole is not None:
+            return self._whole
+        named = {} if ids is None else {"document_ids": ids}
+        asked = set(ids or ())
         copies: dict[str, _Copy] = {}
         after = ""
         while True:
-            page = await self._loom.stored({**self._scope(), "after": after})
+            page = await self._loom.stored({**self._scope(), "after": after, **named})
             for item in _read(page, "items", list):
                 if not isinstance(item, dict):
                     raise LoomError("UNREADABLE")
                 copies[_read(item, "document_id", str)] = _Copy(
                     _read(item, "revision", str), _read(item, "searchable", bool)
                 )
+            if ids is not None and not copies.keys() <= asked:
+                return await self._stored()
             following = _read(page, "next", str)
             if not following:
-                return copies
+                break
             if following == after:
                 raise LoomError("UNREADABLE")
+            if ids is None and self._now() >= self._deadline:
+                raise _Spent
             after = following
+        if ids is None:
+            self._whole = copies
+        return copies
+
+    def _kept(self, page: Page) -> Page:
+        """`page` without the documents on the source's exclusion list, listed or
+        reported removed."""
+        if not self._excluded:
+            return page
+        return dataclasses.replace(
+            page,
+            items=[item for item in page.items if item.id not in self._excluded],
+            gone=[gone for gone in page.gone if gone not in self._excluded],
+        )
+
+    async def _held(self, page: Page) -> dict[str, _Copy]:
+        """The source's copies of the documents `page` names, by document id. An id
+        the ops refuse has no copy and is not asked for."""
+        ids = [
+            one
+            for one in dict.fromkeys([*(item.id for item in page.items), *page.gone])
+            if 0 < len(one) <= _ID_CHARS
+        ]
+        held: dict[str, _Copy] = {}
+        for start in range(0, len(ids), STORED_IDS_PER_CALL):
+            held.update(await self._stored(ids[start : start + STORED_IDS_PER_CALL]))
+        return held
 
     async def _sync(self, reader: SourceReader) -> str:
         """List the source, upload what changed and report removals, a commit a page.
-        The answer is the last commit's `listing`: `complete` when the listing reached
-        its end, `partial` when the turn or the reader stopped before it."""
-        stored = await self._stored()
+        Each page asks for the copies of the documents it names, so a turn's reads
+        follow what it lists and not what the source holds. The answer is the last
+        commit's `listing`: `complete` when the listing reached its end, `partial` when
+        the turn or the reader stopped before it."""
         seen: set[str] = set()
         observed: list[tuple[str, str]] = []
         complete = more = False
@@ -340,9 +417,11 @@ class _Turn:
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
         try:
-            async for page in pages:
+            async for listed in pages:
+                page = self._kept(listed)
                 self._counts["listed"] += len(page.items)
                 complete, more = page.complete, page.more
+                stored = await self._held(page)
                 observed = [(gone, "gone") for gone in page.gone if gone in stored]
                 for item in page.items:
                     seen.add(item.id)
@@ -367,10 +446,27 @@ class _Turn:
             # The reader stopped at its own bound: the next turn goes on from the cursor.
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
-        # that named every document of the scope and at least one.
+        # that named every document of the scope and at least one. Finding it reads
+        # every copy the source holds, once; a turn whose time ends inside that read
+        # reports none.
         if self._full and complete and self._binding.selection == "listed" and seen:
-            absent = [(held, "absent") for held in sorted(stored) if held not in seen]
+            try:
+                copies = await self._stored()
+            except _Spent:
+                return "partial"
+            # An excluded document was dropped from the listing, so the listing is no
+            # evidence about it.
+            absent = [
+                (held, "absent")
+                for held in sorted(copies)
+                if held not in seen and held not in self._excluded
+            ]
+            # Declared on every commit from here on, the last one included: one commit
+            # carries OBSERVATIONS_PER_COMMIT at most and cannot show the turn's size.
+            self._counts["absent"] = len(absent)
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
+                if self._absent_held:
+                    break  # the server retires none of them until a person accepts
                 if self._now() >= self._deadline:
                     return "partial"
                 await self._commit(
@@ -460,8 +556,9 @@ def _upload(document: SyncDocument) -> dict[str, Any]:
         "title": document.title[:_TITLE_CHARS],
         # A value over the op's bound is left out: the op would refuse the document.
         "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
-        "mime_type": "text/plain",
+        "mime_type": document.mime_type,
         "modified_at": document.modified_at if len(document.modified_at) <= _MODIFIED_CHARS else "",
+        "tags": list(document.tags),
         "payload": payload,
         "payload_encoding": encoding,
     }

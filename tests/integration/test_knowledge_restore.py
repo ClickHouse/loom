@@ -3,6 +3,7 @@ again, searches find it, and what an erasure reached stays retired."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import uuid
@@ -17,7 +18,7 @@ from server.erasure.app import ledger_reads
 from server.erasure.store import ledger
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
 from server.knowledge.app.restore import handle_knowledge_restore
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store.documents import DOCUMENT_COLUMNS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +37,7 @@ _DOC_FIELDS = tuple(c for c in DOCUMENT_COLUMNS if c not in ("version", "superse
 def _live_chunks(ch_client, ns: str, uri: str) -> int:
     rows = ch_client.query(
         "SELECT count() FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri = {uri:String} AND " + LIVE_CHUNK_SQL,
+        " AND source_uri = {uri:String} AND " + live_chunk_sql(namespace="ns"),
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
     return int(rows[0][0])
@@ -63,6 +64,16 @@ def _doc_row(ch_client, ns: str, uri: str) -> dict:
     return dict(zip(res.column_names, row, strict=True))
 
 
+def _restore_records(ch_client, ns: str) -> list[dict]:
+    """The subject of each `knowledge.restore` audit row of the namespace, oldest first."""
+    rows = ch_client.query(
+        "SELECT subject FROM loom.audit_log WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND event_type = 'knowledge.restore' ORDER BY ts",
+        parameters={"org": ORG, "ns": ns},
+    ).result_rows
+    return [json.loads(subject) for (subject,) in rows]
+
+
 @pytest.mark.asyncio
 async def test_a_deleted_document_is_restored_with_its_chunks(
     control_plane_url: str, ch_client
@@ -83,10 +94,23 @@ async def test_a_deleted_document_is_restored_with_its_chunks(
         assert live >= 1
         await a.knowledge.delete(uri)
         assert _live_chunks(ch_client, ns, uri) == 0
+        deleted_at = _doc_row(ch_client, ns, uri)["superseded_at"]
 
         out = await a.knowledge.restore(uri)
         assert out["restored"] is True
         assert (out["chunks_restored"], out["original"]) == (live, "none")
+        # The call's one audit row says when the document was deleted and the version
+        # the restore wrote: a read of a past time takes the interval between as deleted.
+        assert _restore_records(ch_client, ns) == [
+            {
+                "org": ORG,
+                "namespace": ns,
+                "source_uri": uri,
+                "revision": before["revision"],
+                "deleted_at": deleted_at.replace(tzinfo=UTC, microsecond=0).isoformat(),
+                "restored_version": _version(ch_client, ns, uri),
+            }
+        ]
         after = _doc_row(ch_client, ns, uri)
         assert after["superseded_at"] is None
         assert {f: after[f] for f in _DOC_FIELDS} == {f: before[f] for f in _DOC_FIELDS}
@@ -100,6 +124,20 @@ async def test_a_deleted_document_is_restored_with_its_chunks(
             "live",
             str(before["doc_id"]),
         )
+    # A call that restored nothing leaves one row too, without the two fields.
+    for _ in range(50):
+        records = _restore_records(ch_client, ns)
+        if len(records) == 2:
+            break
+        await asyncio.sleep(0.1)
+    assert records[1] == {
+        "org": ORG,
+        "namespace": ns,
+        "source_uri": uri,
+        "if_revision": None,
+        "restored": False,
+        "reason": "live",
+    }
 
 
 @pytest.mark.asyncio
@@ -385,7 +423,7 @@ async def test_a_document_added_twice_comes_back_at_its_last_revision(
     rows = ch_client.query(
         "SELECT DISTINCT JSONExtractUInt(chunk_metadata, 'revision') FROM loom.chunks"
         " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
-        " AND " + LIVE_CHUNK_SQL,
+        " AND " + live_chunk_sql(namespace="ns"),
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
     assert [r[0] for r in rows] == [rev]

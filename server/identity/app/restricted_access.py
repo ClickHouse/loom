@@ -100,6 +100,8 @@ async def note_restricted_access(
         from server.memory.domain.trust import actor_for
         from server.observability import audit
 
+        roles = tuple(getattr(auth, "roles", ()))
+        counted = tuple(getattr(auth, "wielded_roles", roles))
         write = audit.emit(
             EVENT_TYPE,
             org=str(org),
@@ -112,7 +114,13 @@ async def note_restricted_access(
                 "op": op,
                 "transport": transport,
                 "token_id": str(getattr(auth, "token_id", "") or ""),
-                "roles": [r.name.lower() for r in getattr(auth, "roles", ())],
+                "roles": [r.name.lower() for r in roles],
+                # The roles the checks counted, where they differ from the minted ones: a
+                # platform_admin the token does not wield counts as writer, so no platform
+                # authority admitted the request.
+                **(
+                    {"wielded_roles": [r.name.lower() for r in counted]} if counted != roles else {}
+                ),
                 # a mint: the token subject the namespace was granted to
                 **({"granted_to": granted_to} if granted_to else {}),
             },

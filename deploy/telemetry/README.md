@@ -1,6 +1,6 @@
 # Adoption telemetry collector
 
-Self-hosted servers send a snapshot of each day's domain activity every five minutes
+Self-hosted servers send a snapshot of each day's domain activity every 30 minutes
 and an installation report per completed 12-hour UTC window. Both use
 `POST https://loom.clickhouse.com/api/v1/adoption`. The collector validates the payload
 and acknowledges the installation UUID and snapshot timestamp or window start after
@@ -113,7 +113,7 @@ version in either software field.
 The directory groups installations with successful requests by their sole
 reported email domain, including personal providers. When several domains are
 reported, it uses the sole company domain if present. Installations with
-authentication off or without an unambiguous domain contribute to `—`. A report
+authentication off or without an unambiguous domain contribute to **No domain assigned**. A report
 or snapshot that does not say whether authentication is required is assigned by
 its domain. The overview adds the directory's request, installation, and user
 counts and counts only named domains. The overview and directory share the
@@ -151,6 +151,18 @@ Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.
 The `loom_adoption_disclosed_domains` view also contains attributed counts and
 requires restricted access.
+
+The restricted `loom_adoption_unassigned_reasons` view breaks down the **No domain
+assigned** row by reporting window and reason. It counts distinct installations
+and sums successful requests. Each installation has one reason per window.
+
+| Reason                | Meaning                                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ineligible_activity` | Authentication is off or the window includes activity ineligible for public attribution, including reports from before the domain-sharing notice. |
+| `ambiguous_domain`    | The eligible reports name several domains and no single domain qualifies.                                                                         |
+| `no_reported_domain`  | The window contains no eligible reported contact domain with successful requests.                                                                 |
+
+Grant this view only to authorized analytics staff.
 
 ## Edit the public site
 

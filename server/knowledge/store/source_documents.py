@@ -11,6 +11,8 @@ from server.core import pg
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.serving import Serving
+from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
@@ -256,7 +258,7 @@ async def list_chunk_count(
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri = {uri:String} "
         "AND JSONExtractUInt(chunk_metadata, 'revision') = {revision:UInt64} "
-        "AND " + live_chunk_sql() + version_filter + " LIMIT 1",
+        "AND " + live_chunk_sql(namespace="ns") + version_filter + " LIMIT 1",
         params=params,
     )
     if row is None:
@@ -273,8 +275,9 @@ async def list_projection(
             "toString(blob_content_type) AS blob_content_type"
             if col == "blob_content_type"
             else col
-            for col in (*_LIST_COLUMNS, "content_preview")
+            for col in (*_LIST_COLUMNS, "content_preview", "source_link")
         )
+        columns += f", JSONExtractString(metadata, '{DATE_KEY}') AS {DATE_KEY}"
         return await get_client().query_one(
             f"SELECT {columns} FROM loom.documents FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
@@ -288,7 +291,7 @@ async def list_projection(
                 "revision": revision,
             },
         )
-    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in _LIST_COLUMNS)
+    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*_LIST_COLUMNS, "metadata"))
     # Return only the materialized preview's byte bound, including encoded text.
     saved = await pg.fetchrow(
         f"SELECT jsonb_build_object({fields}) AS row, "
@@ -312,7 +315,17 @@ async def list_projection(
         return None
     row = decode_row(saved["row"])
     row["content_preview"] = base64.b64decode(saved["preview"] or "").decode("utf-8", "replace")
+    row.update(_source_fields(row.pop("metadata", None)))
     return row
+
+
+def _source_fields(metadata: object) -> dict[str, str]:
+    """The text a stored `metadata` holds under the source link and source date keys,
+    '' for none, as the ClickHouse read's `JSONExtractString` answers them."""
+    held = json_object(metadata if isinstance(metadata, str) else "")
+    return {
+        key: held[key] if isinstance(held.get(key), str) else "" for key in (LINK_KEY, DATE_KEY)
+    }
 
 
 @asynccontextmanager
@@ -325,7 +338,9 @@ async def chunk_candidates(
         "JSONExtractUInt(chunk_metadata, 'revision') AS revision "
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri = {uri:String} AND embedding_model = {model:String} "
-        "AND " + live_chunk_sql() + " ORDER BY chunk_idx, doc_version DESC FORMAT JSONEachRow"
+        "AND "
+        + live_chunk_sql(namespace="ns", model="model")
+        + " ORDER BY chunk_idx, doc_version DESC FORMAT JSONEachRow"
     )
     async with candidates(
         sql, {"org": org, "ns": namespace, "uri": source_uri, "model": model}

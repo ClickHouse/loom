@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal  # noqa: E402
+from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
     NAMESPACE_FILTERS,
@@ -87,6 +87,10 @@ FIELD_NAMES = {
     ("ProfileReplaceInput", "new"): "new_value",
     ("WorkingMemoryReplaceInput", "new"): "new_value",
 }
+
+# A setter takes `self` and one value and returns Self, the shape of these std operator
+# methods; clippy's should_implement_trait refuses a setter of a field named after one.
+OPERATOR_METHODS = frozenset("add bitand bitor bitxor div mul rem shl shr sub".split())
 
 KEYWORDS = set(
     "as async await break const continue crate dyn else enum extern false fn for if impl in "
@@ -299,13 +303,17 @@ class Emitter:
             if not ref.startswith("#/$defs/") or ref[8:] not in self.defs:
                 raise ValueError(f"{hint}: unresolved ref {ref}")
             key = ref[8:]
+            definition = self.defs[key]
+            if definition.get("additionalProperties") == {} and not definition.get("required"):
+                # Keep sparse, open sections accessible by key and preserve every wire field.
+                return "std::collections::HashMap<String, Value>"
             name = self.ref_names.get(key, type_name(key))
             if name in self.active:
                 raise ValueError(f"{hint}: recursive ref {ref}")
             # A named string alias (`type Mode = Literal[...]`) is an enum, not a model.
-            if "enum" in self.defs[key] or "const" in self.defs[key]:
-                return self.enum(self.defs[key], name)
-            self.model(name, self.defs[key], request=self.request)
+            if "enum" in definition or "const" in definition:
+                return self.enum(definition, name)
+            self.model(name, definition, request=self.request)
             return name
         base, nullable = split_nullable(schema)
         if nullable and base != schema:
@@ -487,8 +495,9 @@ class Emitter:
         assignment = f"Some({convert})"
         if field.nullable:
             assignment = f"Some({assignment})"
+        allow = "#[allow(clippy::should_implement_trait)] " if name in OPERATOR_METHODS else ""
         methods.append(
-            f"pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
+            f"{allow}pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
             f"self.{name} = {assignment}; self }}"
         )
         if field.nullable:
@@ -682,6 +691,7 @@ def operation_identity_fields(op: Any) -> tuple[set[str], set[str]]:
         "observe.record",
         "conversation.create",
         "conversation.append",
+        "conversation.import",
     }:
         identity |= keys & {"run_id"}
     if op.name.startswith(("namespace.", "collection.")):
@@ -775,6 +785,12 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         for request, model in [(False, op.output_model), (True, op.input_model)]:
             schema = schema_for(model, request=request)
             em.defs = schema.get("$defs", {})
+            if not request:
+                for definition in (schema, *em.defs.values()):
+                    lessons = definition.get("properties", {}).get("lessons", {})
+                    if lessons.get("items", {}).get("$ref") == "#/$defs/CodeLesson":
+                        # Preserve existing Rust map access to code lesson fields.
+                        lessons["items"] = {"type": "object", "additionalProperties": True}
             root = operation_type(op, request=request)
             em.ref_names = {}
             for ref, definition in em.defs.items():
@@ -807,6 +823,15 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "(&'static str, bool, bool, &'static [&'static str], &'static [&'static str]);\n"
         + "\npub(crate) const OP_POLICIES: &[OperationPolicy] = &[\n"
         + operation_facts()
+        + "\n];\n"
+        + "\n/// Each operation whose answer carries the coverage block: the request fields\n"
+        "/// that ask it for another time, and the answer field that holds the block.\n"
+        "pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(name)}, &[{', '.join(rust_string(f) for f in fields)}], "
+            f"{rust_string(block)}),"
+            for name, (fields, block) in past_time_ops().items()
+        )
         + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()

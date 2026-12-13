@@ -3,7 +3,9 @@
 `loom instance export` writes one deployment's orgs into a bundle, and `loom instance
 import` lands the bundle in another deployment that may already serve other teams, by a
 plan the operator reviews first. Run both with the CLI where each deployment's servers
-run, with their settings. To move a whole deployment onto new hosts, see
+run, with their settings, or ask the servers to run them
+([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). To
+move a whole deployment onto new hosts, see
 [moving a deployment](backup-and-recovery.md#moving-a-deployment) instead.
 
 ## What moves
@@ -12,8 +14,8 @@ run, with their settings. To move a whole deployment onto new hosts, see
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Memory namespaces, with their settings, per-type settings, policies and guide                                                                                     | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                                                 |
 | Password accounts, with their argon2id hash, so the person signs in with their old password, and single sign-on accounts with their links under `sso_same_issuer` | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                              |
-| Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                                                                                        |
-| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence, working memory blocks, memory links and category assignments: the manifest counts them per namespace                                               |
+| Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, open invitations (`grants.invite` links: an admin invites again on the target), revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                        |
+| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence, working memory blocks, memory links, category assignments and entity types: the manifest counts them per namespace                                 |
 | Deletion refusals, after the content, so the target refuses what the source deleted                                                                               | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas and dataset approvals: the manifest counts them per namespace for the owners to set up again |
 | Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                            |
 | Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                        |
@@ -21,15 +23,34 @@ run, with their settings. To move a whole deployment onto new hosts, see
 |                                                                                                                                                                   | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                   |
 
 A namespace's settings move except those naming the source's services or rows:
-`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
-cleared for the target's owners to set again. Imported memories and documents carry
-`source_class=imported` and the importing command (`process:cli:instance`) as `actor`. A
+`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
+`released_aliases` are cleared for the target's owners to set again. A created
+namespace's own `retention_days` and `warm_days` land as `namespace.register` writes
+them; their change times are the landing's time. A `warm_days` is cleared, and counted
+as `warm_days_cleared` in the receipt, where no table of the target has the warm volume,
+as on ClickHouse Cloud: a warm tier only moves rows between disks. On a ClickHouse-only
+deployment (a server or chDB), where each namespace's value is a case of every table's
+TTL, the plan refuses values that would render a TTL past the target's `max_query_size`.
+A created namespace's memories, their search documents and vectors keep the source's
+`created_at`, so they are written only once the installed TTL gives the namespace its
+value where it is longer than the memory default (`LOOM_RETENTION_MEMORY_DAYS`) or the
+search documents' default (`LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`). The server's
+reconcile pass installs it, so the target's server must be running with
+`retention_reconcile_enabled`; an import that waits three reconcile intervals stops with
+nothing of the content written, and a rerun resumes. The CLI on chDB, the only process
+on its store, installs it itself, and stops unless its retention settings are the ones
+the server last installed: run it with the server's settings file (for Loom Lite,
+`LOOM_ENV_FILE=<data>/loom.env`). Imported memories and documents carry
+`source_class=imported` and the importing command (`process:cli:instance`), or the
+platform admin who asked the server for the import, as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
 `artifact_sha256` and its ingestion) stays behind. `memory.bulk_set` embeds a merged
-namespace's memories as it writes them; a created namespace's memories reach vector
-search once the embedding worker's next full pass embeds them
-(`LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS`).
+namespace's memories as it writes them; a created namespace's are queued for the
+embedding worker as each batch reaches ClickHouse. Under the Postgres memory authority, a
+batch whose publication was owed keeps the source's `created_at`, so its rows reach
+vector search once the worker's walk over every memory reaches them, one slice of
+`LOOM_REPAIR_SLICE_ROWS` rows a pass.
 
 ## Procedure
 
@@ -70,10 +91,11 @@ search once the embedding worker's next full pass embeds them
    Each problem says what settles it. Where a map entry does, the run prints the entries
    as YAML to copy into the map. The dry run builds every memory the bundle brings into a
    namespace it lands, as the run would write it, so one the target cannot store (a date
-   past 2106, text the Postgres memory authority refuses, or in a merge a value past its
-   `char_limit`) is named here, not part way through the run; it may name one the run
-   would then leave out, such as a key the target holds. Under the Postgres authority it
-   also names a document whose address holds text Postgres cannot store.
+   past 2106, a value nested deeper than Loom reads, text the Postgres memory authority
+   refuses, or in a merge a value past its `char_limit`) is named here, not part way
+   through the run; it may name one the run would then leave out, such as a key the
+   target holds. Under the Postgres authority it also names a document whose address
+   holds text Postgres cannot store.
 
 5. Apply the plan it printed. `--expect-plan` refuses to apply a plan that changed since
    the dry run, because the target or the map changed:
@@ -91,6 +113,102 @@ search once the embedding worker's next full pass embeds them
    its last weeks of meetings, so its transcripts move with the bundle instead: they
    never change once written, and the source leaves each address it finds held as it is.
 
+Imported memories do not retain capture provenance. Capture credentials are issued by
+the destination deployment and apply to new writes there.
+
+## From the dashboard, the API or the SDK
+
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) runs
+the same export and import on the servers, on a deployment with auth on: **Deployment →
+Instance transfers** in the dashboard, the `instance.*` operations, or the Python SDK's
+`agent.instance`. Each request is a transfer the `instance_transfers` worker runs, one at
+a time, as the admin who asked for it:
+
+1. **Export** (`instance.export` with `orgs` and, optionally, `namespaces`): the worker
+   writes the bundle and stores its tar in the deployment's ClickHouse, in 4 MiB parts,
+   for `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` (72 by default) from when it is stored. The
+   transfer is `ready` once it is stored, and `expired` once the retention runs out;
+   download it with `instance.bundle.get_part`, part by part. An org no cell may hold is
+   refused (422), as `loom instance export` refuses it: one longer than 2048 bytes, empty,
+   `-` or `*`, or holding a NUL or a lone surrogate. A namespace name holding a lone
+   surrogate is refused (422) too.
+2. **Upload** the tar on the target (`instance.bundle.put_part`, from part 0; the last
+   part may name the tar's SHA-256). The worker unpacks it, checks every file against the
+   manifest, and the upload is `ready`, kept for the retention from its first part. An
+   upload that takes no part for an hour, or one still taking parts when the retention
+   runs out, is failed and its parts dropped.
+3. **Plan** (`instance.import` with the stored bundle's id and the map file's YAML; a map
+   that does not parse is refused at once): the transfer ends `done` with the plan's
+   lines and digest in its `result`, and writes nothing; a plan with problems ends
+   `failed` with them.
+4. **Apply** with `apply: true` and `expect_plan` set to the digest reviewed. The
+   receipt lands in the transfer's `result`.
+
+```python
+admin = loom.Agent(org="ops", api_key=PLATFORM_ADMIN_TOKEN, base_url=SOURCE)
+t = await admin.client.instance.export({"orgs": ["acme"]})
+t = await admin.instance.wait(t["id"])
+await admin.instance.download(t["id"], "acme.tar")
+```
+
+The tar holds the bundle directory's files: `tar -cf acme.tar -C ./acme-bundle .` makes
+one from a bundle the CLI wrote (the AppleDouble `._*` members macOS `tar` adds are
+skipped), and `mkdir acme-bundle && tar -xf acme.tar -C acme-bundle` gives the CLI a
+bundle downloaded from a server. A section record past 256 MiB, one that is not UTF-8 or
+not a JSON object, or a record or manifest holding a lone surrogate (a `\ud800` to
+`\udfff` escape) refuses the bundle, in the CLI as on a server: an export writes none,
+and an import reads none. A part may be sent again after a server error or a cut
+connection: it replaces its copy, and the last part of an upload that already ended
+answers with the upload, or, once the upload failed, with its error (409). A first part
+sent again starts another upload: the one it left stops taking parts and is dropped an
+hour later, or, when that part was its last (a tar of up to 4 MiB), is stored too until
+its retention ends. The SDK and the dashboard resend a part on their own.
+
+A run needs room for the bundle twice, as files and as its tar, in
+`LOOM_INSTANCE_TRANSFER_WORK_DIR` (the system temp directory when unset; the Helm chart
+sets `/app/var/transfer-work` on the cache volume, sized by `cache.sizeLimit`). A
+refusal (an erasure not yet finished, a plan that changed) fails the transfer with what
+settles it; any other error runs it again, and a transfer stopped three times fails,
+naming the error its last run stopped with. A run cut off by
+`LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as a stop; a run a rolling upgrade
+holds back does not.
+
+`instance.transfer.list` leaves out each transfer's map and result, which
+`instance.transfer.get` has. `instance.transfer.delete` drops the stored bundle, the
+map, the result and every earlier version of the transfer's row, and neither op shows
+the transfer again; it is refused while a run holds the transfer, and a run cut off (its
+process died) is deleted as a queued transfer is, keeping what an import wrote before
+it. A delete stops only its own transfer: an import that already read the bundle goes on
+to apply it. No answer of these ops is kept in the replay cache.
+
+An erasure of any scope in an org deletes, in the same way, every transfer whose bundle,
+map or plan names the org, and the stored bundle of each such import that began to
+apply; a queued transfer ends unrun and leaves the list, a run under way ends with no
+outcome, and what a run cut off since then stored goes at the worker's next pass. A
+bundle an erasure of its orgs was requested for since its transfer began is dropped
+before any part of it is served or imported. An import an erasure in an org its bundle
+or map names was requested for since it was queued ends unapplied, with no map or plan.
+An export or an import waits until every erasure in an org it names has completed and is
+a few minutes old (503, `retry_after_s` 300), and an upload whose bundle holds such an
+org fails: upload it again once each completes and is a few minutes old. A failed
+erasure that has used up its attempts runs again only when an operator resumes it:
+`loom erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
+waiting for a replay after a restore runs with `loom reconcile`. An import already
+applying when such an erasure is requested still writes the rest of its bundle, as any
+write after an erasure lands: the worker logs the erasures to request again.
+
+A session erasure, a writer's delete of one of their sessions, is an erasure of the org
+too: it drops the org's stored bundles and fails a running export, upload or import,
+whose refusal names `a session delete in <namespace> at <time>`. Run the transfer again
+once the delete completes.
+
+During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
+part answer 503 until every replica serves the transfer tables
+([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,
+`instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
+`instance.bundle.get_part` write an audit row; the map file stays out of it.
+
 ## The map
 
 ```yaml
@@ -107,6 +225,13 @@ subjects: # "<org>/<subject>": rule
   acme/user:42: keep # the same end user on the target
   acme/sa:ci-1a2b3c: drop
 ```
+
+An `orgs` entry naming an org no cell may hold, as for an export, and an entry holding a
+lone surrogate (a `\ud800` to `\udfff` escape) are refused by name, by `loom instance
+import` and by `instance.import` (422). An org's name may hold `/`, so `instance.import`
+takes a key to name each of its prefixes up to a `/` as an org, passing over an empty one,
+`-` and `*`, which name none. It refuses (422) a key with another prefix no cell may hold,
+and a map naming more than 10,000 orgs, counting those prefixes.
 
 - **Created namespaces.** A namespace is created under its own name, or the name the map
   gives it, owned by the source's owner under the mapped subject; where the map drops
@@ -161,13 +286,19 @@ subjects: # "<org>/<subject>": rule
   another state, redacted, or past its expiry when the run starts, is left out (one that
   expires before its write lands with a one-second expiry), and pins and locks are not
   carried. A merged row's `created_at` is the import's; its validity, expiry,
-  sensitivity and evidence are the source's. The target's sensitive retention window
-  applies to a merged row as to any write there, and `memory.bulk_set` gives it the
+  sensitivity and evidence are the source's, except the grade and references of a
+  `cited` row, which name documents of the source and are left out. The target's
+  sensitive retention window applies to a merged row as to any write there, and
+  `memory.bulk_set` gives it the
   target's expiry action for the level it grades the row at, so the dry run names a
   merged row the source expires by an action other than deleting it when the target's
   differs: land its namespace as a created one, which keeps it. The reason recorded for
   an expiry is not carried. Admission may decline a memory (a pinned peer, or a
   restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  A memory whose key a
+  [required regression suite](../architecture/regression-suites.md#a-batch-write) of the
+  target covers is not written until the suite holds passing results for its text: the
+  receipt counts it apart, as `memories_checks_required`.
   Under the Postgres authority a `memory.bulk_set` call that commits but whose
   publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
   the receipt counts its entries as `memories_publication_pending`, as admission's
@@ -190,7 +321,12 @@ subjects: # "<org>/<subject>": rule
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a
   document that commits but whose publication is owed counts as written, and the run
-  goes on.
+  goes on. A document whose address a
+  [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
+  of the target covers is not written until the suite holds passing results for its
+  text: the receipt counts it as `documents_checks_required`, and the run goes on. A
+  held copy does not take its address: a later copy of it, from another namespace
+  merged into the same target, is tried.
 - **Accounts.** A password account lands as a claimable one under its handle; a new
   handle for one may not start with `u-`, the prefix of single sign-on's names. A single
   sign-on account lands as the bullet below says.

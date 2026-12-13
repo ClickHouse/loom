@@ -12,13 +12,26 @@ the run's text and carries the row's trace, an accepted one included. A version 
 holds another text, a copy of the row in another namespace and a restored row drop it
 (`copied_trace`): only a rule's own run says a rule wrote a row's text.
 
-No caller may write either prefix.
+An accepted correction plan stamps each row it publishes with the correction and the
+plan item (`correction:<correction_id>:<item>`). The row keeps it and drops it as it
+does a copy rule's (`copied_trace`): only an accept says a plan published a row's text.
+A reader of the trace also compares the content hash.
+
+memory.amend stamps the correction it writes for a bounded past span
+(`amend:<the caller's trace>`): a read of the past takes a row with this prefix as
+deciding only inside the row's own span. Every other version drops the prefix and keeps
+the trace behind it (`carried_trace`), so a rollback to a correction or a restore of
+one writes an ordinary row.
+
+No caller may write any of the four prefixes.
 """
 
 from __future__ import annotations
 
 DELETE_VERSION_TRACE = "memory.delete_version:"
 COPY_RULE_TRACE = "copy_rule:"
+CORRECTION_TRACE = "correction:"
+AMEND_TRACE = "amend:"
 
 
 def delete_version_trace(version: int) -> str:
@@ -39,9 +52,35 @@ def copy_rule_of(trace: str | None) -> str:
     return trace.removeprefix(COPY_RULE_TRACE) if trace.startswith(COPY_RULE_TRACE) else ""
 
 
+def correction_trace(correction_id: str, item: str) -> str:
+    """The trace of the row an accepted plan published for `item` of `correction_id`."""
+    return f"{CORRECTION_TRACE}{correction_id}:{item}"
+
+
+def correction_of(trace: str | None) -> tuple[str, str] | None:
+    """The `(correction_id, item)` an accepted plan stamped as `trace`; None for any
+    other trace. A correction id holds no colon and an item's name holds none."""
+    trace = trace or ""
+    if not trace.startswith(CORRECTION_TRACE):
+        return None
+    correction_id, _, item = trace.removeprefix(CORRECTION_TRACE).partition(":")
+    return (correction_id, item) if correction_id and item else None
+
+
+def amend_trace(trace: str) -> str:
+    """The trace of the correction memory.amend writes for a caller whose trace is
+    `trace`."""
+    return f"{AMEND_TRACE}{trace}"
+
+
+def is_amend(trace: str | None) -> bool:
+    """Whether `trace` is that of a bounded correction memory.amend wrote."""
+    return (trace or "").startswith(AMEND_TRACE)
+
+
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
-    for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE):
+    for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE, CORRECTION_TRACE, AMEND_TRACE):
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
     return trace
@@ -49,14 +88,17 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's own tombstone."""
+    memory.delete_version's own tombstone, and memory.amend's prefix on its own
+    correction, whose trace behind the prefix is carried."""
     trace = trace or ""
-    return "" if trace.startswith(DELETE_VERSION_TRACE) else trace
+    if trace.startswith(DELETE_VERSION_TRACE):
+        return ""
+    return trace.removeprefix(AMEND_TRACE)
 
 
 def copied_trace(trace: str | None) -> str:
-    """A row's `source_trace` as a row no rule's run wrote carries it: a copy of the row
-    in another namespace, a revision that holds another text, a restored row. Neither
-    marker, so none of them claims the rule."""
+    """A row's `source_trace` as a row no rule's run and no accepted plan wrote carries
+    it: a copy of the row in another namespace, a revision that holds another text, a
+    restored row. None of the markers, so none of them claims the rule or the plan."""
     trace = carried_trace(trace)
-    return "" if trace.startswith(COPY_RULE_TRACE) else trace
+    return "" if trace.startswith((COPY_RULE_TRACE, CORRECTION_TRACE)) else trace

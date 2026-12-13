@@ -275,3 +275,123 @@ async def test_pass_cancelled_inside_an_entry_resumes_after_it() -> None:
     assert seen == ["code-a", "code-b"]
     # One entry that outlasts the deadline must not stall the others.
     assert ctx.cursor == "code-c"
+
+
+def _mirror_reads(
+    monkeypatch: pytest.MonkeyPatch, *, tip: Any, failing: str = "", pulls: bool = True
+) -> None:
+    """The mirror's git reads: `tip` the branch tip (an exception when its read fails),
+    `failing` the read that fails for PR 1's head, and `pulls` whether it has pull heads."""
+    from server.code.app.index import gitrepo
+
+    async def heads(git_dir: str) -> dict[int, str]:
+        return {1: "1" * 40, 2: "2" * 40} if pulls else {}
+
+    async def branch_tip(git_dir: str, branch: str) -> str:
+        if isinstance(tip, Exception):
+            raise tip
+        return tip
+
+    async def merge_base(git_dir: str, head: str, base: str) -> str:
+        if failing == "merge_base" and head == "1" * 40:
+            raise gitrepo.GitError("bad pack", 128)
+        return "b" * 40
+
+    async def names(git_dir: str, base: str, head: str) -> list[str]:
+        if failing == "diff_name_only" and head == "1" * 40:
+            raise gitrepo.GitError("bad pack", 128)
+        return ["src/a.cpp"]
+
+    monkeypatch.setattr(gitrepo, "local_pull_heads", heads)
+    monkeypatch.setattr(gitrepo, "branch_tip", branch_tip)
+    monkeypatch.setattr(gitrepo, "merge_base", merge_base)
+    monkeypatch.setattr(gitrepo, "diff_name_only", names)
+    from server.code.app.index import mirrors
+
+    async def on_disk(cfg: Any) -> str:
+        return cfg.git_dir
+
+    monkeypatch.setattr(mirrors, "dir_on_disk", on_disk)
+
+
+async def _fill_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[dict[str, Any]], list[int], w.CodePrHistoryResult]:
+    """One head fill of open PRs 1, 2 and 3, the last with no pull head in the mirror: (rows
+    written, PRs left to the GitHub fill, the pass's result)."""
+    from datetime import datetime
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    rows = [{"number": n, "updated_at": now, "opened_at": now} for n in (1, 2, 3)]
+    written: list[dict[str, Any]] = []
+    to_github: list[int] = []
+
+    class _Repo:
+        async def open_prs_for_head_fill(self, org: str, ns: str, *, limit: int) -> list:
+            return rows
+
+        async def insert_rows(self, table: str, new_rows: list[dict[str, Any]]) -> None:
+            written.extend(new_rows)
+
+    async def github(cfg: Any, left: list[dict[str, Any]], *, limit: int) -> list:
+        to_github.extend(int(r["number"]) for r in left)
+        return []
+
+    monkeypatch.setattr(w, "_fill_from_github", github)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    result = w.CodePrHistoryResult()
+    cfg = repo_config(org="o", namespace="code-x", git_dir="/g", github_token="tok")
+    await w._fill_pr_heads(cfg, _Repo(), result)
+    return written, to_github, result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["merge_base", "diff_name_only"])
+async def test_a_pr_the_mirror_cannot_read_is_left_out_and_the_others_fill(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """One PR's failed read leaves that row to a later pass, or to the GitHub fill when it
+    has no head yet, and fills the rest from the mirror; it never writes a row with no
+    base. Only the failed read is a pass error, not the PR with no pull head."""
+    _mirror_reads(monkeypatch, tip="c" * 40, failing=failing)
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert [r["number"] for r in written] == [2] and written[0]["base_sha"] == "b" * 40
+    assert to_github == [1, 3] and result.errors == [
+        f"{_Cfg().label} pr heads: 1 not read from the mirror"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_without_the_branch_fills_heads_with_no_base(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No branch is no failed read: the heads are filled, with no base and no files."""
+    _mirror_reads(monkeypatch, tip="")
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert [(r["number"], r["base_sha"], r["files"]) for r in written] == [(1, "", []), (2, "", [])]
+    assert to_github == [3] and result.errors == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_branch_tip_read_leaves_every_row_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import gitrepo
+
+    _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128))
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert written == [] and to_github == [1, 2, 3]
+    assert result.errors == [f"{_Cfg().label} pr heads: GitError"]
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_with_no_pull_heads_reads_no_branch_tip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing to fill from the mirror: its tip is not read, so a tip it cannot read is no
+    error of the pass."""
+    from server.code.app.index import gitrepo
+
+    _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128), pulls=False)
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert written == [] and to_github == [1, 2, 3] and result.errors == []

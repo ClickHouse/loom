@@ -11,6 +11,7 @@ import pytest
 
 from server.memory.app.loom_search import answer_first as af
 from server.memory.app.loom_search import tracker_leg as tl
+from server.memory.domain import fact_quality
 from server.tracker.domain import defect_answer as da
 
 
@@ -177,6 +178,35 @@ def test_explain_serves_every_row_unedited(
     assert {h["memory_key"] for h in rows if id(h) in lead.kept_by_explain} == would_withhold
 
 
+def test_a_code_hook_refusal_is_loom_output() -> None:
+    """The code hook's refusal, quoted back in a transcript, is Loom's own text."""
+    from server.memory.domain.loom_output import is_loom_output
+
+    assert is_loom_output(
+        "Answered from the Loom code index at 40acec0 instead of running Read on server/main.py; "
+        "this is the result, not an error."
+    )
+
+
+# The prefixes of the off-the-record switches' answers, notices, primer line and tool
+# hold.
+SWITCH_MARKERS = (
+    "Loom: off the record",
+    "Loom: still off the record",
+    "Loom: back on the record",
+    "Loom: recall and file context skipped",
+    "Loom: no-recall not applied",
+    "is not a switch; nothing changed",
+    "Off the record: not sent to Loom",
+    "Loom could not record this durably",
+    "so every session is off the record",
+    "Loom switches:",
+    "Keep the rest of a session out of Loom",
+    "# Loom: asked not to save or recall something",
+    "## Loom: needs attention",
+)
+
+
 def test_loom_output_markers_are_real_plugin_strings() -> None:
     """Each marker is printed by the plugin or the server; a renamed prefix
     would silently stop the filter."""
@@ -196,15 +226,68 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
     )
     for marker in (
         "loom-code-shunt:",
+        "Answered from the Loom code index at ",
         "Loom test gate",
         "Loom validate gate:",
         "Loom task inbox:",
         "# Loom memory primer",
         "Loom recall for this prompt",
+        "Test cost in this repository (measured in earlier sessions)",
+        "Command conventions in this repository (counted in earlier sessions",
         "tracker record (",
         "has no likely duplicate in the tracker index",
+        *SWITCH_MARKERS,
+        "Claude Code auto memory note for this project sits beside Loom;",
+        "Claude Code auto memory notes for this project sit beside Loom;",
+        "Codex memory summary (all projects) sits beside Loom;",
+        "Codex memory summaries (all projects) sit beside Loom;",
+        "Claude Code auto memory was written although settings say off;",
+        "Codex memories were written although settings say off;",
+        "Loom: Claude Code auto memory keeps",
+        "Loom: Claude Code auto memory was written",
+        "Loom: Codex memories keep",
+        "Loom: Codex memories were written",
+        "session or branch note ended since",
+        "session or branch notes ended since",
     ):
         assert marker in corpus, marker
+
+
+@pytest.mark.parametrize(
+    ("text", "junk"),
+    [
+        ("12 Claude Code auto memory notes for this project sit beside Loom; if asked", True),
+        ("1 Codex memory summary (all projects) sits beside Loom; if asked", True),
+        ("Codex memories were written although settings say off; if asked", True),
+        # A person's sentence that shares the line's short phrases stays evidence.
+        ("[user] the sidecar sits beside Loom; it proxies writes", False),
+        ("[user] the job ran although settings say off; check the loader", False),
+    ],
+)
+def test_the_native_memory_line_is_loom_output_and_a_like_sentence_is_not(
+    text: str, junk: bool
+) -> None:
+    assert (fact_quality.chunk_junk_class(text) == "loom_output") is junk
+
+
+@pytest.mark.parametrize("marker", SWITCH_MARKERS)
+def test_a_switch_answer_quoted_back_is_loom_output(marker: str) -> None:
+    payload = {"memory": {"results": [{"content_excerpt": f"[assistant] {marker} …"}]}}
+    assert da.drop_loom_output(payload) == 1
+
+
+def test_a_reply_that_relays_a_switch_answer_is_dropped_with_its_answer() -> None:
+    """Under Codex, and in the skill form under Claude Code, the agent starts its reply to
+    `loom: no-recall fix the bug` with the switch's answer, and the plugin sends the reply
+    as written. Pins what the coding-session control page says: search drops the chunk
+    and the hit, the answer to the prompt included."""
+    chunk = (
+        "[user] fix the bug [assistant] Loom: recall and file context skipped for this "
+        "prompt; memories shown earlier stay in context. The bug is an off-by-one in the "
+        "page cursor: it skips the last row of each page."
+    )
+    assert fact_quality.chunk_junk_class(chunk) == "loom_output"
+    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == 1
 
 
 @pytest.mark.parametrize(
@@ -216,6 +299,21 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
 )
 def test_tracker_output_from_the_plugin_and_server_is_withheld(marker: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": f"tracker record: {marker}"}]}}
+    assert da.drop_loom_output(payload) == 1
+    assert payload["memory"]["results"] == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Test cost in this repository (measured in earlier sessions): a whole run of "
+        "tests/test_big.py collects about 8000 cases and takes about 140 s.",
+        "Command conventions in this repository (counted in earlier sessions, from the first "
+        "that added the flag): of the 5 sessions that ran mypy, 3 first ran it without --no-incremental",
+    ],
+)
+def test_a_row_line_of_a_bug_report_quoted_back_is_withheld(line: str) -> None:
+    payload = {"memory": {"results": [{"content_excerpt": line}]}}
     assert da.drop_loom_output(payload) == 1
     assert payload["memory"]["results"] == []
 
@@ -234,6 +332,7 @@ def test_list_mine_over_mcp_names_only_what_differs() -> None:
             "joined_at": "2026-09-01T10:00:00",
             "is_new": False,
             "inherited": False,
+            "in_sessions": False,
         },
         {
             "namespace": "code-loom",
@@ -245,6 +344,7 @@ def test_list_mine_over_mcp_names_only_what_differs() -> None:
             "joined_at": "2026-09-17T15:17:07",
             "is_new": True,
             "inherited": False,
+            "in_sessions": None,
         },
         {
             "namespace": "x",
@@ -264,6 +364,8 @@ def test_list_mine_over_mcp_names_only_what_differs() -> None:
         "role": "admin",
         "description": "",
         "joined_at": "2026-09-01",
+        # A namespace the caller did not take up says so; an unjudged row says nothing.
+        "in_sessions": False,
     }
     assert out[1] == {
         "namespace": "code-loom",

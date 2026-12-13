@@ -209,7 +209,7 @@ function SubjectForm({
         )}
       </div>
       <Unavailable reason={blocked}>
-        <Button type="primary" htmlType="submit">
+        <Button type="secondary" htmlType="submit">
           Inspect memories
         </Button>
       </Unavailable>
@@ -238,7 +238,7 @@ function EntityForm({ onAsk }: { onAsk: (args: { entity: string }) => void }) {
           onChange={(v) => setEntity(v)}
         />
       </div>
-      <Button type="primary" htmlType="submit">
+      <Button type="secondary" htmlType="submit">
         Show relationships
       </Button>
     </form>

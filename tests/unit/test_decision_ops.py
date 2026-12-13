@@ -18,10 +18,12 @@ from server.memory.app import decisions as svc
 from server.memory.domain import decision_statement as stmt
 from server.memory.domain.decision_schema import SCHEMA_FIELDS
 from server.memory.domain.edge_relations import canonical_link_relation
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.files import detect_value_files
 from server.memory.domain.sensitivity import detect_sensitivity
 from tests.unit.clickhouse_local import ddl
 from tests.unit.decision_inputs import record_input
+from tests.unit.memory_store import heads_from
 
 
 def test_decision_key_is_the_record_plane_identity_key() -> None:
@@ -632,6 +634,7 @@ def _commit_verdict(first: str, second: str, *, policy: str = "", pinned: bool =
         "memory_id": "m1",
         "memory_key": "decision:first",
         "dist": 0.0,
+        "scope_tags": [],
         "pinned": pinned,
         "value": first,
         "agent": "claude",
@@ -641,6 +644,7 @@ def _commit_verdict(first: str, second: str, *, policy: str = "", pinned: bool =
     }
     out = asyncio.run(
         check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="-",
             org="o",
             namespace="n",
@@ -653,7 +657,7 @@ def _commit_verdict(first: str, second: str, *, policy: str = "", pinned: bool =
             resolved_threshold=0.8,
             resolved_duplicate_threshold=0.9,
             resolved_policy=policy or DEFAULT_CONFLICT_POLICY,
-            allowlisted_keys=set(),
+            allowlisted_keys={},
         )
     )
     return out.verdict
@@ -735,6 +739,7 @@ def test_a_foreign_pinned_decision_leaves_a_clear_write_marked_for_review(monkey
         "memory_id": "m1",
         "memory_key": "decision:first",
         "dist": 0.0,
+        "scope_tags": [],
         "pinned": True,
         "value": _statement("deploy", "a bad image"),
         "user_id": "someone-else",
@@ -744,12 +749,14 @@ def test_a_foreign_pinned_decision_leaves_a_clear_write_marked_for_review(monkey
         "memory_id": "m2",
         "memory_key": "decision:third",
         "dist": 0.5,
+        "scope_tags": [],
         "pinned": False,
         "value": _statement("ci", "a flaky runner"),
         "user_id": "u1",
     }
     out = asyncio.run(
         check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="u1",  # with no token bound, the write's user narrows the read
             org="o",
             namespace="n",
@@ -762,7 +769,7 @@ def test_a_foreign_pinned_decision_leaves_a_clear_write_marked_for_review(monkey
             resolved_threshold=0.8,
             resolved_duplicate_threshold=0.9,
             resolved_policy=DEFAULT_CONFLICT_POLICY,
-            allowlisted_keys=set(),
+            allowlisted_keys={},
         )
     )
     assert (out.verdict, out.peers, out.review) == ("clear", [], True)
@@ -812,8 +819,8 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
     async def mirror(versions, ch=None, **_):
         return None
 
-    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
@@ -988,12 +995,12 @@ def test_a_refused_decision_is_counted_as_blacklisted(monkeypatch, env) -> None:
     from fastapi import HTTPException
 
     ch, _, h = env
-    counted: list[tuple[str, str]] = []
-    monkeypatch.setattr(h, "count_write", lambda ns, outcome: counted.append((ns, outcome)))
+    counted: list[str] = []
+    monkeypatch.setattr(h, "count_write", counted.append)
     ch.blocked = ["do-not-store-this-phrase"]
     with pytest.raises(HTTPException):
         asyncio.run(h.handle_decision_record(record_input(reasoning="do-not-store-this-phrase")))
-    assert counted == [("n", "blacklisted")]
+    assert counted == ["blacklisted"]
 
 
 def test_decision_attribute_labels_are_counted(monkeypatch, env) -> None:
@@ -1005,7 +1012,7 @@ def test_decision_attribute_labels_are_counted(monkeypatch, env) -> None:
     monkeypatch.setattr(
         metrics,
         "record_attribute_tagged",
-        lambda *, namespace, attribute: counted.append(attribute),
+        lambda *, attribute: counted.append(attribute),
     )
     _, _, h = env
     asyncio.run(h.handle_decision_record(record_input(reasoning="she is pregnant")))
@@ -1031,7 +1038,7 @@ def test_a_failed_blacklist_read_is_counted_as_an_error(monkeypatch, env) -> Non
 
     _, calls, h = env
     counted: list[str] = []
-    monkeypatch.setattr(h, "count_write", lambda ns, outcome: counted.append(outcome))
+    monkeypatch.setattr(h, "count_write", counted.append)
 
     async def unreadable(*, org, namespace, value, policy=None):
         raise RuntimeError("ClickHouse is down")

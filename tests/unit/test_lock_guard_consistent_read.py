@@ -73,7 +73,7 @@ def _lagging_replica(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, list[dict[st
             }
         ]
 
-    monkeypatch.setattr(update_mod, "_live_rows_for_key", _one_live_row)
+    monkeypatch.setattr(update_mod, "live_rows_for_key", _one_live_row)
     return ch, reads
 
 

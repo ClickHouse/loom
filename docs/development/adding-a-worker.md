@@ -43,6 +43,7 @@ The pass contract:
 - **Partial failures.** A leg that fails without failing the pass calls `pass_context.note_failure(exc, what)`. It counts toward the streak and shows in `loom.worker.partial_failures{worker}`.
 - **Idle.** A pass that found nothing calls `pass_context.mark_idle()`. The supervisor then sleeps `idle_interval_seconds`.
 - **Cursor.** A paging worker reads `pass_context.resume_cursor()` and calls `pass_context.set_cursor(value)` where it stopped. The cursor is stored on the pass's `loom.worker_status` row, so a restarted process resumes.
+- **Counts on the status row.** A pass that touches a private source leaves a code on its `loom.worker_status` row and nothing else. To publish a count from it, add the key to the worker's entry of `PUBLIC_COUNTS` in `server/workers/status.py` and call `pass_context.public_counts(key=n)` in the pass. The row's `detail` keeps a declared key whose value is an integer of 0 or more and drops anything else. A platform administrator reads the newest pass's counts from `GET /v1/admin/workers.status`, so a count names no org, namespace or source.
 - **A broad `except` says why:** `# noqa: BLE001 — <what must not fail>`.
 
 ## 2. Attribute its queries
@@ -92,18 +93,19 @@ Default a worker **off** when it needs credentials, spends on a provider, or ser
 )
 ```
 
-| `_Worker` field                        | Meaning                                                                                                                                   |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`                                 | The worker's name: the log tag, the ledger operation, the status row.                                                                     |
-| `module`                               | The full module path. Imported only when the worker is enabled, so boot stays fast and optional dependencies stay optional.               |
-| `enabled`                              | The settings flag that switches it on; `None` = always on.                                                                                |
-| `interval`                             | The cadence in seconds as an integer or the settings field that holds it.                                                                 |
-| `pass_attr`                            | The pass function's name (default `run_pass`).                                                                                            |
-| `also_requires`                        | A second settings flag the worker needs (the ledger it reads, the plane it serves); off → the worker is off.                              |
-| `idle_interval`                        | Settings field for the sleep after an idle pass.                                                                                          |
-| `max_pass_seconds`, `max_pass_setting` | The pass deadline, pinned or read from a setting.                                                                                         |
-| `first_pass_due`                       | A module attribute: an async check asked once at start; `True` runs the first pass now instead of after the boot stagger.                 |
-| `owned_tables`                         | `True`: the module exports `OWNED_TABLES` and `due_scope`; the first pass is due when an owned table has no row for a namespace in scope. |
+| `_Worker` field                        | Meaning                                                                                                                                                                                                                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`                                 | The worker's name: the log tag, the ledger operation, the status row.                                                                                                                                                                                                                                        |
+| `module`                               | The full module path. Imported only when the worker is enabled, so boot stays fast and optional dependencies stay optional.                                                                                                                                                                                  |
+| `enabled`                              | The settings flag that switches it on; `None` = always on.                                                                                                                                                                                                                                                   |
+| `interval`                             | The cadence in seconds as an integer or the settings field that holds it.                                                                                                                                                                                                                                    |
+| `pass_attr`                            | The pass function's name (default `run_pass`).                                                                                                                                                                                                                                                               |
+| `also_requires`                        | A second settings flag the worker needs (the ledger it reads, the plane it serves); off → the worker is off.                                                                                                                                                                                                 |
+| `runs_under`                           | The one mode the worker has work in: `"clickhouse"` or `"postgres"` (the memory authority), or `"cell"` (Postgres with `LOOM_CELL` set); `None` = every mode. Outside it the row is not started, whatever its switch says. A worker with work in one mode declares it here instead of returning in the pass. |
+| `idle_interval`                        | Settings field for the sleep after an idle pass.                                                                                                                                                                                                                                                             |
+| `max_pass_seconds`, `max_pass_setting` | The pass deadline, pinned or read from a setting.                                                                                                                                                                                                                                                            |
+| `first_pass_due`                       | A module attribute: an async check asked once at start; `True` runs the first pass now instead of after the boot stagger.                                                                                                                                                                                    |
+| `owned_tables`                         | `True`: the module exports `OWNED_TABLES` and `due_scope`; the first pass is due when an owned table has no row for a namespace in scope.                                                                                                                                                                    |
 
 **Boot stagger.** Without a first-pass hook, the first pass waits `crc32(name) % interval`. A daily worker on processes that live hours may then never run, so declare what it fills:
 
@@ -138,7 +140,7 @@ Run every replica in `auto`: any of them may become the leader. A `make server` 
 
 ## 6. Pin it in tests
 
-- **Registry snapshot.** `tests/unit/test_worker_registry_snapshot.py` builds the worker list under three settings profiles (`defaults`, `all_on`, `production`) and compares every `WorkerSpec` field with `tests/unit/snapshots/worker_registry.json`. Regenerate it for an intended change only:
+- **Registry snapshot.** `tests/unit/test_worker_registry_snapshot.py` builds the worker list under four settings profiles (`defaults`, `all_on` and `production` under the ClickHouse authority, and `postgres_cell`, every switch on under the Postgres authority on a cell) and compares every `WorkerSpec` field with `tests/unit/snapshots/worker_registry.json`. Regenerate it for an intended change only:
 
   ```bash
   LOOM_UPDATE_WORKER_SNAPSHOT=1 python -m pytest tests/unit/test_worker_registry_snapshot.py

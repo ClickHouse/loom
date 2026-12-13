@@ -85,6 +85,7 @@ def _run(
             text_of=lambda r: str(r["context_text"]),
             max_attempts=5,
             result=result,
+            refused=[],
         )
     )
     return embedded, result

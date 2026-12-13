@@ -104,7 +104,8 @@ class SearchContext:
     # assemble stage.
     page_tail: list[_MemorySearchHit] = field(default_factory=list)
     candidates_total: int = 0
-    # The notes the ranking left, parked with `page_tail` for its later pages.
+    # The notes the ranking left, parked with `page_tail` for its later pages; the note of
+    # a failed head read for the tail joins them when the page is encoded.
     pool_degraded: list[str] = field(default_factory=list)
     # The served rows in the order they had before `kinds_first`: the reader block reads them
     # in this order, as `memory.ask` does. Empty = the served order.
@@ -115,6 +116,10 @@ class SearchContext:
     stale_dropped: int = 0
     # The versions it dropped, so a tier does not count them again.
     stale_versions: StaleVersions = field(default_factory=dict)
+
+    # The read of the caller's taken-up namespaces (`taken_up.launch`), None when the
+    # request gets none; `taken_up.finish` joins it.
+    taken_up: Any = None
 
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.

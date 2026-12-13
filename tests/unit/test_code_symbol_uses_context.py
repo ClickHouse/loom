@@ -188,6 +188,9 @@ MISSES = [
 
 
 class _FakeRepo:
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set(getattr(self, "marks", set()))
+
     def __init__(
         self,
         defs: list[dict[str, Any]],
@@ -237,7 +240,9 @@ class _FakeRepo:
             raise RuntimeError("edges table unavailable")
         return [e for e in self.edges if e["to_symbol_id"] in ids][:limit]
 
-    async def live_call_misses_for_names(self, org, ns, names, *, limit=2000):
+    async def live_call_misses_for_names(
+        self, org, ns, names, *, limit=2000, production_only=False
+    ):
         self.calls.append(("live_call_misses_for_names", (list(names), limit)))
         return [m for m in self.misses if m["callee_name"] in names][:limit]
 
@@ -358,6 +363,11 @@ def test_exact_only_when_every_seed_file_is_compiler_indexed():
     covered = [ONE[0], {**ONE[1], "path": "src/Foo.cpp", "start_line": 10}]
     out = _run(_FakeRepo(covered, misses=[]), name="DB::Foo::bar")
     assert out.uses["epistemic"] == "exact" and out.uses["count"] == 3
+    # a file the compiler tier skipped, anywhere in the namespace, may hold a caller
+    repo = _FakeRepo(covered, misses=[])
+    repo.marks = {"src/Skipped.cpp"}
+    out = _run(repo, name="DB::Foo::bar")
+    assert out.uses["epistemic"] == "lower_bound" and out.uses["count"] == 3
 
 
 def test_a_hub_floor_counts_a_site_both_tiers_saw_once():
@@ -594,6 +604,15 @@ def test_a_type_brings_its_mentions_not_the_call_graph():
     assert uses_mod.is_type(TYPE_ROW) and not uses_mod.is_type(ONE)
     # the read is scoped to the definition's language, noise paths excluded
     assert repo.scope.langs == ("cpp",) and "ci/**" in repo.scope.exclude_globs
+
+
+def test_a_swift_extension_brings_its_types_mentions():
+    # an extension in another file than its type answers alone, and is used where the
+    # type is named; beside the type's own row the rows are still a type
+    ext = [{**TYPE_ROW[0], "kind": "type_extension", "signature": "extension ChunkBuffer"}]
+    repo = _TypeRepo(ext, edges=[], misses=[])
+    assert _run(repo, name="ChunkBuffer").uses["count"] == 3 and "grep_chunks" in _ops(repo)
+    assert uses_mod.is_type([{"kind": "struct"}, {"kind": "type_extension"}])
 
 
 def test_a_types_unread_mentions_are_not_a_read_that_found_none():
@@ -868,7 +887,7 @@ def test_the_block_of_a_joined_row_reads_both_tiers_ids():
             self.asked["stats"] = list(ids)
             return {}
 
-        async def edges_for_symbols(self, org, ns, ids, *, direction, limit):
+        async def edges_for_symbols(self, org, ns, ids, *, direction, limit, production_only=False):
             self.asked["callers"] = list(ids)
             return [
                 {
@@ -884,7 +903,7 @@ def test_the_block_of_a_joined_row_reads_both_tiers_ids():
                 }
             ]
 
-        async def live_call_misses_for_names(self, org, ns, names, *, limit):
+        async def live_call_misses_for_names(self, org, ns, names, *, limit, production_only=False):
             return []
 
     row = {

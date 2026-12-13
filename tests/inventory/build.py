@@ -72,6 +72,7 @@ TIERS: tuple[str, ...] = (
 
 _LANG_WORKFLOWS: tuple[str, ...] = (
     "cmake",
+    "csharp",
     "fbs",
     "go",
     "graphql",
@@ -79,14 +80,18 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "hosts",
     "java",
     "js",
+    "kotlin",
     "lua",
     "md",
+    "php",
     "prisma",
     "proto",
     "python",
+    "ruby",
     "rust",
     "shell",
     "sql",
+    "swift",
     "thrift",
     "tla",
     "ts",
@@ -112,7 +117,10 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/code_lanes/NOTICE.md", "code-lane-corpus"),
     ("tests/fixtures/code_lanes/expected.json", "code-lane-corpus"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
+    ("tests/fixtures/code_diagram/", "fixtures"),
+    ("tests/fixtures/curator/", "fixtures"),
     ("tests/integration/", "integration"),
+    ("tests/snapshots/", "snapshots"),
     ("tests/unit/fixtures/", "unit-fixtures"),
     ("tests/unit/sdk_typing/", "sdk-typing"),
     ("tests/unit/snapshots/", "snapshots"),
@@ -245,7 +253,7 @@ def workflow_of(path: str) -> str | None:
 
 def layer_of(path: str) -> str:
     name = path.rsplit("/", 1)[-1]
-    if path.startswith("tests/unit/snapshots/"):
+    if path.startswith(("tests/unit/snapshots/", "tests/snapshots/")):
         return "snapshot"
     if path.startswith("tests/unit/sdk_typing/"):
         return "typing"

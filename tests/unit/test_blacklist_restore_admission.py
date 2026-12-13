@@ -1,6 +1,6 @@
 """Restoration admission follows its own grant writes and keeps rollback reads bounded."""
 
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -70,7 +70,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "_cache", [])
     monkeypatch.setattr(grant_cache, "_generation", defaultdict(int))
-    monkeypatch.setattr(grant_cache, "_entries", OrderedDict())
+    grant_cache._entries.clear()
     monkeypatch.setattr(grant_cache, "_loading", {})
     monkeypatch.setattr(namespaces, "account_change", lock)
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)

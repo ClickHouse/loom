@@ -1,6 +1,7 @@
 """Own-account availability and source-list ownership without provider requests."""
 
 from contextlib import nullcontext
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,6 +13,7 @@ from server.knowledge.api.models_connections import ConnectionListInput
 from server.knowledge.api.models_sources import KnowledgeSourceListInput, KnowledgeSourceSync
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import connections
+from server.knowledge.domain.sources import KnowledgeSource
 
 
 @pytest.fixture
@@ -122,26 +124,29 @@ async def test_list_authorizes_before_reading_provider_configuration(
 
 
 @pytest.fixture
-def normal_source_list(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, SimpleNamespace]:
+def normal_source_list(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[KnowledgeSource]]:
+    """The sources app over one connected, mirrored row, and the list the patched
+    `list_sources` returns; a test swaps a row with `replace`."""
     from server.knowledge.app import sources
 
-    source = SimpleNamespace(
-        org="team",
-        namespace="docs",
-        name="selected",
-        kind="gdrive",
-        credential_mode="connected",
-        access="mirrored",
-        owner_subject="canonical-person",
-        items=[{"type": "file", "id": "selected-file"}],
-        created_by="private-creator",
-        created_at=None,
-        worker_history=None,
-    )
+    rows = [
+        KnowledgeSource(
+            org="team",
+            namespace="docs",
+            name="selected",
+            kind="gdrive",
+            source_id="",
+            credential_mode="connected",
+            access="mirrored",
+            owner_subject="canonical-person",
+            items=[{"type": "file", "id": "selected-file"}],
+            created_by="private-creator",
+        )
+    ]
 
     async def listed(org: str, namespace: str) -> list[Any]:
         assert (org, namespace) == ("team", "docs")
-        return [source]
+        return rows
 
     async def states(org: str, namespace: str, names: list[str]) -> dict[str, Any]:
         assert (org, namespace, names) == ("team", "docs", ["selected"])
@@ -161,16 +166,18 @@ def normal_source_list(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, SimpleName
     # These tests exercise the predicate's decisions, not private-work authority admission.
     monkeypatch.setattr(sources, "private_work", nullcontext)
     monkeypatch.setattr(sources.request_work, "mark_mirrored", lambda: True)
-    return sources, source
+    return sources, rows
 
 
 @pytest.mark.parametrize("subject", ["canonical-person", "person-alias"])
 async def test_normal_source_list_uses_verified_canonical_ownership_for_aliases(
-    normal_source_list: tuple[Any, SimpleNamespace], monkeypatch: pytest.MonkeyPatch, subject: str
+    normal_source_list: tuple[Any, list[KnowledgeSource]],
+    monkeypatch: pytest.MonkeyPatch,
+    subject: str,
 ) -> None:
     from server.knowledge.store import connected_accounts as account_store
 
-    sources, source = normal_source_list
+    sources, (source,) = normal_source_list
     caller = SimpleNamespace(org="team", subject=subject)
     account = object()
     checked = []
@@ -204,11 +211,13 @@ async def test_normal_source_list_uses_verified_canonical_ownership_for_aliases(
 
 @pytest.mark.parametrize("refused", ["foreign", "other-org", "missing", "standing", "unmarked"])
 async def test_redacted_connected_details_keep_only_verified_ownership(
-    normal_source_list: tuple[Any, SimpleNamespace], monkeypatch: pytest.MonkeyPatch, refused: str
+    normal_source_list: tuple[Any, list[KnowledgeSource]],
+    monkeypatch: pytest.MonkeyPatch,
+    refused: str,
 ) -> None:
     from server.knowledge.store import connected_accounts as account_store
 
-    sources, _source = normal_source_list
+    sources, _rows = normal_source_list
     canonical_reads = []
     account_reads = []
     standing_reads = []
@@ -256,12 +265,10 @@ async def test_redacted_connected_details_keep_only_verified_ownership(
 
 
 async def test_normal_source_list_shared_details_do_not_mean_a_personal_connection_is_owned(
-    normal_source_list: tuple[Any, SimpleNamespace], monkeypatch: pytest.MonkeyPatch
+    normal_source_list: tuple[Any, list[KnowledgeSource]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sources, source = normal_source_list
-    source.credential_mode = "shared"
-    source.access = "namespace"
-    source.owner_subject = ""
+    sources, rows = normal_source_list
+    rows[0] = replace(rows[0], credential_mode="shared", access="namespace", owner_subject="")
 
     async def no_personal_account(_auth: Any) -> tuple[str, str]:
         raise AssertionError("shared details do not resolve personal account ownership")
@@ -287,7 +294,7 @@ async def test_normal_source_list_shared_details_do_not_mean_a_personal_connecti
     ],
 )
 async def test_inspect_answers_ownership_and_details_separately(
-    normal_source_list: tuple[Any, SimpleNamespace],
+    normal_source_list: tuple[Any, list[KnowledgeSource]],
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
     details: bool,
@@ -295,8 +302,8 @@ async def test_inspect_answers_ownership_and_details_separately(
 ) -> None:
     from server.knowledge.api.models_sources import KnowledgeSourceInspectInput
 
-    sources, source = normal_source_list
-    source.credential_mode, source.source_id = mode, "source-id"
+    sources, rows = normal_source_list
+    source = replace(rows[0], credential_mode=mode, source_id="source-id")
 
     async def prepare(org: str, namespaces: list[str]) -> Any:
         assert (org, namespaces) == ("team", ["docs"])
@@ -325,11 +332,11 @@ async def test_inspect_answers_ownership_and_details_separately(
 
 @pytest.mark.parametrize("raised", [AuthInsufficientError("not a person"), RuntimeError("down")])
 async def test_an_unverifiable_caller_owns_no_connected_source(
-    normal_source_list: tuple[Any, SimpleNamespace],
+    normal_source_list: tuple[Any, list[KnowledgeSource]],
     monkeypatch: pytest.MonkeyPatch,
     raised: Exception,
 ) -> None:
-    sources, _source = normal_source_list
+    sources, _rows = normal_source_list
 
     async def canonical(_auth: Any) -> tuple[str, str]:
         raise raised
@@ -343,12 +350,12 @@ async def test_an_unverifiable_caller_owns_no_connected_source(
 
 
 async def test_a_list_reads_the_caller_once_for_every_connected_source(
-    normal_source_list: tuple[Any, SimpleNamespace], monkeypatch: pytest.MonkeyPatch
+    normal_source_list: tuple[Any, list[KnowledgeSource]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.knowledge.store import connected_accounts as account_store
 
-    sources, source = normal_source_list
-    second = SimpleNamespace(**{**vars(source), "name": "second"})
+    sources, (source,) = normal_source_list
+    second = replace(source, name="second")
     reads = []
 
     async def listed(_org: str, _namespace: str) -> list[Any]:

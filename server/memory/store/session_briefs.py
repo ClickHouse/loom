@@ -19,6 +19,7 @@ from hashlib import sha256
 from typing import Any
 
 from server.core.ch import own_write_reads
+from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now as now
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.store.rows import version_over
@@ -116,7 +117,7 @@ def build_brief_row(
 
 
 async def insert(ch: Any, row: dict[str, Any]) -> None:
-    await ch.insert(TABLE, [row])
+    await ch.insert(TABLE, [row], settings=batched_insert_settings())
 
 
 async def current(

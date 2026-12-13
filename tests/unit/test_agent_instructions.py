@@ -241,10 +241,9 @@ def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
 
 def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
     """The mentor skill sends an agent to an op by name. A name the registry lacks, or
-    the read of differing definitions refused by `loom_op`, leaves the agent with a
-    refusal where the skill promised an answer."""
+    an op of the row for facts that disagree refused by `loom_op`, leaves the agent
+    with a refusal where the skill promised an answer."""
     from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import mcp_op
 
     groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
     named: dict[str, set[str]] = {}
@@ -254,23 +253,74 @@ def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
         assert named[file], f"loom-mentor/{file} names no op"
         unknown = named[file] - OPERATIONS_BY_NAME.keys()
         assert not unknown, f"loom-mentor/{file}: no such op: {sorted(unknown)}"
-    # Routing is asserted for this op alone: the row that names it sends `conflicts.list`
-    # over HTTP or the SDK, which a server that keeps that op off MCP needs.
-    disputes = "memory.definitions.disputes"
-    assert disputes in named["reference.md"]
+    # Routing is asserted for the three ops the row for facts that disagree sends through
+    # `loom_op`. A read-only connection routes the fewest ops; the write needs one that
+    # routes writes, as the plugins' `coding` connection does.
+    for name, toolset in (
+        ("memory.definitions.disputes", "readonly"),
+        ("conflicts.list", "readonly"),
+        ("conflicts.resolve", "coding"),
+    ):
+        assert name in named["reference.md"]
+        _assert_loom_op_routes(name, toolset)
+
+
+def _assert_loom_op_routes(name: str, toolset: str) -> None:
+    """`loom_op` on a connection of `toolset` hands the call to the op named `name`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
     call = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": {
             "name": mcp_op.LOOM_OP_TOOL_NAME,
-            "arguments": {"op": disputes, "arguments": {}},
+            "arguments": {"op": name, "arguments": {}},
         },
     }
-    # A read-only connection routes the fewest ops.
-    rewritten, refusal = mcp_op.route(call, toolset="readonly", auth=None)
+    rewritten, refusal = mcp_op.route(call, toolset=toolset, auth=None)
     assert refusal is None, refusal
-    assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[disputes].mcp_tool_name
+    assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[name].mcp_tool_name
+
+
+def test_the_mentor_skill_names_the_correction_ops() -> None:
+    """The correction ops are experimental, so no tool listing shows them: this text is
+    how an agent learns of them. Fails when the mentor reference lacks one of the three
+    calls an investigation makes or `loom_op` refuses one on the plugins' connection,
+    and when the reference or the guide `mentor.guide` serves names a correction op MCP
+    hides: a person accepts a plan, and a session told the op's name is sent into a
+    refusal."""
+    from server.core.paths import AGENT_GUIDE_DIR
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    family = "knowledge.corrections."
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    texts = {
+        "loom-mentor/reference.md": MENTOR_SKILL / "reference.md",
+        "skills/loom/SKILL.md": AGENT_GUIDE_DIR / "SKILL.md",
+        "skills/loom/reference.md": AGENT_GUIDE_DIR / "reference.md",
+    }
+    named = {
+        where: {
+            m.name
+            for m in operation_mentions(path.read_text(), groups)
+            if m.kind == "op" and m.name.startswith(family)
+        }
+        for where, path in texts.items()
+    }
+    steps = {family + step for step in ("open", "checkpoint", "close")}
+    lacking = steps - named["loom-mentor/reference.md"]
+    assert not lacking, f"loom-mentor/reference.md does not name {sorted(lacking)}"
+    for name in sorted(steps):
+        _assert_loom_op_routes(name, "coding")
+    for where, ops in named.items():
+        assert ops, f"{where} names no correction op"
+        hidden = sorted(op for op in ops if mcp_op.is_hidden(op))
+        assert not hidden, f"{where} names a correction op kept off MCP: {hidden}"
+    # The row says an admin accepts outside MCP: the server keeps that op off it.
+    assert mcp_op.is_hidden(family + "apply")
 
 
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:
@@ -352,7 +402,9 @@ DENIED = (
     "docker rm -f loom-blue",
     "docker stop loom-workers",
 )
-ASKED = (
+# Public or paid commands the settings pre-approve: none prompts. When an agent asks
+# first is AGENTS.md's rule ("Decide within the goal"), not a permission rule.
+PREAPPROVED = (
     "gh pr create --base main --title t --body-file b.md",
     "gh pr merge 57 --squash",
     "gh pr comment 57 --body x",
@@ -395,7 +447,7 @@ NOT_DENIED = (
     "bash redeploy.sh --status",
     "sh redeploy.sh --status",
 )
-# Reads of files whose execution asks first: each would stop a background reviewer on a prompt.
+# Reads of the bench harnesses: an ask rule matching one would stop a background reviewer.
 NOT_ASKED = (
     "git show abc:bench/locomo_qa.py",
     "git diff origin/main...HEAD -- bench/longmemeval.py",
@@ -407,8 +459,9 @@ def test_settings_deny_shared_and_production_commands() -> None:
     perms = json.loads((ROOT / ".claude" / "settings.json").read_text())["permissions"]
     for command in DENIED:
         assert any(_matches(r, command) for r in perms["deny"]), command
-    for command in ASKED:  # an ask rule wins over an allow rule
-        assert any(_matches(r, command) for r in perms["ask"]), command
+    for command in PREAPPROVED:  # an ask rule would win over the allow rule
+        assert any(_matches(r, command, strip_env=False) for r in perms["allow"]), command
+        assert not any(_matches(r, command) for r in perms["ask"]), command
     for command in NOT_DENIED:
         assert not any(_matches(r, command) for r in perms["deny"]), command
     for command in NOT_ASKED:

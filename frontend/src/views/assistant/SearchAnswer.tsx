@@ -81,6 +81,7 @@ export function SearchAnswer({
   onGone: () => void;
 }) {
   const turns = useChat((s) => s.turns);
+  const about = useChat((s) => s.namespace);
   const answering = useChat((s) => s.answering);
   const checking = useChat((s) => s.checkingSources);
   const hint = useChat((s) => s.hint);
@@ -153,6 +154,7 @@ export function SearchAnswer({
             answer={at + 1}
             numbers={numbers}
             idPrefix={rowPrefix}
+            namespace={about}
           />
         )}
         {turn.state === "done" && (turn.steps?.length ?? 0) > 0 && (

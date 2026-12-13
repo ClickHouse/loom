@@ -12,6 +12,7 @@
 // `invalidateShared` after they change what a read returns.
 import {
   codeIndexStatus,
+  countReview,
   listCodeRepos,
   listMine,
   type CodeIndexStatus,
@@ -21,6 +22,7 @@ import {
   getTaxonomy,
   getBudgetStatus,
   type BudgetStatus,
+  type ReviewCounts,
   boundedSignal,
   authHeader,
   ownsToken,
@@ -123,4 +125,14 @@ export function sharedSkillDraftCount(id: Pick<Identity, "org" | "namespace">, f
   const key = `skill_drafts:${id.org}/${id.namespace}`;
   if (fresh) invalidateShared(key);
   return shared(key, 25_000, () => countSkillDrafts({ org: id.org, namespace: id.namespace }));
+}
+
+/** The namespace's Review queue counts (`countReview`), once per 25 s for every asker: the
+ *  Review queue page and the sidebar's badge ask for them on the same load. `fresh` counts
+ *  now instead of answering from the replica's cache, and drops the answer held; an asker
+ *  that does not ask fresh takes the newest answer held, fresh or not. */
+export function sharedReviewCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<ReviewCounts> {
+  const key = `review_count:${id.org}/${id.namespace}`;
+  if (fresh) cache.delete(key);
+  return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
 }

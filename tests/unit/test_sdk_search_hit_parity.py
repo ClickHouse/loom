@@ -42,6 +42,50 @@ def test_hit_fields_match_the_server_hit() -> None:
     assert {f.name for f in fields(MemorySearchHit)} == set(_MemorySearchHit.model_fields)
 
 
+def test_hit_keeps_source_role_and_decision_stage() -> None:
+    base = {
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "content_excerpt": "x",
+        "distance": 0.1,
+        "similarity": 0.9,
+    }
+    hit = _parse_search_hit(base | {"said_by": "mixed", "stage": "undecided"})
+    assert (hit.said_by, hit.stage) == ("mixed", "undecided")
+    bare = _parse_search_hit(base)
+    assert (bare.said_by, bare.stage) == ("", "")
+
+
+def test_hit_keeps_scope_and_out_of_date_event() -> None:
+    base = {
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "content_excerpt": "x",
+        "distance": 0.1,
+        "similarity": 0.9,
+    }
+    event = {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-01-02T00:00:00Z"}
+    scoped = base | {
+        "fact_scope": "branch",
+        "fact_branch": "feat/x",
+        "fact_scope_label": "(branch feat/x merged)",
+        "fact_scope_ended": True,
+        "event": event | {"cue": "merged"},
+    }
+    hit = _parse_search_hit(scoped)
+    assert (hit.fact_scope, hit.fact_branch, hit.fact_scope_label, hit.fact_scope_ended) == (
+        "branch",
+        "feat/x",
+        "(branch feat/x merged)",
+        True,
+    )
+    assert hit.event == event | {"cue": "merged"}
+    # The server leaves an unscoped row's scope fields and an absent event off the wire.
+    bare = _parse_search_hit(base)
+    assert (bare.fact_scope, bare.fact_branch, bare.fact_scope_label) == ("everywhere", "", "")
+    assert (bare.fact_scope_ended, bare.event) == (False, None)
+
+
 def test_superseded_and_chunk_fields_round_trip() -> None:
     base = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
     base |= {"distance": 0.1, "similarity": 0.9}
@@ -78,3 +122,12 @@ def test_relocated_code_links_round_trip() -> None:
     }
     assert _parse_search_hit(base | {"code_moved": [link]}).code_moved == [link]
     assert _parse_search_hit(base).code_moved == []
+
+
+def test_the_exact_revision_reaches_the_hit() -> None:
+    base = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
+    base |= {"distance": 0.1, "similarity": 0.9}
+    assert _parse_search_hit(base | {"version_text": "9007199254740993"}).version_text == (
+        "9007199254740993"
+    )
+    assert _parse_search_hit(base).version_text == ""

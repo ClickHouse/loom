@@ -51,6 +51,7 @@ from typing import Any
 from server.code.app.index import erasing
 from server.code.store.index import build_row
 from server.code.store.index.graph_stats import GraphStatsState
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.datetimes import utc_now as _utcnow
@@ -429,7 +430,9 @@ async def _run(result: CodeGraphStatsResult) -> None:
     from server.code.domain.index.repos import configured_repos
 
     started = time.monotonic()
-    repos = configured_repos()
+    # An org that is not active on this cell waits; a shut cell gate takes no entry.
+    refused = await org_registry.work_refused()
+    repos = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
     # The cheap legs run for the namespaces that are owed
     # them — stats missing or older than the interval (the first-pass rule,
     # per namespace).

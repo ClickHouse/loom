@@ -3,7 +3,8 @@ beside LOOM_CODE_REPOS_JSON.
 
 The environment variable is the operator's; this table is everyone's. A
 person adds a repository (or a branch of one) from the Repositories page,
-becomes its first maintainer, and the ingest worker clones and indexes it.
+becomes its first maintainer (through a delegated token, the account that created
+it does), and the ingest worker clones and indexes it.
 ``config_entries()`` (authorization) and ``configured_repos()`` (every other
 reader) stay synchronous, so this module keeps an in-process snapshot refreshed by
 ``refresh_db_repos`` (boot and every ``code_repos_refresh_seconds`` on every process,
@@ -24,6 +25,7 @@ from typing import Any
 
 from server.code.domain.index.remote import parse_remote
 from server.code.domain.index.repos import (
+    WHOLE_TREE,
     RepoConfig,
     registry_repos,
     registry_unread,
@@ -121,7 +123,9 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_dir=git_dir_for(repo),
         git_remote=str(r.get("git_remote") or remote_for(repo)),
         git_branch=str(r.get("git_branch") or "master"),
-        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)),
+        # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
+        # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
+        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)) or WHOLE_TREE,
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
@@ -205,17 +209,18 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
     reaches every replica within that time, whichever ops it serves. The same timer
     re-reads what the health problems report of the entries: the failing code-index
-    tiers, how many entries nothing indexes, and the repositories whose memory links
-    trail their index. It also probes the sandbox once a repository job can be owed, so
-    a replica that started with no repository reports on the sandbox after the first one
-    is added through another."""
+    tiers, how many entries nothing indexes, the repositories whose memory links trail
+    their index, and why out-of-date checks do not run for some. It also probes the
+    sandbox once a repository job can be owed, so a replica that started with no
+    repository reports on the sandbox after the first one is added through another."""
     from server.code.app.index import ingest_trigger, sandbox, tier_health
-    from server.memory.app import code_link_lag
+    from server.memory.app import code_link_lag, event_coverage_gaps
 
     await refresh_db_repos(force=True, ch=ch)
     await tier_health.refresh_failing(ch)
     await ingest_trigger.refresh(ch)
     await code_link_lag.refresh(ch)
+    await event_coverage_gaps.refresh(ch)
     await sandbox.probe_where_owed()
 
     async def _loop() -> None:
@@ -228,6 +233,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
             await tier_health.refresh_failing(ch)  # never raises
             await ingest_trigger.refresh(ch)  # never raises
             await code_link_lag.refresh(ch)  # never raises
+            await event_coverage_gaps.refresh(ch)  # never raises
             await sandbox.probe_where_owed()  # never raises: the probe catches its own
 
     return asyncio.create_task(_loop(), name="loom-code-repos-refresh")
@@ -307,6 +313,18 @@ async def registered(org: str, namespace: str) -> bool:
 
     with sequential_reads():
         return await CodeRepo().is_registered_repository(org, namespace)
+
+
+async def registered_namespaces(org: str) -> frozenset[str]:
+    """The namespaces of `org` that `registered` answers True for, in one read at the
+    call: for a check over many namespaces of one org. Empty with self-service off."""
+    if not settings.code_self_service_enabled:
+        return frozenset()
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        return await CodeRepo().registered_repository_namespaces(org)
 
 
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:

@@ -23,6 +23,10 @@ NAMESPACE_MAX_LEN = 128
 # The value of an absent optional identity field (user_id, session_id, run_id)
 # on the wire and in every row.
 SENTINEL = "-"
+# The values that name no user, session or run. The spend rollup's view
+# (170_agent_spend_hourly.sql) lists the same two, so a ledger row it counts
+# for no user is one `named` reads as no user.
+ANONYMOUS_IDS = ("", SENTINEL)
 # Namespaces single sign-on creates on a first sign-in (`u-<name>-<hash>`).
 # Their names follow from the email, so where it creates them nobody else
 # may: it would be waiting, with its creator's grants, for that person's
@@ -122,7 +126,7 @@ def named(value: str | None, *, wildcard: bool = False) -> str | None:
     """An identity filter's value, or None when it names nothing: empty, or the
     SENTINEL the SDKs stamp on every call that names no user, session or run.
     With `wildcard`, "*" (every agent / session) names nothing too."""
-    if not value or value == SENTINEL or (wildcard and value == "*"):
+    if value is None or value in ANONYMOUS_IDS or (wildcard and value == "*"):
         return None
     return value
 
@@ -133,13 +137,14 @@ def org_or_sentinel(org: str) -> str:
 
 
 def is_anonymous_user(user_id: str) -> bool:
-    """Whether `user_id` names no user: the sentinel, or sent empty (stored as given)."""
+    """Whether `user_id` names no user: the sentinel, or the empty string a stored row
+    may carry."""
     return named(user_id) is None
 
 
 def session_spellings(session_id: str) -> list[str]:
-    """The stored session ids that mean `session_id`: no session is '-' or sent empty
-    (stored as given), so either spelling is the other."""
+    """The stored session ids that mean `session_id`: no session is '-', or the empty
+    string a stored row may carry, so either spelling is the other."""
     return [SENTINEL, ""] if named(session_id) is None else [session_id]
 
 

@@ -139,6 +139,7 @@ Does this draft already exist?
 | `rerank` | `dict[str, Any]` | The rerank stage — ran, model, prompt, pool size, picks [{number, label: same\|related, confidence}], tokens, ms, and the HyDE scan's own block; a pick leads `nearest` and never changes the verdict |
 | `answer` | `str` | One sentence — already reported? fixed by which PR, in which release? or a PR that may already address it. |
 | `related_prs` | `list[dict[str, Any]]` | On none / related, PRs that may already address the draft (code.pr_check) — [{number, title, state, relation, score, merged_at}] |
+| `coverage` | `Coverage \| None` | Set when `as_of` was sent: which items existed and whether each was closed are as of that instant (level `identified`); their titles, texts, vectors and the thresholds are today's, so the block is never complete. |
 
 ## `tracker.flaky`
 
@@ -282,7 +283,7 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | `namespaces` | `list[dict[str, Any]]` | [{namespace, repos, classification, join_policy}] |
 | `contract` | `dict[str, Any]` | The record-contract report (`ok`, missing tables and columns, type mismatches, …). |
 | `roles` | `list[str]` | Roles the credential holds; the read-only check reads their grants too. |
-| `my_role` | `str` | `admin` when the caller becomes the namespaces' first admin; "" with auth off. |
+| `my_role` | `str` | `admin` when the caller (a delegated token: the account that created it) becomes the namespaces' first admin; "" with auth off. |
 | `dry_run` | `bool` | A dry run says what it would write and writes nothing; view_templates = table → a CREATE OR REPLACE VIEW draft for each required table the schema fails on ({} when it meets the contract) |
 | `written` | `bool` | True when the source and its namespaces were stored; False on a dry run. |
 | `view_templates` | `dict[str, str]` | On a dry run: table -> a view draft for each required table the schema fails; `{}` when it meets the contract or a `mapping` was given. |

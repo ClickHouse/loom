@@ -92,7 +92,7 @@ async def test_sender_preserves_aggregates_within_the_collector_limit(
         monkeypatch.setattr(adoption_telemetry, "get_http_client", lambda: client)
         with pass_context.ensure_pass("adoption_telemetry") as ctx:
             await adoption_telemetry.run_pass()
-            assert ctx.cursor == "2026-11-23T12:00:00+00:00"
+            assert ctx.cursor == "2026-11-23T12:00:00+00:00/2026-11-24T02:55:00+00:00"
 
     [request] = requests
     assert request.headers["Content-Type"] == "application/json"

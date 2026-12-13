@@ -38,6 +38,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Substring gold keys             | `bench/datasets/synthetic_memory_qa.json`, `extraction_regressions.json`, `graph_regressions.json`   | Hand-written; a hit is any gold string in the returned `memory_key` or excerpt (case-folded, `_` as space)                         | Lenient on purpose; a verbose excerpt can match by accident                    |
 | Published gold answers          | Third-party datasets ([datasets](./running.md#datasets))                                             | The dataset's answer and evidence labels                                                                                           | Inherits the dataset's label errors and saturation                             |
 | Hand-labelled query → key pairs | `retrieval_recall.py`, `plane_ablation.py`, `hard_distractors.py` `--dataset`                        | A consumer labels queries against an existing corpus                                                                               | Small sets; labels stay out of the repository                                  |
+| Committed query → key pairs     | `bench/fixtures/served_status/` (`queries.json`, `replay_only.json`)                                 | Synthetic corpus and queries written together; gold is the row a default read serves                                               | Small and invented: holds a change to main, never an absolute                  |
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
@@ -159,13 +160,35 @@ every harness but the two below. A withheld record holds the health counts and
 reasons and no numeric comparison field.
 
 Two harnesses print a report of one run beside the comparison, in every state.
-`pi_llm.py` prints its table per depth and kind as each depth finishes, before
-the gate runs: each kind's rates over the questions that were answered, with the
-failed ones counted in `errs`. It runs the gate, and records it, only under
+`pi_llm.py` prints its table per depth, arm and kind as each round of a depth
+finishes, before the gates run: each kind's rates over the questions that were
+answered, with the failed ones counted in `errs`, and its accuracy over the
+planned questions as `acc_planned`. It runs its gates, and records them, only under
 `--gate`. `longmemeval.py --ask-arms` prints the by-type tables and the overall
 lines of its first arm, and under `--top-k-sweep` a table per k over every arm.
 They count an item that raised or a failed judge call as WRONG, as a run with
 one arm does, and the harness writes the gate's record to no file.
+
+A run can make more than one comparison, and then exactly one of them gates.
+The gating comparison is fixed in the harness and named before the run's first
+write, so no result chooses it; the exit code follows its verdict alone. The
+others are descriptive: a harness prints and records them, labelled as such,
+and they set no exit code. `pi_llm.py --gate` asks every question in two arms
+on one ingest, right after the last write and again once the store has settled
+([corrections and time](./running.md#corrections-and-time)), and makes three
+comparisons:
+
+| Comparison                                                   | Role        |
+| ------------------------------------------------------------ | ----------- |
+| Two-fact minus one-fact questions, in the settled arm        | Gating      |
+| Two-fact minus one-fact questions, in the at-once arm        | Descriptive |
+| The settled arm minus the at-once arm, on the same questions | Descriptive |
+
+The third has no threshold and no verdict: it reports the delta and its
+interval. A row of the settled arm records whether a read found the store
+settled before it was asked, and the gating comparison is over all the arm's
+rows, settled or not: leaving out the namespaces that did not settle would
+select the episodes by their outcome.
 
 #### Run health
 
@@ -190,25 +213,53 @@ that carry no plan, so two files that hold different questions are withheld.
 file; for a file that saved none it reads the union of the arms' rows and prints
 that the plan was not recorded.
 
-| Harness                                | Inventory                                                                           | Receipt of a broken run, and its reason                                                                                                                                                                                                            |
-| -------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `locomo_qa.py --compare`               | The union of the two files' questions                                               | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          |
-| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                  | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label |
-| `membench.py --compare`                | The union of the two files' `qid`s                                                  | `error` on the row (`execution_error`)                                                                                                                                                                                                             |
-| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row (`request_error`)                                                                                                                                                                                                    |
-| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                        | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        |
-| `relied_on_sweep.py`                   | Every question of the dataset                                                       | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              |
+| Harness                                | Inventory                                                                                        | Receipt of a broken run, and its reason                                                                                                                                                                                                            | Receipt of a build that wrote no memory (`zero_evidence`)                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locomo_qa.py --compare`               | The union of the two files' questions                                                            | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest |
+| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                               | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                |
+| `membench.py --compare`                | The union of the two files' `qid`s                                                               | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                           |
+| `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | None: a write that returns no written row is read as an ordinary answer, and a failed write is a broken run under the receipt of the third column          |
+| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
+| `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
 
-No harness has a field that is read as evidence evaluated; the gate accepts a
-`zero_evidence` reason from a harness that records one. `membench.py`'s
+An item is a broken run with the reason `zero_evidence` when the run built its
+namespace, its history had something to ingest, and the build wrote no memory:
+the item is answered from an empty namespace. The three harnesses that build a
+namespace from a dataset's history, `locomo_qa.py`, `longmemeval.py` and
+`membench.py`, record it, each in the field the table names:
+
+- The reason is recorded where the build is: on each arm of
+  `longmemeval.py --ask-arms`, which share one ingest, and under `--compare` in
+  the file of the run that built the namespace. The item leaves both arms'
+  denominators either way.
+- A row on a reused namespace (`--reuse-csv`, `--namespaces-json`,
+  `--namespace-json`) is never a `zero_evidence` receipt: that run did not
+  build the namespace, and the file of the run that did holds the build.
+  `locomo_qa.py` and `membench.py` leave its `memories_written` empty, not 0;
+  `longmemeval.py` leaves `built` empty beside a `memories_written` of 0.
+- A history with nothing to ingest, no session or no turn, is not a broken
+  run: it had no evidence to write.
+- An item has one reason. A failed ingest or a run that raised keeps its own
+  (`failed_ingest`, `item_error`, `execution_error`), whatever the count.
+
+`pi_llm.py` builds its namespaces from the episodes it generates, one
+`memory.set_from_messages` call per update, and has no such receipt: an episode
+whose writes all return no written row is asked from an empty namespace, scored
+as an ordinary answer and kept in both denominators.
+
+The receipt reads what the build wrote, not what a search recalled: an arm that
+recalls nothing has a wrong answer, not a broken run. The count is the rows the
+build's `memory.set_from_messages` calls returned as written. A deferred call
+returns none, so a build whose calls were all deferred reads as having written
+no memory: the harness asks without waiting for the queue. `membench.py`'s
 `evidence_sessions` counts the evidence steps the dataset annotates for the
-item: it is equal in both arms, and 0 is an item with no evidence to score.
-`longmemeval.py`'s `memories_written` is filled on the first row of an item that
-built, and is 0 on a reused namespace. Zero evidence recalled, zero build tokens
-and zero annotated evidence do not establish a broken run, and accuracy, recall
-and token counts are not receipts. A conversation CSV with no `ingest_errors`
-column reads as no failed ingest: a summary's ingest failures cannot be
-attributed to individual questions.
+item: it is equal in both arms, and 0 is an item with no evidence to score. Zero
+evidence recalled, zero build tokens and zero annotated evidence do not
+establish a broken run, and accuracy, recall and token counts are not receipts.
+A `locomo_qa.py` or `membench.py` result file with no `memories_written` column
+reads as no count, and a conversation CSV with no `ingest_errors` column reads
+as no failed ingest: a summary's totals cannot be attributed to individual
+questions.
 
 An item unusable in either arm leaves both accuracy denominators. `excluded`
 counts distinct excluded item keys, not the sum of the arms' error counts.
@@ -285,14 +336,22 @@ PY
 `paired_gate` returns one of four verdicts. For a pair that passes run health it runs
 the bootstrap over the arms' majority labels:
 
-| Verdict      | Condition                                                                                                                                                        |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed                                    |
-| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                                                         |
-| `fail`       | the 95% upper bound is below the threshold                                                                                                                       |
-| `unresolved` | the interval straddles it. Inside the null band (`--gate-band`, default `DEFAULT_BAND_PP` = 4.0 pp) that is the noise floor; outside it the run is under-powered |
+| Verdict      | Condition                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed       |
+| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                            |
+| `fail`       | the 95% upper bound is below the threshold                                                                                          |
+| `unresolved` | the interval straddles it. Inside a measured null band (`--gate-band`) that is the noise floor; outside it the run is under-powered |
 
 Items unstable within either arm's repeats are also reported as a stable-only pair.
+
+Pass and fail read the interval alone. The reason of an unresolved verdict states the
+delta and its distance from the threshold, `|delta − threshold|`, which is the number the
+band is compared with: a delta of −2.5 against a threshold of −4 is 1.5 points from it.
+Under a band passed as `--gate-band` the reason says whether that distance is inside or
+outside the measured band. Under the default (`DEFAULT_BAND_PP` = 4.0 pp) it says the null
+band was not measured for this run and sorts the distance as neither: the run needs
+more items, or a measured band. A passed band equal to the default reads as the default.
 
 **Measure your own band.** The default came from one harness and one reader. Run the same
 configuration as arms A and B with `--repeats 3 --gate`, and pass the result's wider side
@@ -346,6 +405,124 @@ probes. Observed accuracy is `TPR·p + FPR·(1−p)`, so a paired delta shrinks 
 `J = TPR − FPR`. With `--judge-calibration <json>` the gate reports `Δ/J` and widens the
 interval by the calibration set's own variance (delta method). A judge with `J ≤ 0`
 carries no information; inputs pass through unchanged.
+
+## Raw sessions vs extracted memory
+
+`bench/raw_sessions.py` answers each LongMemEval-S and BEAM question with one bounded
+agent loop per arm: over extracted memory (`extracted`), over the recorded sessions
+(`raw_sessions`), over both (`both`), and through the plugin's own hooks and tool listing
+(`shipped`). The gate reads `raw_sessions − extracted` against a margin: −3 pp on
+LongMemEval-S and −5 pp on BEAM 500K. BEAM 100K is descriptive. `make
+bench-raw-vs-extracted` runs the stages ([running](./running.md#raw-sessions-vs-extracted-memory)),
+and `python -m bench.raw_sessions decide` reads their records against the
+[decision rows](#raw-sessions-vs-extracted-memory-decision-rows).
+
+### Fractional scores
+
+BEAM grades an answer by its rubric: each rubric item scores 1, 0.5 or 0, and the answer
+scores their mean. `paired_score_gate` takes these scores. An item enters as the mean of
+its repeats' scores, and the interval is the paired, clustered bootstrap of the score
+delta. Run health is read as for labels: a score is a judged run, a failed judge call an
+errored one. Judge calibration does not apply, since its correction is defined for binary
+labels.
+
+### Few clusters
+
+Questions about one BEAM chat move together, so BEAM clusters by chat: 35 chats at 500K
+and 20 at 100K. Below 50 clusters (`FEW_CLUSTERS`) the percentile bootstrap undercovers,
+so a pass or a fail stands only when the paired sign-flip test on the cluster means
+confirms it, one-sided, with p below 0.025 (`SIGN_FLIP_ALPHA`). Otherwise the verdict
+turns unresolved. The test is exact over every sign vector up to 16 clusters and a seeded
+Monte Carlo of 20,000 vectors above that. The report prints the t interval of the cluster
+means, `mean ± t(0.975, G − 1) · sd / √G`, beside the bootstrap. Five clusters can
+confirm nothing: the smallest exact p is 1/32.
+
+### The band at the gate's n
+
+A second `raw_sessions` arm (`raw_sessions_aa`) on a sample of the items measures the
+noise band (`band_from_null`). A half-width shrinks as 1/√n, so the gate reads the band
+scaled to its own n: `band × √(n_AA / n_gate)`. The listing comparison runs on the A/A
+sample's n and reads the band unscaled. A plan with no A/A sample, such as the pilot,
+reads the 4 pp default.
+
+### Both against each single arm
+
+"Both clearly best" is two gates, `both − extracted` and `both − raw_sessions`, each at a
+margin of 0, and both lower bounds must clear 0. Comparing `both` with whichever single
+arm scored higher would pick the comparison after seeing the result.
+
+### The scale gap
+
+"Gap widens with scale" compares the gate's delta at BEAM 500K with the one at BEAM 100K.
+The two scales hold different chats, so the samples are independent:
+`two_sample_cluster_bootstrap` resamples chats within each scale, never from the pooled
+set, and takes the difference of the two mean deltas (10,000 resamples, seed 7). With 20
+and 35 chats the percentile interval undercovers, so `decide` also reads the Welch t
+interval of the two sets of chat means, and the row holds only when both upper bounds are
+below 0.
+
+### Judge calibration on LongMemEval
+
+A LongMemEval run calibrates its judge on probes built from the planned items, 100
+known-correct and up to 100 known-wrong (seed 7), and reports the gate as `Δ/J` with the widened interval, as in
+[judge calibration](#judge-calibration). A calibration with no positive or no negative
+probe is dropped, and the gate reads uncalibrated.
+
+### Cache cost, modelled and observed
+
+Each turn records the API's own usage, and `observed_usd` prices it with the cache reads
+and writes it reports. A cache hit depends on what ran just before on the same key, so the
+arms are compared on `modelled_usd`: each request reads the prefix the request before it
+wrote and writes the rest at the 5-minute rate, a single request is uncached, and a prefix
+below the model's cache minimum is neither written nor read. The report prints both. The
+decision rows that ask which arm is cheaper read tokens per question, build tokens per
+namespace / Q plus loop tokens, at Q = 1 and Q = 10.
+
+### Tool results as the model reads them
+
+An arm's tool result is the lean rendering an MCP client gets
+(`server.transport.lean_results`), with diagnostic keys and empty values dropped. A
+result over 12,000 characters, about 4,000 tokens, is cut to fit: a JSON object keeps
+the leading items of its largest list and counts the rest in `truncated_items`, and other
+text ends with a marker saying how much was cut. Every arm reads its results under the
+same cap.
+
+## Raw sessions vs extracted memory: decision rows
+
+`python -m bench.raw_sessions decide` prints each QA row whose condition holds, with what
+changes and the evidence it read, then the rows it could not decide (a record that lacks
+an input) and the rows that did not match. A row that moves a default also names the
+surface measured. A gate condition reads the verdict in its record, so a few-cluster
+verdict the sign-flip test did not confirm is unresolved here too. Each plan pins a hash of
+these rows and the thresholds their conditions compare against; a paid run refuses a plan
+written under other rows, and `decide` a record planned under them, so the rows cannot
+change once the results are known.
+
+| Row                                 | Condition                                                                                                                                                                                         | What changes in Loom                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Raw is as good and cheaper          | The LongMemEval-S gate passes at −3 pp and the BEAM 500K gate at −5 pp, raw sessions cost fewer tokens per question at every Q ≤ 10, and the lower bound of `shipped − both` is at or above −5 pp | The install question defaults to recording on for the user's own namespaces. Plugin extraction narrows to standing rules and decisions and stops extracting episodic facts. The `loom_search` and `context.pack` conversation legs stay on by default; in a shared namespace they serve the caller's own sessions unless recording is on, with a one-time notice and attribution on every hit. `cost.summary` extraction spend per session tracks the effect. |
+| Raw is as good but dearer or slower | Both gates pass as above, and raw sessions cost more tokens per question at some Q ≤ 10 or their p95 question time on the tail items is more than twice extracted's                               | No default change. Session recall stays on the explicit and history-cue path.                                                                                                                                                                                                                                                                                                                                                                                 |
+| Both clearly best                   | On LongMemEval-S the lower bounds of `both − extracted` and `both − raw_sessions` are both above 0                                                                                                | Keep extraction and turn hits together. The history-cue hook pass becomes an any-prompt pass when `shipped` confirms the gain. Recording is still asked only through the install question.                                                                                                                                                                                                                                                                    |
+| Raw clearly worse                   | The LongMemEval-S gate fails: its upper bound is below −3 pp                                                                                                                                      | Extraction stays the default. A question type where raw sessions win (lower bound above 0) becomes a routing rule: `phrase` and identifiers go to the lexical leg. Otherwise turn hits stay on the history-cue path only.                                                                                                                                                                                                                                     |
+| Gap widens with scale               | On BEAM, Δ(500K) − Δ(100K) is below 0, and both its bootstrap upper bound (chats resampled within each scale) and its Welch t upper bound are below 0                                             | Extraction stays on for long-lived and shared namespaces even when "Raw is as good and cheaper" holds.                                                                                                                                                                                                                                                                                                                                                        |
+| Surface loses the value             | On LongMemEval-S the upper bound of `shipped − both` is below −5 pp                                                                                                                               | No default change. Fix the surface first (hook gate, `answer_first`, `loom_search` description), then run only `shipped` again, without re-ingesting.                                                                                                                                                                                                                                                                                                         |
+| Listing wins                        | The lower bound of `shipped_listed − shipped` on the listing items is above the A/A band, and op planning loses no tool accuracy on the existing tasks when `conversation.search` is listed       | List `conversation.search` in the `coding` and `core` toolsets, with its measured token cost and a raised listing ceiling. Otherwise it stays unlisted.                                                                                                                                                                                                                                                                                                       |
+| Unresolved                          | The LongMemEval-S or the BEAM 500K interval straddles its margin                                                                                                                                  | No default change. Add BEAM 1M; never run the same design again.                                                                                                                                                                                                                                                                                                                                                                                              |
+
+### Corrections rows
+
+The Harbor corrections study (`corrections report`) reads these. Its verdicts come from
+`bench.session_ab.metric_verdicts` against `no-loom`. With one repository profile it
+prints `single repository: descriptive only` in place of any row.
+
+| Row                                                           | Condition                                                                                                                                            | What changes in Loom                                                                                                                      |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Memory cuts repeat corrections                                | On both repositories, `session-memory` or `both` reads `reduces` on repeat corrections                                                               | Corrections become the headline coding metric beside cost and time, and the capture defaults that won stay.                               |
+| `session-memory` cuts corrections, `recording-only` does not  | `session-memory` reads `reduces` on corrections against `no-loom` and against `recording-only`; whether the QA arms tie is read from `decide`        | Extraction earns its cost by serving rules proactively, and plugin extraction narrows to standing rules and decisions.                    |
+| No memory arm cuts corrections                                | No Loom arm reads `reduces` on corrections, and every Loom arm's gain is bounded below the minimal effect                                            | No default change. Capture precision and repository instructions become the priority.                                                     |
+| Stale-rule corrections > 0                                    | A Loom arm makes more stale-rule corrections than `no-loom` over the tasks that tested the new rule in both series                                   | The rule-replacement fixture becomes a blocking gate for capture changes.                                                                 |
+| Primer or Loom-initiated cost grows with no fewer corrections | A Loom arm that does not reduce corrections injects more tokens or starts more Loom turns over tasks 5–8 than over tasks 1–4 (t lower bound above 0) | The session-start budget is cut for that arm's surface.                                                                                   |
+| Unresolved                                                    | No arm reduces corrections, and some arm's gain interval still reaches the minimal effect or has too few pairs                                       | No default change. Here the owner may add repeats through a relaunch with a raised --repeats; that is a second look at the same question. |
 
 ## When two numbers compare
 
@@ -416,9 +593,10 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
 
 - registers each before its first write with `traffic_class = "bench"`, `kind = "bench"`
   and `capture_generation_io = True` (default);
-- runs the work inside `erase_on_exit`, which erases every minted name with one purging
-  erasure when the run ends, fails or is interrupted. The body sets `external: false`, so
-  no external backend is touched;
+- runs the work inside `erase_on_exit`, which erases the minted names, at most 50 per
+  purging `erasure.request`, when the run ends, fails or is interrupted, so no request
+  waits on more than 50 namespaces. The body sets `external: false`, so no external
+  backend is touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
 
@@ -438,6 +616,10 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 | 5xx                                           | retried with a `0.5 × 2^n` s backoff until `attempts` requests have been sent                                  |
 | any other status ≥ 400, or the last 429 / 5xx | raises `httpx.HTTPStatusError` with the start of the body                                                      |
 | transport error                               | propagates; a harness that rides out a restart keeps its own loop                                              |
+
+`post`, `apost`, `post_json` and `apost_json` take `headers`, sent with the request. The
+bearer header comes from `token` alone: a key that is `authorization` in any letter case
+raises `ValueError`.
 
 ## Sources of bias
 
@@ -461,15 +643,21 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 - `bench/_gate.py`: `paired_gate`, `RunHealth`, `WithheldResult`, `printed_lines`,
   `verdict_for`, `majority_label`, `flip_rate`, `JudgeCalibration`,
   `measurement_fields`, `add_gate_arguments`.
-- `bench/bootstrap.py`: `paired_bootstrap`, `cluster_of_path`.
+- `bench/bootstrap.py`: `paired_bootstrap`, `cluster_of_path`, `paired_sign_flip`,
+  `t_interval`, `two_sample_cluster_bootstrap`, `welch_t_interval`.
+- `bench/raw_sessions.py`: `analyse`, `stage_check`, `decide`, `DECISION_RULES`.
 - `bench/judge_calibration.py`: `build_probes`.
 - `bench/bench_namespaces.py`: `register_body`, `erase_on_exit`, `erase_on_exit_sync`.
 - `bench/failure_taxonomy.py`: `classify_answer_failure`.
 - `bench/answer_scoring.py`: `token_f1`, `bleu1`, `rouge_l`, `cohen_kappa`.
+- `bench/agent_command.py`: `build_request`, `parse_reply`, `child_environment`,
+  `run_command` ([run an agent as a command](./running.md#run-an-agent-as-a-command)).
 - Tests: `tests/unit/test_bench_gate.py`, `test_bench_run_health_harnesses.py`,
   `test_bench_bootstrap.py`, `test_bench_judge_calibration.py`,
   `test_bench_namespaces.py`, `test_bench_failure_taxonomy.py`,
-  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`.
+  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`,
+  `test_bench_agent_command.py`, `test_bench_raw_sessions.py`,
+  `test_bench_make_target.py`.
 
 ## Related
 

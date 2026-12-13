@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -803,8 +804,10 @@ def test_adoption_worker_checks_every_five_minutes(monkeypatch: pytest.MonkeyPat
     ("cursor", "due"),
     [
         ("", True),
+        ("/2026-11-24T12:50:00+00:00", True),
         ("2026-11-23T00:00:00+00:00", True),
         ("2026-11-23T12:00:00+00:00", False),
+        ("2026-11-23T12:00:00+00:00/2026-11-24T12:50:00+00:00", False),
     ],
 )
 async def test_boot_reports_unacknowledged_windows_without_a_stagger(
@@ -863,13 +866,37 @@ async def test_snapshot_read_limit_skips_only_the_live_report(
 
     with pass_context.ensure_pass("adoption_telemetry") as ctx:
         await adoption_telemetry.run_pass()
-        assert ctx.cursor == "2026-11-23T12:00:00+00:00"
+        assert ctx.cursor == "2026-11-23T12:00:00+00:00/2026-11-24T02:55:00+00:00"
         assert ctx.outcome["snapshot"] == "read_limit"
     send.assert_awaited_once_with(
         {"auth_required": settings.auth_actually_required()}, "window_start"
     )
     assert ch.query_all.await_args.kwargs["settings"] == adoption_store._SNAPSHOT_READ_LIMITS
     assert ch.query_all.await_count == 1
+
+
+async def test_loom_lite_reports_chdb_hosting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "adoption_telemetry_enabled", True)
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(
+        adoption_telemetry, "utc_now", lambda: datetime(2026, 11, 24, 3, tzinfo=UTC)
+    )
+    monkeypatch.setattr(
+        adoption_telemetry,
+        "recorded_authority",
+        AsyncMock(return_value={"deployment_id": str(uuid4())}),
+    )
+    monkeypatch.setattr(adoption_telemetry, "get_client", object)
+    window = {"clickhouse_version": "26.11.1.1", "clickhouse_hosting": "oss"}
+    monkeypatch.setattr(adoption_telemetry, "window_report", AsyncMock(return_value=window))
+    monkeypatch.setattr(adoption_telemetry, "domain_snapshot", AsyncMock(return_value=None))
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(adoption_telemetry, "_send_report", send)
+
+    with pass_context.ensure_pass("adoption_telemetry"):
+        await adoption_telemetry.run_pass()
+    report = send.await_args.args[0]
+    assert (report["clickhouse_hosting"], report["clickhouse_version"]) == ("chdb", "26.11.1.1")
 
 
 async def test_live_snapshot_carries_installation_activity_without_a_domain() -> None:
@@ -980,27 +1007,60 @@ async def test_delivery_retries_without_recounting_after_ack(
         with pass_context.ensure_pass("adoption_telemetry") as ctx:
             await adoption_telemetry.run_pass()
             assert ctx.outcome == {"installation_id": str(aggregate.await_args.args[2])}
-            assert ctx.cursor == "" and ctx.count == 1
+            assert ctx.cursor == "/2026-11-24T02:55:00+00:00" and ctx.count == 1
+            ctx.resume_cursor = ctx.cursor
             await adoption_telemetry.run_pass()
-            assert ctx.cursor == "2026-11-23T12:00:00+00:00"
+            assert ctx.cursor == "2026-11-23T12:00:00+00:00/2026-11-24T02:55:00+00:00"
             ctx.resume_cursor = ctx.cursor
             await adoption_telemetry.run_pass()
 
     assert len(completed) == 2 and aggregate.await_count == 2
-    assert snapshots.await_count == 3
-    assert version.await_count == 3
+    snapshots.assert_awaited_once()
+    assert version.await_count == 2
     assert completed[0].content == completed[1].content
     payload = json.loads(completed[0].content)
     assert UUID(payload["installation_id"]).version == 5
     assert payload["window_start"] == "2026-11-23T12:00:00+00:00"
 
 
+async def test_snapshot_spacing_survives_a_new_pass_and_retries_missing_ack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "adoption_telemetry_enabled", True)
+    monkeypatch.setattr(adoption_telemetry, "get_client", object)
+    monkeypatch.setattr(
+        adoption_telemetry,
+        "recorded_authority",
+        AsyncMock(return_value={"deployment_id": str(uuid4())}),
+    )
+    snapshot = AsyncMock(return_value={})
+    monkeypatch.setattr(adoption_telemetry, "domain_snapshot", snapshot)
+    send = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(adoption_telemetry, "_send_report", send)
+    last_window = "2026-11-23T12:00:00+00:00"
+    previous_cursor = f"{last_window}/2026-11-24T02:55:00+00:00"
+    passes = [(3, 25, ""), (3, 30, ""), (3, 35, f"{last_window}/2026-11-24T03:30:00+00:00")]
+    for hour, minute, expected_cursor in passes:
+        now = datetime(2026, 11, 24, hour, minute, tzinfo=UTC)
+        monkeypatch.setattr(adoption_telemetry, "utc_now", lambda now=now: now)
+        with pass_context.ensure_pass("adoption_telemetry") as ctx:
+            ctx.resume_cursor = previous_cursor
+            await adoption_telemetry.run_pass()
+            assert ctx.cursor == expected_cursor
+
+    assert [call.args[0].minute for call in snapshot.await_args_list] == [25, 30]
+    assert [call.args[1] for call in send.await_args_list] == ["observed_at", "observed_at"]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_public_directory_assigns_each_installation_to_one_company_or_unassigned_row() -> None:
+def test_public_directory_assigns_each_installation_to_one_company_or_unassigned_row(
+    tmp_path: Path,
+) -> None:
     telemetry = ROOT / "deploy" / "telemetry"
     today = datetime.now(UTC).date()
     yesterday = today - timedelta(days=1)
     earlier = yesterday - timedelta(days=1)
+    older = today - timedelta(days=40)
     clock = f"toDateTime('{today} 01:30:00', 'UTC')"
     warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
     rows = run(
@@ -1022,7 +1082,11 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
                  2, '1.3.0', '26.1.0', NULL, 11, 11, [('mixed.example', 1, 1)], NULL, NULL,
                  NULL),
                 ('mixed', '{earlier} 00:00:00', '{earlier} 12:00:00', '{earlier}',
-                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL)
+                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL),
+                ('no-domain', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
+                 2, '1.3.0', '26.1.0', true, 8, 8, [], NULL, NULL, NULL),
+                ('no-domain', '{older} 00:00:00', '{older} 12:00:00', '{older}',
+                 2, '1.3.0', '26.1.0', true, 4, 4, [], NULL, NULL, NULL)
             """,
             f"""
             INSERT INTO loom_product_analytics.adoption_domain_snapshots
@@ -1053,12 +1117,13 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
         FROM loom_product_analytics.public_adoption_domain_accounts
         WHERE range_days = 30 ORDER BY domain
         """,
+        path=tmp_path,
     )
     assert rows == [
         {
             "domain": "-",
-            "successful_requests": 394,
-            "active_installations": 5,
+            "successful_requests": 402,
+            "active_installations": 6,
             "active_accounts": None,
             "details": 0,
         },
@@ -1083,6 +1148,28 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
             "active_accounts": None,
             "details": 1,
         },
+    ]
+    reasons = run(
+        [],
+        """
+        SELECT * FROM loom_product_analytics.loom_adoption_unassigned_reasons
+        ORDER BY range_days, reason
+        """,
+        path=tmp_path,
+    )
+    assert reasons == [
+        {
+            "range_days": days,
+            "reason": reason,
+            "active_installations": installations,
+            "successful_requests": requests,
+        }
+        for days in (30, 90, 365)
+        for reason, installations, requests in [
+            ("ambiguous_domain", 2, 88),
+            ("ineligible_activity", 3, 306),
+            ("no_reported_domain", 1, 8 if days == 30 else 12),
+        ]
     ]
 
 

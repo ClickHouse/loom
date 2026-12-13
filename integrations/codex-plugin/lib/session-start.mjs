@@ -13,7 +13,9 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
-import { envNumber, envSwitch, hookClient, planeEnabled, promptRecallMode } from "./loom-client.mjs";
+import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
+import { hookClient } from "./hook-client.mjs";
+import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -58,14 +60,34 @@ export function recallFollows(env = process.env, client = hookClient(process.arg
   return ownsMcpEntry(env, client) || client === "codex";
 }
 
+/** Since when the start pack counts the memories kept for a session or branch that
+ *  ended (`scoped_ended_since`), in ms: when it last answered that count in this scope
+ *  (`scopedEndedAnswered`), or a week ago if it never did; 0 while that was less than a
+ *  week ago, so the count is asked once a week. */
+export function scopedEndedSince(scopeKey, { now = Date.now(), durable = durableStateDir() } = {}) {
+  const asked = weeklyShownAt("scoped-ended", { scopeKey, durable });
+  if (!asked) return now - WEEK_MS;
+  return now - asked >= WEEK_MS ? asked : 0;
+}
+
+/** Record that the start pack answered the ended count (`scoped_ended`), whether its line
+ *  printed, folded into "Also waiting" or was not due for none ended. An older server,
+ *  or a count it could not read, answers no field: the next start asks again. */
+export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), durable = durableStateDir() } = {}) {
+  if (!scopedEnded) return;
+  const count = Number(scopedEnded.count);
+  markWeekly("scoped-ended", { scopeKey, count: Number.isSafeInteger(count) ? count : 0, now, durable });
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
  *  session ("" when none); `bookmark: false` asks for no project's bookmark;
  *  `recallAhead` leaves the search to the prompt recall: with no query a
- *  startup pack lists pinned and recent memories, and matches no procedure. */
+ *  startup pack lists pinned and recent memories, and matches no procedure.
+ *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`. */
 export function startPackBody(
   scope,
   payload,
-  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false } = {},
+  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false, endedSince = 0 } = {},
 ) {
   const sessionId = payload.session_id || "";
   const body = {
@@ -87,6 +109,7 @@ export function startPackBody(
     // The session's own id and the run hook's run id (sessionRunId), so
     // the primer's exposure row joins the session's judged outcome.
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
+    ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
   };
   if (wantsRuns(env)) {
     body.include_runs = true;
@@ -123,9 +146,18 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * first-session, server-version and duplicate-mount notices, the checkout's
  * line (its code namespace, then its memory tag), the memory primer under a
  * heading when context.pack rendered one, then the task, brief, collections
- * and recording lines. What holds in every session (how to route a lookup,
+ * and recording lines, and last the "needs attention" section
+ * (lib/attention.mjs). What holds in every session (how to route a lookup,
  * which tool does what) is in the MCP instructions and the tool descriptions,
  * and is not repeated here: the host re-reads this text on every request.
+ *
+ * The section counts inside `tokenBudget`: with it, a primer over the budget
+ * loses whole trailing lines of the pack text, before the recalled-data block
+ * wraps it, so the block keeps its closing tag. Nothing else is cut. A primer
+ * already over the budget without the section (the pack serves some sections
+ * on top of its `token_budget`, and the hook adds its own lines) loses only
+ * the section's size: the section never costs the session more of its pack
+ * than it adds.
  */
 export function renderPrimer({
   notices = [],
@@ -136,6 +168,8 @@ export function renderPrimer({
   lines = [],
   recordingLine = "",
   ownEntry = false,
+  attention = "",
+  tokenBudget = Infinity,
 }) {
   const code = codeBlock.trim();
   const tag = repoTagLine(repo, { ownEntry });
@@ -147,10 +181,37 @@ export function renderPrimer({
     code.startsWith("# Loom code index") && !code.includes("\n")
       ? [code, tag].filter(Boolean).join(" ")
       : [code, tag && `# Loom memory primer: ${tag}`].filter(Boolean).join("\n\n");
-  const primer = rendered.trim();
-  const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
-  const parts = [...notices, checkout, memory, ...lines, recordingLine].filter(Boolean);
-  return parts.length ? `${parts.join("\n\n")}\n` : "";
+  const render = (primer, section = attention) => {
+    const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
+    const parts = [...notices, checkout, memory, ...lines, recordingLine, section].filter(Boolean);
+    return parts.length ? `${parts.join("\n\n")}\n` : "";
+  };
+  const packLines = rendered.trim() ? rendered.trim().split("\n") : [];
+  let text = render(packLines.join("\n"));
+  const limit = Math.max(tokenBudget, tokensOf(render(packLines.join("\n"), "")));
+  while (attention && packLines.length && tokensOf(text) > limit) {
+    dropLastLine(packLines);
+    text = render(packLines.join("\n"));
+  }
+  return text;
+}
+
+/** Remove the last line of `lines`, then any blank line or heading left at
+ *  the end with nothing under it: a markdown heading, or a pack section's
+ *  opening tag (`<procedures>`). */
+function dropLastLine(lines) {
+  lines.pop();
+  while (lines.length && (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)))) lines.pop();
+}
+
+/** What the SessionStart hook prints: the primer as plain text, or, with a
+ *  notice for the person, Claude Code's JSON with the notice as its
+ *  systemMessage and the primer as the context it adds. */
+export function sessionStartOutput(primer, notice = "") {
+  if (!notice) return primer;
+  const output = { systemMessage: notice };
+  if (primer) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: primer };
+  return `${JSON.stringify(output)}\n`;
 }
 
 // Code-plane orientation. The checkout's repository is resolved by the
@@ -197,17 +258,24 @@ export function notIndexedLine(remotes = [], entry = null) {
 /** Why the caller may not read an index (the lookup's `refusedRow`), as the
  *  server answered it: the token does not name the namespace, the principal
  *  is not a reader (with how the namespace is joined, or that a request is
- *  pending), or the index is closed to it. */
+ *  pending), or the index is closed to it or the listing could not read the
+ *  grants (no reason). A delegated token is refused by
+ *  the grants of the account that created it, so its line names that account
+ *  and none of the token's own standing, which is not what the server
+ *  refused it by. */
 export function refusalWords(refused) {
   if (refused.reason === "token_scope") return "this session's token does not name that namespace";
   if (refused.reason !== "not_member") return "this session's principal may not read it";
+  const who = refused.delegated ? "the account that created this session's token" : "this session's principal";
   const how =
-    refused.standing === "pending"
+    refused.standing === "pending" && !refused.delegated
       ? "a request to join is pending"
       : refused.joinPolicy === "open"
         ? "the namespace is open to join"
-        : "a maintainer approves readers";
-  return `this session's principal is not a reader of it (${how})`;
+        : refused.joinPolicy === "closed"
+          ? "the namespace is closed: a maintainer adds readers"
+          : "a maintainer approves readers";
+  return `${who} is not a reader of it (${how})`;
 }
 
 /** How far an index that is being built has come: its stage, and the share
@@ -295,14 +363,6 @@ export function indexStatusBody(hit) {
   return hit && hit.org && hit.namespace ? { org: hit.org, namespace: hit.namespace } : {};
 }
 
-/** The checkout the hook payload names, falling back to this process's cwd.
- *  The code block (remote, branch, cache root) must come from the project the
- *  session opened, not from the directory node happened to start in. */
-export function checkoutDir(payload, fallback = process.cwd()) {
-  const cwd = payload && typeof payload.cwd === "string" ? payload.cwd.trim() : "";
-  return cwd || fallback;
-}
-
 /** The session primer's code block in local-first mode: no repo map, no
  *  arbitration towards the index — the working tree is what this user wants
  *  searched, the guard stands down whatever the commits, and the index is named
@@ -322,12 +382,12 @@ export function localFirstBlock(asOf, scopeLine = "") {
  *  not been fetched for `code_fetch_stale_after_seconds`
  *  (`status.fetch_overdue`), "" for a fresh one. Information, as in
  *  `codeArbitration`: it names the fetch time and does not send the model to
- *  grep. */
+ *  grep; the code hook already runs every file changed since the indexed commit. */
 export function staleMirrorLine(status) {
   if (!status || status.fetch_overdue !== true) return "";
   return (
-    `Its mirror was last fetched at ${fetchedAt(status)}, so the index may be BEHIND this checkout: ` +
-    "name the indexed commit when you report from it, and grep only files with your own uncommitted changes."
+    `Its mirror was last fetched at ${fetchedAt(status)}, so commits since then are not in the index: ` +
+    "name the indexed commit when you report from it. The code hook answers only for files unchanged since that commit."
   );
 }
 
@@ -356,7 +416,8 @@ const CODE_ARBITRATION =
   "- Explicit local-tool requests, uncommitted changes and unindexed files: use local grep/Read. " +
   "A code question quoting an identifier or error is still a code investigation. If Loom is " +
   "unavailable or abstains, use a targeted local lookup and name the limitation.\n" +
-  "- The index is master; this checkout may be behind it. For unchanged files, report the index's path:line.\n";
+  "- The code hook answers a read or search only for files unchanged since the indexed commit; files this " +
+  "checkout changed run locally. For unchanged files, report the index's path:line.\n";
 
 /** The arbitration block for this session. When the entry's
  *  mirror has not been fetched for `code_fetch_stale_after_seconds`
@@ -370,11 +431,11 @@ export function codeArbitration(status) {
   return CODE_ARBITRATION.replace(
     "# Loom code index: this repository is indexed (per-merge fresh).\n",
     `# Loom code index: this repository is indexed, but its mirror was last fetched at ${when} — ` +
-      "the index may be BEHIND this checkout.\n",
+      "commits since then are not in the index.\n",
   ).replace(
-    /- The index is master; this checkout may be behind it\.[^\n]*\n/,
+    /- The code hook answers a read or search only for files unchanged since the indexed commit;[^\n]*\n/,
     `- The index holds the code as of that fetch (${when}); its lag reads 0 only because nothing ` +
-      "fetched. For files you have not modified, report the index's path:line and name its commit; " +
-      "grep only files with your own uncommitted changes.\n",
+      "fetched. The code hook answers only for files unchanged since that commit; for those, report the " +
+      "index's path:line and name its commit.\n",
   );
 }

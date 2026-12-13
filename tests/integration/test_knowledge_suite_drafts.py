@@ -208,6 +208,7 @@ def test_a_draft_origin_is_served_only_to_a_reader_of_its_run(
     )
     run_id = str(begun["run_id"])
     origin = [{"namespace": runs, "run_id": run_id}]
+    as_served = [{**origin[0], "report_id": ""}]
     _ok(url, local, "knowledge.suites.publish", {**base, **_document([_case()])})
     case_id = _ok(
         url,
@@ -217,7 +218,7 @@ def test_a_draft_origin_is_served_only_to_a_reader_of_its_run(
     )["case_id"]
 
     served = _ok(url, both, "knowledge.suites.get", get)["drafts"]
-    assert served[0]["case"]["origin"] == origin
+    assert served[0]["case"]["origin"] == as_served
     unserved = _ok(url, local, "knowledge.suites.get", get)
     assert run_id not in str(unserved)
     assert unserved["drafts"] == [{**served[0], "case": {**served[0]["case"], "origin": []}}]
@@ -230,7 +231,7 @@ def test_a_draft_origin_is_served_only_to_a_reader_of_its_run(
     cases = {
         c["case_id"]: c["origin"] for c in _ok(url, both, "knowledge.suites.get", get)["cases"]
     }
-    assert cases == {case_id: origin, "refund-window": []}
+    assert cases == {case_id: as_served, "refund-window": []}
     assert run_id not in str(_ok(url, local, "knowledge.suites.get", get))
 
 

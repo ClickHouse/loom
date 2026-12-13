@@ -4,9 +4,11 @@ A memory write lands its memory row first; its projections are the rows
 derived from it afterwards — verbatim conversation chunks
 (loom.memory_chunks, written by server/memory/app/chunk_projection.py),
 entity edges, entity triples (with their interval repairs and supersession
-closes) and entity vectors. They are best-effort:
+closes), entity vectors and entity types. They are best-effort:
 a projection that fails is logged to loom.memory_projection_failures and retried
-from server.memory.app.projection_failures, which calls these same writers.
+from server.memory.app.projection_failures, which calls these same writers. Entity
+types are the exception: `write_entity_types` records no replay, since a failure loses
+that write's votes only and an entity keeps its type while another live row gives it.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -23,6 +25,7 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import sha256_value
+from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import graph_write_marks
@@ -35,7 +38,10 @@ from server.memory.domain.graph_quality import (
     restates_current,
 )
 from server.memory.domain.memory_types import is_definition
+from server.memory.domain.past_time import start_before_end
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
+from server.memory.domain.triples_follow_rows import SortKey
+from server.memory.store import entity_type_rows
 
 log = logging.getLogger(__name__)
 
@@ -150,6 +156,7 @@ async def write_entity_edges(
     entity_map: dict[str, str] | None = None,
     wait_visible: bool = True,
     dedup_token: str = "",
+    linked: Collection[tuple[str, str]] = (),
 ) -> None:
     """Emit pairwise entity edges + edge-to-memory rows per entry, and the row links
     (`entity_edge_rows`) of an entry whose result names its row.
@@ -160,7 +167,9 @@ async def write_entity_edges(
     Fail-open. `wait_visible` (the default) acks only once the async-insert
     buffer has flushed, so the rows are readable before the graph write mark
     the insert leaves is recorded. `bulk_set` pays nothing for it: its
-    triples, awaited beside its edges, wait already.
+    triples, awaited beside its edges, wait already. `linked`: the pairs the
+    one entry's row already links at its value. They count toward the cap and
+    get no row: a second observation would add to their weight.
     """
     now = naive_utc_now()
     edges: list[dict[str, Any]] = []
@@ -198,6 +207,9 @@ async def write_entity_edges(
                 if pair_count >= _MAX_PAIRS_PER_MEMORY:
                     break
                 a, b = ents[i], ents[i + offset]  # sorted, so a <= b
+                pair_count += 1
+                if (a, b) in linked:
+                    continue
                 edges.append(
                     entity_edge_row(
                         input.org,
@@ -221,9 +233,15 @@ async def write_entity_edges(
                 )
                 if result.memory_id:
                     edge_rows.append(
-                        edge_row_link(input, result.memory_id, value_sha256(entry), (a, b))
+                        edge_row_link(
+                            input.org,
+                            input.namespace,
+                            result.memory_id,
+                            value_sha256(entry),
+                            (a, b),
+                            key=_row_key(input, result),
+                        )
                     )
-                pair_count += 1
 
     if not edges:
         return
@@ -237,10 +255,10 @@ async def write_entity_edges(
 
     with _traced("ch.insert.entity_edges", pairs=len(edges)):
         # The row links land before the edges: a close that ends an edge looks for them
-        # once its UPDATE is queued (`end_edges`). Synchronous; a replay's repeat
-        # collapses in the ReplacingMergeTree.
+        # once its UPDATE is queued (`end_edges`). Waited, so they are readable when the
+        # edges go in; a replay's repeat collapses in the ReplacingMergeTree.
         if edge_rows:
-            await ch.insert("loom.entity_edge_rows", edge_rows)
+            await ch.insert("loom.entity_edge_rows", edge_rows, settings=async_insert_settings())
         await asyncio.gather(
             ch.insert(
                 "loom.entity_edges",
@@ -290,19 +308,82 @@ def entity_edge_row(
     }
 
 
+def _row_key(input: Any, result: Any) -> SortKey:
+    """The sort key of the row a write's entry was stored as: the write's identity and
+    the entry's memory key."""
+    return SortKey(
+        str(input.agent), str(input.user_id), str(input.session_id), str(result.memory_key)
+    )
+
+
+async def write_entity_types(
+    input: MemoryBulkSetInput,
+    results: list[_BulkSetResult],
+    types: Mapping[str, Mapping[str, str]],
+    *,
+    ch: Any,
+    entity_map: dict[str, str],
+) -> None:
+    """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
+    accepted type}): one per entity the entry's row names, as resolved there, with the
+    value the row holds and the row's identity, which the type read checks it by. Mentions
+    that resolve to one entity give it the type of the first by name, so each row a write
+    stores gives each entity one vote."""
+    from server.memory.app.entity_resolution import apply_entity_resolution
+
+    rows: list[dict[str, Any]] = []
+    for entry, result in zip(input.entries, results, strict=True):
+        given = types.get(entry.memory_key)
+        if not given or not result.memory_id:
+            continue
+        named = set(resolved_entity_list(list(entry.entities or []), entity_map))
+        typed: dict[str, str] = {}
+        for entity, entity_type in sorted(given.items()):
+            typed.setdefault(apply_entity_resolution(entity, entity_map), entity_type)
+        key = _row_key(input, result)
+        for resolved, entity_type in typed.items():
+            if resolved in named:
+                rows.append(
+                    {
+                        "org": input.org,
+                        "namespace": input.namespace,
+                        "entity": resolved,
+                        "entity_type": entity_type,
+                        "memory_id": result.memory_id,
+                        "user_id": key.user_id,
+                        "content_sha256": value_sha256(entry),
+                        "agent": key.agent,
+                        "session_id": key.session_id,
+                        "memory_key": key.memory_key,
+                    }
+                )
+    if rows:
+        await entity_type_rows.insert_rows(ch, rows)
+
+
 def edge_row_link(
-    input: Any, memory_id: str, content_sha256: str, pair: tuple[str, str]
+    org: str,
+    namespace: str,
+    memory_id: str,
+    content_sha256: str,
+    pair: tuple[str, str],
+    *,
+    key: SortKey,
 ) -> dict[str, Any]:
-    """The `entity_edge_rows` row saying the row `memory_id` of `input`'s writer,
-    holding the value `content_sha256` hashes, named both entities of `pair`."""
+    """The `entity_edge_rows` row saying the row `memory_id`, stored at the sort key
+    `key` and holding the value `content_sha256` hashes, named both entities of
+    `pair`. A read finds the row by `key`, so every link carries its row's."""
     return {
-        "org": input.org,
-        "namespace": input.namespace,
+        "org": org,
+        "namespace": namespace,
         "memory_id": memory_id,
-        "user_id": input.user_id,
+        "user_id": key.user_id,
         "content_sha256": content_sha256,
         "entity_a": pair[0],
         "entity_b": pair[1],
+        "agent": key.agent,
+        "session_id": key.session_id,
+        "memory_key": key.memory_key,
     }
 
 
@@ -361,23 +442,26 @@ def triple_row_link(
     content_sha256: str,
     triple: tuple[str, str, str],
     *,
-    user_id: str,
+    key: SortKey,
     inferred: bool = False,
 ) -> dict[str, Any]:
-    """The `entity_triple_rows` row saying the row `memory_id`, written by `user_id`
-    and holding the value `content_sha256` hashes, stated `triple` (or, `inferred`,
-    that the triple plane wrote it for that row)."""
+    """The `entity_triple_rows` row saying the row `memory_id`, stored at the sort key
+    `key` and holding the value `content_sha256` hashes, stated `triple` (or,
+    `inferred`, that the triple plane wrote it for that row)."""
     subject, relation, obj = triple
     return {
         "org": org,
         "namespace": namespace,
         "memory_id": memory_id,
-        "user_id": user_id,
+        "user_id": key.user_id,
         "content_sha256": content_sha256,
         "subject": subject,
         "relation": relation,
         "object": obj,
         "inferred": inferred,
+        "agent": key.agent,
+        "session_id": key.session_id,
+        "memory_key": key.memory_key,
     }
 
 
@@ -452,11 +536,13 @@ async def write_entity_triples(
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
         # Triple validity from the parent's valid_at/valid_to, falling back to
         # temporal_anchor (an event triple is valid from the date it's ABOUT,
-        # and non-pipeline writers often carry only the anchor). NULL = always.
-        _entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "") or parse_iso_dt(
-            getattr(entry, "temporal_anchor", "") or ""
-        )
+        # and non-pipeline writers often carry only the anchor). NULL = always,
+        # and NULL for an anchor that is not before the end: a fact said to have
+        # ended on a date anchors to that date.
         _entry_valid_to = parse_iso_dt(getattr(entry, "valid_to", "") or "")
+        _entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "") or start_before_end(
+            parse_iso_dt(getattr(entry, "temporal_anchor", "") or ""), _entry_valid_to
+        )
         kept = 0
 
         # Bind per-iteration values as defaults so the closure captures THIS
@@ -465,6 +551,7 @@ async def write_entity_triples(
         # an extractor relation is `extracted` (both endpoints in the text) or
         # `inferred`; loom-minted facet edges are `facet`.
         _carrier_norm = _tp.normalize(_tp.carrier_text(getattr(entry, "value", "")))
+        entry_row = _row_key(input, result)
 
         def _append_triple(
             s: str,
@@ -478,6 +565,7 @@ async def write_entity_triples(
             _vf: Any = _entry_valid_from,
             _vt: Any = _entry_valid_to,
             _mk: Any = result.memory_key,
+            _row: SortKey = entry_row,
             _mid: str = result.memory_id,
             _sha: str = value_sha256(entry) if result.memory_id else "",
         ) -> None:
@@ -522,9 +610,7 @@ async def write_entity_triples(
             # A facet edge is the agent's, shared by every row that names it: no row's.
             if _mid and provenance != _tp.FACET:
                 triple_rows.append(
-                    triple_row_link(
-                        input.org, input.namespace, _mid, _sha, (s, v, o), user_id=input.user_id
-                    )
+                    triple_row_link(input.org, input.namespace, _mid, _sha, (s, v, o), key=_row)
                 )
             kept += 1
 
@@ -602,8 +688,8 @@ async def _insert_triples(
     this write states looks for its link once the close is queued, and
     opens the triple again when it finds one (`reopen_held`)."""
     if triple_rows:
-        # Synchronous; a replay's repeat collapses in the ReplacingMergeTree.
-        await ch.insert("loom.entity_triple_rows", triple_rows)
+        # Waited; a replay's repeat collapses in the ReplacingMergeTree.
+        await ch.insert("loom.entity_triple_rows", triple_rows, settings=async_insert_settings())
     await asyncio.gather(
         *(
             ch.insert(
@@ -871,13 +957,22 @@ async def _recorded_close_states(
 
 
 async def repair_intervals(
-    input: Any, triples: list[dict[str, Any]], *, ch: Any, at: datetime, on_fly: bool = False
+    input: Any,
+    triples: list[dict[str, Any]],
+    *,
+    ch: Any,
+    at: datetime,
+    on_fly: bool = False,
+    unheld: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> list[IntervalRepair]:
     """Close the triples and edges the new `triples` contradict on a single-valued
     relation, as of their arrival `at`; no memory row retires. Returns the repairs
     made. `on_fly`: read the triples with pending mutations applied, for a caller whose
-    own closes may still be queued (a follow, an Undo)."""
-    repairs = await _repair_contradictory_triples(input, triples, at=at, ch=ch, on_fly=on_fly)
+    own closes may still be queued (a follow, an Undo). `unheld`: stored values left out
+    of the judgment, because no live row holds them (a deleted row's value stays open)."""
+    repairs = await _repair_contradictory_triples(
+        input, triples, at=at, ch=ch, on_fly=on_fly, unheld=unheld
+    )
     if repairs:
         try:
             await _repair_contradictory_edges(input, repairs, ch=ch)
@@ -1174,15 +1269,11 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
         FROM rowed AS r
         INNER JOIN keyed_rows AS m ON r.memory_id = m.memory_id
     ),
-    held AS (
-        SELECT entity_a, entity_b FROM rowed
-        WHERE (memory_id, content_sha256) IN (
-            SELECT memory_id, content_sha256 FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN (SELECT memory_id FROM rowed)
-              AND {EDGE_HOLDER_SQL})
-        UNION ALL
-        SELECT k.entity_a AS entity_a, k.entity_b AS entity_b
+    -- The pairs a row with no edge link of its own holds by its key's link, with the row
+    -- and the value it holds them at.
+    held_by_key AS (
+        SELECT u.memory_id AS memory_id, u.content_sha256 AS content_sha256,
+               k.entity_a AS entity_a, k.entity_b AS entity_b
         FROM keyed AS k
         INNER JOIN unlinked AS u ON k.memory_key = u.memory_key
         LEFT JOIN first_written AS f
@@ -1193,10 +1284,53 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
            OR (k.seen_at >= f.at
                AND (k.memory_key, k.entity_a, k.entity_b) NOT IN (
                    SELECT memory_key, entity_a, entity_b FROM linked))
+    ),
+    held AS (
+        SELECT entity_a, entity_b FROM rowed
+        WHERE (memory_id, content_sha256) IN (
+            SELECT memory_id, content_sha256 FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND memory_id IN (SELECT memory_id FROM rowed)
+              AND {EDGE_HOLDER_SQL})
+          -- The values whose links to the pairs asked about a drop is deleting hold none
+          -- of them. Their links stay in `linked`, so no other row of their key holds a
+          -- pair by its key link.
+          AND (memory_id, toString(content_sha256))
+              NOT IN {{dropped_versions:Array(Tuple(UUID, String))}}
+        UNION ALL
+        SELECT entity_a, entity_b FROM held_by_key
     )"""
 
 
 _HELD_PAIRS_CTES = held_pairs_ctes()
+
+
+async def pairs_held_by_key(
+    ch: Any, *, org: str, namespace: str, pairs: list[tuple[str, str]], rows: list[str]
+) -> set[tuple[str, str, str]]:
+    """Of `pairs`, those a row of `rows` (ids) holds now by its key's link alone, having
+    no edge link of its own (`held_by_key`): (memory_id, entity_a, entity_b)."""
+    found = await query_all_sliced(
+        ch,
+        f"""
+        WITH {_HELD_PAIRS_CTES}
+        SELECT DISTINCT toString(memory_id) AS id, entity_a, entity_b
+        FROM held_by_key
+        WHERE memory_id IN {{rows:Array(UUID)}}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "pairs": sorted(set(pairs)),
+            "rows": rows,
+            "skip_versions": [],
+            "dropped_versions": [],
+            "edge_links": EDGE_ROW_LINKS_MIGRATION,
+        },
+        "pairs",
+    )
+    return {(str(r["id"]), str(r["entity_a"]), str(r["entity_b"])) for r in found}
 
 
 def as_bulk_write(
@@ -1235,11 +1369,14 @@ async def end_edges(
     ends: list[tuple[str, str, datetime]],
     open_only: bool = False,
     skip_versions: Sequence[tuple[str, str]] = (),
+    dropped_versions: Sequence[tuple[str, str]] = (),
 ) -> list[str]:
     """End each edge (entity_a, entity_b, end) still valid after its `end` (only open ones
     with `open_only`) unless a live row still names both entities (`_HELD_PAIRS_CTES`);
-    the values `skip_versions` hold nothing while their row is 'high'. The UPDATE stamps
-    what it ends with the close's id, and the ids come back for `reopen_closed_by`."""
+    the values `skip_versions` hold nothing while their row is 'high', and the values
+    `dropped_versions` hold none of these pairs: the caller deletes their links to them
+    next. The UPDATE stamps what it ends with the close's id, and the ids come back for
+    `reopen_closed_by`."""
     close_ids = []
     for part in chunks(ends):
         close_id = await _end_edges_slice(
@@ -1249,6 +1386,7 @@ async def end_edges(
             ends=part,
             open_only=open_only,
             skip_versions=skip_versions,
+            dropped_versions=dropped_versions,
         )
         if close_id:
             close_ids.append(close_id)
@@ -1263,6 +1401,7 @@ async def _end_edges_slice(
     ends: list[tuple[str, str, datetime]],
     open_only: bool,
     skip_versions: Sequence[tuple[str, str]],
+    dropped_versions: Sequence[tuple[str, str]],
 ) -> str:
     """`end_edges` for edges whose pairs bind as one parameter; the id it stamped on the
     open edges it ended, or "" when it ended none."""
@@ -1271,6 +1410,7 @@ async def _end_edges_slice(
         "org": org,
         "ns": namespace,
         "skip_versions": sorted(skip_versions),
+        "dropped_versions": sorted(dropped_versions),
         "pairs": [(a, b) for a, b, _end in ends],
         "ends": [end.replace(microsecond=0) for _a, _b, end in ends],
         "edge_links": EDGE_ROW_LINKS_MIGRATION,
@@ -1411,6 +1551,12 @@ async def open_triples_among(
     return {(r["subject"], r["relation"], r["object"]) for r in rows}
 
 
+# The repair read without the values a caller found no live row holding.
+_HELD_ONLY = """  AND (subject, relation, object)
+              NOT IN {unheld:Array(Tuple(String, String, String))}
+        """
+
+
 def _repair_read_settings(on_fly: bool) -> str:
     # A close still queued would read as an open value, and a current one at that.
     return "SETTINGS select_sequential_consistency = 1" + (
@@ -1425,6 +1571,7 @@ async def _repair_contradictory_triples(
     ch: Any,
     at: datetime,
     on_fly: bool = False,
+    unheld: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> list[IntervalRepair]:
     """Close open intervals contradicted by new single-valued triples.
 
@@ -1433,13 +1580,15 @@ async def _repair_contradictory_triples(
     `seen_at` arrived at `at`, this write's arrival. An older value closes when the
     newer starts, a late-arriving older value closes the new row, and every close
     stamps `invalid_at` (the second of `at`) so the supersession axis records when
-    loom learned it.
+    loom learned it. The stored values in `unheld` are not read: they close nothing
+    and are not closed.
     """
 
     from server.identity.app.namespace_ontology import load_relation_cardinality
     from server.memory.domain.graph_quality import (
         is_single_valued_relation,
         triple_interval_repairs,
+        triple_start,
     )
 
     declared = await load_relation_cardinality(input.org, input.namespace)
@@ -1473,6 +1622,7 @@ async def _repair_contradictory_triples(
           AND relation IN {relations:Array(String)}
           AND (valid_to IS NULL OR invalid_at = {at:DateTime})
         """
+        + (_HELD_ONLY if unheld else "")
         + _repair_read_settings(on_fly),
         params={
             "org": input.org,
@@ -1480,6 +1630,7 @@ async def _repair_contradictory_triples(
             "subjects": subjects,
             "relations": relations,
             "at": second,
+            **({"unheld": sorted(unheld)} if unheld else {}),
         },
     )
 
@@ -1494,6 +1645,7 @@ async def _repair_contradictory_triples(
 
     all_repairs: list[IntervalRepair] = []
     for i, triple in enumerate(dated):
+        seen = triple.get("seen_at") or at
         # A later triple in this same write for the same subject + relation
         # is the value that should survive; leave its row to its own repair.
         repairs = triple_interval_repairs(
@@ -1501,11 +1653,11 @@ async def _repair_contradictory_triples(
             new_subject=str(triple["subject"]),
             new_relation=str(triple["relation"]),
             new_object=str(triple["object"]),
-            new_valid_at=triple.get("valid_from"),
+            new_valid_at=triple_start(triple.get("valid_from"), triple.get("valid_to"), seen),
             superseded_at=second,
             declared=declared,
             later_batch_objects=other_values(triple, dated[i + 1 :]),
-            new_seen_at=triple.get("seen_at") or at,
+            new_seen_at=seen,
         )
         all_repairs.extend(repairs)
     # One close per start of a value, at its EARLIEST end: a batch carrying the

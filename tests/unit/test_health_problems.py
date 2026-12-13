@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import re
 import time
@@ -629,6 +630,52 @@ def test_a_keyed_embedder_without_its_key_is_a_degraded_fake(
     assert body["fake_embedding"] is True and body["providers_degraded"] is True
 
 
+def test_health_lists_out_of_date_gaps_as_counts_at_info(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/v1/health` answers anyone: the gaps carry counts, never a repository or a forge
+    host, and as `info` they leave `status` alone and raise no dashboard banner."""
+    from server.memory.app import event_coverage_gaps
+
+    rows = (
+        {
+            "cause": "forge_unsupported",
+            "word": "unavailable",
+            "reason": "{host} remotes have no PR history in Loom",
+            "hosts": ("git.example.internal",),
+            "setting": "",
+            "action": "nothing to do",
+            "names": ("git.example.internal/o/u",),
+        },
+        {
+            "cause": "pr_history_off",
+            "word": "unavailable",
+            "reason": "PR history is off",
+            "hosts": (),
+            "setting": "LOOM_CODE_PR_HISTORY_ENABLED=true",
+            "action": "",
+            "names": ("github.com/o/r", "github.com/o/s"),
+        },
+    )
+    monkeypatch.setattr(event_coverage_gaps, "gaps", lambda: rows)
+    body = health_client.get("/v1/health").json()
+    gaps = {p["code"]: p for p in body["problems"] if p["code"].startswith("out_of_date_checks_")}
+    assert set(gaps) == {
+        "out_of_date_checks_forge_unsupported",
+        "out_of_date_checks_pr_history_off",
+    }
+    assert {p["severity"] for p in gaps.values()} == {"info"}
+    assert body["status"] == "ok"
+    assert "example.internal" not in json.dumps(gaps) and "o/r" not in json.dumps(gaps)
+    assert gaps["out_of_date_checks_pr_history_off"]["message"] == (
+        "unavailable: out-of-date checks — 2 repositories whose memories name a PR or issue: "
+        "PR history is off"
+    )
+    assert gaps["out_of_date_checks_pr_history_off"]["fix"] == (
+        "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true"
+    )
+
+
 # --- loom doctor -----------------------------------------------------------
 
 
@@ -803,6 +850,63 @@ def test_native_assistant_configuration_failures_remain_visible(monkeypatch):
     )
     failed = HealthState(env={}, assistant_ok=False, assistant_error="provider_key_missing")
     assert "assistant_service_failing" in _codes(collect_problems(configured, failed))
+
+
+@pytest.mark.parametrize(
+    ("revocation_age_s", "keyring_loaded", "reason"),
+    [
+        (10.0, True, ""),
+        (900.0, True, "revocation_list_unready"),
+        (10.0, False, "signing_keyring_unready"),
+    ],
+)
+def test_with_auth_off_stale_token_state_raises_the_assistant_problem(
+    monkeypatch: pytest.MonkeyPatch, revocation_age_s: float, keyring_loaded: bool, reason: str
+) -> None:
+    from server.assistant.app import service
+    from server.auth import keyring, revocation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "assistant_enabled", True)
+    monkeypatch.setattr(settings, "assistant_provider", "fake")
+    monkeypatch.setattr(settings, "assistant_model", "")
+    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 0.03)
+    monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", 600.0)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
+    monkeypatch.setattr(revocation, "loaded", lambda: True)
+    monkeypatch.setattr(revocation, "snapshot_age_seconds", lambda: revocation_age_s)
+    monkeypatch.setattr(keyring, "loaded", lambda: keyring_loaded)
+    monkeypatch.setattr(keyring, "snapshot_age_seconds", lambda: 10.0)
+    ok, error = service.assistant_state()
+    state = HealthState(env={}, assistant_ok=ok, assistant_error=error)
+    problems = collect_problems(_settings(monkeypatch), state)
+    if not reason:
+        assert "assistant_service_failing" not in _codes(problems)
+        return
+    found = _by_code(problems, "assistant_service_failing")
+    assert found.severity == "warn" and found.message.endswith(reason)
+    assert "revocation_list_unready clears once this process next reads loom.revoked_tokens" in (
+        found.fix
+    )
+    assert "signing_keyring_unready once it reads loom.signing_keys" in found.fix
+
+
+def test_the_assistant_fix_names_every_reason_configuration_error_gives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Read from the function's source, so a reason added later fails until the fix names it.
+    # A disabled assistant (not_configured) raises no problem, so the fix need not name it.
+    from server.assistant.app import service as assistant_service
+
+    source = inspect.getsource(assistant_service.configuration_error)
+    reasons = set(re.findall(r'return "([a-z_]+)"', source)) - {"not_configured"}
+    reasons |= assistant_service.TOKEN_STATE_REASONS
+    assert {"budget_required", "bedrock_requires_direct_route"} <= reasons
+    state = HealthState(env={}, assistant_ok=False, assistant_error="budget_required")
+    found = _by_code(collect_problems(_settings(monkeypatch), state), "assistant_service_failing")
+    assert [r for r in sorted(reasons) if r not in found.fix] == []
+    assert "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero" in found.fix
+    assert "LOOM_ASSISTANT_PROVIDER to anthropic or openai, or to local with" in found.fix
 
 
 @pytest.mark.parametrize(("live", "shown"), [(True, None), (False, "warn")])

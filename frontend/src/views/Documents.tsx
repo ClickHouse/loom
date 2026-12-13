@@ -24,6 +24,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
   ApiError,
+  type Coverage,
   listKnowledge,
   deleteKnowledge,
   restoreKnowledge,
@@ -48,7 +49,7 @@ import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
 import { RowSkeleton } from "../components/Skeleton";
 import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
-import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
+import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
 import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
@@ -60,6 +61,8 @@ import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
 import { captureFileDrop } from "../lib/folderUpload";
 import { ListTime } from "../components/ui/ListTime";
+import { ExternalLink } from "../components/ui/ExternalLink";
+import { displayLink } from "../lib/displayLink";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
@@ -83,14 +86,20 @@ import { PlaceTitleLink, TopLevelPlaces } from "./LibraryHierarchy";
 import { type DocumentDrop, expandedKey, LibraryTree } from "./LibraryTree";
 import type { ClaimCreateVersion } from "../flows/CreateCollectionDialog";
 import { useTreeHeight } from "../lib/useTreeHeight";
+import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
+import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
 import { EmptyState } from "../components/EmptyState";
 import { KnowledgeGaps } from "./KnowledgeGaps";
 import { QueryHistorySources } from "./QueryHistorySources";
 import { useAcrossRead } from "./useAcrossRead";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { DateRange, type DayRange, dayBound, dayOf } from "../components/DateRange";
+import { useUrlParam } from "../lib/useUrlParam";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { oneOf } from "../lib/oneOf";
 import { parseSearchQuery, toggleQueryToken } from "../lib/memoriesSearch";
@@ -113,18 +122,26 @@ const AddSourceToDestination = lazy(() =>
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
+// Loaded when a document's preview opens: the section reads only once it is unfolded.
+const ServedRevisionsSection = lazy(() =>
+  import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
+);
 
 const FIRST_SCREEN_ROWS = 12;
-type SortBy = "recency" | "title" | "chunks" | "size";
+type SortBy = "recency" | "source" | "title" | "chunks" | "size";
 const SORTS: ReadonlyArray<{ value: SortBy; label: string }> = [
-  { value: "recency", label: "Newest first" },
+  { value: "recency", label: "Latest upload" },
+  { value: "source", label: "Newest at the source" },
   { value: "title", label: "Title (A–Z)" },
   { value: "chunks", label: "Most chunks" },
   { value: "size", label: "Largest first" },
 ];
+const SOURCE_ORDER_IGNORED = "Newest at the source is not available on this deployment yet.";
+const RANGE_IGNORED = "The date range is not available on this deployment yet.";
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description).
+// description). A document's source link and source date come with its row and are
+// not named: a server that predates them refuses a name it does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",
@@ -330,7 +347,7 @@ export function Documents() {
   const roleRead = useNamespaceRoleRead(picked.namespace);
   const whoami = useStore((s) => s.whoami);
   // Who the tree remembers folds for. App draws no page before whoami answers (with auth off
-  // it answers "local"), so it is "" only for a token that names no subject.
+  // it is the server's single user), so it is "" only for a token that names no subject.
   const subject = whoami?.subject ?? "";
   const viewerOfShown = shown && shown.role === "viewer" ? needsRole("writer", collectionTitle(shown)) : null;
   const roleLoading = !shown && (roleRead.loading || !whoami);
@@ -346,7 +363,12 @@ export function Documents() {
     return collections.error ? { reason: NO_LIST_TO_ADD, waits: false } : { reason: ADD_WAITS, waits: true };
   };
   const add = addReason();
-  const writeReason = add?.reason ?? null;
+  // The record time the search and the document panel read at (`?known_as_of=`). While
+  // one is set the page changes nothing: every write is unavailable.
+  const [time, setTime] = usePastTime();
+  const then = time.knownAsOf;
+  const [passagesCoverage, setPassagesCoverage] = useState<Coverage | null>(null);
+  const writeReason = then ? PAST_READ_ONLY : (add?.reason ?? null);
   // Known to be unable to add, rather than not known yet: the empty state's words.
   const knownReadOnly = !!add && !add.waits;
   // Shared sources require the same admin standing as credential rotation. An admin claim
@@ -393,6 +415,42 @@ export function Documents() {
   const searchRef = useRef<HTMLInputElement | null>(null);
   const focusSearchOnRead = useRef(false);
   const [sortBy, setSortBy] = useState<SortBy>("recency");
+  // The order the server lists and pages in: by the source's date for that sort, else by
+  // upload, which every other sort arranges in the browser over the rows loaded.
+  const serverOrder = sortBy === "source" ? "recent" : "ingested";
+  // The list's date range, two local days kept in the address (`?from=`, `?to=`): the server
+  // lists the documents dated inside it, so it covers the pages not loaded yet.
+  const from = dayOf(useUrlParam("from"));
+  const to = dayOf(useUrlParam("to"));
+  const [, setRangeMoves] = useState(0);
+  const setRange = (next: DayRange) => {
+    setViewParam("from", next.from || null);
+    setViewParam("to", next.to || null);
+    // The address moved without a navigation: the page reads it again.
+    setRangeMoves((n) => n + 1);
+  };
+  const rangeKey = `${from}/${to}`;
+  const ranged = rangeKey !== "/";
+  // The range the list reads: the one in the fields once it has held still, so a year typed a
+  // digit at a time is one read, and no read sends a year half typed.
+  const [readRange, setReadRange] = useState(rangeKey);
+  useEffect(() => {
+    const t = setTimeout(() => setReadRange(rangeKey), 250);
+    return () => clearTimeout(t);
+  }, [rangeKey]);
+  const [readFrom, readTo] = readRange.split("/");
+  const readIsRanged = readRange !== "/";
+  const rangeSent = {
+    ...(readFrom ? { since: dayBound(readFrom) } : {}),
+    ...(readTo ? { until: dayBound(readTo, true) } : {}),
+  };
+  // A server a release behind read a page without the range: the range is dropped, the list
+  // is read without it at once, and the page says why.
+  const dropIgnoredRange = () => {
+    setRange({ from: "", to: "" });
+    setReadRange("/");
+    toast(RANGE_IGNORED, "info");
+  };
   const [passageHitsShown, setPassageHitsShown] = useState(false);
   const [passagesOpen, setPassagesOpen] = useState(false);
   // The arrows move through the list focus was last in: the passages or the documents.
@@ -511,15 +569,17 @@ export function Documents() {
     return () => clearTimeout(t);
   }, [tagKey]);
   const shownScope = useRef("");
-  // The tags the rows on screen were read for, and why the last read failed.
+  // The tags and the date range the rows on screen were read for, and why the last read failed.
+  const readStamp = `${serverTags}\n${readRange}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
   const [loadErrorFor, setLoadErrorFor] = useState("");
   // A Load more in flight: a new read stops it.
   const moreRead = useRef<AbortController | null>(null);
-  // The place (`place`) whose list returned a document on this visit: a later filtered, failed
-  // or rescoped read there keeps the passages (an unfiltered empty one is an empty library).
+  // The place (`place`) whose list returned a document on this visit, or was read inside a
+  // date range: a later filtered, failed or rescoped read there keeps the passages (an
+  // unfiltered empty one is an empty library).
   const [listedScope, setListedScope] = useState("");
   const listedFor = useRef("");
   const load = (signal: AbortSignal, live: () => boolean) => {
@@ -549,24 +609,35 @@ export function Documents() {
     }
     setNextCursor(null);
     const tags = JSON.parse(serverTags) as string[];
+    const order = serverOrder;
+    const stamp = readStamp;
     // No place to read: nothing is asked, and the page says why.
     if (places.length === 0) {
       setRows([]);
       setRowsScope(scope);
-      setRowsFor(serverTags);
+      setRowsFor(stamp);
       setReadOf({ key: scope, read: [], failed: [], oneAtATime: false });
       return;
     }
     listAcross(
       identity.org,
       places,
-      { fields: LIBRARY_LIST_FIELDS, limit: LIBRARY_PAGE, ...(tags.length ? { tags } : {}) },
+      { fields: LIBRARY_LIST_FIELDS, limit: LIBRARY_PAGE, order, ...rangeSent, ...(tags.length ? { tags } : {}) },
       signal,
       // One place is read whatever was refused: a refusal there is the page's own error.
       across ? refusals.skip : [],
     )
       .then((r) => {
         if (live()) {
+          // A server a release behind names the order among the inputs it ignored and lists
+          // by upload: the sort goes back to that order, which these rows are in.
+          if (order === "recent" && r.orderIgnored) {
+            setSortBy("recency");
+            toast(SOURCE_ORDER_IGNORED, "info");
+          }
+          // One that names a bound of the range lists documents of any date: the range is
+          // dropped, which these rows match.
+          if (readIsRanged && r.rangeIgnored) dropIgnoredRange();
           setLoadError(null);
           setRows(r.rows);
           setRowsScope(scope);
@@ -574,12 +645,14 @@ export function Documents() {
           // A read of one place says nothing of the others' refusals.
           if (across) refusals.record(under, r);
           // A read that returned a document: the library holds one, whatever filter
-          // narrows a later read. An unfiltered read that returned none: it holds none.
-          if (r.rows?.length) setListedScope(at);
+          // narrows a later read. An unfiltered read that returned none: it holds none. A
+          // range comes with the address, so the first read of a place can be inside one:
+          // one that returned none says nothing of the library, and its passages are offered.
+          if (r.rows?.length || readIsRanged) setListedScope(at);
           else if (!tags.length) setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
-          setRowsFor(serverTags);
+          setRowsFor(stamp);
           setNextCursor(r.next_cursor ?? null);
         }
       })
@@ -590,13 +663,22 @@ export function Documents() {
         setLoadErrorFor(places.length === 1 ? places[0] : "");
         setRows([]);
         setRowsScope(scope);
-        setRowsFor(serverTags);
+        setRowsFor(stamp);
         setReadOf(null);
       });
   };
 
   // A memory write cannot change the document list.
-  useAbortableEffect(load, [readKey, serverTags, reloads, resolving, noPlace, across && placesWaiting]);
+  useAbortableEffect(load, [
+    readKey,
+    serverTags,
+    readRange,
+    serverOrder,
+    reloads,
+    resolving,
+    noPlace,
+    across && placesWaiting,
+  ]);
   // A collection refused or gone while shown (deleted, or the grant revoked): reading the
   // collections again leaves it, and the page shows the namespace.
   const refusedShown =
@@ -622,7 +704,14 @@ export function Documents() {
   }, [refusedShown, shown, collection, reloadCollections, pickCollection, fallback]);
 
   // The library is empty only when nothing narrowed the read and the read worked.
-  const emptyLibrary = rows !== null && rows.length === 0 && !loadError && serverTags === "[]" && tagKey === serverTags;
+  const emptyLibrary =
+    rows !== null &&
+    rows.length === 0 &&
+    !loadError &&
+    serverTags === "[]" &&
+    tagKey === serverTags &&
+    !ranged &&
+    readRange === rangeKey;
   // Where the page is, as the URL names it: a collection, All documents, else the namespace.
   const urlPlace = all ? ALL_DOCUMENTS : (collection ?? picked.namespace);
   const share = useCollectionSharing({
@@ -637,6 +726,14 @@ export function Documents() {
     onOpenPlace: goTo,
   });
   const readTags = JSON.parse(serverTags) as string[];
+  // The tags chosen, each as a document loaded stores it: the list matches a tag in any
+  // case and a passage search exactly.
+  const passageTags = useMemo(() => {
+    const stored = new Map<string, string>();
+    for (const r of rows ?? [])
+      for (const t of r.tags ?? []) if (!stored.has(t.toLowerCase())) stored.set(t.toLowerCase(), t);
+    return (JSON.parse(tagKey) as string[]).map((t) => stored.get(t.toLowerCase()) ?? t);
+  }, [rows, tagKey]);
   const loadMore = async () => {
     // The cursor holds for the places its first page read, which the report names.
     if (!nextCursor || loadingMore || !report) return;
@@ -654,19 +751,29 @@ export function Documents() {
           cursor: nextCursor,
           fields: LIBRARY_LIST_FIELDS,
           limit: LIBRARY_PAGE,
-          // The tags the list was read with, so the cursor and the filter agree.
+          // The order, the range and the tags the list was read with, so the cursor and they agree.
+          order: serverOrder,
+          ...rangeSent,
           ...(readTags.length ? { tags: readTags } : {}),
         },
         ac.signal,
       );
       if (scopeRef.current !== scope) return;
+      // A server a release behind read this page without the range: its documents are of
+      // any date, so none is added and the list starts again without the range.
+      if (readIsRanged && r.rangeIgnored) {
+        dropIgnoredRange();
+        return;
+      }
       setRows((prev) => [...(prev || []), ...r.rows]);
       setNextCursor(r.next_cursor ?? null);
     } catch (e) {
       if (scopeRef.current !== scope || ac.signal.aborted) return;
       // A replica of the other build refuses the cursor this one wrote for a list of several
-      // places (a rolling upgrade): the list starts again from its first page, and says so.
-      if (e instanceof ApiError && e.code === "VALIDATION_FAILED" && (read.read.length > 1 || read.oneAtATime)) {
+      // places or by the source's date (a rolling upgrade): the list starts again from its
+      // first page, and says so.
+      const otherBuilds = read.read.length > 1 || read.oneAtATime || serverOrder === "recent";
+      if (e instanceof ApiError && e.code === "VALIDATION_FAILED" && otherBuilds) {
         toastWithId(
           "The list was read again from the top: the server that answered could not go on from there",
           "info",
@@ -826,13 +933,19 @@ export function Documents() {
     // An answer for an open the page has since left (another place shown) is dropped.
     const opened = ++openSeq.current;
     try {
-      const docPromise = getKnowledge(at, r.source_uri).catch((e) => {
-        if (opened === openSeq.current) toastError("Open failed", e, { read: true });
-        return null;
-      });
-      const blobPromise = r.has_blob
-        ? fetchKnowledgePreview(at, r.source_uri).catch(() => null)
-        : Promise.resolve(null);
+      // At a record time the passages of then are read, and never the original file.
+      const docPromise = getKnowledge(at, r.source_uri, then ? { knownAsOf: then } : {})
+        .then((d) => {
+          // No block: today's document from a server that did not read the time.
+          if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
+          return d;
+        })
+        .catch((e) => {
+          if (opened === openSeq.current) toastError("Open failed", e, { read: true });
+          return null;
+        });
+      const blobPromise =
+        r.has_blob && !then ? fetchKnowledgePreview(at, r.source_uri).catch(() => null) : Promise.resolve(null);
       const [d, blob] = await Promise.all([docPromise, blobPromise]);
       if (opened !== openSeq.current) {
         if (blob?.url) URL.revokeObjectURL(blob.url);
@@ -840,6 +953,23 @@ export function Documents() {
       }
       setPreviewDoc(d);
       setPreviewFile(blob);
+    } finally {
+      if (opened === openSeq.current) setPreviewLoading(false);
+    }
+  };
+  // One revision of the open document, chosen in the panel's list.
+  const openRevision = async (revision: number) => {
+    const r = previewEntry;
+    if (!r) return;
+    const opened = ++openSeq.current;
+    setPreviewLoading(true);
+    try {
+      const d = await getKnowledge(placeOf(r), r.source_uri, { revision });
+      if (opened !== openSeq.current) return;
+      if (!d.history_coverage) throw new Error(NOT_ANSWERED);
+      setPreviewDoc(d);
+    } catch (e) {
+      if (opened === openSeq.current) toastError("Open failed", e, { read: true });
     } finally {
       if (opened === openSeq.current) setPreviewLoading(false);
     }
@@ -965,6 +1095,7 @@ export function Documents() {
         return freeText.every((t) => haystack.includes(t));
       });
     }
+    // By the source's date the rows stay as the server ordered and paged them.
     const sorted = [...r];
     if (sortBy === "recency") {
       sorted.sort((a, b) => (b.ingested_at || "").localeCompare(a.ingested_at || ""));
@@ -987,14 +1118,14 @@ export function Documents() {
   const reasonFor = useCallback(
     (r: KnowledgeEntry): string | null => {
       const ns = r.namespace || identity.namespace;
-      if (ns === identity.namespace) return writeReason;
+      if (then || ns === identity.namespace) return writeReason;
       const c = byName.get(ns);
       if (c) return c.role === "viewer" ? needsRole("writer", collectionTitle(c)) : null;
       // With a collection shown, `viewerHere` does not wait for the namespace's role: this does.
       if (ns === picked.namespace) return roleRead.loading || !whoami ? ROLE_LOADING : viewerHere;
       return null;
     },
-    [identity.namespace, writeReason, byName, picked.namespace, roleRead.loading, whoami, viewerHere],
+    [identity.namespace, then, writeReason, byName, picked.namespace, roleRead.loading, whoami, viewerHere],
   );
   // Only rows whose place takes the writes can be selected: the selection holds bulk writes.
   const rowKeys = useMemo(
@@ -1012,6 +1143,7 @@ export function Documents() {
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
+  const previewLink = displayLink(previewEntry?.source_link);
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
   const dialogOpen =
     !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
@@ -1029,9 +1161,9 @@ export function Documents() {
     [listNav],
   );
   const passagesBox = useRef<HTMLDivElement | null>(null);
-  // Finding a passage: once the place's list has returned a document on this visit, and
-  // through a later filtered or failed read (it searches the whole namespace). A new place
-  // folds it.
+  // Finding a passage: once the place's list has returned a document or been read inside a
+  // date range on this visit, and through a later filtered or failed read (it searches the
+  // whole namespace). A new place folds it.
   const canFindPassages = !emptyLibrary && listedScope === place;
   // Taken away (a new place, or the library emptied), the panel comes back folded.
   useEffect(() => {
@@ -1135,6 +1267,17 @@ export function Documents() {
   // without re-firing on them or rendering every row again.
   const handlers = useRef({ onOpen, onDownload, onDelete, openByUri, onMove, startDrag });
   handlers.current = { onOpen, onDownload, onDelete, openByUri, onMove, startDrag };
+  // The open document is read again when the time changes: the panel never shows one
+  // time's answer under another.
+  const openAt = useRef(then);
+  useEffect(() => {
+    if (openAt.current === then) return;
+    openAt.current = then;
+    if (previewEntry) void handlers.current.onOpen(previewEntry);
+  }, [then, previewEntry]);
+  // The answer the panel shows for a time or a revision, and whether it shows one at all.
+  const pastDoc = previewDoc?.history_coverage ? previewDoc : null;
+  const pastPanel = !!then || !!pastDoc;
 
   const aggregateStats = useMemo(() => {
     if (!rows) return null;
@@ -1152,13 +1295,15 @@ export function Documents() {
   }, [rows]);
 
   const failed = !!loadError;
+  // The server refused the range itself (it ends before it starts).
+  const rangeRefused = refusedSearchControl(loadError) === "range";
   const docCount = aggregateStats && rows ? `${rows.length.toLocaleString()}${nextCursor ? "+" : ""}` : "";
-  // The tags are the server's (they cover the library); the words and a sort but newest
-  // first run here, over the rows loaded so far. While the cursor holds more, what they
-  // found is said of those rows, never of the library.
+  // The tags and the two orders by time are the server's (they cover the library); the
+  // words and the other sorts run here, over the rows loaded so far. While the cursor
+  // holds more, what they found is said of those rows, never of the library.
   const partial = !!nextCursor && !!rows;
   const loaded = `the first ${(rows?.length ?? 0).toLocaleString()}`;
-  const browserOnly = partial && (freeText.length > 0 || sortBy !== "recency");
+  const browserOnly = partial && (freeText.length > 0 || (sortBy !== "recency" && sortBy !== "source"));
   // One count, at the end of the toolbar: how many rows are shown (the
   // cursor has no total), the matches for a search or a tag, nothing on an error or before
   // the first read. While a new filter is read the last one stays up.
@@ -1175,7 +1320,7 @@ export function Documents() {
         : browserOnly
           ? `The first ${(rows?.length ?? 0).toLocaleString()}, sorted`
           : `${shownCount.toLocaleString()} shown`;
-  const reading = rows !== null && rowsFor !== serverTags;
+  const reading = rows !== null && rowsFor !== readStamp;
   const lastCount = useRef("");
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
@@ -1717,13 +1862,45 @@ export function Documents() {
       </div>
       {scopeLine}
       {readNotes}
+      <div className="mb-3">
+        {/* The list's date range sits beside the record time, in its row: it takes no
+            height from the rows where the page has the width for both. */}
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+          <div className="min-w-0 flex-1 basis-64">
+            <PastTimeControl
+              recordOnly
+              time={time}
+              onChange={setTime}
+              coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
+            />
+          </div>
+          {/* The range narrows the list on the server; a refused one says why under its fields. */}
+          {!emptyLibrary && !resolving && (
+            <DateRange
+              label="Document dates"
+              value={{ from, to }}
+              onChange={setRange}
+              error={rangeRefused ? errorLine(loadError, { read: true }) : null}
+            />
+          )}
+        </div>
+        {then && (
+          <p className="mt-1 text-xs text-text-muted">
+            Find a passage and an opened document read at this time. The list below is today's.
+          </p>
+        )}
+      </div>
 
       {/* Inside the documents: a passage, cited by revision and place, opens its document. */}
       {canFindPassages && passagesOpen && (
         <div ref={passagesBox}>
           <LibraryPassages
             identity={{ org: identity.org, namespace: passagesIn?.[0] ?? identity.namespace }}
-            namespaces={passagesIn?.slice(1) ?? []}
+            // A search at a time reads the one namespace.
+            namespaces={then ? [] : (passagesIn?.slice(1) ?? [])}
+            knownAsOf={then}
+            tags={passageTags}
+            onCoverage={setPassagesCoverage}
             waiting={passagesIn === null && !failed}
             unavailable={
               passagesIn === null && failed
@@ -1732,7 +1909,7 @@ export function Documents() {
             }
             notSearched={passagesLeftOut}
             placeLabel={across ? placeLabel : undefined}
-            everywhere={across}
+            everywhere={across && !then}
             navEnabled={!dialogOpen && keysIn === "passages"}
             onHitsShown={setPassageHitsShown}
             onOpen={openPassage}
@@ -1753,6 +1930,8 @@ export function Documents() {
             title: replaceEntry.title,
             description: replaceEntry.description,
             tags: replaceEntry.tags,
+            sourceLink: replaceEntry.source_link,
+            sourceModifiedAt: replaceEntry.source_modified_at,
           }}
         />
       )}
@@ -1772,6 +1951,9 @@ export function Documents() {
             {...placeOf(stewardOf)}
             target={{ kind: "document", uri: stewardOf.source_uri }}
             onClose={() => setStewardOf(null)}
+            // The row's own document, in the place shown: a navigation by address alone
+            // leaves a collection for the header's namespace, which does not hold it.
+            onOpenDocument={() => void onOpen(stewardOf)}
           />
         </Suspense>
       )}
@@ -1786,7 +1968,8 @@ export function Documents() {
         </LoadingSkeleton>
       )}
 
-      {failed && <ListState kind="error" things="documents" error={loadError} onRetry={reload} />}
+      {/* A refused range is said under its fields, where it is changed: a Retry would send it again. */}
+      {failed && !rangeRefused && <ListState kind="error" things="documents" error={loadError} onRetry={reload} />}
 
       {/* All documents with no place to read: the collections' failure, or none at all. */}
       {noneToRead &&
@@ -1832,7 +2015,6 @@ export function Documents() {
             emptyDropAllowed ? (
               <DropZone
                 data-testid="library-empty-drop"
-                className="space-y-3 p-6"
                 onDrop={(e) => {
                   const captured = captureFileDrop(e.dataTransfer);
                   if (!captured.files.length && !captured.entries.length) return;
@@ -1840,7 +2022,7 @@ export function Documents() {
                   setAddOpen(true);
                 }}
               >
-                <p className="text-sm text-text-muted">
+                <p className="drop-hint text-sm text-text-muted">
                   {folderTree ? "Drop files or folders here" : "Drop files here"}
                 </p>
                 {emptyAdd}
@@ -1861,8 +2043,9 @@ export function Documents() {
       {rows !== null &&
         !emptyLibrary &&
         !failed &&
-        rowsFor === serverTags &&
+        rowsFor === readStamp &&
         tagKey === serverTags &&
+        readRange === rangeKey &&
         visibleRows?.length === 0 && (
           <ListState
             kind="filtered"
@@ -1875,7 +2058,10 @@ export function Documents() {
                   ? "the places read"
                   : undefined
             }
-            onClear={() => setQuery("")}
+            onClear={() => {
+              setQuery("");
+              if (ranged) setRange({ from: "", to: "" });
+            }}
           />
         )}
 
@@ -1930,6 +2116,23 @@ export function Documents() {
               <span>
                 Uploaded <ListTime time={previewEntry.ingested_at} quiet />
               </span>
+            )}
+            {previewEntry?.source_modified_at && (
+              <>
+                <span>·</span>
+                <span>
+                  Source date <ListTime time={previewEntry.source_modified_at} quiet />
+                </span>
+              </>
+            )}
+            {/* Only a link that passed the check is an `href`. */}
+            {previewLink && (
+              <>
+                <span>·</span>
+                <ExternalLink href={previewLink} size="sm">
+                  Source link
+                </ExternalLink>
+              </>
             )}
             {previewEntry?.has_blob && previewEntry.blob_size != null && (
               <>
@@ -1998,8 +2201,18 @@ export function Documents() {
             </div>
           )}
         </div>
+        {pastPanel && previewLoading && <Loading label="Loading the document" className="h-24" />}
+        {pastPanel && !previewLoading && pastDoc && <DocumentAtTime doc={pastDoc} />}
+        {pastPanel && !previewLoading && !pastDoc && (
+          <p className="rounded-lg bg-surface-2 p-4 text-sm text-text-muted">
+            The document could not be read at the time set.
+          </p>
+        )}
         {/* Sized to what the dialog leaves after its header and footer, so only the pane scrolls. */}
-        <div className="h-[max(12rem,calc(75vh-14rem))] overflow-hidden rounded-lg bg-surface-2 relative">
+        <div
+          hidden={pastPanel}
+          className="h-[max(12rem,calc(75vh-14rem))] overflow-hidden rounded-lg bg-surface-2 relative"
+        >
           {previewLoading && <Loading label="Loading preview" className="absolute inset-0" />}
           {/* Only passive types reach here (previewKind): text as a text node, which nothing
                   parses, and images as <img>. Nothing else is drawn from the file's bytes. */}
@@ -2080,7 +2293,7 @@ export function Documents() {
             </div>
           )}
         </div>
-        <div className="mt-4 border-t border-border">
+        <div hidden={pastPanel} className="mt-4 border-t border-border">
           <button
             type="button"
             aria-expanded={showText}
@@ -2100,7 +2313,7 @@ export function Documents() {
               Document not found — it may have been deleted in another tab.
             </div>
           )}
-          {previewEntry && previewDoc?.found && (
+          {previewEntry && previewDoc?.found && !pastPanel && (
             // Keyed by the document: another one opened starts with an empty form.
             <CheckQuote
               key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
@@ -2110,7 +2323,39 @@ export function Documents() {
               text={previewDoc.content ?? ""}
             />
           )}
+          {previewEntry && previewDoc?.found && (
+            // Keyed by the document, as the quote check is: another one opened reads its own.
+            <SchemaCheckSection
+              key={`schema-check:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+              place={placeOf(previewEntry)}
+              target={{ kind: "document", uri: previewEntry.source_uri }}
+              read={{
+                sha: previewDoc.content_sha256 || null,
+                write: { kind: "document", docId: previewDoc.doc_id ?? "", revision: previewDoc.revision ?? 0 },
+              }}
+            />
+          )}
+          {previewEntry && previewDoc?.found && (
+            <Suspense fallback={null}>
+              <ServedRevisionsSection
+                // Keyed by the document, as the checks above are: another one opened reads its own.
+                key={`served:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+                namespace={placeOf(previewEntry).namespace}
+                kind="document"
+                itemKey={previewEntry.source_uri}
+              />
+            </Suspense>
+          )}
         </div>
+        {previewEntry && (
+          <DocumentRevisions
+            key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+            place={{ org: identity.org, namespace: placeOf(previewEntry).namespace }}
+            sourceUri={previewEntry.source_uri}
+            shown={pastDoc && !then ? (pastDoc.revision ?? null) : null}
+            onChoose={(revision) => void openRevision(revision)}
+          />
+        )}
       </Modal>
       {tablesFor && (
         <DatasetsDialog
@@ -2353,7 +2598,14 @@ const DocRow = memo(function DocRow({
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
             {(r.chunk_count ?? 0).toLocaleString()} chunk{r.chunk_count === 1 ? "" : "s"} ·{" "}
-            <ListTime time={r.ingested_at} quiet />
+            {/* The date of its source when it has one, else when it was uploaded. */}
+            {r.source_modified_at ? (
+              <>
+                Source date <ListTime time={r.source_modified_at} quiet />
+              </>
+            ) : (
+              <ListTime time={r.ingested_at} quiet />
+            )}
           </span>
         </span>
         {/* Line 2: the file it came from and what it is about. */}

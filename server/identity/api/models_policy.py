@@ -65,7 +65,8 @@ class PolicyRuleOut(BaseModel):
 class PolicySetOutput(BaseModel):
     # The rule as stored.
     rule: PolicyRuleOut
-    # How many history leaves the condition has; each is one query per evaluation.
+    # How many history leaves the condition has; each is one query per evaluation, and a
+    # breadth fraction also reads the namespace's cached row count.
     leaf_count: int
     # Did this change WIDEN what agents may do (raise a cap, drop a
     # correlation, disable, downgrade mode)? Narrowing is quiet; widening

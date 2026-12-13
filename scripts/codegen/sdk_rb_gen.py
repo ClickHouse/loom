@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal  # noqa: E402
+from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_rb_gen.py"
 OUT_DIR = ROOT / "sdk" / "ruby" / "lib" / "clickhouse" / "loom" / "generated"
@@ -163,8 +163,6 @@ def build_ops() -> str:
         "    # Every served operation: its spec in OPS, and one method per op on the class",
         "    # of its group (`client.memory.set(...)` is `memory.set`).",
         "    module Generated",
-        f"      OP_COUNT = {len(rows)}",
-        "",
         "      # The declared spec of every served op, by name; the HTTP path is /v1/<name>.",
         "      OPS = {",
     ]
@@ -176,7 +174,22 @@ def build_ops() -> str:
             f"{str(facts.read_only).lower()}, {json.dumps(facts.role)}, "
             f"{json.dumps(facts.maturity)}, {_words(fields)}, {_words(required)}),"
         )
-    out += ["      }.freeze", ""]
+    out += [
+        "      }.freeze",
+        # The table's size, not a written number: every new op would rewrite that line,
+        # so two changes that each add one would merge cleanly into a count one short.
+        "      OP_COUNT = OPS.size",
+        "",
+        "      # Each op whose answer carries the coverage block: the request fields that ask it",
+        "      # for another time, and the answer field that holds the block.",
+        "      PAST_TIME_OPS = {",
+        *[
+            f"        {json.dumps(name)} => [{_words(list(fields))}, {json.dumps(block)}].freeze,"
+            for name, (fields, block) in past_time_ops().items()
+        ],
+        "      }.freeze",
+        "",
+    ]
     for group in sorted(groups):
         out += _group_class(group, groups[group])
     out += ["      # The class of each op group, by name.", "      GROUPS = {"]
@@ -262,8 +275,7 @@ def build_errors() -> str:
             "",
         ]
     out += [
-        f"    # The Error subclass for each server code ({len(rows)} codes); a code not",
-        "    # listed raises Error itself.",
+        "    # The Error subclass for each server code; a code not listed raises Error itself.",
         "    ERROR_CLASSES = {",
         *[f"      {json.dumps(code)} => {name}," for code, name, _s, _d in rows],
         "    }.freeze",

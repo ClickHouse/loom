@@ -15,7 +15,7 @@ from server.cli import cell as cell_cli
 from server.cli import cell_attach_pg as apg
 from server.cli._ch import run_connected, writes
 from server.cli.cell_control import Owner
-from server.core import cell, cell_identity, pg
+from server.core import cell, cell_identity, org_registry, pg
 from server.core.cell_ch import Refused
 from server.router.directory import PLACE_MAX_S
 from server.settings import settings
@@ -53,6 +53,13 @@ async def _identity(conn: Any, name: str) -> tuple[str, dict[str, Any]]:
     if state != "enforced" or first != name:
         raise PlacementRefused(
             f"local cell state is {state!r}, naming {first!r}; place needs enforced {name!r}"
+        )
+    # Under the required registry an org is placed together with its registry row, never
+    # by this command: a placement with no row would hold the name.
+    if await org_registry.required(conn):
+        raise PlacementRefused(
+            "this cell's org registry is required: an org is placed with its registry row, "
+            "not by this command"
         )
     deployment = await conn.fetchval("SELECT deployment_id FROM loom.authority")
     if not isinstance(deployment, str) or not deployment:

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -6,6 +6,7 @@ import {
   checkSkill,
   countListedSkills,
   decideSkill,
+  forkSkill,
   getLatestSkill,
   getSkill,
   listGrants,
@@ -37,6 +38,7 @@ vi.mock("../api", async (importOriginal) => ({
   saveSkill: vi.fn(),
   deleteSkill: vi.fn(),
   decideSkill: vi.fn(),
+  forkSkill: vi.fn(),
   skillUsage: vi.fn(),
   listGrants: vi.fn(),
 }));
@@ -232,7 +234,7 @@ describe("Skills", () => {
     expect(install.parentElement).toHaveTextContent(/^Install them without the plugin \(opens in a new tab\)$/);
     // The count is the server's total, not the number of rows drawn.
     const toolbar = screen.getByLabelText("Search and filters");
-    expect(within(toolbar).getByText("first 3 of 7 skills")).toBeInTheDocument();
+    expect(within(toolbar).getByText("3 of 7 skills")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
 
     await user.click(screen.getByRole("checkbox", { name: "Built into this server" }));
@@ -384,7 +386,9 @@ describe("Skills", () => {
     await userEvent.click(screen.getByRole("button", { name: "New skill" }));
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
     const listed = await within(dialog).findByRole("list", { name: "Worth a look" });
-    expect(within(listed).getByRole("listitem").textContent).toBe(`${finding.message} literal_namespace`);
+    expect(within(listed).getByRole("listitem").textContent).toBe(
+      `${finding.message} literal_namespace What to do (opens in a new tab)`,
+    );
     // A finding refuses nothing: the list of what blocks a save stays empty.
     expect(within(dialog).getByText("No package rule refuses it.")).toBeInTheDocument();
   });
@@ -1378,5 +1382,732 @@ describe("Skills", () => {
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
     expect(within(dialog).getByText(line)).toBeInTheDocument();
     expect(within(dialog).queryByText(/other than you publishes this draft/)).toBeNull();
+  });
+
+  const WAITS = "Waits for an administrator other than its author, signed in as a person.";
+  /** The cell of the State row. */
+  const stateCell = () => screen.getByText("State", { selector: "dt" }).nextElementSibling as HTMLElement;
+
+  // Fails if the State row prints the waiting line while the decision bar prints why the
+  // draft may have nobody to publish it, or the two print different sentences.
+  it("the State row and the bar say the same", async () => {
+    const reason =
+      "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", no_publisher: "no_other_admin" });
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    expect(within(decision).getByText(reason)).toBeVisible();
+    expect(within(stateCell()).getByText(reason)).toBeVisible();
+    expect(screen.queryByText(WAITS)).toBeNull();
+    // Over a published skill too, where the row prints no waiting line.
+    cleanup();
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, no_publisher: "no_other_admin" });
+    render(<Skills />);
+    await screen.findByRole("region", { name: "Decision" });
+    expect(within(stateCell()).getByText(reason)).toBeVisible();
+  });
+
+  // Fails if a server that answers no code, or one this page has no words for, changes what
+  // the State row prints.
+  it("prints the waiting line when the server answers no code", async () => {
+    at("/skills?skill=ns/deploy-notes");
+    for (const answered of [{}, { no_publisher: "" }, { no_publisher: "a_later_code" }]) {
+      vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", ...answered });
+      render(<Skills />);
+      const decision = await screen.findByRole("region", { name: "Decision" });
+      expect(within(stateCell()).getByText(WAITS)).toBeVisible();
+      expect(screen.queryByText(/a_later_code/)).toBeNull();
+      expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
+      cleanup();
+    }
+  });
+
+  /** `count` published skills of the header's namespace, named by their place from `from`. */
+  const many = (count: number, from = 0): SkillRow[] =>
+    Array.from({ length: count }, (_, i) => ({
+      namespace: "ns",
+      name: `skill-${String(from + i).padStart(3, "0")}`,
+      kind: "team",
+      description: "One of many.",
+      state: "published",
+      published_revision: 1,
+      latest_revision: 1,
+    }));
+  /** A list of five skills answered two a page: the cursor names the place of a page's first row. */
+  const paged = (opts: { cursor?: string } = {}) => {
+    const from = Number(opts.cursor ?? 0);
+    return { skills: many(Math.min(2, 5 - from), from), total: 5, next_cursor: from + 2 < 5 ? String(from + 2) : "" };
+  };
+  const names = () =>
+    within(screen.getByRole("list", { name: "Skills" }))
+      .getAllByRole("listitem")
+      .map((row) => within(row).getAllByRole("button")[0].textContent);
+  /** The cursor of each list read made so far, "" for a first page. */
+  const cursors = () => vi.mocked(listSkills).mock.calls.map((call) => call[1]?.cursor ?? "");
+
+  // Fails if the second read drops the search or a filter, sends no cursor, replaces the
+  // rows drawn, keeps a count of the first page, or leaves the button after the last page.
+  it("loads the next page with the same filters", async () => {
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => paged(opts));
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    await user.type(screen.getByLabelText("Search skills"), "skill");
+    await pick("State", "published");
+    await waitFor(() =>
+      expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ query: "skill", state: "published" }),
+    );
+    const toolbar = screen.getByLabelText("Search and filters");
+    await waitFor(() => expect(within(toolbar).getByText("2 of 5 skills")).toBeInTheDocument());
+    // The first read of a search sends no cursor and no page size: the server's page answers.
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]?.cursor).toBeUndefined();
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]?.limit).toBeUndefined();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]));
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({
+      kind: "all",
+      scope: "all_mine",
+      state: "published",
+      openDraftOnly: false,
+      query: "skill",
+      cursor: "2",
+    });
+    expect(within(toolbar).getByText("4 of 5 skills")).toBeInTheDocument();
+
+    // The last page: the count is the total, the button goes and the focus it held goes to
+    // the first row that page added.
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toHaveLength(5));
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ query: "skill", state: "published", cursor: "4" });
+    expect(within(toolbar).getByText("5 skills")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(screen.getByRole("button", { name: "skill-004" })).toHaveFocus();
+  });
+
+  // Fails if a cursor of the old filter is sent with the new one, or a page loaded under
+  // the old filter stays drawn under the new one.
+  it("a new filter starts from the first page", async () => {
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => paged(opts));
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    expect(cursors()).toEqual(["", "2"]);
+
+    await user.click(screen.getByRole("checkbox", { name: "Waiting for review" }));
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    expect(cursors()).toEqual(["", "2", ""]);
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001"]));
+    expect(within(screen.getByLabelText("Search and filters")).getByText("2 of 5 skills")).toBeInTheDocument();
+  });
+
+  // Fails if a page asked under the old search is added to the rows once the search has
+  // changed: while the new search's read is in flight, or after it answered.
+  it("a page of the old filter that arrives late is dropped", async () => {
+    let late: (page: ReturnType<typeof paged>) => void = () => {};
+    let fresh: (page: ReturnType<typeof paged>) => void = () => {};
+    vi.mocked(listSkills).mockImplementation((_id, opts = {}) => {
+      if (opts.cursor) return new Promise((resolve) => (late = resolve));
+      if (opts.query) return new Promise((resolve) => (fresh = resolve));
+      return Promise.resolve(paged());
+    });
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(cursors()).toEqual(["", "2"]));
+    await user.type(screen.getByLabelText("Search skills"), "handover");
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ query: "handover" }));
+
+    // The old search's page lands first: the rows drawn are still the old search's, marked
+    // busy, and it adds none to them.
+    await act(async () => late(paged({ cursor: "2" })));
+    expect(names()).toEqual(["skill-000", "skill-001"]);
+
+    fresh({ skills: [TEAM[1]], total: 1, next_cursor: "" });
+    await waitFor(() => expect(names()).toEqual(["oncall-handover"]));
+    expect(screen.queryByRole("button", { name: "skill-002" })).toBeNull();
+    expect(within(screen.getByLabelText("Search and filters")).getByText("1 skill")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  // Fails if a second press while the page is read sends a second request for its cursor.
+  it("two presses read one page once", async () => {
+    let answer: (page: ReturnType<typeof paged>) => void = () => {};
+    vi.mocked(listSkills).mockImplementation((_id, opts = {}) =>
+      opts.cursor ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(paged()),
+    );
+    const user = userEvent.setup();
+    render(<Skills />);
+    const more = await screen.findByRole("button", { name: "Load more" });
+    await user.click(more);
+    await waitFor(() => expect(more).toHaveAttribute("aria-busy", "true"));
+    await user.click(more);
+    await user.click(more);
+    expect(cursors()).toEqual(["", "2"]);
+
+    answer(paged({ cursor: "2" }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    expect(cursors()).toEqual(["", "2"]);
+    expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]);
+  });
+
+  // Fails if a later page's failure empties the list or draws the list's error state, if
+  // the failure is not said, if it is said again under the same search read from its first
+  // page, or if Retry reads another cursor than the one that failed.
+  it("a failed page keeps the rows and retries the same cursor", async () => {
+    let fail = true;
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => {
+      if (opts.cursor && fail) throw new ApiError({ status: 503, message: "the store is away" });
+      return paged(opts);
+    });
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't load more skills: /);
+    expect(names()).toEqual(["skill-000", "skill-001"]);
+    expect(within(screen.getByLabelText("Search and filters")).getByText("2 of 5 skills")).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load skills")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    // A filter set and taken off reads the same search from its first page: no read of the
+    // list now drawn failed.
+    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    await user.click(waiting);
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    await user.click(waiting);
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "", ""]));
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("alert");
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]));
+    expect(cursors()).toEqual(["", "2", "", "", "2", "2"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
+  // Fails if a page that fails once its list has been read again from the first page is
+  // said under the new rows, where Retry would read another cursor than the one that failed.
+  it("a page that fails after its list was read again is not said", async () => {
+    let failLate: (error: unknown) => void = () => {};
+    vi.mocked(listSkills).mockImplementation((_id, opts = {}) =>
+      opts.cursor === "4" ? new Promise((_, reject) => (failLate = reject)) : Promise.resolve(paged(opts)),
+    );
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "4"]));
+
+    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    await user.click(waiting);
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    await user.click(waiting);
+    await waitFor(() => expect(cursors()).toEqual(["", "2", "4", "", ""]));
+    await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001"]));
+
+    await act(async () => failLate(new ApiError({ status: 503, message: "the store is away" })));
+    expect(await screen.findByRole("button", { name: "Load more" })).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(names()).toEqual(["skill-000", "skill-001"]);
+  });
+
+  /** A published revision of `ns/deploy-notes`, as its writer reads it. */
+  const PUBLISHED: SkillDetail = {
+    ...DRAFT,
+    revision: 2,
+    revision_state: "published",
+    notice: "Revision 2 is the published revision of this skill.",
+    content: TEAM_TEXT,
+    unserved_content: "",
+    unserved_files: [],
+  };
+  const DECLARED = { repo: "https://example.test/team/skills", path: "deploy-notes", commit: "0123456789abcdef0123" };
+  /** A built-in as the server answers it: its tracked path at the serving build's commit. */
+  const BUILTIN_SOURCE = { repo: "", path: "skills/loom-code", commit: "abc1234" };
+  /** The value of the page's Source row. */
+  const sourceRow = async () =>
+    (await screen.findByText("Source", { selector: "dt" })).nextElementSibling as HTMLElement;
+  const WHERE = /\/features\/skills#where-a-skills-text-lives$/;
+
+  // Fails if the row is absent for a revision that declares no source or whose answer
+  // holds no origin, or carries another label.
+  it("names the source of a Loom-managed skill", async () => {
+    for (const origin of [undefined, {}, { source: { repo: "", path: "", commit: "" } }]) {
+      vi.mocked(getSkill).mockResolvedValue({ ...PUBLISHED, origin });
+      at("/skills?skill=ns/deploy-notes&revision=2");
+      const { container } = render(<Skills />);
+      const row = await sourceRow();
+      expect(row).toHaveTextContent(/^Loom-managed/);
+      expect(row).not.toHaveTextContent("declared by the author");
+      expect(await axeViolations(container)).toEqual([]);
+      cleanup();
+    }
+  });
+
+  // Fails if the row carries another label, or drops the declared repository, path or
+  // commit, or that Loom fetched none of them.
+  it("names the source of a repository-backed skill", async () => {
+    vi.mocked(getSkill).mockResolvedValue({ ...PUBLISHED, origin: { source: DECLARED } });
+    at("/skills?skill=ns/deploy-notes&revision=2");
+    render(<Skills />);
+    const row = await sourceRow();
+    expect(row).toHaveTextContent(/^Repository-backed/);
+    expect(within(row).getByText("https://example.test/team/skills deploy-notes at 0123456789ab")).toBeVisible();
+    expect(within(row).getByText("declared by the author; Loom did not fetch it")).toBeVisible();
+    // One declared value is enough.
+    cleanup();
+    vi.mocked(getSkill).mockResolvedValue({
+      ...PUBLISHED,
+      origin: { source: { repo: "", path: "docs/x", commit: "" } },
+    });
+    render(<Skills />);
+    expect(await sourceRow()).toHaveTextContent(/^Repository-backed/);
+  });
+
+  // Fails if a built-in has no Source row, or its tracked path and commit make it
+  // repository-backed or show as a source its author declared.
+  it("names the source of a built-in", async () => {
+    vi.mocked(getSkill).mockResolvedValue({ ...DETAIL, origin: { source: BUILTIN_SOURCE } });
+    at("/skills?skill=builtin/loom-code");
+    const { container } = render(<Skills />);
+    const row = await sourceRow();
+    expect(row).toHaveTextContent(/^Built into this server/);
+    expect(row).not.toHaveTextContent(/Repository-backed|declared by the author|skills\/loom-code/);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the sentence on how the text changes, or the link to the section that
+  // explains it, is absent under any of the three labels.
+  it("says how the text changes under the label", async () => {
+    const cases: Array<[string, SkillDetail, string]> = [
+      [
+        "/skills?skill=builtin/loom-code",
+        { ...DETAIL, origin: { source: BUILTIN_SOURCE } },
+        "Changes with the server's version.",
+      ],
+      [
+        "/skills?skill=ns/deploy-notes&revision=2",
+        { ...PUBLISHED, origin: { source: DECLARED } },
+        "Loom does not fetch the repository: the text changes only when someone saves it. Two saves from one revision conflict.",
+      ],
+      [
+        "/skills?skill=ns/deploy-notes&revision=2",
+        PUBLISHED,
+        "No repository was declared for this revision (--source-repo declares one). The text changes only by a save here.",
+      ],
+    ];
+    for (const [address, detail, note] of cases) {
+      vi.mocked(getSkill).mockResolvedValue(detail);
+      at(address);
+      render(<Skills />);
+      const row = await sourceRow();
+      expect(row).toHaveTextContent(note);
+      expect(within(row).getByRole("link", { name: /^Where a skill's text lives/ })).toHaveAttribute(
+        "href",
+        expect.stringMatching(WHERE),
+      );
+      cleanup();
+    }
+    // The flag is code, as every name in backticks on the page is.
+    vi.mocked(getSkill).mockResolvedValue(PUBLISHED);
+    render(<Skills />);
+    expect(within(await sourceRow()).getByText("--source-repo").tagName).toBe("CODE");
+  });
+
+  // Fails if the label is the skill's and not the revision's: a draft that declares no
+  // source over a published revision that declares one must each say its own.
+  it("labels a draft and the published revision each by its own source", async () => {
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) =>
+      opts.revision === 2
+        ? { ...PUBLISHED, origin: { source: DECLARED } }
+        : { ...DRAFT, origin: { source: undefined } },
+    );
+    at("/skills?skill=ns/deploy-notes&revision=3");
+    render(<Skills />);
+    expect(await screen.findByText(/Revision 3 is a draft/)).toBeInTheDocument();
+    expect(await sourceRow()).toHaveTextContent(/^Loom-managed/);
+    cleanup();
+
+    at("/skills?skill=ns/deploy-notes&revision=2");
+    render(<Skills />);
+    expect(await screen.findByText(/Revision 2 is the published revision/)).toBeInTheDocument();
+    expect(await sourceRow()).toHaveTextContent(/^Repository-backed/);
+  });
+
+  const FORK = "Fork to another namespace…";
+  const fork = () => screen.getByRole("button", { name: FORK });
+
+  // Fails if the fork control is hidden where it cannot be used, or says another reason
+  // than the first that applies.
+  it("the fork control is visible with its reason", async () => {
+    // A built-in skill's page: the control, its reason, and where a skill of one's own is added.
+    grants([grant("ns", "writer"), grant("other", "writer")]);
+    at("/skills?skill=builtin/loom-code");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "loom-code" });
+    expect(fork()).toHaveAttribute("aria-disabled", "true");
+    expect(fork()).toHaveAccessibleDescription("A built-in skill is not forked: add a skill of your own beside it.");
+    expect(screen.getByRole("link", { name: /Add a skill of your own beside it/ })).toHaveAttribute(
+      "href",
+      "https://loom.clickhouse.com/docs/features/skills#fork-a-skill-to-another-namespace",
+    );
+    cleanup();
+
+    // A skill that serves no revision: its page, then its row.
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished" });
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(fork()).toHaveAttribute("aria-disabled", "true");
+    expect(fork()).toHaveAccessibleDescription("Only a published skill is forked.");
+    cleanup();
+
+    at("/skills");
+    listed([...TEAM, ...BUILTINS]);
+    const user = userEvent.setup();
+    render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    await user.click(screen.getByRole("button", { name: "Actions for oncall-handover" }));
+    const unserved = await screen.findByRole("menuitem", { name: FORK });
+    expect(unserved).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Only a published skill is forked.")).toBeInTheDocument();
+    // After Edit and before Archive.
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Edit…", FORK, "Archive…", "Delete…"]);
+    await user.keyboard("{Escape}");
+    // A served skill of a namespace the user writes, with another to fork it into.
+    await user.click(screen.getByRole("button", { name: "Actions for deploy-notes" }));
+    expect(await screen.findByRole("menuitem", { name: FORK })).not.toHaveAttribute("aria-disabled");
+    // A built-in row keeps having no menu.
+    expect(screen.queryByRole("button", { name: "Actions for loom-code" })).toBeNull();
+    cleanup();
+
+    // A user who writes no other namespace.
+    grants([grant("ns", "writer"), grant("other", "viewer")]);
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(fork()).toHaveAttribute("aria-disabled", "true");
+    expect(fork()).toHaveAccessibleDescription("You write no other namespace.");
+    await userEvent.click(fork());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  const SHA = "a".repeat(64);
+  /** The original a fork of `ns/deploy-notes` records, with the hash of the text copied. */
+  const original = (sha: string) => ({ namespace: "platform", name: "deploy-notes", revision: 5, content_sha256: sha });
+  const forkRow = () => screen.queryByText("Fork", { selector: "dt" })?.nextElementSibling ?? null;
+
+  // Fails if a fork's page does not say where its text came from, says an edited fork is
+  // the original's text, names an original the server withheld, or shows the row on a
+  // skill that is no fork.
+  it("shows forked from, changed since, and a fork whose original is not readable", async () => {
+    const page = async (lineage: Partial<SkillDetail>) => {
+      cleanup();
+      vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, content_sha256: SHA, ...lineage });
+      at("/skills?skill=ns/deploy-notes");
+      const rendered = render(<Skills />);
+      await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+      return rendered;
+    };
+    const { container } = await page({ forked: true, forked_from: original(SHA) });
+    expect(forkRow()?.textContent).toBe("Forked from platform/deploy-notes, revision 5");
+    expect(await axeViolations(container)).toEqual([]);
+    // The name opens the original's page.
+    await userEvent.click(screen.getByRole("button", { name: "platform/deploy-notes" }));
+    expect(new URLSearchParams(window.location.search).get("skill")).toBe("platform/deploy-notes");
+    expect(new URLSearchParams(window.location.search).get("revision")).toBeNull();
+
+    await page({ forked: true, forked_from: original("f".repeat(64)) });
+    expect(forkRow()?.textContent).toBe("Changed since it was forked from platform/deploy-notes, revision 5");
+
+    await page({ forked: true, forked_from: null });
+    expect(forkRow()?.textContent).toBe("A fork. The original is in a namespace you cannot read.");
+    expect(screen.queryByRole("button", { name: /platform/ })).toBeNull();
+
+    // A skill that is no fork, and the answer of a server that answers no such field.
+    await page({ forked: false, forked_from: null });
+    expect(forkRow()).toBeNull();
+    await page({});
+    expect(forkRow()).toBeNull();
+  });
+
+  const AGAIN = "Fork the original's new revision";
+  /** `ns/deploy-notes` as a fork of `platform/deploy-notes`, with these stale codes. */
+  const forkedPage = async (codes: string[], lineage: Partial<SkillDetail>) => {
+    cleanup();
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, content_sha256: SHA, ...lineage });
+    vi.mocked(skillUsage).mockResolvedValue(stale(codes));
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    await waitFor(() => expect(vi.mocked(skillUsage)).toHaveBeenCalled());
+  };
+  /** The original's served revision, as the dialog reads it. */
+  const PLATFORM: SkillDetail = {
+    ...DRAFT,
+    namespace: "platform",
+    revision: 6,
+    content_sha256: "b".repeat(64),
+    revision_state: "published",
+    content: TEAM_TEXT,
+    unserved_content: "",
+    unserved_files: [],
+    history: [],
+  };
+  const CHECKED = {
+    ok: true,
+    refusals: [],
+    findings: [],
+    name: "deploy-notes",
+    description: "How this team deploys.",
+    content_sha256: "b".repeat(64),
+    bytes: 80,
+    file_count: 1,
+    operations: [],
+  };
+  /** Revision 4 of `ns/deploy-notes`, saved after the revision the page drew. */
+  const NEWER: SkillDetail = {
+    ...DRAFT,
+    revision: 4,
+    history: [...(DRAFT.history ?? []), { act: "save", revision: 4, actor: "human:carol", at: "2026-01-03 00:00:00" }],
+  };
+
+  // Fails if the button shows without the stale code or without `forked_from`, if the
+  // dialog lets another namespace be picked, or if the call sends another
+  // `expected_revision` than the latest revision the page shows.
+  it("offers the original's new revision when the original changed", async () => {
+    grants([grant("ns", "writer"), grant("other", "writer"), grant("platform", "viewer")]);
+    await forkedPage(["fork_original_gone"], { forked: true, forked_from: original(SHA) });
+    await screen.findByText("Original gone");
+    expect(screen.queryByRole("button", { name: AGAIN })).toBeNull();
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: null });
+    await screen.findByText("Original changed");
+    expect(screen.queryByRole("button", { name: AGAIN })).toBeNull();
+
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: original(SHA) });
+    const again = await screen.findByRole("button", { name: AGAIN });
+    // The dialog reads the original, and this namespace's skill at a revision the page
+    // has not drawn: the number sent stays the page's.
+    vi.mocked(getSkill).mockResolvedValue(PLATFORM);
+    vi.mocked(getLatestSkill).mockResolvedValue(NEWER);
+    vi.mocked(checkSkill).mockResolvedValue(CHECKED);
+    vi.mocked(forkSkill).mockResolvedValue({
+      written: false,
+      conflict: true,
+      namespace: "ns",
+      name: "deploy-notes",
+      revision: 4,
+      refusals: [],
+      current: { revision: 4, content_sha256: "e".repeat(64) },
+      forked_from: { ...original("b".repeat(64)), revision: 6 },
+    });
+    await userEvent.click(again);
+    const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
+    expect(dialog).toHaveTextContent("saved as a draft in ns. It records where it came from.");
+    expect(within(dialog).queryByRole("button", { name: "Namespace to fork into" })).toBeNull();
+    const send = within(dialog).getByRole("button", { name: "Fork" });
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    // The dialog says what the press does: the revision named is the page's, which the
+    // namespace has moved past, never that the fork replaces the newer revision.
+    const said = within(dialog).getByTestId("fork-target");
+    expect(said).toHaveTextContent(
+      "ns/deploy-notes is at revision 4 now, and its page showed revision 3. A fork made from revision 3 saves nothing.",
+    );
+    expect(said).not.toHaveTextContent("replaces revision 4");
+    await userEvent.click(send);
+    await waitFor(() => expect(vi.mocked(forkSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(forkSkill).mock.calls[0]).toEqual([
+      { org: "dev", namespace: "ns" },
+      "platform",
+      "deploy-notes",
+      3,
+    ]);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "ns/deploy-notes is at revision 4 now, and this fork was made from revision 3. Nothing was saved.",
+    );
+    // After the conflict the dialog names the revision it read, which the next press sends.
+    await waitFor(() => expect(said).toHaveTextContent("replaces revision 4 by bob"));
+    expect(said).not.toHaveTextContent("its page showed revision 3");
+    // Cancel after the conflict: the page reads the skill again, so it shows the revision
+    // the dialog named and the next fork starts from it.
+    const reads = vi.mocked(getLatestSkill).mock.calls.length;
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(vi.mocked(getLatestSkill).mock.calls.length).toBeGreaterThan(reads));
+    expect(vi.mocked(getLatestSkill).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      { org: "dev", namespace: "ns" },
+      "deploy-notes",
+    ]);
+
+    // A reader of the namespace: the button stays in view with the role it needs.
+    grants([grant("ns", "viewer"), grant("platform", "viewer")]);
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: original(SHA) });
+    const unavailable = await screen.findByRole("button", { name: AGAIN });
+    expect(unavailable).toHaveAttribute("aria-disabled", "true");
+    expect(unavailable).toHaveAccessibleDescription("Needs writer on ns. An admin of it can grant that.");
+  });
+
+  // Fails if a fork made again leaves the page on the revision it showed, or on another
+  // tab than the one that compares the new draft with the served revision.
+  it("opens Changes on the new draft after forking again", async () => {
+    grants([grant("ns", "writer"), grant("platform", "viewer")]);
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: original(SHA) });
+    const again = await screen.findByRole("button", { name: AGAIN });
+    // The draft the fork stores, as the page and the Changes tab read it afterwards.
+    const stored: SkillDetail = {
+      ...NEWER,
+      content_sha256: "b".repeat(64),
+      forked: true,
+      forked_from: { ...original("b".repeat(64)), revision: 6 },
+    };
+    vi.mocked(getSkill).mockImplementation(async (id, _skill, opts = {}) =>
+      id.namespace === "platform" ? PLATFORM : opts.revision === 4 ? stored : SERVED,
+    );
+    vi.mocked(checkSkill).mockResolvedValue(CHECKED);
+    vi.mocked(forkSkill).mockResolvedValue({
+      written: true,
+      conflict: false,
+      namespace: "ns",
+      name: "deploy-notes",
+      revision: 4,
+      refusals: [],
+      current: null,
+      forked_from: { ...original("b".repeat(64)), revision: 6 },
+    });
+    await userEvent.click(again);
+    const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
+    const send = within(dialog).getByRole("button", { name: "Fork" });
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    // The page's next read answers the draft the fork stored.
+    vi.mocked(getLatestSkill).mockResolvedValue(stored);
+    await userEvent.click(send);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Changes" })).toHaveAttribute("aria-selected", "true"));
+    const address = new URLSearchParams(window.location.search);
+    expect(address.get("tab")).toBe("changes");
+    expect(address.get("revision")).toBeNull();
+    // The served revision against the new draft.
+    expect(await screen.findByTestId("skill-changes-summary")).toHaveTextContent("Revision 2 to revision 4.");
+    expect(forkRow()?.textContent).toBe("Forked from platform/deploy-notes, revision 6");
+  });
+  /** The draft with what it was built from, as a reader of `ns` alone is answered it: one
+   *  entry that exists, and one in a namespace the reader may not read. */
+  const CITING: SkillDetail = {
+    ...DRAFT,
+    evidence: [{ position: 1, kind: "run", namespace: "ns", id: "run-2f4d8f0c", available: true }],
+    evidence_count: 2,
+    evidence_withheld: true,
+  };
+
+  // Fails if a read of a namespace's skill (its latest revision, the revision the address
+  // names, or the read a reader below `writer` is answered) does not ask for the evidence,
+  // or if a built-in's read asks: a built-in names none.
+  it("asks for evidence with a namespace's skill and not with a built-in", async () => {
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(vi.mocked(getLatestSkill).mock.calls[0][2]).toMatchObject({ includeFiles: true, includeEvidence: true });
+    cleanup();
+    vi.clearAllMocks();
+
+    // The address names a revision, and the read with the history finds nothing: the
+    // caller is a reader, who is answered the read without it.
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) =>
+      opts.history ? MISSING : { ...DRAFT, revision: 2, revision_state: "published", history: [] },
+    );
+    at("/skills?skill=ns/deploy-notes&revision=2");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    const reads = vi.mocked(getSkill).mock.calls.filter((call) => !call[2]?.path);
+    expect(reads[0][2]).toMatchObject({ revision: 2, history: true, includeEvidence: true });
+    expect(reads[1][2]).toMatchObject({ revision: 2, includeEvidence: true });
+    expect(reads[1][2]).not.toHaveProperty("history");
+    cleanup();
+    vi.clearAllMocks();
+
+    vi.mocked(getSkill).mockResolvedValue(DETAIL);
+    at("/skills?skill=builtin/loom-code");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "loom-code" });
+    expect(vi.mocked(getSkill).mock.calls[0][2]).not.toHaveProperty("includeEvidence");
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+  });
+
+  // Fails if the Evidence section is not the last thing above the decision, if it is drawn
+  // inside a tab (a reviewer on Changes would not see it), or if a revision that names no
+  // evidence draws one.
+  it("draws the Evidence section above the Decision", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(CITING);
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    const evidence = await screen.findByRole("region", { name: "Evidence" });
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    const tabs = screen.getByRole("tablist", { name: "Skill sections" });
+    expect(tabs.compareDocumentPosition(evidence)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(evidence.compareDocumentPosition(decision)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(evidence.nextElementSibling).toBe(decision);
+    expect(within(evidence).getByText("run-2f4d8f0c")).toBeVisible();
+    expect(
+      within(evidence).getByText(
+        "1 entry is in namespaces you cannot read. bob, carol could read them when they saved this revision.",
+      ),
+    ).toBeVisible();
+    cleanup();
+
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    render(<Skills />);
+    await screen.findByRole("region", { name: "Decision" });
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+  });
+
+  // Fails if the bar is not told what the usage report says of the draft: a reviewer who
+  // can read none of the gone entries would learn of the block only by pressing Publish.
+  it("passes the usage code to the review bar", async () => {
+    const warning = /^This draft cannot be published: evidence it names no longer exists\./;
+    vi.mocked(getLatestSkill).mockResolvedValue(CITING);
+    vi.mocked(skillUsage).mockResolvedValue(stale(["draft_evidence_gone"]));
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    expect(await within(decision).findByText(warning)).toBeVisible();
+    // The header carries the code's label from the same read.
+    expect(screen.getByText("Draft evidence gone")).toBeVisible();
+    expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // Another code, or none: the bar says nothing of evidence.
+    vi.mocked(skillUsage).mockResolvedValue(stale(["draft_waiting"]));
+    render(<Skills />);
+    const quiet = await screen.findByRole("region", { name: "Decision" });
+    expect(await screen.findByText("Long wait for review")).toBeVisible();
+    expect(within(quiet).queryByText(warning)).toBeNull();
+  });
+
+  // Fails if a read that fails draws an Evidence section with nothing in it, or anything
+  // but the page's error state with its Retry.
+  it("shows the page's error state and no Evidence section when the read fails", async () => {
+    vi.mocked(getLatestSkill).mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }));
+    vi.mocked(getLatestSkill).mockResolvedValue(CITING);
+    at("/skills?skill=ns/deploy-notes");
+    const user = userEvent.setup();
+    render(<Skills />);
+    const failed = await screen.findByRole("alert");
+    expect(within(failed).getByText("Couldn't load this skill")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Decision" })).toBeNull();
+
+    await user.click(within(failed).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("region", { name: "Evidence" })).toBeVisible();
   });
 });

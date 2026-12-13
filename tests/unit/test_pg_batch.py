@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-from server.core import pg_lease
+from server.core import lease_writes, leases, pg, pg_lease
 from server.core.ch_writes import MAX_PARTITIONS_PER_INSERT, partition_blocks
 from server.core.errors import BackendUnavailableError
-from server.memory.store import pg_batch, pg_memory, pg_publish
+from server.memory.store import pg_batch, pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW, OLD_VECTORS, SEARCH_DOC
 from server.memory.store.rows import created_month
 from server.settings import settings
@@ -37,6 +37,11 @@ def _row(org: str, ns: str, key: str, month: str = "2026-01") -> dict[str, Any]:
     }
 
 
+def _held_back(rows: Any, erased: set[str]) -> None:
+    if erased & {r["org"] for r in rows}:
+        raise refusals.RefusalLocked("an erasure holds the organization's writes")
+
+
 class _Batching:
     """One test's batch: a manual clock behind it, the sleeps it makes, and the
     ClickHouse inserts and Postgres completions its flushes make."""
@@ -55,12 +60,20 @@ class _Batching:
         self.hold: set[str] = set()
         self.release = asyncio.Event()
         self.alone: BaseException | None = None
+        # What every memory insert raises, and the fence admissions the next ones wait at
+        # (seconds on the batch's clock, the busy fence met).
+        self.refuse_rows: BaseException | None = None
+        self.fence_waits: list[tuple[float, str]] = []
         self.refuse_documents: BaseException | None = None
         self.withhold_documents: set[str] = set()
         self.refuse_retirement = False
         # Each retirement's keys; `retire_alone` is what a retirement of one commit raises.
         self.retired: list[list[str]] = []
         self.retire_alone: BaseException | None = None
+        # Organizations an erasure holds: a send of their rows, or a retirement of their
+        # old vectors, is refused at its refusal lock.
+        self.erased: set[str] = set()
+        self.erased_retirement: set[str] = set()
         # Keys whose head has moved on since their write.
         self.moved: set[str] = set()
         # Keys whose head is a newer row the test gives, by key.
@@ -80,9 +93,16 @@ class _Batching:
 
         async def _memory(rows: Any, *, ch: Any, published: bool) -> int:
             assert published
+            if self.fence_waits:
+                waited = self.fence_waits.pop(0)
+                self.clock.advance(waited[0])
+                lease_writes._admissions.get().append(waited)  # what `_admit` records
             await self.inserting.wait()
             keys = [r["memory_key"] for r in rows]
             self.tried.append(keys)
+            _held_back(rows, self.erased)
+            if self.refuse_rows is not None:
+                raise self.refuse_rows
             if len(keys) == 1 and self.hold & set(keys):
                 await self.release.wait()
             if len(keys) == 1 and self.alone is not None:
@@ -95,6 +115,7 @@ class _Batching:
         async def _documents(rows: Any, *, ch: Any) -> list[dict[str, Any]]:
             if self.refuse_documents is not None:
                 raise self.refuse_documents
+            _held_back(rows, self.erased)
             rows = [r for r in rows if r["memory_key"] not in self.withhold_documents]
             self.documents.append([r["memory_key"] for r in rows])
             self.document_rows += rows
@@ -118,6 +139,7 @@ class _Batching:
 
         async def _retire(rows: Any, seqs: Any, **_: Any) -> None:
             self.retired.append([r["memory_key"] for r in rows])
+            _held_back(rows, self.erased_retirement)
             if len(rows) == 1 and self.retire_alone is not None:
                 raise self.retire_alone
             if self.refuse_retirement:
@@ -332,6 +354,40 @@ async def test_a_refused_row_is_sent_again_commit_by_commit(
     assert cleared == {("o", "n", 2): _FULL, ("o", "n", 3): AUDIT_ROW | SEARCH_DOC}
 
 
+async def test_a_stub_goes_only_after_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The embedding worker fills a stub (`embedding_dim = 0`) by the head ClickHouse holds:
+    a stub whose row ClickHouse refused is not sent, stays owed and is handed to the
+    delivery worker, while one whose row landed is sent and settled. A vector in the same
+    refused flush is sent with it and settled."""
+    batch = _Batching(monkeypatch)
+    batch.refuse_memory = {"bad"}
+    send_documents = pg_batch.inserts.insert_embedding_rows
+    # Each document send: how many memory sends came before it, and its keys.
+    sent: list[tuple[int, list[str]]] = []
+
+    async def documents(rows: Any, *, ch: Any) -> Any:
+        sent.append((len(batch.tried), [r["memory_key"] for r in rows]))
+        return await send_documents(rows, ch=ch)
+
+    monkeypatch.setattr("server.memory.store.inserts.insert_embedding_rows", documents)
+
+    async def submit(key: str, seq: int) -> None:
+        stub = {**_row("o", "n", key), "embedding_dim": 0}
+        await pg_batch.submit(batch.committed(key, seq), documents=[stub], ch=batch.ch)
+
+    done = await asyncio.gather(
+        batch.submit("v", 1), submit("good", 2), submit("bad", 3), return_exceptions=True
+    )
+    assert done[:2] == [None, None] and isinstance(done[2], pg_lease.PublicationPending)
+    assert batch.tried[0] == ["v", "good", "bad"]
+    assert sent == [(1, ["v"]), (3, ["good"])]
+    cleared = {seq: 0 for seq, _ in batch.landed}
+    for seq, d in batch.landed:
+        cleared[seq] |= d
+    assert cleared == {("o", "n", 1): _FULL, ("o", "n", 2): _FULL, ("o", "n", 3): AUDIT_ROW}
+    assert ("o", "n", 3) in batch.handed_over
+
+
 async def test_a_commit_that_lands_alone_answers_before_the_other_resends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -467,10 +523,27 @@ async def test_a_document_whose_row_was_copied_is_sent_onto_the_copy(
     of its own: the writer's vector is sent with the copy's columns and version, and the
     writer's delivery is done, so nothing embeds the text again. A same-content revision
     that owes its own document keeps it: the writer's is not sent over it."""
+    batch = _Batching(monkeypatch)
+    row, doc = _embedded_row()
+    batch.heads["k"] = row | {"version": 2, "status": "conflicted"}
+    batch.head_owes = head_owes
+    committed = batch.committed("k", 1)
+    committed.rows[0].update(row)
+    await pg_batch.submit(committed, documents=[doc], ch=batch.ch)
+    if head_owes:
+        assert batch.document_rows == [] and batch.handed_over == [("o", "n", 1)]
+        return
+    (sent,) = batch.document_rows
+    assert (sent["version"], sent["status"]) == (2, "conflicted")
+    assert (sent["embedding"], sent["memory_key_embedding"]) == ([0.5, 0.5], [0.1, 0.9])
+    assert batch.landed == [(("o", "n", 1), _FULL)] and batch.handed_over == []
+
+
+def _embedded_row() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Key `k`'s first revision, of an embedded type, and the search document its writer
+    built for it."""
     from server.memory.store.rows import search_document_row
 
-    batch = _Batching(monkeypatch)
-    sha = "a" * 64
     row = _row("o", "n", "k") | {
         "run_id": "",
         "memory_type": "fact",
@@ -484,7 +557,7 @@ async def test_a_document_whose_row_was_copied_is_sent_onto_the_copy(
         "reinforcement_count": 0,
         "last_reinforced_at": None,
         "status": "active",
-        "content_sha256": sha,
+        "content_sha256": "a" * 64,
         "tombstoned_at": None,
         "redacted_at": None,
     }
@@ -496,17 +569,183 @@ async def test_a_document_whose_row_was_copied_is_sent_onto_the_copy(
         key_text="k",
         excerpt="a fact",
     )
-    batch.heads["k"] = row | {"version": 2, "status": "conflicted"}
-    batch.head_owes = head_owes
-    committed = batch.committed("k", 1)
-    committed.rows[0].update(row)
-    await pg_batch.submit(committed, documents=[doc], ch=batch.ch)
-    if head_owes:
-        assert batch.document_rows == [] and batch.handed_over == [("o", "n", 1)]
-        return
+    return row, doc
+
+
+class _MovingHead:
+    """The flush's read of key `k`'s head and its send of the documents, as seams: the
+    head is `moves`' next row by the time each send is admitted, and a send lands only a
+    document of the head's version: a stand-in for the publication's admission, which
+    refuses a document whose status or content hash is not the head's. Another key's head
+    stands, and its document lands."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, batch: _Batching, moves: list[dict[str, Any]]
+    ) -> None:
+        self.row, self.doc = _embedded_row()
+        self.head = self.row
+        self.moves = list(moves)
+        self.reads: list[bool] = []  # each heads read: whether it was durable
+        self.sends: list[list[int]] = []  # each send's document versions
+        self.batch = batch
+        self.durable_read_fails = False
+        self.second_send_raises: BaseException | None = None
+
+        async def heads(keys: Any, *, durable: bool = False) -> dict[Any, Any]:
+            self.reads.append(durable)
+            if durable and self.durable_read_fails:
+                raise pg.PostgresUnavailableError("the standby wait was cancelled")
+            return {k: (self.head if k[-1] == "k" else {"version": 1}, 0) for k in keys}
+
+        async def send(rows: Any, *, ch: Any) -> list[dict[str, Any]]:
+            if self.moves:
+                self.head = self.moves.pop(0)
+            self.sends.append([int(r["version"]) for r in rows])
+            if self.second_send_raises is not None and len(self.sends) == 2:
+                raise self.second_send_raises
+            admitted = [
+                r
+                for r in rows
+                if r["memory_key"] != "k" or int(r["version"]) == int(self.head["version"])
+            ]
+            batch.document_rows += admitted
+            return admitted
+
+        def embed_again() -> Any:
+            raise AssertionError("the flush embeds nothing")
+
+        monkeypatch.setattr(pg_memory, "heads_owing", heads)
+        monkeypatch.setattr("server.memory.store.inserts.insert_embedding_rows", send)
+        monkeypatch.setattr("server.embedding.get_embedder", embed_again)
+
+    async def flush(self, *, targets: int = _FULL) -> None:
+        committed = self.batch.committed("k", 1, targets=targets)
+        committed.rows[0].update(self.row)
+        await pg_batch.submit(committed, documents=[self.doc], ch=self.batch.ch)
+
+
+async def test_a_head_copied_between_the_read_and_the_send_gets_the_writers_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conflict mark committed after the flush read the key's head and before its send
+    was admitted refuses the document at the revision's version. The flush reads the head
+    again, durably, and sends the writer's vectors once more with the copy's columns and
+    version: the delivery is done and not handed over, so no worker embeds the text again."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1], [2]])
     (sent,) = batch.document_rows
     assert (sent["version"], sent["status"]) == (2, "conflicted")
     assert (sent["embedding"], sent["memory_key_embedding"]) == ([0.5, 0.5], [0.1, 0.9])
+    assert batch.landed == [(("o", "n", 1), _FULL)] and batch.handed_over == []
+
+
+async def test_a_head_rewritten_between_the_read_and_the_send_is_handed_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revision of other content committed between the flush's read and its send owes
+    its own document: the second read sends nothing, and the delivery is handed over."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "content_sha256": "b" * 64}])
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1]])
+    assert batch.document_rows == []
+    assert batch.landed == [(("o", "n", 1), MEMORY_ROW | AUDIT_ROW)]
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+async def test_a_head_copied_twice_is_read_again_once_then_handed_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second copy committed before the second send is admitted refuses that one too:
+    the flush reads and sends no third time, and hands the delivery over."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    copies = [row | {"version": 2, "status": "conflicted"}, row | {"version": 3, "pinned": 1}]
+    moved = _MovingHead(monkeypatch, batch, copies)
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1], [2]])
+    assert batch.document_rows == []
+    assert batch.landed == [(("o", "n", 1), MEMORY_ROW | AUDIT_ROW)]
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+async def test_a_second_read_that_fails_hands_over_and_clears_what_landed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The durable read of a moved head that Postgres does not answer sends nothing more:
+    the refused document's delivery is handed over, and the flush's rows that landed are
+    cleared all the same."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.durable_read_fails = True
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1]])
+    assert batch.landed == [(("o", "n", 1), MEMORY_ROW | AUDIT_ROW)]
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+@pytest.mark.parametrize(
+    ("error", "handed_over"),
+    [
+        (TimeoutError("the class deadline"), []),
+        (ValueError("a vector of the wrong width"), [("o", "n", 1)]),
+    ],
+)
+async def test_a_second_send_that_fails_leaves_what_the_first_send_landed_cleared(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException, handed_over: list[Any]
+) -> None:
+    """The second send's error holds back only the commits whose document it carried: the
+    document the first send landed is cleared and its writer answered. A second send
+    ClickHouse did not answer may still be running, so its commit keeps its lease; one it
+    refused is handed over. The held commit's old vectors are not retired by the flush:
+    that is the delivery worker's, with the rest of the commit."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.second_send_raises = error
+    copied, standing = await asyncio.gather(
+        moved.flush(targets=_FULL | OLD_VECTORS), batch.submit("k2", 2), return_exceptions=True
+    )
+    assert isinstance(copied, pg_lease.PublicationPending) and standing is None
+    assert (moved.reads, moved.sends) == ([False, True], [[1, 1], [2]])
+    assert sorted(batch.landed) == [
+        (("o", "n", 1), MEMORY_ROW | AUDIT_ROW),
+        (("o", "n", 2), _FULL),
+    ]
+    assert batch.handed_over == handed_over
+    assert batch.retired == []
+
+
+async def test_a_refused_second_send_ends_no_lease_while_the_rows_are_unanswered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert of the rows that got no answer may still be running: the commit whose
+    document the second send refused keeps its lease, as the rest of the flush does."""
+    batch = _Batching(monkeypatch)
+    batch.refuse_rows = TimeoutError("the class deadline")
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.second_send_raises = ValueError("a vector of the wrong width")
+    done = await asyncio.gather(moved.flush(), batch.submit("k2", 2), return_exceptions=True)
+    assert all(isinstance(d, pg_lease.PublicationPending) for d in done)
+    assert sorted(batch.landed) == [
+        (("o", "n", 1), AUDIT_ROW),
+        (("o", "n", 2), AUDIT_ROW | SEARCH_DOC),
+    ]
+    assert batch.handed_over == []
+
+
+async def test_a_flush_whose_head_stands_reads_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no document refused, the flush makes its one read of the heads and one send."""
+    batch = _Batching(monkeypatch)
+    moved = _MovingHead(monkeypatch, batch, [])
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False], [[1]])
     assert batch.landed == [(("o", "n", 1), _FULL)] and batch.handed_over == []
 
 
@@ -585,6 +824,45 @@ async def test_a_refused_retirement_is_tried_commit_by_commit_until_one_goes_una
     assert all(isinstance(d, pg_lease.PublicationPending) for d in done)
     alone_tries = [["a"]] if alone else [["a"], ["b"], ["c"]]
     assert batch.retired == [["a", "b", "c"], *alone_tries]
+
+
+async def test_a_flush_an_erasure_holds_back_sends_each_commit_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure holding one organization's refusal lock refuses the flush's send before
+    anything is sent: each commit is sent alone, the other organization's lands, and the
+    erased one's is handed to the delivery worker at once."""
+    batch = _Batching(monkeypatch)
+    batch.erased = {"erased"}
+    done = await asyncio.gather(
+        batch.submit("k1", 1, org="erased"),
+        batch.submit("k2", 2, org="other"),
+        return_exceptions=True,
+    )
+    assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None
+    assert batch.tried == [["k1", "k2"], ["k1"], ["k2"]] and batch.memory == [["k2"]]
+    assert batch.handed_over == [("erased", "n", 1)]
+
+
+async def test_a_retirement_an_erasure_holds_back_is_tried_commit_by_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.erased_retirement = {"erased"}
+    owed = MEMORY_ROW | AUDIT_ROW | OLD_VECTORS
+    done = await asyncio.gather(
+        pg_batch.submit(batch.committed("a", 1, org="erased", targets=owed), ch=batch.ch),
+        pg_batch.submit(batch.committed("b", 2, org="other", targets=owed), ch=batch.ch),
+        return_exceptions=True,
+    )
+    assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None
+    assert batch.retired == [["a", "b"], ["a"], ["b"]]
+    assert batch.handed_over == [("erased", "n", 1)]
+
+
+def test_a_refusal_lock_timeout_is_a_refusal_and_an_outage_is_unanswered() -> None:
+    assert not pg_batch._unanswered(refusals.RefusalLocked())
+    assert pg_batch._unanswered(pg.PostgresUnavailableError())
 
 
 async def test_a_bulk_set_cancelled_while_it_waits_for_its_flush_is_announced_and_sent(
@@ -719,11 +997,16 @@ async def test_a_flush_runs_in_a_context_of_its_own(monkeypatch: pytest.MonkeyPa
     ],
 )
 def test_only_a_first_write_with_no_relations_answers_before_its_flush(
-    first: bool, relations: list[Any], sensitivity: str, answers: bool
+    first: bool,
+    relations: list[Any],
+    sensitivity: str,
+    answers: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A revision fences its edges on its new row, a write with relations its facts and a
-    'high' row its fence: each reads ClickHouse, so they wait for their flush; a first
-    write's only graph work runs beside its answer."""
+    """A revision and a write with relations wait for their flush, since every edge close
+    judges a pair by the rows in `loom.memory`, and a 'high' row's fence rechecks the head
+    in ClickHouse; a first write's only graph work runs beside its answer. On ClickHouse
+    none answers before its row is in."""
     from server.memory.app import set_commit
 
     w = SimpleNamespace(
@@ -731,6 +1014,8 @@ def test_only_a_first_write_with_no_relations_answers_before_its_flush(
         input=SimpleNamespace(relations=relations),
         memory_row={"sensitivity": sensitivity},
     )
+    assert set_commit._answers_at_commit(w) is False  # type: ignore[arg-type]
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     assert set_commit._answers_at_commit(w) is answers  # type: ignore[arg-type]
 
 
@@ -850,3 +1135,178 @@ def test_rows_spanning_more_partitions_than_a_block_takes_are_split() -> None:
     assert [len({created_month(r) for r in b}) for b in blocks] == [cap, 5]
     assert sum(len(b) for b in blocks) == len(rows)
     assert partition_blocks(rows[:3], created_month) == [rows[:3]]
+
+
+# Every commit a flush leaves to the delivery worker is logged with the stage and the
+# cause that left it.
+
+
+def _hand_offs(caplog: pytest.LogCaptureFixture) -> list[dict[str, str]]:
+    """The fields of each 'left to the delivery worker' line, the cause whole."""
+    out = []
+    for record in caplog.records:
+        line = record.getMessage()
+        if "left to the delivery worker: stage=" not in line:
+            continue
+        head, rest = line.split(" cause=", 1)
+        cause, tail = rest.split(" flush_size=", 1)
+        fields = dict(f.split("=", 1) for f in ("flush_size=" + tail).split(" "))
+        out.append({"stage": head.rsplit("=", 1)[1], "cause": cause, **fields})
+    return out
+
+
+def _fence(stripe: int) -> str:
+    return f"memory_refusal/{'ab' * 32}/{stripe}"
+
+
+async def test_a_lease_run_out_behind_a_flush_at_the_fences_logs_stage_queued(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One flush at a time: a commit whose lease runs out while the flush ahead waits at
+    the fences is logged with that flush's time and fence wait, and the fence it met."""
+    batch = _Batching(monkeypatch)
+    batch.fence_waits = [(6.0, "abababab/3")]
+    batch.inserting.clear()
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await batch.submit("ahead", 1, wait=False)
+        await asyncio.sleep(0)  # its flush starts and waits at the fences
+        await batch.submit("late", 2, wait=False, lease_s=4)
+        batch.inserting.set()
+        await pg_batch.drain(timeout_s=5)
+    [line] = _hand_offs(caplog)
+    assert line["stage"] == "queued" and line["cause"] == "TimeoutError"
+    assert float(line["queued_s"]) == pytest.approx(6.0)
+    assert float(line["lease_left_s"]) == pytest.approx(-2.0)
+    assert float(line["flush_s"]) == pytest.approx(6.0)
+    assert float(line["fence_wait_s"]) == pytest.approx(6.0)
+    assert line["ahead_fence"] == "abababab/3" and line["flush_size"] == "1"
+
+
+async def test_a_lease_run_out_waiting_for_the_pace_names_no_flush_ahead(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A flush that ended before the commit was queued did not hold it in the queue: the
+    line names no flush ahead, though one waited at a fence before."""
+    batch = _Batching(monkeypatch, interval_ms=30_000)
+    batch.fence_waits = [(6.0, "abababab/3")]
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await batch.submit("first", 1)
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("late", 2, lease_s=4)  # the pace holds it 24 s
+    [line] = _hand_offs(caplog)
+    assert line["stage"] == "queued" and float(line["queued_s"]) == pytest.approx(24.0)
+    assert (line["flush_s"], line["fence_wait_s"], line["ahead_fence"]) == ("0.00", "0.00", "")
+
+
+async def test_a_lease_run_out_during_the_heads_read_logs_stage_after_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.heads_take = 5.0
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("k", 1, lease_s=4)
+    [line] = _hand_offs(caplog)
+    assert line["stage"] == "after_read" and line["cause"] == "TimeoutError"
+    assert float(line["lease_left_s"]) == pytest.approx(4.0) and "ahead_fence" not in line
+
+
+async def test_a_group_clickhouse_did_not_answer_logs_stage_unanswered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_rows = BackendUnavailableError("ClickHouse is unavailable", operation="insert")
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await asyncio.gather(batch.submit("k1", 1), batch.submit("k2", 2), return_exceptions=True)
+    lines = _hand_offs(caplog)
+    assert [line["stage"] for line in lines] == ["unanswered", "unanswered"]
+    assert {line["cause"] for line in lines} == {
+        "BackendUnavailableError status 503 operation=insert"
+    }
+    assert {line["flush_size"] for line in lines} == {"2"} and batch.handed_over == []
+
+
+async def test_a_commit_refused_alone_logs_stage_refused(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_memory = {"bad"}
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await asyncio.gather(
+            batch.submit("good", 1), batch.submit("bad", 2), return_exceptions=True
+        )
+    [line] = _hand_offs(caplog)
+    assert (line["stage"], line["cause"], line["flush_size"]) == ("refused", "RuntimeError", "2")
+    assert "a send of 2 commits together was refused (RuntimeError); one at a time" in caplog.text
+
+
+async def test_a_group_of_one_clickhouse_refused_logs_refused_and_is_handed_over(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A one-commit group fails whole, as an unanswered one does: the error, not the
+    branch, says which it was."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    batch = _Batching(monkeypatch)
+    batch.alone = DatabaseError("Code: 117. DB::Exception: Cannot parse input. (INCORRECT_DATA)")
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("bad", 1)
+    [line] = _hand_offs(caplog)
+    assert (line["stage"], line["cause"]) == ("refused", "DatabaseError code 117")
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+async def test_a_retirement_that_fails_alone_logs_stage_retirement(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_retirement = True
+    owed = MEMORY_ROW | AUDIT_ROW | OLD_VECTORS
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await asyncio.gather(
+            pg_batch.submit(batch.committed("a", 1, targets=owed), ch=batch.ch),
+            pg_batch.submit(batch.committed("b", 2, targets=owed), ch=batch.ch),
+            return_exceptions=True,
+        )
+    lines = _hand_offs(caplog)
+    assert [(line["stage"], line["cause"]) for line in lines] == [
+        ("retirement", "RuntimeError")
+    ] * 2
+
+
+async def test_a_flush_that_fails_logs_stage_flush_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.inserting.clear()
+    entry = asyncio.ensure_future(batch.submit("k", 1))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        pg_batch._batch().task.cancel()
+        await pg_batch.drain(timeout_s=5)
+    with pytest.raises(pg_lease.PublicationPending):
+        await entry
+    [line] = _hand_offs(caplog)
+    assert (line["stage"], line["cause"], line["flush_size"]) == (
+        "flush_failed",
+        "CancelledError",
+        "1",
+    )
+
+
+async def test_a_lease_store_refusal_at_admission_logs_its_kind_and_fence_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_rows = leases.LeaseUnavailable(
+        "the lease store did not answer", operation=_fence(3)
+    )
+    batch.refuse_documents = batch.refuse_rows
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("k", 1)
+    [line] = _hand_offs(caplog)
+    assert line["cause"] == "LeaseUnavailable status 503 kind=lease_store fence=abababab/3"
+    assert "ab" * 32 not in caplog.text

@@ -6,8 +6,8 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app.symbol import dispatch
-from server.code.app.ttl_cache import clear_all
 from server.code.store.index import CodeRepo
+from server.core.ttl_cache import clear_all
 
 
 class _CH:

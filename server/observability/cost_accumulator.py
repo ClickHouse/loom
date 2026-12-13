@@ -16,6 +16,20 @@ from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
+# The price-table name a `local` provider's calls are reported under, whatever model
+# they run, while its server is the operator's own (server.llm.local.is_free_local_server):
+# that server bills nothing.
+LOCAL_MODEL_PRICE = "local"
+
+
+def named_price(provider: str, model: str) -> str:
+    """The price-table name of a call on `model`, as a caller or a setting named it: its
+    own, except that a model named `local` reports as `<provider>:local`, which no price
+    lists. Only a call to a free local server reports under LOCAL_MODEL_PRICE itself, so
+    naming that model (`memory.ask`'s `mid_model`) never buys a known $0."""
+    return f"{provider}:{model}" if model == LOCAL_MODEL_PRICE else model
+
+
 # (input, output) USD per 1k tokens. Unlisted models bill $0 (the .get()
 # default below); embedders bill input only.
 _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
@@ -45,8 +59,10 @@ _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "claude-sonnet-4-6": (0.003, 0.015),
     "claude-opus-4-8": (0.005, 0.025),
     # Claude 5 family, Anthropic first-party list prices (per 1k tokens:
-    # fable/mythos 5.x $10/$50 per M, opus 5.5 $4/$20, opus 5 $5/$25,
-    # sonnet 5 $2/$10).
+    # fable/mythos 5.2 $8/$40 per M, fable 5 and fable/mythos 5.1 $10/$50,
+    # opus 5.5 $4/$20, opus 5 $5/$25, sonnet 5 $2/$10).
+    "claude-fable-5-2": (0.008, 0.040),
+    "claude-mythos-5-2": (0.008, 0.040),
     "claude-fable-5-1": (0.010, 0.050),
     "claude-mythos-5-1": (0.010, 0.050),
     "claude-fable-5": (0.010, 0.050),
@@ -61,6 +77,8 @@ _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "vertex:gemini-3.5-flash": (0.00165, 0.0099),
     "vertex:gemini-3.5-flash-lite": (0.00033, 0.00275),
     "fake-echo-1": (0.0, 0.0),
+    # Any model on the operator's own chat-completions server (the `local` provider).
+    LOCAL_MODEL_PRICE: (0.0, 0.0),
 }
 
 
@@ -69,6 +87,8 @@ _EMBEDDING_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "text-embedding-3-large": (0.00013, 0.0),
     "text-embedding-3-small": (0.00002, 0.0),
     "text-embedding-ada-002": (0.0001, 0.0),
+    # Google's list price for gemini-embedding-001, $0.15 per M input tokens.
+    "gemini-embedding-001": (0.00015, 0.0),
     "fake-ngram-1024": (0.0, 0.0),
     "fake-ngram-3072": (0.0, 0.0),
     "fake-ngram-512": (0.0, 0.0),
@@ -142,8 +162,8 @@ def embed_cost_usd(model: str, tokens: int) -> float:
 
 
 # Prompt-cache pricing relative to the input rate: a 5-minute cache write is
-# 1.25x, a 1-hour write 2.0x, a read 0.1x. Fable/Mythos 5.1 read at a flat
-# $0.25 per M ($0.00025 per 1k) rather than 0.1x, and Opus 5.5 and Sonnet 5.5
+# 1.25x, a 1-hour write 2.0x, a read 0.1x. Fable/Mythos 5.2 and 5.1 read at
+# 0.025x ($0.20 and $0.25 per M) rather than 0.1x, and Opus 5.5 and Sonnet 5.5
 # at 0.05x ($0.20 and $0.10 per M). OpenAI's automatic prefix cache bills a
 # cached gpt-4o(-mini) prompt token at 0.5x, the rate an OpenAI model with no
 # flat entry below gets. The OpenAI clients report no cache write, so a
@@ -155,6 +175,8 @@ CACHE_WRITE_1H_MULT = 2.0
 CACHE_READ_MULT = 0.1
 OPENAI_CACHE_READ_MULT = 0.5
 CACHE_READ_PER_1K_OVERRIDE: dict[str, float] = {
+    "claude-fable-5-2": 0.0002,
+    "claude-mythos-5-2": 0.0002,
     "claude-fable-5-1": 0.00025,
     "claude-mythos-5-1": 0.00025,
     "claude-opus-5-5": 0.0002,
@@ -384,10 +406,16 @@ def watch_costs() -> Iterator[CostWatch]:
         _watch.reset(token)
 
 
-def _observed(model: str, dollars: float) -> None:
-    from server.observability import provider_budget
+def _observed(model: str, dollars: float, *, estimated: bool = False) -> None:
+    """Every reported model call passes here once, whatever request, worker, mirror or
+    command made it: the provider budget and the usage meter count it here."""
+    from server.observability import provider_budget, usage_meter
 
     provider_budget.observed(model, dollars)
+    try:
+        usage_meter.count_spend(dollars, estimated=estimated)
+    except Exception:  # metering never fails the model call
+        log.exception("usage_meter: a model call's spend was not counted")
     watch = _watch.get()
     if watch is not None:
         watch.cost_usd += dollars
@@ -405,11 +433,14 @@ def current() -> _Accumulator | None:
     return _current.get()
 
 
-def report_embed(model: str, tokens: int) -> None:
-    _observed(model, embed_cost_usd(model, tokens))
+def report_embed(model: str, tokens: int, *, estimated: bool = False) -> None:
+    """Report one embedding call. `estimated`: `tokens` is Loom's count of what it sent,
+    not the provider's (a response with no usage block)."""
+    _observed(model, embed_cost_usd(model, tokens), estimated=estimated)
     acc = _current.get()
     if acc is None:
         return
+    acc.cost_estimated |= estimated
     acc.add_embed(model, tokens)
 
 
@@ -417,7 +448,7 @@ def report_charge(model: str, cost_usd: float, *, estimated: bool = False) -> No
     """Charge one model call at a set price, for a call that cannot be priced from its
     tokens (the assistant's answer cut before its usage arrived, or on a model with no
     price): it counts as one call of `model` costing `cost_usd`, with no tokens."""
-    _observed(model, cost_usd)
+    _observed(model, cost_usd, estimated=estimated)
     acc = _current.get()
     if acc is None:
         return

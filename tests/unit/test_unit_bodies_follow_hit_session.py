@@ -11,8 +11,10 @@ from types import SimpleNamespace
 import pytest
 
 import server.memory.store as repo
+from server.core.hashing import served_content_sha256, served_row_value, sha256_value
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.payload import _expand_unit_bodies
+from server.memory.domain.use_guidance import guidance_for_row
 
 CLIP = "x" * 1200
 
@@ -539,3 +541,106 @@ async def test_a_record_keeps_the_text_read_from_its_own_row(monkeypatch):
         "",
     )
     assert reads == [] and counts == (0, 0, 0)
+
+
+def _reviewed(digest: str):
+    return guidance_for_row(
+        {
+            "status": "active",
+            "requires_review": False,
+            "verified_by": "human:reviewer",
+            "content_sha256": digest,
+            "verified_sha256": digest,
+        },
+        source_state="not_applicable",
+        code_state="not_applicable",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["reviewed text", "replacement text"])
+@pytest.mark.parametrize("tier", [False, True])
+async def test_unit_body_keeps_approval_only_for_reviewed_content(monkeypatch, body, tier):
+    hit = _hit("k", excerpt="reviewed text")
+    if tier:
+        hit._row_version = 42
+        hit.score_components["recent_first"] = 1.0
+    else:
+        hit.version = 42
+    digest = served_content_sha256("reviewed text")
+    hit._guidance_content_sha256 = digest
+    hit._guidance_head_version = 42
+    hit.use_guidance = _reviewed(digest)
+    assert hit.use_guidance.next_step == "follow_if_applicable"
+
+    async def fake_get_many(identity, keys, **kwargs):
+        return [SimpleNamespace(memory_key="k", value=body, version=42)]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    await _expand_unit_bodies([hit], _input())
+    assert hit.content_excerpt == body
+    assert (hit.use_guidance is not None) == (body == "reviewed text")
+
+
+@pytest.mark.asyncio
+async def test_a_body_row_is_compared_by_the_hash_it_stores(monkeypatch):
+    # The head read gives guidance the hash the row stores, so the body row is compared by
+    # the same column: a value whose decoded form hashes otherwise is still that revision.
+    stored = "a" * 64
+    hit = _hit("k", excerpt="clip")
+    hit.version = 7
+    hit._guidance_content_sha256, hit._guidance_head_version = stored, 7
+    hit.use_guidance = _reviewed(stored)
+
+    async def fake_get_many(identity, keys, **kwargs):
+        return [SimpleNamespace(memory_key="k", value={"n": 1}, version=7, content_sha256=stored)]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    await _expand_unit_bodies([hit], _input())
+    assert hit.content_excerpt == '{"n": 1}' and hit.use_guidance is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("version", "kept"), [(3, True), (4, False)])
+async def test_a_shared_copy_keeps_its_guidance_only_at_the_head_it_was_built_on(
+    monkeypatch, version, kept
+):
+    from server.memory.store import shared as shared_repo
+
+    stored = json.dumps({"b": 1, "a": "café"})  # as written: keys unsorted, an escape
+    # the digest `shared.guidance_heads` gives guidance for this row
+    head_digest = sha256_value(served_row_value({"value": stored}))
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: (stored, version) for k in keys}
+
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    hit = _hit("runbook", session_id="-")
+    hit._row_identity = ("_shared", "-", "-")
+    hit._guidance_content_sha256, hit._guidance_head_version = head_digest, 3
+    hit.use_guidance = _reviewed(head_digest)
+    await _expand_unit_bodies([hit], _input())
+    assert hit.content_excerpt == '{"b": 1, "a": "café"}'
+    assert (hit.use_guidance is not None) == kept
+
+
+@pytest.mark.asyncio
+async def test_a_governed_hit_keeps_its_guidance_with_no_second_read(monkeypatch):
+    # A governed hit carried its whole value from the term leg: no body is read here, so
+    # there is no other revision to compare and its guidance stays.
+    from server.memory.store import shared as shared_repo
+
+    async def no_read(*_a, **_k):
+        raise AssertionError("a governed hit reads no body")
+
+    monkeypatch.setattr(repo, "get_many_by_keys", no_read)
+    monkeypatch.setattr(shared_repo, "shared_values", no_read)
+    hit = _hit("term", session_id="-", excerpt="the admin's definition")
+    hit._row_identity = ("_shared", "-", "-")
+    hit.governed = True
+    hit.use_guidance = guidance_for_row({"status": "active", "source_class": "user"})
+    step = hit.use_guidance.next_step
+    counts = await _expand_unit_bodies([hit], _input())
+    assert (hit.content_excerpt, hit.body_truncated) == ("the admin's definition", False)
+    assert hit.use_guidance is not None and hit.use_guidance.next_step == step
+    assert counts[:2] == (1, 0)

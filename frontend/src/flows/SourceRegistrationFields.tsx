@@ -1,5 +1,6 @@
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
@@ -9,6 +10,8 @@ import {
   INCLUDE_OPTIONS,
   KIND_OPTIONS,
   MAX_GDRIVE_ITEMS,
+  MINE_DECISIONS_HELP,
+  MINE_DECISIONS_LABEL,
   toggleInclude,
   type PlaceNoun,
   type SourceForm,
@@ -227,6 +230,20 @@ export function SourceRegistrationFields({
           </>
         ) : (
           <SourceFields form={form} set={set} />
+        )}
+        {/* A connected account's copies are mirrored, which are never mined: no switch. */}
+        {form.credentialMode === "shared" && (
+          <div>
+            <Switch
+              label={MINE_DECISIONS_LABEL}
+              checked={form.mineDecisions}
+              onCheckedChange={(on) => set("mineDecisions", on === true)}
+              aria-describedby="ksrc-mining-help"
+            />
+            <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
+              {MINE_DECISIONS_HELP}
+            </p>
+          </div>
         )}
       </fieldset>
     </>

@@ -34,6 +34,32 @@ describe("TokenGate", () => {
     expect(screen.queryByText(/session expired/)).not.toBeInTheDocument();
   });
 
+  it("says on the sign-in tab that an invitation link waits to be accepted", async () => {
+    const gate = () => render(<TokenGate onLogin={() => undefined} reason={null} />);
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    try {
+      const { unmount } = gate();
+      expect(screen.getByText("Sign in to accept your invitation to alerts.")).toBeInTheDocument();
+      // The link stays in the address, for the invitation card to take once the person is in.
+      expect(window.location.hash).toBe("#invite=s3cret&org=dev&namespace=alerts");
+      // A new account lands in the sign-up org, which may not be the link's: no promise there.
+      await userEvent.setup().click(screen.getByRole("tab", { name: "Sign up" }));
+      expect(screen.getByText("Create a private namespace for your agents.")).toBeInTheDocument();
+      unmount();
+      // A name out of a namespace's shape is not printed: the link is anyone's to make up.
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=Click%20here");
+      const odd = gate();
+      expect(screen.getByText("Sign in to accept your invitation.")).toBeInTheDocument();
+      odd.unmount();
+      // A cut-off link, which the invitation card would not take, promises nothing.
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev");
+      gate();
+      expect(screen.getByText("Open your agent memory workspace.")).toBeInTheDocument();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("labels every input on both tabs and passes axe", async () => {
     const { container } = render(<TokenGate onLogin={() => undefined} />);
     expect(screen.getByLabelText("Email or namespace")).toBeInstanceOf(HTMLInputElement);

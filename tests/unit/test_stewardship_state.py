@@ -184,3 +184,75 @@ def test_the_list_puts_problems_first_then_states_then_the_earliest_date() -> No
     # A memory and a document of one key differ in kind alone, which orders them.
     same = ("due", None, soon, "handbook/refunds.md", "-")
     assert rules.listing_order(*same, "document") < rules.listing_order(*same, "memory")
+
+
+DOCUMENT = Head(content_sha256=LIVE.content_sha256, version=7, revision=3)
+
+
+def _read_at(revision: int, result: str = "confirmed", sha: str = LIVE.content_sha256) -> Review:
+    """A document review that read `revision` (-1: none stored)."""
+    return Review(
+        result=result,
+        sha256=sha,
+        target_version=7,
+        actor="human:reviewer@example.com",
+        at=NOW - timedelta(days=1),
+        target_revision=revision,
+    )
+
+
+def test_an_equal_hash_at_a_later_revision_is_rewritten_since() -> None:
+    """The document's text was stored again and collapses to the reviewed hash: the
+    review stands and the item says so. It fails when the flag ignores the revision."""
+    review = _read_at(2)
+    assert rules.rewritten_since("document", DOCUMENT, review)
+    assert rules.state_of(DOCUMENT, review, 90, NOW) == "current"
+    assert rules.next_review_at(DOCUMENT, review, 90) == review.at + timedelta(days=90)
+    assert not rules.rewritten_since("document", DOCUMENT, _read_at(3))
+
+
+def test_an_equal_hash_at_the_same_revision_and_a_later_row_version_is_not_flagged() -> None:
+    """A tag edit, a permission-list refresh and a restore write a new row version and
+    carry the revision: none of them stored the text again."""
+    later_row = Head(content_sha256=LIVE.content_sha256, version=900, revision=3)
+    assert not rules.rewritten_since("document", later_row, _read_at(3))
+
+
+def test_a_review_without_a_stored_revision_is_never_flagged() -> None:
+    """A review that stored no revision (-1) names nothing to compare, and no review at
+    all, or a head that takes none, carries no flag."""
+    assert not rules.rewritten_since("document", DOCUMENT, _read_at(-1))
+    assert not rules.rewritten_since("document", DOCUMENT, None)
+    assert not rules.rewritten_since("document", ABSENT, _read_at(2))
+    assert not rules.rewritten_since("document", Head(unavailable="unhashed"), _read_at(2))
+
+
+def test_a_memory_is_never_rewritten_since() -> None:
+    """A memory's hash is exact and a confirming review itself writes the memory: the
+    flag is a document's alone, whatever the two numbers say."""
+    assert not rules.rewritten_since("memory", DOCUMENT, _read_at(2))
+    assert not rules.rewritten_since("namespace", DOCUMENT, _read_at(2))
+
+
+def test_a_changed_hash_is_out_of_date_and_not_rewritten() -> None:
+    """Other words than the reviewed ones outdate the review; the flag is for the same
+    words only."""
+    stale = _read_at(2, sha=OTHER_SHA)
+    assert rules.state_of(DOCUMENT, stale, 90, NOW) == "out_of_date"
+    assert not rules.rewritten_since("document", DOCUMENT, stale)
+
+
+def test_a_correction_request_of_the_live_hash_can_carry_the_flag() -> None:
+    """The newest review of the live hash is the one compared, whatever it said."""
+    for result in ("correction_requested", "needs_evidence"):
+        asked = _read_at(2, result)
+        assert rules.state_of(DOCUMENT, asked, 90, NOW) == result
+        assert rules.rewritten_since("document", DOCUMENT, asked)
+
+
+def test_a_document_head_carries_its_revision() -> None:
+    """`document_head_of` reads the revision from the fourth leading field of the head."""
+    assert rules.document_head_of((7, "a" * 64, "-", 3)) == Head(
+        content_sha256="a" * 64, version=7, revision=3
+    )
+    assert rules.document_head_of((7, "a" * 64, "-", 3, False)).revision == 3

@@ -1,8 +1,9 @@
 """A user erasure clears a maintainer from the knowledge reports they wrote on, run as real
 SQL on clickhouse-local. A version's `actor` is the token's principal, such as an end
 user's `human:user:<id>` or a service account's `process:sa:<name>`, and `written_by` the
-person it stands for, which the erasure matches. A resolution with no target is the
-maintainer's words and goes with them. The reporter's versions and words stay."""
+person it stands for, which the erasure matches. A worded resolution of a report with
+no target is the maintainer's words and goes with them; a reference is an address and
+stays. The reporter's versions and words stay."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 
 NAMED = f"SELECT count() AS n FROM loom.knowledge_reports WHERE org = 'o' AND {REPORT_PERSON}"
 FAQ = "See the billing FAQ."
+KEY = "policy/refunds"
 
 
 def _versions(*rows: str) -> str:
@@ -30,7 +32,8 @@ def _versions(*rows: str) -> str:
     return (
         "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, state,"
         " target_kind, problem, related, reporter, reason, reason_by, resolution_revision,"
-        " actor, written_by, created_at) SETTINGS optimize_on_insert = 0 VALUES " + ", ".join(rows)
+        " resolution_kind, resolution_key, actor, written_by, created_at)"
+        " SETTINGS optimize_on_insert = 0 VALUES " + ", ".join(rows)
     )
 
 
@@ -44,13 +47,16 @@ def _version(
     reason_by: str = "",
     target_kind: str = "memory",
     resolution: str = "",
+    resolution_kind: str = "",
     related: tuple[str, ...] = (),
 ) -> str:
+    """A version; with `resolution_kind` its resolution is a reference to `KEY`."""
     links = ", ".join(f"'{r}'" for r in related)
+    key = KEY if resolution_kind else ""
     return (
         f"('o', 'ns', '{report_id}', {version}, 'incorrect', 'open', '{target_kind}',"
         f" 'The price changed.', [{links}], 'alice', '{reason}', '{reason_by}',"
-        f" '{resolution}', '{actor}', '{writer}', now64(3))"
+        f" '{resolution}', '{resolution_kind}', '{key}', '{actor}', '{writer}', now64(3))"
     )
 
 
@@ -109,7 +115,9 @@ async def test_an_end_user_maintainer_is_cleared_from_every_version(tmp_path: Pa
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("unfenced")
-async def test_a_targetless_resolution_goes_with_its_author(tmp_path: Path) -> None:
+async def test_a_worded_resolution_goes_with_its_author_and_a_reference_stays(
+    tmp_path: Path,
+) -> None:
     ch = KeptCH(
         tmp_path,
         ddl("knowledge_reports"),
@@ -132,16 +140,31 @@ async def test_a_targetless_resolution_goes_with_its_author(tmp_path: Path) -> N
             # A target's resolution is the checked revision number, no one's words.
             _version("r4", 1, "human:alice", "alice"),
             _version("r4", 2, "human:erin", "erin", resolution="7"),
+            # erin resolved another by a reference and said why: the address is not her
+            # words, the reason is.
+            _version("r6", 1, "human:alice", "alice", target_kind=""),
+            _version(
+                "r6",
+                2,
+                "human:erin",
+                "erin",
+                target_kind="",
+                resolution="12",
+                resolution_kind="shared",
+                reason="Published last week.",
+                reason_by="erin",
+            ),
         ),
     )
     erin = {"spellings": ["erin"]}
-    assert (await ch.query_one(NAMED, erin))["n"] == 3
+    assert (await ch.query_one(NAMED, erin))["n"] == 4
 
     await ledger_steps.delete_knowledge_reports_by_user("o", ["erin"], ch=ch)
 
     assert (await ch.query_one(NAMED, erin))["n"] == 0
     rows = await ch.query_all(
-        "SELECT report_id, version, resolution_revision, reason_by, related, actor"
+        "SELECT report_id, version, resolution_revision, resolution_kind, resolution_key,"
+        " reason, reason_by, related, actor"
         " FROM loom.knowledge_reports ORDER BY report_id, version"
     )
     assert [
@@ -153,5 +176,42 @@ async def test_a_targetless_resolution_goes_with_its_author(tmp_path: Path) -> N
         ("r3", 3, "", "", "human:mark"),
         ("r4", 1, "", "", "human:alice"),
         ("r4", 2, "7", "", ""),
+        ("r6", 1, "", "", "human:alice"),
+        ("r6", 2, "12", "", ""),
     ]
     assert rows[2]["related"] == ["r4"]
+    # The reference keeps its kind and key beside its revision; erin's reason is gone.
+    assert [(r["resolution_kind"], r["resolution_key"], r["reason"]) for r in rows] == [
+        *[("", "", "")] * 6,
+        ("shared", KEY, ""),
+    ]
+
+
+class _Counted:
+    """Every count finds one row, so each step submits its mutation."""
+
+    async def query_one(self, sql: str, **_: Any) -> dict[str, int]:
+        return {"n": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("unfenced")
+async def test_no_report_erasure_is_keyed_by_a_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deleting a memory, a document or a source deletes no report: a report leaves with
+    its reporter's erasure or its namespace's, so no step selects rows by what they are
+    about. What the scrub assigns is not a selection."""
+    from server.erasure.store import mutations
+
+    wheres: list[str] = []
+
+    async def record(table: str, *, mutation: str = "", where: str, **kw: Any) -> None:
+        wheres.append(where)
+
+    monkeypatch.setattr(mutations, "run_mutation", record)
+    monkeypatch.setattr(mutations, "run_lightweight_delete", record)
+    ch: Any = _Counted()
+    await ledger_steps.delete_knowledge_reports_by_user("o", ["erin"], ch=ch)
+    await ledger_steps.delete_knowledge_reports_by_namespace("o", "ns", ch=ch)
+    # The user's delete and scrub, and the namespace's delete.
+    assert len(wheres) == 3
+    assert not [w for w in wheres if "target_" in w]

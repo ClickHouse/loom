@@ -118,7 +118,26 @@ function MemoryReport({ health }: { health: MemoryHealth }) {
         hint={`${olderShare}% of live · older than ${health.silent_after_days} days and not recalled in them`}
       />
       <Stat label="Expiring in 7 days" value={health.staleness.expiring_7d.toLocaleString()} />
+      <NativeShare health={health} />
     </div>
+  );
+}
+
+/** The share of the coding agents' saves that went to the client's native memory rather
+ *  than to Loom, over the sessions that counted both. */
+function NativeShare({ health }: { health: MemoryHealth }) {
+  const counted = health.store_writes;
+  const share = counted?.native_share;
+  return (
+    <Stat
+      label="Share of agent saves to Claude Code auto memory or Codex memories"
+      value={share == null ? "no data" : `${Math.round(share * 100)}%`}
+      hint={
+        counted
+          ? `${counted.sessions.toLocaleString()} coding ${counted.sessions === 1 ? "session" : "sessions"}`
+          : undefined
+      }
+    />
   );
 }
 

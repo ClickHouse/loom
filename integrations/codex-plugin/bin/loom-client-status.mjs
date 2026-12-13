@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A plugin-only client's status check. No Loom checkout, Python or SDK needed.
-import { readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -25,14 +25,19 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { claudeStartDir } from "../lib/claude-start-dir.mjs";
+import { captureReviewCheck, entryKey, tokenId } from "../lib/capture-review.mjs";
+import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
+  captureReviewEnv,
   entryIsFixed,
   helperEnvHidden,
   helperToken,
   hooksServerUrl,
   installContext,
   installMode,
+  installNative,
   installPointers,
   installRecall,
   ranAsPlugin,
@@ -42,7 +47,10 @@ import {
   useHooksServer,
 } from "../lib/plugin-options.mjs";
 import { pointersStatus } from "../lib/pointers-status.mjs";
+import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
+import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
+import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -96,6 +104,19 @@ export async function clientStatus({
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
+  // The checkout's last saved repository rules sync (`lastSyncOutcome`), where
+  // the memory plane runs; unset elsewhere.
+  instructionsSync,
+  // Under Codex, whether it runs every wired hook (`untrustedHooks`): an
+  // untrusted prompt hook never applies a `loom:` switch. Unset elsewhere.
+  trust = null,
+  // The native memory beside Loom (`nativeStatusLine`), in the doctor's
+  // words; "" where it cannot be read.
+  native = "",
+  // Capture review's switch and this namespace's entry, `{ key, env, config }`
+  // (lib/capture-review.mjs), where the memory plane runs; unset, the check
+  // is left out.
+  captureReview,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -164,6 +185,20 @@ export async function clientStatus({
       } else {
         add("namespace", "FAIL", `${scope.namespace} has no listed writer grant`);
       }
+      if (captureReview) {
+        // The hooks' server: it keys the entry these answers are cached in.
+        const ask = async (op, body) => {
+          const res = await requestJson(`${exchangeUrl}/v1/${op}`, {
+            body: { ...body, consumer: "loom-client-status" },
+            token,
+            timeoutMs: 10000,
+            fetchImpl,
+          });
+          return res.status >= 200 && res.status < 300 ? res.body : null;
+        };
+        const review = await captureReviewCheck({ ...captureReview, scope, digest: tokenId(token), ask, now });
+        add("capture review", review.grade, review.detail);
+      }
     } else if (auth.status === 401 || auth.status === 403) {
       add("auth", "FAIL", `server rejected token (HTTP ${auth.status})`);
     } else {
@@ -196,6 +231,7 @@ export async function clientStatus({
     if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block${rule}`);
     else add("instructions", "WARN", missingBlockMessage(instructions));
   }
+  if (trust) add("hooks", trust.grade, trust.detail);
   // Why a prompt here gets code pointers or does not, with the facts by name
   // in the result's `pointers`. It asks the server only after the server,
   // the token and its acceptance passed: a rejected token's lookup would read
@@ -212,12 +248,28 @@ export async function clientStatus({
         "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
     );
   }
+  const syncGap = syncGapLine(instructionsSync);
+  if (syncGap) add("repository rules", "WARN", syncGap);
+  if (native) add("native memory", "PASS", native);
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
     checks,
     ...(arriving ? { pointers: arriving.section } : {}),
   };
+}
+
+/** The status row of `client`'s native memory seen from where the session
+ *  started, as the doctor reads it: Claude Code's Bash tool keeps a `cd`
+ *  between calls. The `native_memory` option reaches hooks alone: what the
+ *  last SessionStart saved stands in. */
+function nativeLine(client) {
+  const state = nativeState(client, { start: client === "claude-code" ? claudeStartDir() : process.cwd() });
+  const mode = nativeMemoryMode({
+    ...process.env,
+    CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: process.env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || installNative(),
+  });
+  return nativeStatusLine(state, { mark: state.known ? readJsonFile(nativeMarkPath(state), null) : null, mode });
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
@@ -241,10 +293,11 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     const setting = setupPointers(process.env, installPointers());
     // The lookup the hooks cached, and the server their prompts are searched on.
     const asked = { serverUrl: hooksServerUrl() };
+    const scope = resolveScope(process.cwd());
     result = await clientStatus({
       serverUrl,
       token,
-      scope: resolveScope(process.cwd()),
+      scope,
       tokenKind: kind,
       mcpToken: envHidden ? helperToken(config.token) : undefined,
       configUrl: !fixed && (envHidden || kind === "config") && String(config.token || "").trim() ? config.url : "",
@@ -269,6 +322,13 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         root,
         serverUrl: asked.serverUrl,
       },
+      // Under Codex, a Loom hook it has not run since its neighbours did.
+      trust: fixed
+        ? untrustedHooks({
+            client: "codex",
+            wiring: JSON.parse(readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")),
+          })
+        : null,
       // The option reaches hooks alone: the one the last SessionStart saved
       // stands in for it, below the variable as for the hooks. Code mode has
       // no recall for the setting to turn off.
@@ -279,6 +339,16 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
               LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
               CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
             }),
+      // The state file the SessionStart sync wrote: useHooksServer above made
+      // this process name the hooks' server, which keys it.
+      instructionsSync:
+        planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
+      native: nativeLine(fixed ? "codex" : "claude-code"),
+      // The entry the hooks keyed by their server; the plugin option the last
+      // SessionStart saved stands in for the one that reaches hooks alone.
+      captureReview: planeEnabled("memory", { LOOM_MODE: mode })
+        ? { key: entryKey(exchangeUrl, scope.org, scope.namespace), env: captureReviewEnv(), config }
+        : undefined,
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

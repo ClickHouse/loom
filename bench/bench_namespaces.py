@@ -22,11 +22,12 @@ Registration. A harness registers each namespace before its first write with
 `namespace.register` needs only the viewer role, so any bench token can call it.
 
 Erasure. Harnesses record the namespaces they mint (`remember_bench_namespace`)
-and erase them with one list-scoped, purging erasure per batch. Run the work
-inside `erase_on_exit` (async) or `erase_on_exit_sync` so the erasure also runs
-when the run fails or is interrupted; `keep=True` (`--keep-namespaces`) skips it
-for namespaces a later run reuses. Erasure needs an org-admin token; a refusal
-is logged with the `loom namespaces-gc` command that finishes the job.
+and erase them with one list-scoped, purging erasure per batch of 50 names
+(`ERASURE_BATCH`). Run the work inside `erase_on_exit` (async) or
+`erase_on_exit_sync` so the erasure also runs when the run fails or is
+interrupted; `keep=True` (`--keep-namespaces`) skips it for namespaces a later
+run reuses. Erasure needs an org-admin token; a refusal is logged with the
+`loom namespaces-gc` command that finishes the job.
 """
 
 from __future__ import annotations
@@ -103,9 +104,10 @@ async def register_bench_namespace(
     extra: dict[str, Any] | None = None,
 ) -> bool:
     """Register the namespace through the harness's own POST helper
-    (`post(path, body)`); True on success. A failure is logged and the
-    harness continues with a bare first write: a bench must never fail on
-    its own bookkeeping."""
+    (`post(path, body)`); True on success. A failure is logged and answers
+    False, never raised: a bench must never fail on its own bookkeeping. The
+    caller decides what an unconfirmed registration means; one that does not
+    read the answer continues with a bare first write."""
     body = register_body(
         org,
         namespace,
@@ -145,6 +147,13 @@ def register_bench_namespace_sync(
 # ---------------------------------------------------------------------------
 # Erasure
 
+# The names one `erasure.request` carries. The request answers after its saga
+# has run, which takes longer the more names it carries, and a harness sends it
+# with its own POST helper's timeout (60 s in `bench/_http.py`). A request that
+# outlives that timeout is logged as a failed cleanup, with a command for
+# namespaces the server may go on to erase.
+ERASURE_BATCH = 50
+
 _MINTED: list[tuple[str, str]] = []
 
 
@@ -152,6 +161,13 @@ def remember_bench_namespace(org: str, namespace: str) -> None:
     """Record a namespace this run created, for `erase_bench_namespaces`."""
     if (org, namespace) not in _MINTED:
         _MINTED.append((org, namespace))
+
+
+def forget_bench_namespace(org: str, namespace: str) -> None:
+    """Drop a namespace whose erasure was accepted, so the exit block does not submit it
+    again."""
+    with contextlib.suppress(ValueError):
+        _MINTED.remove((org, namespace))
 
 
 def minted_bench_namespaces(org: str | None = None) -> list[str]:
@@ -163,7 +179,7 @@ def erasure_bodies(
     namespaces: list[str],
     *,
     purge: bool = True,
-    batch: int = 200,
+    batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> list[dict[str, Any]]:
     """The `erasure.request` bodies that erase `namespaces`, `batch` per request.
@@ -216,7 +232,7 @@ async def erase_bench_namespaces(
     org: str,
     namespaces: list[str] | None = None,
     purge: bool = True,
-    batch: int = 200,
+    batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> int:
     """Erase this run's namespaces (or `namespaces`) through the harness's own
@@ -244,7 +260,7 @@ def erase_bench_namespaces_sync(
     org: str,
     namespaces: list[str] | None = None,
     purge: bool = True,
-    batch: int = 200,
+    batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> int:
     """`erase_bench_namespaces` for a harness with a synchronous POST helper."""
@@ -263,8 +279,9 @@ def erase_bench_namespaces_sync(
     return submitted
 
 
-def _minted_since(start: int, org: str) -> list[str]:
-    return [ns for o, ns in _MINTED[start:] if o == org]
+def _minted_since(before: set[tuple[str, str]], org: str) -> list[str]:
+    """The names remembered since `before` was taken and not forgotten since."""
+    return [ns for o, ns in _MINTED if o == org and (o, ns) not in before]
 
 
 @contextlib.asynccontextmanager
@@ -273,20 +290,20 @@ async def erase_on_exit(post: AsyncPost, *, org: str, keep: bool = False) -> Asy
     success, after an error, and after Ctrl-C (`asyncio.run` cancels the main
     task, and the cleanup still runs before the interrupt propagates). `post`
     must stay usable until the block exits, so open the client outside it."""
-    start = len(_MINTED)
+    before = set(_MINTED)
     try:
         yield
     finally:
         if not keep:
-            await erase_bench_namespaces(post, org=org, namespaces=_minted_since(start, org))
+            await erase_bench_namespaces(post, org=org, namespaces=_minted_since(before, org))
 
 
 @contextlib.contextmanager
 def erase_on_exit_sync(post: SyncPost, *, org: str, keep: bool = False) -> Iterator[None]:
     """`erase_on_exit` for a harness with a synchronous POST helper."""
-    start = len(_MINTED)
+    before = set(_MINTED)
     try:
         yield
     finally:
         if not keep:
-            erase_bench_namespaces_sync(post, org=org, namespaces=_minted_since(start, org))
+            erase_bench_namespaces_sync(post, org=org, namespaces=_minted_since(before, org))

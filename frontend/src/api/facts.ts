@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
-import type { RequestOpts } from "../api";
+import type { Coverage, RequestOpts } from "../api";
 
 // ---------------------------------------------------------------------------
 // Entity graph (facts.traverse, facts.related, facts.path, facts.list) — the Graph explorer.
@@ -21,7 +21,7 @@ export interface TraversalNode {
   // Validity window of the edge that reached this node; ISO text, "" when unbounded.
   valid_from?: string;
   valid_to?: string;
-  // Chain from the seed to this node, seed first.
+  // The stored chain to this node; it starts at the seed or another spelling of it.
   path: string[];
   // Reported but not expanded by the hub policy.
   hub?: boolean;
@@ -37,6 +37,8 @@ export interface TraverseResponse {
   truncated?: boolean;
   // Entities the hub policy held back from expanding.
   hubs?: string[];
+  // Set when `as_of` was sent: the graph is today's, filtered by that date.
+  coverage?: Coverage | null;
 }
 
 export async function traverseFacts(
@@ -115,6 +117,8 @@ export interface PathResponse {
   edges: PathEdge[];
   hops: number;
   truncated: boolean;
+  // Set when `as_of` was sent: the graph is today's, filtered by that date.
+  coverage?: Coverage | null;
 }
 
 export async function pathFacts(
@@ -148,7 +152,8 @@ export async function pathFacts(
 }
 
 // Typed triples about an entity (facts.list), with the rows behind each and
-// the "stale" flag — an open triple whose every source row is superseded.
+// the "stale" flag: a served triple with no live source row. A source's `status` is
+// its row's, "deleted" for a deleted memory.
 export interface FactSourceRef {
   memory_key: string;
   status: string;

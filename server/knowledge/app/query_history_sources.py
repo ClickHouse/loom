@@ -1,4 +1,11 @@
-"""Admin registration of an opt-in, read-only query-history source."""
+"""Admin registration of a read-only ClickHouse source of a namespace.
+
+A registration has one of two forms, fixed for its `source_id`. A drafting source
+(`query_log` true) is read by the query-history worker: it needs the deployment's
+drafting switch and a credential that reads `system.query_log`. A source for schema
+checks only (`query_log` false) is never read for drafts and starts no model call: it
+needs neither, and names no cluster. Both forms pass the read-only grant review.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +17,7 @@ import aiohttp
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core import lease_writes, leases
+from server.core.ch import get_client
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
@@ -40,6 +48,23 @@ _ACCESS_DENIED = 497
 # server can be configured without.
 _UNKNOWN_TABLE = 60
 _UNREACHABLE = "the source could not be reached"
+# The first build whose worker leaves a source for schema checks only unread: the
+# number of the migration that adds `query_log`
+# (tests/unit/test_query_history_add_refusals.py ties it to the file).
+QUERY_LOG_MIGRATION = 158
+
+
+async def require_check_only_fleet() -> None:
+    """Refuse a source for schema checks only while a live replica predates the column:
+    that replica ignores the field and its worker reads every live source. An unread
+    fleet refuses."""
+    from server.auth.machines import fleet_at
+
+    if not await fleet_at(get_client(), QUERY_LOG_MIGRATION):
+        raise OverloadedError(
+            "not every replica knows a source for schema checks only; retry after the rollout",
+            retry_after_s=30,
+        )
 
 
 def _probe_refusal(e: DatabaseError | TimeoutError) -> str | None:
@@ -86,6 +111,10 @@ async def probe(row: dict[str, Any]) -> None:
             raise ValidationError(
                 "query history requires a read-only credential: " + grants.refusal(row["user"])
             )
+        if not row["query_log"]:
+            # A source for schema checks only: the query log is never read, so the
+            # credential needs no grant on it.
+            return
         # Verify this credential can read the required log columns and the chosen cluster.
         try:
             await remote.query(
@@ -113,7 +142,11 @@ async def probe(row: dict[str, Any]) -> None:
 async def handle_add(input: QueryHistoryAddInput) -> QueryHistorySource:
     started = int(time.time())
     await require_draft_fleet()
-    if not settings.knowledge_query_history_enabled:
+    if not input.query_log:
+        await require_check_only_fleet()
+        if input.cluster:
+            raise ValidationError("cluster: a source for schema checks only names no cluster")
+    elif not settings.knowledge_query_history_enabled:
         raise ValidationError("query history is disabled on this deployment")
     if not input.name.strip() or any(not d.strip() for d in input.databases):
         raise ValidationError("a source name and database names must not be blank")
@@ -137,6 +170,7 @@ async def handle_add(input: QueryHistoryAddInput) -> QueryHistorySource:
         "created_at": naive_utc_now_seconds(),
         "tombstoned_at": None,
         "version": time.time_ns(),
+        "query_log": input.query_log,
     }
     try:
         await probe(row)
@@ -166,6 +200,8 @@ async def handle_add(input: QueryHistoryAddInput) -> QueryHistorySource:
         ):
             raise ValidationError("the namespace has reached its query-history source limit")
         await require_draft_fleet()
+        if not input.query_log:
+            await require_check_only_fleet()
         row["version"] = await repo.next_source_version(input.org, input.namespace, input.name)
         await _persist(row, started)
     return source_view(row)

@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.insights.domain.objectives import BurnState, ObjectiveName
+
 
 class OpsHealthInput(BaseModel):
     org: str
@@ -133,7 +135,19 @@ class OpCapability(BaseModel):
     mcp_tool: str
     mcp_tier: Literal["core", "code", "extended", "hidden"]
     required_role: str
+    # The p99 latency target the op is built to: the build's own, the same on every
+    # deployment.
     budget_p99_ms: int
+    # Additive: the p99 target of each request shape the op prices apart; a request of no
+    # shape listed here is priced at `budget_p99_ms`.
+    shape_budgets_p99_ms: dict[str, int] = Field(default_factory=dict)
+    # Additive: this deployment's p99 target for requests of the consumer this one resolves
+    # to, the declared budget after its overrides and `latency_budget_multiplier`. 0 or less
+    # (an override of 0, or a multiplier of 0 or below) or absent (an older build): none
+    # usable, read `budget_p99_ms`.
+    held_budget_ms: int = 0
+    # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`.
+    held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
     idempotent: bool
     audit: bool
     request_fields: list[str] = Field(default_factory=list)
@@ -146,7 +160,9 @@ class OpCapability(BaseModel):
 class OpsCapabilitiesOutput(BaseModel):
     """Every served operation with its required role, latency budget,
     request fields and MCP tier, and the build that serves them. A client
-    reads `request_fields[op]` once instead of probing a route with a 404."""
+    reads `request_fields[op]` once instead of probing a route with a 404, and
+    sets its timeout for an op with headroom above `held_budget_ms`, the p99
+    target the deployment holds its requests to."""
 
     # The git commit the serving image was built from; empty in a source run.
     build_commit: str = ""
@@ -180,7 +196,8 @@ class OpsIncidentsInput(BaseModel):
 
 
 class OpsIncident(BaseModel):
-    # `readiness` (a check this server must pass to take traffic, such as `clickhouse`),
+    # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
+    # also listed when this server's own `SELECT 1` fails),
     # `provider` (an embedder, model, reranker or other dependency whose last call this
     # server made failed), `worker` (a background loop with failed passes in a row) or
     # `requests` (the org's calls of one SLO class failing on the server's side).
@@ -232,6 +249,32 @@ class OpsIncidentSources(BaseModel):
     read: OrgRead = "unread"
 
 
+class OpsObjective(BaseModel):
+    """One request objective by the chart's thresholds and windows, for the caller's org.
+
+    It leaves out `ops.incidents`' own polls and has no pending period; no state makes
+    `status` `degraded`."""
+
+    # `latency`: 99% of an SLO class's ok calls within their op's latency budget;
+    # `server_faults`: 99.9% of the org's calls without a server fault; both over 30 days.
+    objective: ObjectiveName
+    # The SLO class of a `latency` row (`code`, `search`, `read`, `write` or `admin`); empty
+    # for `server_faults`, which counts every class.
+    slo_class: str
+    # Calls the objective counted in the last hour: ok calls for `latency`, every call for
+    # `server_faults`.
+    calls: int
+    # Of those, the calls that missed it: over their op's latency budget, or failed on the
+    # server.
+    missed: int
+    # The hour's share of missed calls over the share the objective allows (1% or 0.1%).
+    burn: float
+    # `fast_burn` when the share passes 14.4 times the allowed one over the last hour and 5
+    # minutes, `slow_burn` when it passes 6 times over 6 hours and 30 minutes, the long
+    # window holding 20 ok calls (`latency`) or 5 failures (`server_faults`); else `within`.
+    state: BurnState
+
+
 class OpsIncidentsOutput(BaseModel):
     """The deployment's current incidents, as the server that answers sees them. A
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
@@ -252,3 +295,8 @@ class OpsIncidentsOutput(BaseModel):
     # The org's document sources whose last sync failed, for its admin to fix; by
     # default none, unread (`{failing: 0, sample: [], read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)
+    # The org's request objectives when `requests` is `read` on a ClickHouse-only
+    # deployment: `server_faults` once the org has calls in the last 6 hours, then `latency`
+    # for each SLO class with ok calls in them; null otherwise (under the Postgres authority
+    # the chart's burn-rate alerts hold the objectives).
+    objectives: list[OpsObjective] | None = None

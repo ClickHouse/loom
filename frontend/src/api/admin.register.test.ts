@@ -47,4 +47,30 @@ describe("registerNamespace", () => {
     await registerNamespace(id, { owner_email: "owner@example.com" });
     expect("curator_mode" in sent()).toBe(false);
   });
+
+  // Fails when a save that names no review rule sends one: the row the dialog read may be
+  // older than the stored rule, and would replace it.
+  it("sends the review policy when set and omits it when not", async () => {
+    await registerNamespace(id, { owner_email: "owner@example.com", review_policy: "off" });
+    expect(sent()["review_policy"]).toBe("off");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com" });
+    expect("review_policy" in sent()).toBe(false);
+  });
+
+  // Fails when turning the reminder off sends no field (which keeps the inbox), or when an
+  // unrelated save sends one and clears it.
+  it("sends the reminder inbox when set, the empty name included, and omits it when not", async () => {
+    await registerNamespace(id, { owner_email: "owner@example.com", reminder_inbox: "ops" });
+    expect(sent()["reminder_inbox"]).toBe("ops");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com", reminder_inbox: "" });
+    expect(sent()["reminder_inbox"]).toBe("");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com" });
+    expect("reminder_inbox" in sent()).toBe(false);
+  });
 });

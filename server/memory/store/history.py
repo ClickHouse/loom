@@ -5,14 +5,16 @@ The in-place redaction of a version lives in `redaction`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg
+from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
+from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
     Identity,
@@ -26,7 +28,9 @@ from server.memory.store.sql import _SEQUENTIAL, _is_full_row, read_your_writes_
 @dataclass(frozen=True, slots=True)
 class HistoryVersion:
     """One version of a key as `list_history` reads it; `value` is the stored
-    text ('' when the value read found none)."""
+    text ('' when the value read found none) and `value_json` the version's JSON
+    column as ClickHouse holds it, which with the text gives the value a ClickHouse
+    head serves (`served_row_value`)."""
 
     memory_id: str
     version: int
@@ -43,6 +47,8 @@ class HistoryVersion:
     actor: str
     source_class: str
     agent: str
+    user_id: str
+    session_id: str
     status: str
     conflict_with: tuple[str, ...]
     tags: tuple[str, ...]
@@ -53,6 +59,17 @@ class HistoryVersion:
     lock_mode: str
     lock_reason: str
     lock_until: Any
+    # The world span the version states, the time its text anchors to, and when a
+    # judged retirement took effect.
+    valid_at: Any = None
+    valid_to: Any = None
+    temporal_anchor: Any = None
+    invalid_at: Any = None
+    # The reason `memory.reject` or a rejected proposal stored; '' when none.
+    rejection_reason: str = ""
+    # The next version of the key the history lists; None for the newest.
+    next_version: int | None = None
+    value_json: str = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryVersion:
@@ -72,6 +89,8 @@ class HistoryVersion:
             actor=str(r.get("actor") or ""),
             source_class=str(r.get("source_class") or ""),
             agent=str(r.get("agent") or ""),
+            user_id=str(r.get("user_id") or "-"),
+            session_id=str(r.get("session_id") or "-"),
             status=str(r.get("status") or "active"),
             conflict_with=tuple(str(c) for c in r.get("conflict_with") or ()),
             tags=tuple(r.get("tags") or ()),
@@ -82,6 +101,14 @@ class HistoryVersion:
             lock_mode=str(r.get("lock_mode") or ""),
             lock_reason=str(r.get("lock_reason") or ""),
             lock_until=r.get("lock_until"),
+            valid_at=r.get("valid_at"),
+            valid_to=r.get("valid_to"),
+            temporal_anchor=r.get("temporal_anchor"),
+            invalid_at=r.get("invalid_at"),
+            rejection_reason=str(r.get("rejection_reason") or ""),
+            # leadInFrame answers 0 past the last row
+            next_version=int(r.get("_next") or 0) or None,
+            value_json=str(r.get("value_json") or ""),
         )
 
 
@@ -99,7 +126,12 @@ class HistoryTarget:
     memory_id: str
     content_sha256: str  # the hash of the version's text, which its search rows carry too
     tags: tuple[str, ...] = ()
+    redacted_at: str | None = None
+    expires_at: str | None = None
     source_trace: str = ""  # names the review candidate an accepted draft came from
+    # None when the store does not hold it: a journal revision whose payload was cleared
+    # names neither its type nor its tags.
+    memory_type: str | None = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
@@ -114,7 +146,10 @@ class HistoryTarget:
             version=int(r.get("version") or 0),
             content_sha256=str(r.get("content_sha256") or ""),
             tags=tuple(r.get("tags") or ()),
+            redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
+            expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
             source_trace=str(r.get("source_trace") or ""),
+            memory_type=r.get("memory_type", ""),
         )
 
 
@@ -132,10 +167,24 @@ async def list_history(
     *,
     scope: ReadFilters,
     limit: int = 100,
+    after_ns: int | None = None,
+    through_ns: int | None = None,
+    below: int | None = None,
+    without: Sequence[tuple[str, int]] = (),
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out.
+
+    `without` names (memory_id, version) pairs read as if they were never stored: no
+    version is compared with one, and none is another's `next_version`.
+
+    `after_ns` and `through_ns` keep the versions above the one and at or below the
+    other, and `below` those under a version a page before ended at. The three apply
+    after the re-emits are left out and each version is given the next one listed
+    (`next_version`), so the first version of a period is still compared with the
+    version before it, and its period ends at the next listed version whatever the
+    page holds.
 
     Reads loom.memory_versions — the append-only mirror a materialized view
     fills on every INSERT into loom.memory — UNIONed with the
@@ -159,8 +208,10 @@ async def list_history(
     # of the listed versions alone — 13.6 MB → under 1 MB for eight versions.
     cols = """memory_id, version, confidence, source_trace, pinned,
                created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
-               actor, source_class, agent, status, conflict_with, tags, sensitivity,
-               verified_at, verified_by, verified_sha256, lock_mode, lock_reason, lock_until"""
+               actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
+               sensitivity, verified_at, verified_by, verified_sha256,
+               lock_mode, lock_reason, lock_until,
+               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
     params = {
         "org": identity.org,
         "ns": identity.namespace,
@@ -172,13 +223,30 @@ async def list_history(
     }
     # A wildcard-agent history spans writers, never users outside the read scope.
     ident_where += scope_and(scope, params)
+    if without:
+        ident_where += " AND (memory_id, version) NOT IN {without:Array(Tuple(UUID, UInt64))}"
+        params["without"] = [(m, int(v)) for m, v in without]
+    page = ""
+    for name, test, bound in (
+        ("after_ns", "version > {after_ns:UInt64}", after_ns),
+        ("through_ns", "version <= {through_ns:UInt64}", through_ns),
+        ("below", "version < {below:UInt64}", below),
+    ):
+        if bound is not None:
+            page += f" AND {test}"
+            params[name] = int(bound)
     # A version that reads like the one before it, `entities` aside, is the entity
     # tagger's re-emit: a caller's write stamps `updated_at`, a re-emit carries it
     # forward. It is left out before the limit, so a run of them cannot hide an
     # older edit. Every other persisted column counts (_SAME_STATE_COLS).
     rows = await ch.query_all(
         f"""
-        SELECT {cols}
+        SELECT {cols}, _next
+        FROM (
+        SELECT {cols},
+               leadInFrame(version) OVER (
+                   PARTITION BY agent, user_id, session_id ORDER BY version
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS _next
         FROM (
             SELECT *,
                    lagInFrame(_state) OVER w AS _prev_state,
@@ -197,6 +265,8 @@ async def list_history(
                          ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
         )
         WHERE NOT (_n > 1 AND content_sha256 != '' AND _state = _prev_state)
+        )
+        WHERE true{page}
         ORDER BY version DESC
         LIMIT {{limit:UInt32}}
         """,
@@ -206,12 +276,14 @@ async def list_history(
         return [HistoryVersion.from_row(r) for r in rows]
     values = await ch.query_all(
         f"""
-        SELECT memory_id, version, value
+        SELECT memory_id, version, value, value_json
         FROM (
-            SELECT memory_id, version, value FROM loom.memory_versions
+            SELECT memory_id, version, value, toString(value_json) AS value_json
+            FROM loom.memory_versions
             WHERE {ident_where} AND version IN {{vs:Array(UInt64)}}
             UNION ALL
-            SELECT memory_id, version, value FROM loom.memory
+            SELECT memory_id, version, value, toString(value_json) AS value_json
+            FROM loom.memory
             WHERE {ident_where} AND version IN {{vs:Array(UInt64)}}
         )
         LIMIT 1 BY memory_id, version
@@ -220,13 +292,16 @@ async def list_history(
     )
     # Keyed on (memory_id, version): a namespace-wide read spans
     # several writers' rows of the key.
-    by_row = {(str(v["memory_id"]), int(v["version"])): v["value"] for v in values}
-    return [
-        HistoryVersion.from_row(
-            {**r, "value": by_row.get((str(r["memory_id"]), int(r["version"])), "")}
+    by_row = {(str(v["memory_id"]), int(v["version"])): v for v in values}
+    out = []
+    for r in rows:
+        v = by_row.get((str(r["memory_id"]), int(r["version"]))) or {}
+        out.append(
+            HistoryVersion.from_row(
+                {**r, "value": v.get("value", ""), "value_json": v.get("value_json", "")}
+            )
         )
-        for r in rows
-    ]
+    return out
 
 
 async def find_history_target(
@@ -247,23 +322,35 @@ async def find_history_target(
     ch = ch or _default_client()
     cols = (
         "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
-        "toStringCutToZero(content_sha256) AS content_sha256, tags, source_trace"
+        "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
+        "source_trace, memory_type"
     )
     at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
-    r = await ch.query_one(
-        f"""
+    with sequential_reads():
+        r = await ch.query_one(
+            f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
-               memory_key, version, content_sha256, tags, source_trace
+               memory_key, version, content_sha256, tags, redacted_at, expires_at,
+               source_trace, memory_type
         FROM (
             SELECT {cols} FROM loom.memory_versions WHERE {at}
             UNION ALL
             SELECT {cols} FROM loom.memory WHERE {at}
         )
+        ORDER BY isNotNull(redacted_at) DESC
         LIMIT 1
         """,
-        params={"org": org, "mid": memory_id, "v": version},
-    )
+            params={"org": org, "mid": memory_id, "v": version},
+        )
     return None if r is None else HistoryTarget.from_row(r)
+
+
+# The end of a row's retention window of `{days:UInt32}` days, and the epoch second
+# `{now_s:UInt32}` it is tested at. Both are bound: every statement of a request tests
+# the same instant, the one its handler refused an earlier `as_of` against.
+_WINDOW_END = "created_at + INTERVAL {days:UInt32} DAY"
+_WINDOW_NOW = "toDateTime({now_s:UInt32}, 'UTC')"
+RETAINED_SQL = f" AND {_WINDOW_END} > {_WINDOW_NOW}"
 
 
 async def rollback_change_rows(
@@ -273,6 +360,8 @@ async def rollback_change_rows(
     *,
     memory_keys: list[str] | None = None,
     limit: int = 5000,
+    retention_days: int | None = None,
+    now_s: int = 0,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their head as of `version_at`.
@@ -281,12 +370,26 @@ async def rollback_change_rows(
     version ≤ version_at per key (loom.memory_versions). A side with no row
     reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
     the caller can tell truncation from an exact fit. Rows where both
-    versions agree are excluded in SQL."""
+    versions agree are excluded in SQL. `retention_days` is the retention
+    window in force on the namespace's memory, tested at the epoch second
+    `now_s`: a version past it is not read, whether or not a merge has
+    removed its row. A head first written longer ago than the window is
+    excluded when the history holds no version of its key at or before
+    `version_at`, or when the head's own version is at or before it: the
+    window removed the versions that would say whether the head changed."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "v": version_at, "lim": limit + 1}
     if memory_keys:
         params["keys"] = list(memory_keys)
+    kept = retained = ""
+    if retention_days:
+        # The history may hold a later life of the head's key and not the head's own
+        # version. A key with no head reads as `version_now` 0 and stays in the plan.
+        kept = f""" AND NOT ({_WINDOW_END} <= {_WINDOW_NOW}
+              AND (version_at = 0 OR version_now BETWEEN 1 AND {{v:UInt64}}))"""
+        retained = RETAINED_SQL
+        params |= {"days": int(retention_days), "now_s": int(now_s)}
     return await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
@@ -294,7 +397,8 @@ async def rollback_change_rows(
         FROM (
             SELECT agent, user_id, session_id, memory_key,
                    version AS version_now,
-                   toUInt8(tombstoned_at IS NOT NULL) AS tombstoned_now
+                   toUInt8(tombstoned_at IS NOT NULL) AS tombstoned_now,
+                   created_at
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}{key_filter}
         ) AS now
@@ -303,10 +407,10 @@ async def rollback_change_rows(
                    max(version) AS version_at
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND version <= {{v:UInt64}}{key_filter}
+              AND version <= {{v:UInt64}}{key_filter}{retained}
             GROUP BY agent, user_id, session_id, memory_key
         ) AS at USING (agent, user_id, session_id, memory_key)
-        WHERE version_now != version_at
+        WHERE version_now != version_at{kept}
         ORDER BY memory_key, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         SETTINGS join_use_nulls = 0
@@ -331,10 +435,12 @@ async def fetch_version_rows(
     ch = ch or _default_client()
     settings = _SEQUENTIAL if sequential and read_your_writes_enabled() else ""
     # Bound a slice at a time: one parameter holds as many pairs as a form field does.
+    # `value_json` as JSON text, the form the insert of a re-emitted row parses: the
+    # client decodes the bare JSON column into a dict.
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT * FROM loom.memory_versions FINAL
+        SELECT * REPLACE (toString(value_json) AS value_json) FROM loom.memory_versions FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
         {settings}
@@ -384,18 +490,32 @@ async def earliest_version_in_namespace(
     org: str,
     namespace: str,
     *,
+    scope: ReadFilters = WHOLE_NAMESPACE,
+    fenced_users: Sequence[str] = (),
+    retention_days: int | None = None,
+    now_s: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
-    """Oldest version stamp the history holds for a namespace; 0 when none.
-    A rollback earlier than this would tombstone every key, so the handler
-    refuses it."""
+    """Oldest version stamp the history holds for a namespace, inside `scope`; 0 when
+    none. A rollback earlier than this would tombstone every key, so the handler
+    refuses it, and passes the retention window in force (`retention_days`, tested at
+    the epoch second `now_s`): a version past it is not read, as the plan reads none,
+    so the answer is the same before and after a merge removes the row. A read of the
+    past reports the stamp as the start of retained history, and leaves out what the
+    fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
+    lowercased."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    where = scope_and(scope, params) + fenced_and(fenced_users, params)
+    if retention_days:
+        where += RETAINED_SQL
+        params |= {"days": int(retention_days), "now_s": int(now_s)}
     row = await ch.query_one(
-        """
+        f"""
         SELECT min(version) AS v FROM loom.memory_versions
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}
         """,
-        params={"org": org, "ns": namespace},
+        params=params,
     )
     return int((row or {}).get("v") or 0)
 

@@ -5,12 +5,18 @@ input: a claim is a bearer secret for one turn, and a payload is a document's te
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
-from server.knowledge.domain.source_worker_observations import MAX_PAYLOAD_CHARS, MAX_TITLE_CHARS
+from server.knowledge.domain.source_exclusions import MAX_ENTRIES
+from server.knowledge.domain.source_worker_observations import (
+    MAX_PAYLOAD_CHARS,
+    MAX_TAG_CHARS,
+    MAX_TAGS,
+    MAX_TITLE_CHARS,
+)
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
@@ -79,6 +85,9 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     checkpoint: str = ""
     # Documents the source may still keep.
     remaining_documents: int = 0
+    # The host's ids of the documents on the source's exclusion list, as this claim
+    # read it: the turn skips them, and an upload of one stores nothing.
+    excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -127,6 +136,13 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Documents not imported: the model gateway refused the embedding call "
         "for the namespace's identity.",
     )
+    absent: int = Field(
+        default=0,
+        ge=0,
+        description="Copies the turn's complete listing no longer names, all of them: the "
+        "total its `absent` observations add up to over the turn's commits; 0 until the "
+        "listing completed.",
+    )
 
 
 class KnowledgeSourceWorkerObservation(BaseModel):
@@ -156,8 +172,13 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     documents the upstream no longer serves: the source's copy of each is retired before
     the checkpoint is stored. An `absent` one is accepted only in a `full` turn of a
     `listed` source, with `listing: complete`, no `error` and `counts.listed` above 0;
-    anywhere else the whole commit is refused. `error: access_revoked` retires every
-    copy of the source."""
+    anywhere else the whole commit is refused. When the turn's absent total
+    (`counts.absent`, or the `absent` observations sent so far when that is larger) is
+    over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source of 20
+    copies or more, the commit's `absent` observations retire nothing, the commit is
+    recorded and the answer's `absent_held` is that total, until
+    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
+    `error: access_revoked` retires every copy of the source."""
 
     model_config = _PRIVATE
 
@@ -205,13 +226,19 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # Copies this commit retired: the accepted observations the source held a copy of,
     # and with `access_revoked` the copies retired before the answer.
     retired: int = 0
+    # The turn's absent total while its `absent` observations are held, over the share
+    # of the source's copies one turn may retire: none of them was retired, and the
+    # turn sends no further one. 0 when none is held.
+    absent_held: int = 0
 
 
 class KnowledgeSourceWorkerStoredInput(BaseModel):
     """Read one page of what a claimed source holds: for each copy the host's document
     id, the revision it was uploaded at, its stored hash and whether it is searchable.
-    No document text is answered. The claim must be current: 409 CLAIM_LOST otherwise,
-    and for any caller but the source's worker subject."""
+    With `document_ids` the pages hold the source's copies of those documents and no
+    other: a document the source holds no copy of is left out. No document text is
+    answered. The claim must be current: 409 CLAIM_LOST otherwise, and for any caller
+    but the source's worker subject."""
 
     model_config = _PRIVATE
 
@@ -228,6 +255,14 @@ class KnowledgeSourceWorkerStoredInput(BaseModel):
         le=STORED_PAGE_MAX,
         description=f"Copies a page holds at most, 1-{STORED_PAGE_MAX}; a page also stops "
         "at 1,000,000 bytes.",
+    )
+    document_ids: list[
+        Annotated[str, StringConstraints(min_length=1, max_length=MAX_ITEM_ID_BYTES)]
+    ] = Field(
+        default_factory=list,
+        max_length=STORED_PAGE_MAX,
+        description=f"The host's ids of the documents to answer the copies of, at most "
+        f"{STORED_PAGE_MAX}; empty for every copy of the source.",
     )
 
 
@@ -253,11 +288,16 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     `document_id`, an imported document every reader of the namespace can search. The
     claim must be current: 409 CLAIM_LOST otherwise, and for any caller but the source's
     worker subject. `status` says what happened: `stored`; `unchanged` (the stored copy
-    is searchable and has this revision and text); `too_large` (the text is over
-    4,000,000 bytes); `over_cap` (a new document, and the source is at its
-    `max_documents`); `over_budget` (the model gateway refused the embedding call for
-    the namespace's identity). Only `stored` writes. 409 SOURCE_ADDRESS_TAKEN when a
-    document another writer made is at the copy's address."""
+    is searchable and has this title and text: at this revision, compared with spacing,
+    line breaks and compatibility characters folded, nothing is written; at another one,
+    compared character for character and with the same tags, its document row alone,
+    naming this revision); `too_large` (the text is over 4,000,000 bytes); `over_cap` (a
+    new document, and the source is at its `max_documents`); `over_budget` (the model
+    gateway refused the embedding call for the namespace's identity). Only `stored`
+    embeds the text and writes chunks. 409 SOURCE_ADDRESS_TAKEN when a
+    document another writer made is at the copy's address. The copy carries the three
+    tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
+    `source-id:<id>`) and after them the upload's `tags`."""
 
     model_config = _PRIVATE
 
@@ -301,7 +341,14 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         "",
         max_length=40,
         description="When the host last changed the document, ISO 8601 with an offset; "
-        "'' for unknown.",
+        "'' for unknown, and not stored when before 1970 or from 2100 on.",
+    )
+    tags: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]] = Field(
+        default_factory=list,
+        max_length=MAX_TAGS,
+        description=f"The reader's tags, at most {MAX_TAGS} of 1-{MAX_TAG_CHARS} characters "
+        "each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as "
+        "invalid input.",
     )
     payload: str = Field(
         ...,

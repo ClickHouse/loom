@@ -1,0 +1,286 @@
+"""Retired-version purge: deletes the replaced chunk versions of documents of class
+`imported`, once past `knowledge_retired_version_purge_seconds`; its pass record counts
+the versions read, purged and kept.
+
+A write that replaces a document lists the version it replaced in
+`loom.chunk_supersessions` and leaves that version's chunk rows where they are, so a
+source that rewrites its documents grows the table a vector scan reads. One pass walks
+the versions retired longer ago than the window, in the side table's sort order from
+the pass cursor, and deletes the chunk rows of those whose document
+
+- has a row in `loom.documents` whose class is `imported`,
+- is live, or was deleted more than 90 days ago: `knowledge.restore` brings a deleted
+  document back for 89 days, with the versions its delete retired, and
+- was last written more than ten minutes before the pass began.
+
+A version of a document of another class, of one with no row, of one deleted inside
+that time and of one written since is read and left. The live version of a document is
+never read: it has no row in the side table.
+
+**A restore during the pass.** The walk and the document read are two statements, and
+`knowledge.restore` takes no lock the pass takes: it stamps the document's new row,
+removes the retirement rows of the delete it undoes, then writes the row. A version the
+walk read as retired may be live by the time its document is read, and its document
+live and imported. That document's row carries a stamp of the restore's clock, so the
+pass leaves every document stamped inside `_UNSETTLED` of its start. The next pass
+finds the restored version's retirement row gone and does not read it. A document
+rewritten more often than `_UNSETTLED` keeps its retired versions until a pass begins
+that long after one of its writes.
+
+**Two deletes, chunks first.** `DELETE FROM loom.chunks`, then the same versions from
+`loom.chunk_supersessions`, each statement waiting for every replica. The other order
+would make a retired version live between the two. A pass that stops between them
+leaves retirement rows that name no chunk; a later pass reads them again and removes
+them. Both deletes name the embedding model, so a version stored under another model
+at the same address stays. The deletes mask rows: their bytes leave at a merge, or
+when `erasure_reclaim` applies the table's deleted mask.
+
+**Bounds.** A batch is 5,000 versions. Before it deletes any of a batch the pass reads
+`system.mutations` and ends while a mutation of either table is unfinished. It sends
+at most 16 delete statements a table, across every namespace, and ends at its time
+budget. It leaves the key it stopped at as its cursor, and the start of the table
+once the walk is done. After a pass that stopped at its delete statements or its time
+budget the next one starts `knowledge_retired_purge_behind_interval_seconds` later
+instead of an hour later, so a backlog leaves in bounded passes a few minutes apart.
+With the setting at 0 it sends no statement, and with no version past the window none
+after the walk's first read.
+
+The pass record holds `read`, `purged` and `kept` (versions), `deletes` (statements
+sent to each table), `stopped` (`mutation`, `deletes`, `budget`, or empty) and `swept`
+(the walk reached the end).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from itertools import groupby
+from typing import Any
+
+from server.core import ch_params
+from server.core.ch import set_query_tag
+from server.core.datetimes import naive_utc_now
+from server.core.past_time import record_bound_ns
+from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.app.restore import RESTORE_WINDOW
+from server.knowledge.store import retired_purge as store
+from server.knowledge.store.retired_purge import START, Key, Version
+from server.settings import settings
+from server.workers import pass_context
+from server.workers.status import record_pass
+
+log = logging.getLogger(__name__)
+
+WORKER = "knowledge_retired_purge"
+
+# Retired versions one read of the walk returns.
+_BATCH = 5000  # not a setting: the rows of one walk read, which the deletes cut again
+# Delete statements one pass sends to each table: each is a mutation of the parts
+# that hold a matching row.
+MAX_DELETES = 16  # not a setting: bounds the mutations one pass queues
+# How long after its delete a document's versions are kept: past the last day
+# `knowledge.restore` brings it back.
+DELETED_KEPT = RESTORE_WINDOW + timedelta(days=1)
+# How long before the pass a document's row must have been stamped for its versions to
+# be judged by it: more than a restore takes from stamping its row to removing the
+# delete's retirement rows, plus the clock difference between two hosts.
+_UNSETTLED = timedelta(minutes=10)
+# The stops that leave versions the next pass can delete at once, so it comes after
+# `knowledge_retired_purge_behind_interval_seconds`. A pass stopped by another writer's
+# mutation waits the interval: that mutation may run for as long.
+_OWN_BOUNDS = ("deletes", "budget")
+# The share of the pass deadline spent starting batches: the rest is for the one in hand.
+_BUDGET_SHARE = 0.8  # not a setting: derived from the pass deadline
+
+
+@dataclass
+class Purged:
+    """What one pass did, and where its walk stopped."""
+
+    after: Key = START
+    read: int = 0
+    purged: int = 0
+    kept: int = 0
+    # Delete statements sent to each of the two tables.
+    deletes: int = 0
+    # Why the pass ended before the walk did: `mutation`, `deletes`, `budget`, or ''.
+    stopped: str = ""
+    # The walk reached the end of the retired versions.
+    swept: bool = False
+
+    def outcome(self) -> dict[str, Any]:
+        return {
+            "read": self.read,
+            "purged": self.purged,
+            "kept": self.kept,
+            "deletes": self.deletes,
+            "stopped": self.stopped,
+            "swept": self.swept,
+        }
+
+
+@dataclass(frozen=True)
+class _Bounds:
+    """Which document rows one pass judges a version by."""
+
+    # A deleted document's versions go once its delete is older than this.
+    deleted_before: datetime
+    # A row stamped at or after this document version (epoch nanoseconds) is left.
+    written_before: int
+
+
+def cursor_text(key: Key) -> str:
+    """`key` as the pass cursor. A key too long for the cursor column is cut from its
+    right: no version, then the start of its address, of its model, of its namespace and
+    of its org. A cut key sorts before the key, so the walk reads a few versions again
+    and skips none; a cursor the store cut would not parse and would restart the walk."""
+    parts: list[Any] = list(key)
+    text = json.dumps(parts, ensure_ascii=False)
+    column = len(parts) - 2
+    while len(text) > pass_context.MAX_CURSOR:
+        if not parts[column]:
+            column -= 1
+            continue
+        # A character is at most six in JSON, so a sixth of the excess never cuts too much.
+        over = max(1, (len(text) - pass_context.MAX_CURSOR) // 6)
+        parts[column] = parts[column][: max(0, len(parts[column]) - over)]
+        parts[-1] = 0
+        text = json.dumps(parts, ensure_ascii=False)
+    return text
+
+
+def parse_cursor(text: str) -> Key:
+    """The key a pass cursor holds; the start of the table for an empty or unreadable
+    one, which costs a walk from the start and deletes nothing it should not."""
+    try:
+        org, namespace, model, uri, version = json.loads(text)
+        return (str(org), str(namespace), str(model), str(uri), int(version))
+    except (TypeError, ValueError):
+        return START
+
+
+def _key(row: dict[str, Any]) -> Key:
+    return (
+        str(row["org"]),
+        str(row["namespace"]),
+        str(row["embedding_model"]),
+        str(row["source_uri"]),
+        int(row["doc_version"]),
+    )
+
+
+def _by_namespace(rows: Sequence[dict[str, Any]]) -> Iterator[tuple[str, str, list[Key]]]:
+    """The batch's keys by (org, namespace), in the walk's order."""
+    for (org, namespace), group in groupby(map(_key, rows), key=lambda k: (k[0], k[1])):
+        yield org, namespace, list(group)
+
+
+async def _purge_namespace(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    keys: list[Key],
+    bounds: _Bounds,
+    result: Purged,
+) -> bool:
+    """Delete the namespace's versions of this batch that may go, chunks first. False
+    when the pass's delete statements ran out before the last of them; `result.after`
+    is then the last key whose deletes were sent."""
+    uris = sorted({k[3] for k in keys})
+    purgeable: set[str] = set()
+    for addresses in ch_params.chunks(uris):
+        purgeable |= await store.purgeable_documents(
+            ch,
+            org,
+            namespace,
+            addresses,
+            deleted_before=bounds.deleted_before,
+            written_before=bounds.written_before,
+        )
+    versions: list[Version] = [k[2:] for k in keys if k[3] in purgeable]
+    result.kept += len(keys) - len(versions)
+    for part in ch_params.chunks(versions):
+        if result.deletes >= MAX_DELETES:
+            result.stopped = "deletes"
+            return False
+        pass_context.check_stop()
+        await store.delete_chunks(ch, org, namespace, part)
+        await store.delete_supersessions(ch, org, namespace, part)
+        result.deletes += 1
+        result.purged += len(part)
+        result.after = (org, namespace, *part[-1])
+    result.after = keys[-1]
+    return True
+
+
+async def purge(
+    ch: _CHClient,
+    *,
+    now: datetime,
+    window_s: int,
+    after: Key = START,
+    seconds: float = float("inf"),
+) -> Purged:
+    """Walk the versions retired more than `window_s` seconds before `now`, from the
+    key after `after`, and delete those that may go, for at most `seconds`."""
+    cutoff = now - timedelta(seconds=window_s)
+    bounds = _Bounds(
+        deleted_before=now - DELETED_KEPT, written_before=record_bound_ns(now - _UNSETTLED)
+    )
+    stop_at = time.monotonic() + seconds
+    result = Purged(after=after)
+    while not result.stopped and not result.swept:
+        if time.monotonic() >= stop_at:
+            result.stopped = "budget"
+            break
+        rows = await store.retired_before(ch, cutoff, result.after, _BATCH)
+        if rows and await store.unfinished_mutations(ch):
+            result.stopped = "mutation"  # the batch is read again by the next pass
+            break
+        result.read += len(rows)
+        for org, namespace, keys in _by_namespace(rows):
+            if not await _purge_namespace(ch, org, namespace, keys, bounds, result):
+                break
+        result.swept = not result.stopped and len(rows) < _BATCH
+        # After every batch, so a pass cut at its deadline resumes where it stopped.
+        pass_context.set_cursor(cursor_text(result.after))
+    return result
+
+
+async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
+    from server.workers.registry import pass_deadline_seconds
+
+    set_query_tag(f"worker.{WORKER}")
+    window_s = int(settings.knowledge_retired_version_purge_seconds)
+    with record_pass(WORKER) as rec:
+        if not window_s:
+            result = Purged(swept=True)  # every version is kept: no statement
+        else:
+            result = await purge(
+                ch or _default_client(),
+                now=naive_utc_now(),
+                window_s=window_s,
+                after=parse_cursor(pass_context.resume_cursor()),
+                seconds=pass_deadline_seconds(WORKER) * _BUDGET_SHARE,
+            )
+        rec.outcome = result.outcome()
+    # The walk starts over once it is done: the next pass's cutoff is later. The start
+    # is a key too, never an empty cursor: a restarted process is handed the newest
+    # cursor that is not empty, which would be one inside a finished walk.
+    pass_context.set_cursor(cursor_text(START if result.swept else result.after))
+    if result.stopped in _OWN_BOUNDS:
+        pass_context.mark_behind()
+    if result.purged:
+        log.info(
+            "knowledge_retired_purge: %d retired versions purged, %d kept, stopped=%r",
+            result.purged,
+            result.kept,
+            result.stopped,
+        )
+    else:
+        pass_context.mark_idle()
+    return rec.outcome

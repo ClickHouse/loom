@@ -279,6 +279,11 @@ def _shared_id_join(compiler: dict[str, Any], parser: dict[str, Any]) -> dict[st
     if c_end <= c_start:
         compiler["end_line"] = p_end
     compiler.setdefault("tier_ids", [str(compiler["symbol_id"])])
+    # A shared id hashes an equal signature, so a compiler `()` here is the parser's
+    # real empty parameter list, not the placeholder (`signature_tier` tells
+    # `symbol_signature`).
+    if str(compiler.get("signature") or "") == "()":
+        compiler["signature_tier"] = parser.get("tier")
     return compiler
 
 

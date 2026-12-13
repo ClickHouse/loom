@@ -1,8 +1,9 @@
 """Which cell a request goes to (docs/architecture/cells.md, "The router", rules 1 to 4).
 
 Pure: `Table` is built from the directory's cells and host aliases, and `decide` reads
-only the request's host, path, `Authorization` header and, for a token revocation, the
-revoked token. A token's `iss` is read unverified; the cell it is sent to verifies it.
+only the request's host, path, `Authorization` header, for a token revocation the revoked
+token, and for an org host the router's placement set (`server/router/org_hosts.py`). A
+token's `iss` is read unverified; the cell it is sent to verifies it.
 """
 
 from __future__ import annotations
@@ -13,16 +14,19 @@ import ipaddress
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from server.core import org_names
 from server.core.cell import normalise_host
 
 log = logging.getLogger("loom.router")
+_NO_ORGS: Mapping[str, str] = MappingProxyType({})
 # A label `inet_aton` reads as a number (decimal, octal or hex).
 _NUMBER = re.compile(r"0[xX][0-9a-fA-F]*|[0-9]+")
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
@@ -48,6 +52,14 @@ class Table:
     by_issuer: dict[str, CellRoute] = field(default_factory=dict)
     first: CellRoute | None = None
     passthrough: str = ""  # rule 4's cell before the first cell is registered
+    org_host_suffix: str = ""  # LOOM_ORG_HOST_SUFFIX as normalise_host writes it
+    # The cells whose current fingerprint carries that suffix, by name: only these take
+    # their orgs' hosts.
+    org_host_cells: dict[str, CellRoute] = field(default_factory=dict)
+    # Names that have no org host, the built-in list and LOOM_ORG_RESERVED_NAMES: the
+    # deployment may serve such a host itself. A cell's or the shared host's first label
+    # is not one of them: neither host sits under the suffix, so that org host is the org's.
+    org_host_reserved: frozenset[str] = frozenset()
 
     @property
     def first_serving(self) -> bool:
@@ -72,10 +84,13 @@ def build(
     *,
     shared_host: str,
     passthrough: str,
+    org_host_suffix: str = "",
 ) -> Table:
     """The table from the directory's `cells` rows (cell, host, state, is_first,
-    issuers, upstream_url) and `hosts` rows (host, cell)."""
+    issuers, upstream_url, org_host_suffix) and `hosts` rows (host, cell)."""
+    suffix = normalise_host(org_host_suffix)
     routes: dict[str, CellRoute] = {}
+    org_host_cells: dict[str, CellRoute] = {}
     by_host: dict[str, CellRoute] = {}
     by_issuer: dict[str, CellRoute] = {}
     shared_issuers: set[str] = set()
@@ -90,6 +105,8 @@ def build(
         route = CellRoute(str(row["cell"]), str(row["state"]), upstream)
         routes[route.cell] = route
         by_host[normalise_host(str(row["host"]))] = route
+        if suffix and normalise_host(str(row.get("org_host_suffix") or "")) == suffix:
+            org_host_cells[route.cell] = route
         for issuer in row["issuers"] or ():
             if by_issuer.setdefault(str(issuer), route) is not route:
                 shared_issuers.add(str(issuer))
@@ -107,7 +124,33 @@ def build(
         # routes it nowhere rather than to whichever row it read first.
         log.warning("routing: issuer %s is listed by more than one cell; refused", issuer)
         del by_issuer[issuer]
-    return Table(frozenset(shared), by_host, by_issuer, first, passthrough)
+    return Table(
+        frozenset(shared),
+        by_host,
+        by_issuer,
+        first,
+        passthrough,
+        org_host_suffix=suffix,
+        org_host_cells=org_host_cells,
+        org_host_reserved=org_names.reserved() if suffix else frozenset(),
+    )
+
+
+def covered(host: str, suffix: str) -> bool:
+    """Whether `host` sits under the org host suffix `suffix` (both as `normalise_host`
+    writes them), where it would shadow an org's host."""
+    return bool(suffix) and host.endswith(f".{suffix}")
+
+
+def org_of_host(host: str, table: Table) -> str:
+    """The org a host `<org>.<suffix>` names, '' for any other host: one label that
+    passes the name rule for new orgs, a DNS label that is not reserved."""
+    if not table.org_host_suffix:
+        return ""
+    label, _, rest = host.partition(".")
+    if rest != table.org_host_suffix or org_names.refusal(label, table.org_host_reserved):
+        return ""
+    return label
 
 
 def usable_upstream(url: str) -> bool:
@@ -201,13 +244,22 @@ def reads_revoked(table: Table, host: str, path: str) -> bool:
 
 
 def decide(
-    table: Table, *, host: str, path: str, authorization: str = "", revoked: str = ""
+    table: Table,
+    *,
+    host: str,
+    path: str,
+    authorization: str = "",
+    revoked: str = "",
+    org_cells: Mapping[str, str] = _NO_ORGS,
 ) -> Decision:
     """Rule 1 by host, 2 SCIM, 3 by issuer, 4 the first cell; `revoked` is the token a
-    `POST /oauth/revoke` names."""
+    `POST /oauth/revoke` names. `org_cells` maps each routable org to its cell: an org
+    host goes there when that cell takes org hosts, after every exact host."""
     h = normalise_host(host)
     if h not in table.shared:
         route = table.by_host.get(h)
+        if route is None and (org := org_of_host(h, table)) and org in org_cells:
+            route = table.org_host_cells.get(org_cells[org])
         if route is None:
             return Decision(status=421, reason=f"no cell answers for host {h or host!r}")
         return _to(route.upstream, f"cell {route.cell!r} has no upstream address yet")

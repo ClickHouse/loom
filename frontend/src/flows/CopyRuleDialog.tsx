@@ -16,10 +16,12 @@ import {
   COPY_RULES_ABSENT,
   EMPTY_FORM,
   LIMITS,
+  REVISE_ENDS_SCHEDULE,
   RULE_ID,
   RULE_TYPES,
   formOf,
   sameConditions,
+  scheduled,
   selects,
   toConditions,
   type ConditionsForm,
@@ -37,18 +39,25 @@ const ANY_TYPE = "any";
 
 /** The field a refusal is about, from the server's own words for it
  *  (`server/memory/app/copy_rules.py`; `CopyRuleDialog.test.tsx` reads them there): another
- *  person's rule holds the name, or the caller cannot read the source. Any other refusal is
- *  about the rule as a whole. */
+ *  person's rule holds the name, the caller cannot read the source, or the served-to
+ *  condition cannot be checked while read receipts are off. Any other refusal is about the
+ *  rule as a whole. */
 export const REFUSED_FIELD = {
   name: "another person owns this copy rule",
   source: "cannot copy from it",
+  served: "needs read receipts",
 } as const;
 
 function refusedField(e: unknown): keyof typeof REFUSED_FIELD | null {
   if (!(e instanceof ApiError)) return null;
   if (e.serverMessage.includes(REFUSED_FIELD.name)) return "name";
+  if (e.serverMessage.includes(REFUSED_FIELD.served)) return "served";
   return e.serverMessage.includes(REFUSED_FIELD.source) ? "source" : null;
 }
+
+/** Whether `typed` is a whole number from 1 to `max`. */
+const within = (typed: string, max: number): boolean =>
+  /^\d+$/.test(typed) && Number(typed) >= 1 && Number(typed) <= max;
 
 /** Why the last save stored nothing, on the field it is about. */
 interface Refusal {
@@ -139,6 +148,19 @@ export function CopyRuleDialog({
     days !== "" &&
     !(/^\d+$/.test(days) && Number(days) >= 1 && Number(days) <= LIMITS.days) &&
     `Enter a whole number of days from 1 to ${fmtInt(LIMITS.days)}.`;
+  // Served-to takes its two numbers together: one alone states no condition.
+  const readers = form.servedReaders.trim();
+  const servedDays = form.servedDays.trim();
+  const servedError =
+    (readers === "") !== (servedDays === "")
+      ? "Give both numbers, or leave both empty."
+      : readers !== "" &&
+        !(within(readers, LIMITS.readers) && within(servedDays, LIMITS.servedDays)) &&
+        `Enter 1 to ${fmtInt(LIMITS.readers)} readers and 1 to ${fmtInt(LIMITS.servedDays)} days.`;
+  // The second number is missing until it is typed, so that is said from the first Save
+  // on; a number out of range is said as it is typed.
+  const servedHalf = (readers === "") !== (servedDays === "");
+  const servedShown = servedHalf ? checked && servedError : servedError;
   const groupError = !selects(conditions)
     ? "Choose at least one of type, key, tags, pinned or verified."
     : Math.max(form.tagsAll.length, form.tagsAny.length) > LIMITS.tags
@@ -149,7 +171,7 @@ export function CopyRuleDialog({
 
   const save = async () => {
     setChecked(true);
-    if (busy || name === "" || source === "" || nameError || daysError || groupError) return;
+    if (busy || name === "" || source === "" || nameError || daysError || servedError || groupError) return;
     setBusy(true);
     setRefusal(null);
     try {
@@ -253,6 +275,8 @@ export function CopyRuleDialog({
         <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
           <legend className="mb-1 p-0 text-sm font-semibold">Conditions</legend>
           <p className="m-0 text-xs text-text-muted">A memory is selected when it meets every condition set here.</p>
+          {/* A schedule is consented to for one revision: changed conditions end it. */}
+          {rule !== null && scheduled(rule) && <p className="m-0 text-xs text-text-muted">{REVISE_ENDS_SCHEDULE}</p>}
           <Select
             id={`${id}type`}
             label="Type"
@@ -316,6 +340,35 @@ export function CopyRuleDialog({
             onChange={(v) => set({ agent: v })}
             maxLength={LIMITS.text}
           />
+          <div className="grid grid-cols-2 gap-3">
+            <NumberField
+              id={`${id}served-readers`}
+              label="Served to at least (readers)"
+              value={form.servedReaders}
+              onChange={(v) => {
+                set({ servedReaders: v });
+                setRefusal(null);
+              }}
+              min={1}
+              max={LIMITS.readers}
+              step={1}
+              {...fieldError(`${id}served-error`, servedShown || refused("served"))}
+            />
+            <NumberField
+              id={`${id}served-days`}
+              label="in the last (days)"
+              value={form.servedDays}
+              onChange={(v) => {
+                set({ servedDays: v });
+                setRefusal(null);
+              }}
+              min={1}
+              max={LIMITS.servedDays}
+              step={1}
+              aria-invalid={servedShown || refused("served") ? true : undefined}
+              aria-describedby={servedShown || refused("served") ? `${id}served-error` : undefined}
+            />
+          </div>
           {checked && groupError && <Alert role="alert" state="danger" text={groupError} />}
         </fieldset>
         {revises && !groupError && (

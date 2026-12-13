@@ -40,14 +40,15 @@ _LEDGER_AGENT = (
 _LEDGER_NS = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
 )
-# A coding-agent plugin's prompt hook reads a repository's test cost row by its key under
-# the session's agent, whatever that agent does (`HOOK_READ_KEYS`): counted among the
-# agent's exact-key reads it would grade the agent by the plugin it runs. The read is known
-# by the key it names, as in `namespace.audit`: the column over HTTP, the argument over
-# MCP. The hook names no session, so the reads grouped by session do not hold it.
+# A coding-agent plugin's prompt hook reads a repository's test cost row and its command
+# conventions row by their keys under the session's agent, whatever that agent does
+# (`HOOK_READ_KEYS`): counted among the agent's exact-key reads they would grade the agent
+# by the plugin it runs. A read is known by the key it names, as in `namespace.audit`: the
+# column over HTTP, the argument over MCP. The hook names no session, so the reads grouped
+# by session do not hold it.
 _NOT_HOOK_READ = (
     "NOT (operation = 'memory.get' "
-    "AND if(memory_key != '', memory_key, args['memory_key']) LIKE {hook_keys:String})"
+    "AND match(if(memory_key != '', memory_key, args['memory_key']), {hook_keys:String}))"
 )
 # A session the client named. '-' and '*' are what the transports write
 # when a call names none; a week of such calls is not one session.
@@ -125,7 +126,7 @@ class ProfileReads:
     # -- the agent's own calls ------------------------------------------------
 
     async def op_counts(self) -> dict[str, int]:
-        """The agent's calls by operation, a plugin hook's read of a test cost row left out."""
+        """The agent's calls by operation, a plugin hook's reads of its two rows left out."""
         rows = await self._rows(
             f"SELECT operation, count() AS n {_LEDGER_AGENT} AND {_NOT_HOOK_READ} "
             "GROUP BY operation ORDER BY n DESC LIMIT 400"
@@ -226,8 +227,8 @@ class ProfileReads:
 
     async def key_reads(self) -> dict[str, int]:
         """Keys the agent's successful gets asked for and missed (the ledger's
-        `out_found`, `out_found_n` / `out_missing_n`), a plugin hook's read of a test
-        cost row left out."""
+        `out_found`, `out_found_n` / `out_missing_n`), a plugin hook's read of one of
+        its two rows left out."""
         m = await self._one(
             f"""
             SELECT sumIf(if(args['out_found'] != '', 1,

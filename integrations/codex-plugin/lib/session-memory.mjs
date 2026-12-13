@@ -18,6 +18,9 @@ const MAX_CONTEXT_TURNS = 20;
 const MAX_MESSAGE_CHARS = 6000; // per turn
 const MAX_TOTAL_CHARS = 120000; // the whole payload's message text
 const MIN_TURNS = 2; // one prompt and one reply, or nothing to remember
+// The longest msg_id the server takes on a message (`_Message.msg_id`): a longer one would
+// refuse the whole capture, so it is left off and the turn's evidence links its session only.
+const MSG_ID_MAX = 200;
 // A session with less user and assistant text than this is not sent: the
 // extraction call's fixed prompt outweighs what it can yield. UTF-8 bytes, not
 // string units, so Japanese or Chinese text is not counted at a third of its size.
@@ -28,7 +31,6 @@ const ECHO_MAX_CHARS = 8000; // per string (a context pack's procedures sit past
 const ECHO_MAX_TOTAL = 80000; // all of them together
 const ECHO_MIN_CHARS = 8; // shorter args ("alice", "5") say nothing
 const LOOM_TOOL_RE = /(?:^|__)loom_[a-z_]+$/;
-const KEY_FIELDS = new Set(["memory_key", "key", "label", "source_uri", "block_key"]);
 // What the session ASKED is not something a tool persisted or served: a
 // search query, a question, a grep pattern stay the user's own words (a fact
 // restating one is judged by the narration rules, not as an echo).
@@ -58,17 +60,20 @@ import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   DIFF_ARGS,
   contentText,
   git,
   gitToplevel,
-  hookClient,
+  hookLine,
   pathUnder,
   redactHead,
+  redactSecrets,
   resolveToken,
   toolImageTurn,
 } from "./loom-client.mjs";
+import { lineTags } from "./line-of-work.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 
 const MAX_CHANGED_FILES = 50; // a session that changed more reports none
@@ -261,21 +266,24 @@ export function transcriptTurns(objs) {
     const msg = o.message;
     if (!msg) continue;
     const ts = typeof o.timestamp === "string" ? o.timestamp : "";
+    // The row's uuid is the turn's msg_id in Conversations (loom-conversation.mjs), so the
+    // evidence row of a captured turn opens that turn.
+    const id = typeof o.uuid === "string" && o.uuid ? { msg_id: o.uuid } : {};
     if (o.type === "user") {
       if (Array.isArray(msg.content) && msg.content.some((b) => b && b.type === "tool_result")) {
         const img = toolImageTurn(msg.content);
-        if (img) out.push({ ...img, timestamp: ts });
+        if (img) out.push({ ...img, timestamp: ts, ...id });
         continue;
       }
       const content = contentText(msg.content).trim();
       if (!content || content.startsWith("<")) continue;
       if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
-      out.push({ role: "user", content, timestamp: ts });
+      out.push({ role: "user", content, timestamp: ts, ...id });
       continue;
     }
     if (o.type === "assistant" && Array.isArray(msg.content)) {
       const text = contentText(msg.content).trim();
-      if (text) out.push({ role: "assistant", content: text, timestamp: ts });
+      if (text) out.push({ role: "assistant", content: text, timestamp: ts, ...id });
     }
   }
   return out;
@@ -302,15 +310,14 @@ export function structuredPieces(sc) {
 
 /** The text the session's own Loom tool calls carried — every
  *  string argument of a `loom_*` tool_use (the value it wrote, the query it
- *  asked, the title it saved) and every result it got back — plus the memory
- *  keys those calls named. The extractor drops a fact that restates any of
+ *  asked, the title it saved) and every result it got back. The extractor
+ *  drops a fact that restates any of
  *  them: the tool already persisted or served that truth, and a re-extracted
  *  copy can only duplicate it or, after a later update in the same session,
  *  contradict it ("I prefer squash merges" written back after the key moved
  *  to rebase). Claude Code transcript shape; anything else yields nothing. */
 export function sessionToolEchoes(objs) {
   const values = [];
-  const keys = new Set();
   const loomIds = new Set();
   // Redact before the cut, so a clipped secret cannot slip past its pattern.
   const token = resolveToken();
@@ -324,7 +331,6 @@ export function sessionToolEchoes(objs) {
     if (Array.isArray(v)) return v.forEach((x) => walkArgs(x, depth + 1));
     if (typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
-        if (KEY_FIELDS.has(k) && typeof x === "string" && x.trim()) keys.add(x.trim());
         if (depth === 0 && ASK_FIELDS.has(k)) continue;
         walkArgs(x, depth + 1);
       }
@@ -352,9 +358,6 @@ export function sessionToolEchoes(objs) {
             : "";
       if (pieces.length) pieces.forEach(push);
       else push(text);
-      for (const m of String(text).matchAll(/"memory_key"\s*:\s*"([^"]{1,200})"/g)) {
-        if (!m[1].startsWith("chunk:")) keys.add(m[1]);
-      }
       continue;
     }
     const content = o && o.message && Array.isArray(o.message.content) ? o.message.content : [];
@@ -366,9 +369,6 @@ export function sessionToolEchoes(objs) {
       } else if (b.type === "tool_result" && loomIds.has(b.tool_use_id)) {
         const text = typeof b.content === "string" ? b.content : contentText(b.content);
         push(text);
-        for (const m of String(text).matchAll(/"memory_key"\s*:\s*"([^"]{1,200})"/g)) {
-          if (!m[1].startsWith("chunk:")) keys.add(m[1]);
-        }
       }
     }
   }
@@ -379,7 +379,7 @@ export function sessionToolEchoes(objs) {
     out.push(v);
     total += v.length;
   }
-  return { values: out, keys: [...keys].slice(0, 200) };
+  return { values: out };
 }
 
 function clip(text, max) {
@@ -411,7 +411,12 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
  *  whole payload bounded. The last MAX_CONTEXT_TURNS turns before the window
  *  (`opts.before`) ride as `last_messages`: read, not extracted again, so a
  *  reference to an earlier turn resolves. `defer: true` so the hook returns as
- *  soon as the request is queued; the extraction worker does the model work. */
+ *  soon as the request is queued; the extraction worker does the model work.
+ *  The tags carry the session's line of work (`opts.line`, else the hook's:
+ *  lib/line-of-work.mjs), so a fact the user tied to this branch or session is
+ *  stored with the branch and lineage it applies to. `opts.review` holds
+ *  capture review's fields (`captureFields` in lib/capture-review.mjs), sent
+ *  as they are. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -439,6 +444,7 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const message = (t) => {
     const m = { role: t.role, content: t.content };
     if (t.timestamp) m.timestamp = t.timestamp;
+    if (t.msg_id && t.msg_id.length <= MSG_ID_MAX) m.msg_id = t.msg_id;
     return m;
   };
   const messages = tail.map(message);
@@ -452,21 +458,15 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     run_id: sessionRunId(sessionId),
     messages,
     ...(context.length ? { last_messages: context } : {}),
-    extra_tags: [`source:${hookClient()}`, ...(scope.tags || [])],
+    extra_tags: [
+      `source:${hookClient()}`,
+      ...(scope.tags || []),
+      ...lineTags(opts.line ?? hookLine(payload), (v) => redactSecrets(v, token)),
+    ],
     observation_date: String(endedAt).slice(0, 10),
     defer: true,
-    // The keys this session's Loom tools served (the capture hook's stash);
-    // the extractor judges recall echoes against them.
-    // Plus the keys its Loom calls wrote or read, and the
-    // text those calls carried (`session_values`) — restating it is an echo.
-    ...recalledKeysField(opts.recalledKeys, opts.echoes && opts.echoes.keys),
+    // The text this session's Loom calls carried: restating it is an echo.
     ...(opts.echoes && opts.echoes.values && opts.echoes.values.length ? { session_values: opts.echoes.values } : {}),
+    ...opts.review,
   };
-}
-
-function recalledKeysField(recalled, echoed) {
-  const all = [...(Array.isArray(recalled) ? recalled : []), ...(Array.isArray(echoed) ? echoed : [])]
-    .map(String)
-    .filter(Boolean);
-  return all.length ? { recalled_keys: [...new Set(all)].slice(0, 200) } : {};
 }

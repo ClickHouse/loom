@@ -171,6 +171,55 @@ async def _validate_writer(client: Any, database: str) -> None:
         raise FeedInputError("unsupported feed record table engine; use a dedicated feed record")
 
 
+async def _work(
+    args: argparse.Namespace,
+    record: Any,
+    owner: str,
+    allowed: set[str],
+    open_repos: set[str],
+    application: Application | None,
+) -> dict[str, Any]:
+    """Run the command on the connected record and return what it prints."""
+    from server.tracker.app import github_feed as feed
+
+    scope = dict(org=args.org, owner_uuid=owner)
+    if args.feed_command == "init":
+        await feed.initialize(record, args.org, owner)
+        return {"initialized": True}
+    if args.feed_command == "configure":
+        await feed.configure(
+            record,
+            **scope,
+            repo=args.repo,
+            token=_configured_token(args, application),
+            allowed_repos=allowed,
+            provider_name=args.provider,
+            open_repos=open_repos,
+            max_pages=args.max_pages,
+            application=application,
+        )
+        return {"configured": True}
+    if args.feed_command == "documents":
+        return await feed.documents(
+            record, **scope, repo=args.repo, allowed_repos=allowed, rebuild=args.rebuild
+        )
+    if args.feed_command == "ignore":
+        return await feed.ignore(
+            record,
+            **scope,
+            add={"label": args.label, "login": args.login},
+            remove={"label": args.remove_label, "login": args.remove_login},
+        )
+    return await feed.sync(
+        record,
+        **scope,
+        repo=args.repo,
+        allowed_repos=allowed,
+        application=application,
+        say=_say,
+    )
+
+
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from types import SimpleNamespace
 
@@ -178,13 +227,12 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from server.core.ch import get_client, set_query_tag
     from server.insights.app.provider_command import model_command
     from server.settings import settings
-    from server.tracker.app import github_feed as feed
     from server.tracker.store import github_feed as store
 
     if not settings.tracker_org or args.org != settings.tracker_org:
         raise FeedInputError("feed organization must match the configured tracker organization")
     # Before any connection: a missing id or key file reads and writes nothing.
-    application = None if args.feed_command == "init" else _application(args)
+    application = _application(args) if args.feed_command in ("configure", "sync") else None
     set_query_tag(f"cli.tracker-feed.{args.feed_command}")
     deployment = get_client()
     record = None
@@ -206,33 +254,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 else:
                     endpoint, allowed, open_repos, _reader = await _registered(args)
                 record = await _connection(args, endpoint, deployment)
-                if args.feed_command == "init":
-                    await feed.initialize(record, args.org, owner)
-                    result: dict[str, Any] = {"initialized": True}
-                elif args.feed_command == "configure":
-                    await feed.configure(
-                        record,
-                        org=args.org,
-                        owner_uuid=owner,
-                        repo=args.repo,
-                        token=_configured_token(args, application),
-                        allowed_repos=allowed,
-                        provider_name=args.provider,
-                        open_repos=open_repos,
-                        max_pages=args.max_pages,
-                        application=application,
-                    )
-                    result = {"configured": True}
-                else:
-                    result = await feed.sync(
-                        record,
-                        org=args.org,
-                        owner_uuid=owner,
-                        repo=args.repo,
-                        allowed_repos=allowed,
-                        application=application,
-                        say=_say,
-                    )
+                result = await _work(args, record, owner, allowed, open_repos, application)
             except BaseException:  # Keep work failure through the owned record close.
                 if record is not None:
                     with suppress(BaseException):
@@ -294,8 +316,16 @@ def register_tracker_feed(sub: Any) -> None:
             "Import issues, pull requests and comments from an allowlisted repository "
             "into the tracker record"
         ),
+        "documents": (
+            "Show the issue documents of the feed; --rebuild composes them again from the "
+            "stored rows."
+        ),
+        "ignore": (
+            "Leave issues with these labels, and issues and comments by these logins, out "
+            "of the feed's documents. The tracker's own rows keep everything."
+        ),
     }
-    for name in ("init", "configure", "sync"):
+    for name in ("init", "configure", "sync", "documents", "ignore"):
         command = commands.add_parser(name, help=helps[name])
         command.add_argument(
             "--org",
@@ -328,6 +358,33 @@ def register_tracker_feed(sub: Any) -> None:
             command.add_argument(
                 "--insecure", action="store_true", help="Use HTTP for a private development record"
             )
+        elif name == "documents":
+            command.add_argument("--source", required=True, help="Name of the tracker source")
+            command.add_argument(
+                "--repo",
+                help=(
+                    "One repository in the source's allowlist; without it, every configured "
+                    "repository of the source"
+                ),
+            )
+            command.add_argument(
+                "--rebuild",
+                action="store_true",
+                help=(
+                    "Compose every document again from the stored rows, 500 issues at a "
+                    "time; a cut run resumes from its cursor"
+                ),
+            )
+        elif name == "ignore":
+            command.add_argument("--source", required=True, help="Name of the tracker source")
+            lists = {
+                "--label": "Ignore issues that carry this label; repeat for more",
+                "--login": "Ignore issues and comments by this login; repeat for more",
+                "--remove-label": "Take this label off the list; repeat for more",
+                "--remove-login": "Take this login off the list; repeat for more",
+            }
+            for flag, text in lists.items():
+                command.add_argument(flag, action="append", default=[], help=text)
         else:
             command.add_argument("--source", required=True, help="Name of the tracker source")
             command.add_argument(

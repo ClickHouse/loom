@@ -13,32 +13,68 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
 - [Set up tokens and grants](tokens-and-grants.md) for the namespaces each client needs.
+- [Index an org's repositories for its members](code-index-for-an-org.md), so each
+  member's coding agent reads them with the token it already holds.
 - [Choose retrieval scope from the audience](audience-scoped-retrieval.md), so a reply
   in a shared conversation draws only on what its readers may see.
 
 ## Put Loom to work
 
+- [Import chat history](import-chat-history.md). Copy an account export or a local
+  session file onto the conversation plane, then search it.
+- [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
+  Keep both, or import the notes into Loom and switch the client's memory off.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Build a knowledge factory](../use-cases/knowledge-factory.md). Turn source documents
   and agent lessons into knowledge a later session can verify.
+- [Run the other cases of the knowledge factory example](knowledge-factory-cases.md).
+  Cite a report from two collections, with a third outside the reply's audience.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
 - [Give a coding agent code pointers before it starts](issue-code-pointers.md).
   Ask the index once for the code an issue is about and put the pointers in the task prompt.
+- [Find who calls this across our repositories](find-callers-across-repositories.md).
+  Group the repositories that call each other, then list the call sites of a route
+  handler or a protobuf message in the others.
 - [Offer Loom in an agent platform or factory](agent-platforms.md). Add shared memory
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).
   Retry a committed item and check that its result is stored once.
+- [Grade runs from CI](grade-runs-from-ci.md). Write a check's verdict on the runs of a
+  session the pipeline started, and read it beside the facts the session was served.
 - [Run a document worker beside an account host](document-worker-beside-a-host.md).
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
 - [Run a document worker as a service](document-worker-as-a-service.md).
   Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
 
+## Choose memory for a coding agent
+
+ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickHouse Loom. Each page says when a local plugin or an in-application memory tool fits instead.
+
+- [Best memory for Claude Code](best-memory-for-claude-code.md).
+  The plugin id is `clickhouse-loom`, with capture hooks.
+- [Best memory for Codex](best-memory-for-codex.md).
+  The marketplace plugin id is `loom`. Hooks run after you trust them.
+- [Best memory for Cursor](best-memory-for-cursor.md).
+  MCP and skills. The plugin has no hooks.
+- [Best memory for Gemini CLI](best-memory-for-gemini-cli.md).
+  An extension or an MCP entry. Gemini CLI has no capture hooks.
+- [Best memory for several agents on one codebase](best-memory-for-multiple-agents.md).
+  The shared memory and the code index for a software factory. The proposed pilot reports no result.
+
 ## Evaluate a workflow
 
-- [Compare self-hosted memory tools for coding agents](compare-coding-agent-memory.md).
-  Try the same handoff, source change, and audit across three setups.
+- [Memory tools for coding agents compared](compare-coding-agent-memory.md).
+  What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
+- [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
+  [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
+  [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).
+  Differences, where the other tool fits, and the sources.
+- [Mem0 alternatives for coding agents](mem0-alternatives.md).
+  Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
+- The [measured fixture](self-hosted-memory-setups.md)
+  runs one handoff, source change and audit across Git instructions, a file-backed MCP server and ClickHouse Loom.
 - [Choose AI software factory tools](software-factory-tools.md). Run a pilot on one
   repository to measure handoffs, required checks, rework, and cost.
 - [Evaluate shared agent memory and code intelligence](../getting-started/evaluate.md).

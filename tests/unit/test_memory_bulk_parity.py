@@ -394,3 +394,88 @@ async def test_bulk_set_announces_its_rows_when_the_embedding_insert_fails(
         ("memory.written", "deploy_window"),
         ("memory.written", "user_dog_name"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory_type", ["fact", "episodic"])
+async def test_bulk_set_reads_the_namespace_write_config_once(
+    monkeypatch: pytest.MonkeyPatch, memory_type: str
+) -> None:
+    """The verdicts, the same-key marks and the in-batch supersessions of one call resolve
+    their policy and thresholds from one read of the namespace row (`loom.namespaces
+    FINAL`), whatever the number of entries, and also when no entry is searchable."""
+    from server.memory.app import conflicts
+    from server.memory.store import conflicts as conflicts_store
+    from server.settings import settings
+
+    ch = StubCH()
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    monkeypatch.setattr(conflicts, "get_client", lambda: ch)
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    reads: list[tuple[str, str]] = []
+
+    async def namespace_write_row(org: str, namespace: str, **_: Any) -> dict[str, Any]:
+        reads.append((org, namespace))
+        return {"default_conflict_policy": "newest_wins", "conflict_threshold": 0.9}
+
+    monkeypatch.setattr(conflicts_store, "namespace_write_row", namespace_write_row)
+    entries = [
+        _BulkSetEntry(
+            memory_key=f"capital_{i}",
+            memory_type=memory_type,
+            value=f"The capital of Atlantis is City{i}.",
+        )
+        for i in range(3)
+    ]
+    out = await mem_extract.handle_memory_bulk_set(_bulk_input(entries))
+    assert len(out.written) == 3
+    assert reads == [("test", "personal")]
+
+
+@pytest.mark.asyncio
+async def test_bulk_set_whose_namespace_row_read_fails_lets_each_step_read_its_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read of the namespace row fails no entry: each fact's check, the same-key
+    marks and the in-batch supersession read the policy themselves, and the same-key
+    supersession after the insert is left to read its own."""
+    from server.memory.app import conflicts, key_supersession
+    from server.memory.store import conflicts as conflicts_store
+    from server.settings import settings
+
+    ch = StubCH()
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    monkeypatch.setattr(conflicts, "get_client", lambda: ch)
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    reads: list[str] = []
+
+    async def namespace_write_row(org: str, namespace: str, **_: Any) -> dict[str, Any]:
+        reads.append(namespace)
+        if len(reads) == 1:
+            raise RuntimeError("the call's read fails")
+        return {"default_conflict_policy": "newest_wins", "conflict_threshold": 0.9}
+
+    monkeypatch.setattr(conflicts_store, "namespace_write_row", namespace_write_row)
+    checked: list[str] = []
+    read_policy = conflicts.namespace_conflict_policy
+
+    async def namespace_conflict_policy(org: str, namespace: str, *, ch: Any) -> str:
+        checked.append(namespace)
+        return await read_policy(org, namespace, ch=ch)
+
+    monkeypatch.setattr(conflicts, "namespace_conflict_policy", namespace_conflict_policy)
+    superseded: list[str | None] = []
+
+    async def supersede_same_key_rows(*, policy: str | None = None, **_: Any) -> int:
+        superseded.append(policy)
+        return 0
+
+    monkeypatch.setattr(key_supersession, "supersede_same_key_rows", supersede_same_key_rows)
+    entries = [
+        _BulkSetEntry(memory_key=f"capital_{i}", value=f"The capital of Atlantis is City{i}.")
+        for i in range(3)
+    ]
+    out = await mem_extract.handle_memory_bulk_set(_bulk_input(entries))
+    assert len(out.written) == 3
+    assert checked == ["personal"] * 5  # three facts, the marks, the in-batch supersession
+    assert superseded == [None]

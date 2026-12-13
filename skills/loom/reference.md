@@ -49,6 +49,14 @@ Memory types: `semantic` (default, embedded and searched), `episodic` and
 detected or declared `sensitivity: "high"` is never embedded and is read by
 key only.
 
+Repository rules: call `loom_op` with `op="memory.instructions_plan"`†,
+`namespaces` (the namespace you write), `repo` (the remote URL without
+credentials), `files` (the root instruction files as `{path, text}`, secrets
+removed), `target_path` (the file to edit, if not the default) and `client`.
+If `diff` is empty, change nothing. Otherwise write `new_text` only if the
+file still has the text you sent, show the diff, and never commit. Hiding
+merged rules from later sessions needs the Loom plugin or the CI workflow.
+
 ## Typed records — tables of facts with identity
 
 When the facts are rows (a PR by number, an alert by id, a service by name),
@@ -77,6 +85,7 @@ here and one short claim pointing at it in memory.
 | `knowledge.get`, `knowledge.outline`† | The full text; the table of contents or one section. |
 | `knowledge.synthesize`† | Run a task (a summary, an evidence sweep) over whole documents. |
 | `knowledge.list` | Inventory by tag or URI prefix. |
+| `knowledge.corrections.open`†, `knowledge.corrections.checkpoint`†, `knowledge.corrections.close`†, `knowledge.corrections.get`† | Investigate a reported or doubtful fact as one bounded record and end it with a change plan that cites its evidence; a person who administers the namespace accepts the plan. |
 
 ## Working memory — state you are told, not state you search for
 
@@ -146,7 +155,7 @@ yourself on any other call that takes one.
 | Op | Use it to |
 |---|---|
 | `conversation.append` | Store a turn of a thread (only when the namespace owner turned logging on; `stored: false` otherwise). Idempotent on `msg_id`. |
-| `conversation.search`†‡, `conversation.threads` | Find past turns; list threads. |
+| `conversation.search`†, `conversation.threads` | Find past turns; list threads. |
 | `session.brief_save`†, `session.brief_get`†, `session.brief_list`† | Save and restore the condensed state of one line of work for a later session or another agent. |
 
 Storing a turn does not create a memory; send the transcript to
@@ -241,5 +250,5 @@ facts stay in memory. `context.pack` loads it at session start.
 | Op | Use it to |
 |---|---|
 | `namespace.list_mine` | The namespaces your token reaches. |
-| `grants.create`, `grants.list` | Share a namespace with another agent or person (`grants.create`: admin); list the grants. |
+| `grants.invite`†, `grants.create`, `grants.list` | Add a person by login handle or email (`grants.invite`†, which grants at once or answers a link to pass on); share with a service account or an end user's `user:<id>`, or on a collection with a group, an agent or everyone (`grants.create`); both admin. List the grants. |
 | `erasure.request`, `erasure.status`†‡ | Erase everything about a user or subject, across every table that can hold memory content (org admin for a user, admin for a namespace). |

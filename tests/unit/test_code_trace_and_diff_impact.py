@@ -119,7 +119,7 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
     _, names, changes = _parse_unified_diff_full(_CONTEXT_DIFF)
     first, second = changes["pkg/m.py"]
     assert names["pkg/m.py"] == {"before", "other"}
-    assert first == Hunk(
+    assert first._replace(old_lines=()) == Hunk(
         "before",
         ((12, 13),),
         (Insertion(14),),
@@ -135,7 +135,7 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
         "-- a removed line that reads like a file header",
         "++ and its replacement",
     )
-    assert second == Hunk(
+    assert second._replace(old_lines=()) == Hunk(
         "other",
         ((41, 41),),
         (),
@@ -165,7 +165,9 @@ def test_a_hunk_sent_without_its_lines_changes_what_its_header_says() -> None:
     }
     # the same changes; only the hunks sent with their lines carry their text
     got = _parse_unified_diff_full(whole)[2]
-    assert {p: [h._replace(blocks=()) for h in hunks] for p, hunks in got.items()} == sent
+    assert {
+        p: [h._replace(blocks=(), old_lines=()) for h in hunks] for p, hunks in got.items()
+    } == sent
 
 
 def test_added_text_says_whether_it_decorates_or_continues_the_line_above() -> None:

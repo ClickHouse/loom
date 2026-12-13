@@ -70,6 +70,53 @@ describe("ProblemsBanner", () => {
     expect(screen.getByRole("listitem").getAttribute("data-severity")).toBe("error");
   });
 
+  it("folds a warning's problems under its headline, and opens a degraded deployment's", async () => {
+    const one = [{ code: "fake_llm", severity: "warn", message: "The LLM is fake.", fix: "Set it." }];
+    vi.stubGlobal("fetch", health({ status: "ok", problems: one }));
+    const { container, unmount } = await act(async () => render(<ProblemsBanner />));
+    const fold = container.querySelector("details");
+    expect(fold?.open).toBe(false);
+    // The headline opens it, and its marker is Click UI's chevron, not the browser's.
+    const summary = container.querySelector("summary") as HTMLElement;
+    expect(summary).toHaveClass("details-summary");
+    expect(summary.querySelector(".details-chevron svg")).not.toBeNull();
+    await act(async () => summary.click());
+    expect(fold?.open).toBe(true);
+    unmount();
+    invalidateShared();
+    vi.stubGlobal("fetch", health({ status: "degraded", problems: one }));
+    const again = await act(async () => render(<ProblemsBanner />));
+    expect(again.container.querySelector("details")?.open).toBe(true);
+  });
+
+  it("out-of-date checks raise no banner", async () => {
+    vi.stubGlobal(
+      "fetch",
+      health({
+        status: "ok",
+        problems: [
+          {
+            code: "out_of_date_checks_pr_history_off",
+            severity: "info",
+            message:
+              "unavailable: out-of-date checks — 2 repositories whose memories name a PR or issue: PR history is off",
+            fix: "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true",
+          },
+          {
+            code: "out_of_date_checks_no_github_token",
+            severity: "info",
+            message: "partial: out-of-date checks — 1 repository whose memories name a PR or issue: no GitHub token",
+            fix: "the Loom operator sets LOOM_CODE_GITHUB_TOKEN (or the entry's github_token)",
+          },
+        ],
+      }),
+    );
+    await act(async () => {
+      render(<ProblemsBanner />);
+    });
+    expect(screen.queryByTestId("problems-banner")).not.toBeInTheDocument();
+  });
+
   it("renders nothing when the server reports no problems", async () => {
     vi.stubGlobal("fetch", health({ status: "ok", problems: [] }));
     await act(async () => {

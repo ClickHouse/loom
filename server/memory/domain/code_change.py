@@ -57,6 +57,9 @@ STATE_RANK: dict[str, int] = {s: i for i, s in enumerate(get_args(CodeState))}
 LOCATED: tuple[str, ...] = ("fresh", "moved", "changed")
 # what a read shows for a memory that names a file and shows no link: no link state
 UNLINKED: Literal["unlinked"] = "unlinked"
+# what a code answer's lesson shows, on a branch the links were not checked against, for a
+# memory trunk's check found `fresh` or `moved`: that check vouches for no code there
+UNCHECKED: Literal["unknown"] = "unknown"
 # what a reply says once of the memories it serves: of an unlinked one, and of a linked one
 NOT_COMPARED = "Loom shows no code comparison for memories marked unlinked"
 INDEXED = "code_state and rev describe the repository as indexed, not your checkout"

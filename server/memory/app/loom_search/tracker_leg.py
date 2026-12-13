@@ -308,15 +308,15 @@ async def _similar_section(
 
 def tracker_text_lines(section: dict[str, Any] | None, top_k: int = TRACKER_LEG_TOP_K) -> list[str]:
     """The text block's opening lines for a `qa` section: the verdict in one
-    sentence, then the items. Empty when there is no section."""
+    sentence, then the items. Empty when there is no section, or a general search
+    section whose every row a knowledge hit stands for (`duplicate_dropped`)."""
     if not section:
         return []
     if section.get("mode") == "search":
-        return [
-            "Related tracker issues and pull requests:",
-            *_item_lines((section.get("results") or [])[:top_k]),
-            "",
-        ]
+        rows = (section.get("results") or [])[:top_k]
+        if not rows:
+            return []
+        return ["Related tracker issues and pull requests:", *_item_lines(rows), ""]
     verdict = section.get("verdict") or "none"
     read = " + ".join(section.get("namespaces") or []) or "the tracker record"
     items = section.get("results") or []

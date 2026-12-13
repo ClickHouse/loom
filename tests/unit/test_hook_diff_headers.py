@@ -85,7 +85,9 @@ def test_the_server_reads_the_same_ranges_and_names(tmp_path: Path) -> None:
     # the same ranges, names and changes; only the whole diff's hunks carry their lines
     whole = _parse_unified_diff_full(diff)
     assert (ranges, names) == whole[:2]
-    assert changes == {p: [h._replace(blocks=()) for h in hs] for p, hs in whole[2].items()}
+    assert changes == {
+        p: [h._replace(blocks=(), old_lines=()) for h in hs] for p, hs in whole[2].items()
+    }
     # the first hunk replaces old line 10, the new file's hunk inserts at its top
     assert changes["src/a.cpp"][0].removed == ((10, 10),)
     assert [ins.after for ins in changes["n.py"][0].inserted] == [0]

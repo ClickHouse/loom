@@ -281,25 +281,30 @@ impl Client {
         filename: impl Into<String>,
         options: KnowledgeUploadOptions,
     ) -> Result<CallResult<KnowledgeUploadOutput>, CallFailure> {
+        let client = self.admitted_client()?;
+        let permit = client.run_permit()?;
         let (org, namespace) = self.file_scope()?;
         let filename = filename.into();
+        let lease = permit.clone();
         let (data, sha256) = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             let sha256 = format!("{:x}", Sha256::digest(&data));
             (data, sha256)
         })
         .await
         .map_err(Error::FileTask)?;
-        self.request_json_with_options(
-            RouteRequest::post("/v1/knowledge.upload")
-                .query("org", org)
-                .query("namespace", namespace)
-                .query("filename", filename)
-                .query("content_type", options.content_type)
-                .query("sha256", sha256)
-                .bytes("application/octet-stream", data),
-            CallOptions::default(),
-        )
-        .await
+        client
+            .request_json_with_options(
+                RouteRequest::post("/v1/knowledge.upload")
+                    .query("org", org)
+                    .query("namespace", namespace)
+                    .query("filename", filename)
+                    .query("content_type", options.content_type)
+                    .query("sha256", sha256)
+                    .bytes("application/octet-stream", data),
+                CallOptions::default(),
+            )
+            .await
     }
 
     /// Download the stored original, or the server's Markdown for a text document.
@@ -365,9 +370,12 @@ impl Client {
         path: impl AsRef<Path>,
         options: FileIngestOptions,
     ) -> Result<CallResult<KnowledgeIngestStatusOutput>, CallFailure> {
-        let (job, mut context) = self.start_file(path.as_ref().to_owned(), &options).await?;
+        let client = self.admitted_client()?;
+        let (job, mut context) = client
+            .start_file(path.as_ref().to_owned(), &options)
+            .await?;
         context.phase = "wait".into();
-        match self
+        match client
             .knowledge_wait_for_ingest_with_options(
                 &job.data.ingestion_id,
                 IngestWaitOptions::default().timeout(options.timeout),
@@ -401,7 +409,9 @@ impl Client {
         path: impl AsRef<Path>,
         options: FileIngestOptions,
     ) -> Result<CallResult<KnowledgeIngestOutput>, CallFailure> {
-        self.start_file(path.as_ref().to_owned(), &options)
+        let client = self.admitted_client()?;
+        client
+            .start_file(path.as_ref().to_owned(), &options)
             .await
             .map(|(job, _)| job)
     }
@@ -411,6 +421,7 @@ impl Client {
         path: PathBuf,
         options: &FileIngestOptions,
     ) -> Result<(CallResult<KnowledgeIngestOutput>, IngestContext), CallFailure> {
+        let permit = self.run_permit()?;
         let mut context = IngestContext::new("prepare");
         let checked = (|| {
             options.validate()?;
@@ -421,18 +432,25 @@ impl Client {
         let filename = checked.map_err(|error| context.fail(error.into()))?;
         let source_uri = options.source_uri.clone();
         let title = options.title.clone();
-        let (read_path, source_uri, title) =
-            tokio::task::spawn_blocking(move || prepare(path, source_uri, title))
-                .await
-                .map_err(Error::FileTask)
-                .and_then(|result| result)
-                .map_err(|error| context.fail(error.into()))?;
+        let lease = permit.clone();
+        let (read_path, source_uri, title) = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            prepare(path, source_uri, title)
+        })
+        .await
+        .map_err(Error::FileTask)
+        .and_then(|result| result)
+        .map_err(|error| context.fail(error.into()))?;
         context.phase = "read_file".into();
-        let data = tokio::task::spawn_blocking(move || std::fs::read(read_path))
-            .await
-            .map_err(Error::FileTask)
-            .and_then(|result| result.map_err(Error::FileIo))
-            .map_err(|error| context.fail(error.into()))?;
+        let lease = permit.clone();
+        let data = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            std::fs::read(read_path)
+        })
+        .await
+        .map_err(Error::FileTask)
+        .and_then(|result| result.map_err(Error::FileIo))
+        .map_err(|error| context.fail(error.into()))?;
         context.phase = "upload".into();
         let upload = self
             .knowledge_upload_with_options(data, filename, KnowledgeUploadOptions::default())
@@ -467,6 +485,7 @@ impl Client {
         ingestion_id: &str,
         options: IngestWaitOptions,
     ) -> Result<CallResult<KnowledgeIngestStatusOutput>, CallFailure> {
+        let client = self.admitted_client()?;
         let mut context = IngestContext::new("wait");
         context.ingestion_id = Some(ingestion_id.to_owned());
         if options.poll_interval.is_zero() {
@@ -474,7 +493,7 @@ impl Client {
         }
         let start = Instant::now();
         loop {
-            let result = self
+            let result = client
                 .knowledge_ingest_status_with_options(
                     KnowledgeIngestStatusInput::new(ingestion_id),
                     CallOptions::default(),

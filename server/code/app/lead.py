@@ -141,9 +141,9 @@ LEAD_KINDS = frozenset(
         "type",
     }
 )
-# The `unread` kind `degraded` lists: a fixed server-side bound (the lead's share of the
-# pool, or a full pool) left the leg unread. A failed leg is noted with the error `_answer`
-# returns; every other kind is a limit working, not a fallback.
+# The `unread` kind `degraded` lists: a fixed server-side bound (the lead's pool slots, or a
+# full pool) left the leg unread. A failed leg is noted with the error `_answer` returns;
+# every other kind is a limit working, not a fallback.
 _DEGRADED = frozenset({"busy"})
 
 
@@ -164,7 +164,7 @@ def call_slots() -> int:
 
 @functools.cache
 def _slots() -> ch.BestEffortSlots:
-    """The lead's share of the pool, sized once: the pool's size is read at startup."""
+    """The lead's pool slots, sized once: the pool's size is read at startup."""
     return ch.BestEffortSlots(limit=lead_slots())
 
 
@@ -466,7 +466,9 @@ LEGS: dict[str, tuple[str, Query, Callable[[Any, View | None], dict[str, Any]]]]
 
 
 def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
-    """op -> (input model, handler) for the legs."""
+    """op -> (input model, handler) for the legs. code.callers runs no check for the
+    repository groups not searched: the compact entry carries no cause that would name
+    one, and the check's reads would share the legs' claim and wall."""
     from server.code.api.models_history import CodeSymbolHistoryInput
     from server.code.api.models_symbol import CodeCallersInput
     from server.code.api.models_testing import CodeCoverageClaimInput
@@ -475,7 +477,10 @@ def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
     from server.code.app.symbol_history import handle_code_symbol_history
 
     return {
-        "code.callers": (CodeCallersInput, handle_code_callers),
+        "code.callers": (
+            CodeCallersInput,
+            functools.partial(handle_code_callers, check_unsearched=False),
+        ),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.symbol_history": (CodeSymbolHistoryInput, handle_code_symbol_history),
     }

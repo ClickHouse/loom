@@ -11,15 +11,19 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+
+from server.memory.api.models_common import IdentityName
+from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.use_guidance import UseGuidance
 
 
 class ProcedureAddInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Procedure name; the memory key is `procedure_<slug of name>`, so the same name rewrites it.
     name: str = Field(min_length=1, max_length=128)
@@ -54,8 +58,8 @@ class ProcedureMatchInput(BaseModel):
     org: str
     namespace: str
     agent: str = "*"  # default fan-out — procedures from any agent in scope
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # The state the agent is in; compared against each procedure's stored situation.
     situation: str = Field(min_length=1)
@@ -93,12 +97,17 @@ class ProcedureMatchInput(BaseModel):
     # goal match with the wrong precondition cannot win. Omitted, matching
     # is by situation alone.
     goal: str | None = Field(default=None, max_length=2048)
+    # Not on the wire: the line of work context.pack or memory.stack serves
+    # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
+    # off it is not matched. None (procedure.match itself) matches every one.
+    _serve_line: ServeLine | None = PrivateAttr(default=None)
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]
 
 
 class _ProcedureMatch(BaseModel):
+    use_guidance: UseGuidance | None = None
     name: str
     situation: str  # the stored situation that matched
     steps: list[str]
@@ -158,8 +167,8 @@ class ProcedureListInput(BaseModel):
     org: str
     namespace: str
     agent: str = "*"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Only procedures whose key starts with `procedure_` + this; "" lists all.
     prefix: str = ""
@@ -186,8 +195,8 @@ class ProcedureRecordRunInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure that was run (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
@@ -223,8 +232,8 @@ class ProcedureEvolveInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure to evolve (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
@@ -319,8 +328,8 @@ class ProcedureReviseInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure to revise (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
@@ -331,6 +340,13 @@ class ProcedureReviseInput(BaseModel):
     reason: str = Field(default="", max_length=1024)
     # Propose a topology the gate already rejected anyway.
     force: bool = False
+    # Not on the wire: the `source_trace` of the row version this revision writes, set
+    # by the accept of a correction plan. A private attribute is no field, so no
+    # transport sets it.
+    _trace: str = PrivateAttr(default="")
+    # Not on the wire, and set by the same accept: the digest of the graph the revision
+    # was written against. The revision is refused when the procedure serves another.
+    _if_digest: str = PrivateAttr(default="")
 
 
 class ProcedureReviseOutput(BaseModel):
@@ -363,8 +379,8 @@ class ProcedureForkInput(BaseModel):
     org: str
     namespace: str  # target (the request namespace; WRITER enforced by the op)
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Namespace to copy from; the caller needs read access to it.
     from_namespace: str = Field(min_length=1)
@@ -395,8 +411,8 @@ class ProcedureLocateInput(BaseModel):
     org: str
     namespace: str
     agent: str = "*"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure the agent is following (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)

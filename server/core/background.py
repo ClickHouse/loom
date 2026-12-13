@@ -7,12 +7,13 @@ flusher or worker that a request happens to start and that then lives for
 the process: every write it makes for the next hour carries that one
 request's `log_comment`, request id and auth context.
 
-`detached_task` is `create_task` with a fresh `contextvars.Context()`, so a
-task started this way belongs to the process, not to the request that
-happened to start it. A deferred task keeps the request's context but not
-its ClickHouse best-effort block (`server.core.ch.shared_context`): it
-outlives the block, so it takes neither the block's share of the pool nor
-its deadline.
+`detached_task` is `create_task` with a fresh `contextvars.Context()`, so a task started
+this way belongs to the process, not to the request that happened to start it. A deferred
+task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_share()` or
+`stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
+takes neither the block's slots nor a `best_effort()` block's deadline. Nor does it wait for
+Postgres as the request does (`server.core.pg.leave_request`): it runs after the response,
+where a short wait would only fail work nobody retries.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task
@@ -64,16 +65,19 @@ def create_deferred_task[T](
 def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
     """Schedule `coro` on the running loop with an empty context: no query
     tag, no request id, no auth, no capture level inherited from the caller.
-    For process-lifetime tasks only; a per-request write is `create_deferred_task` or
-    `TaskSet.spawn`, which keep the request's context outside a best-effort block (a bare
-    `create_task` would keep the block too)."""
+    For a task that belongs to no request: a process-lifetime loop, or a read shared by
+    every caller. A per-request write is `create_deferred_task` or `TaskSet.spawn`, which
+    keep the request's context outside a best-effort block (a bare `create_task` would keep
+    the block too)."""
     return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.Context())
 
 
 def _outside_lane() -> contextvars.Context:
-    from server.core.ch import shared_context  # imported here: ch loads the driver
+    # Imported here: ch loads the driver.
+    from server.core import pg
+    from server.core.ch import shared_context
 
-    return shared_context()
+    return pg.leave_request(shared_context())
 
 
 async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
