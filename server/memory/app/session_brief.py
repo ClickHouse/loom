@@ -195,10 +195,10 @@ async def _revise_from_events(
     model to call (no real model, `use_llm` false, or the org's model calls
     switched off before the first window was revised) the answer is None and
     nothing is written. An org switched off later keeps the windows already
-    revised and stops there, like a failed window. When every window's call
-    failed, was held by an unread switch or did not parse, it raises
-    BackendUnavailableError: a save of events alone is refused (503) so the
-    client sends them again, and one with the agent's sections saves those."""
+    revised and stops there, like a failed window. Under a policy, when every
+    window's call failed, was held by an unread switch or did not parse, it
+    raises BackendUnavailableError: a save of events alone is refused (503) so
+    the client sends them again, and one with the agent's sections saves those."""
     budget = int(settings.session_brief_window_chars)
     windows = sb.split_windows(
         list(inp.events), budget * 3, max(1, int(settings.session_brief_max_windows))

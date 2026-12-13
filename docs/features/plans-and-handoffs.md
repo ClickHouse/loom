@@ -44,11 +44,11 @@ repository until the file leaves the trunk's tree.
 A session brief is the plan of one line of work. Its sections are the plan's parts: `goal`, `status`,
 `verification` (the last check and its result), `next_steps`, `open_questions`, `decisions` (each with why),
 `dead_ends` (each with why not), `done`, `files`, `constraints` and `pointers`. A save of `sections` replaces
-`goal`, `status`, `verification`, `open_questions`, `next_steps` and `files` when it fills them and keeps the
-ones it leaves empty. It keeps the first 8 next steps, 8 open questions and 15 files and drops the rest. It
-merges `constraints` and `pointers` into the stored lists, newest first, keeping up to 8 constraints and 10
-pointers, so a shorter list removes none. It appends to `decisions`, `dead_ends` and `done`. Every revision is
-kept.
+the state sections it fills, keeps the ones it leaves empty, merges `constraints` and `pointers` into the
+stored lists and appends to `decisions`, `dead_ends` and `done`
+([revising a brief](conversations-and-sessions.md#session-briefs)). Leaving a constraint or pointer out of a
+save does not remove it. Past the cap the oldest stored ones drop, and no save removes a constraint or pointer
+on purpose. Every revision is kept.
 
 Keep a plan under a key of its own, such as `plan/ledger-move`, and pass that key to the `loom-session`
 skill, which otherwise saves to the branch's brief, `auto/<project>/<branch>`. The plugins' compaction and
@@ -65,10 +65,10 @@ no model to revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM` off, or 
   namespace records.
 - **Shared by several worktrees or agents.** The default key holds the checkout's directory name and branch,
   so two worktrees get two briefs, while a key you name is one brief that every session in the namespace can
-  read and revise. `LOOM_SESSION_BRIEF_KEY` sends the plugins' automatic saves to another key; leave it unset
-  so they stay off the plan's key. A `session.brief_save` call from the SDK or over HTTP that passes
-  `if_revision` with the revision you read is refused with 409 when another save has landed since; the
-  skill's saves carry none ([a brief is not a lock](#limits)).
+  read and revise. `LOOM_SESSION_BRIEF_KEY` sends the plugins' automatic saves to another key; never point it
+  at the plan's key. A `session.brief_save` call from the SDK or over HTTP that passes `if_revision` with the
+  revision you read is refused with 409 when another save has landed since; the skill's saves carry none
+  ([a brief is not a lock](#limits)).
 
 ```python
 from loom import Agent
@@ -148,12 +148,11 @@ unavailable ([hand off a revision](conversations-and-sessions.md#hand-off-a-revi
 - **The project is the directory name.** The note's block and the default brief key use the base name of the
   git toplevel (`LOOM_PROJECT_NAME` overrides it). Two checkouts with the same directory name share one note
   when the same agent works them in one namespace, and the last write wins.
-- **Briefs are bounded.** A rendered brief stays under about 12,000 characters and each list section has a
-  cap, so the oldest decisions and done items fall off a long-running plan.
-- **A brief is not a lock.** `if_revision` refuses a save when another save has landed since its read, but
-  two saves that read the same revision at the same moment both pass, both store the next revision, and one
-  replaces the other. When a model revises a save's `events`, it runs between the check and the insert,
-  which widens that window to seconds.
+- **Briefs are bounded.** Each list section has a cap
+  ([session limits](conversations-and-sessions.md#limits)), so the oldest decisions and done items fall off a
+  long-running plan.
+- **A brief is not a lock** ([session limits](conversations-and-sessions.md#limits)). When a model revises a
+  save's `events`, it runs between the `if_revision` check and the insert, which widens the race to seconds.
 - **Automatic saves follow recording.** With conversation recording off for the namespace, the plugins'
   compaction and session-end saves store nothing. A save the person asks for is stored.
 - **Keys under a bounded token.** Under a token bounded to one user or session, a brief key is that owner's
