@@ -59,7 +59,7 @@ _PROTO_KINDS = frozenset(
     {lang_proto.KIND_MESSAGE, lang_proto.KIND_ENUM, lang_proto.KIND_SERVICE, lang_proto.KIND_RPC}
 )
 _THRIFT_NAMESPACE_RE = re.compile(r"^[^\S\n]*namespace[^\S\n]+([\w.*]+)[^\S\n]+([\w.]+)", re.M)
-_MAX_THRIFT_SCOPES = 4
+_MAX_THRIFT_SCOPES = 4  # not a setting: namespaces a definition's rows are keyed under
 _SCHEMA_BLOCK_RE = re.compile(r"\bschema\s*(?:@\w+\s*(?:\([^()]*\)\s*)?)*\{([^{}]*)\}")
 _ROOT_PAIR_RE = re.compile(r"\b(query|mutation|subscription)\s*:\s*([_A-Za-z]\w*)")
 _GQL_NAME_RE = re.compile(r"[_A-Za-z]\w*")

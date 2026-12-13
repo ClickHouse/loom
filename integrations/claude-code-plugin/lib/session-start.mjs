@@ -13,7 +13,7 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
-import { tokensOf } from "./attention.mjs";
+import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
@@ -60,14 +60,34 @@ export function recallFollows(env = process.env, client = hookClient(process.arg
   return ownsMcpEntry(env, client) || client === "codex";
 }
 
+/** Since when the start pack counts the memories kept for a session or branch that
+ *  ended (`scoped_ended_since`), in ms: when it last answered that count in this scope
+ *  (`scopedEndedAnswered`), or a week ago if it never did; 0 while that was less than a
+ *  week ago, so the count is asked once a week. */
+export function scopedEndedSince(scopeKey, { now = Date.now(), durable = durableStateDir() } = {}) {
+  const asked = weeklyShownAt("scoped-ended", { scopeKey, durable });
+  if (!asked) return now - WEEK_MS;
+  return now - asked >= WEEK_MS ? asked : 0;
+}
+
+/** Record that the start pack answered the ended count (`scoped_ended`), whether its line
+ *  printed, folded into "Also waiting" or was not due for none ended. An older server,
+ *  or a count it could not read, answers no field: the next start asks again. */
+export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), durable = durableStateDir() } = {}) {
+  if (!scopedEnded) return;
+  const count = Number(scopedEnded.count);
+  markWeekly("scoped-ended", { scopeKey, count: Number.isSafeInteger(count) ? count : 0, now, durable });
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
  *  session ("" when none); `bookmark: false` asks for no project's bookmark;
  *  `recallAhead` leaves the search to the prompt recall: with no query a
- *  startup pack lists pinned and recent memories, and matches no procedure. */
+ *  startup pack lists pinned and recent memories, and matches no procedure.
+ *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`. */
 export function startPackBody(
   scope,
   payload,
-  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false } = {},
+  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false, endedSince = 0 } = {},
 ) {
   const sessionId = payload.session_id || "";
   const body = {
@@ -89,6 +109,7 @@ export function startPackBody(
     // The session's own id and the run hook's run id (sessionRunId), so
     // the primer's exposure row joins the session's judged outcome.
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
+    ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
   };
   if (wantsRuns(env)) {
     body.include_runs = true;
@@ -361,12 +382,12 @@ export function localFirstBlock(asOf, scopeLine = "") {
  *  not been fetched for `code_fetch_stale_after_seconds`
  *  (`status.fetch_overdue`), "" for a fresh one. Information, as in
  *  `codeArbitration`: it names the fetch time and does not send the model to
- *  grep. */
+ *  grep; the code hook already runs every file changed since the indexed commit. */
 export function staleMirrorLine(status) {
   if (!status || status.fetch_overdue !== true) return "";
   return (
-    `Its mirror was last fetched at ${fetchedAt(status)}, so the index may be BEHIND this checkout: ` +
-    "name the indexed commit when you report from it, and grep only files with your own uncommitted changes."
+    `Its mirror was last fetched at ${fetchedAt(status)}, so commits since then are not in the index: ` +
+    "name the indexed commit when you report from it. The code hook answers only for files unchanged since that commit."
   );
 }
 
@@ -395,7 +416,8 @@ const CODE_ARBITRATION =
   "- Explicit local-tool requests, uncommitted changes and unindexed files: use local grep/Read. " +
   "A code question quoting an identifier or error is still a code investigation. If Loom is " +
   "unavailable or abstains, use a targeted local lookup and name the limitation.\n" +
-  "- The index is master; this checkout may be behind it. For unchanged files, report the index's path:line.\n";
+  "- The code hook answers a read or search only for files unchanged since the indexed commit; files this " +
+  "checkout changed run locally. For unchanged files, report the index's path:line.\n";
 
 /** The arbitration block for this session. When the entry's
  *  mirror has not been fetched for `code_fetch_stale_after_seconds`
@@ -409,11 +431,11 @@ export function codeArbitration(status) {
   return CODE_ARBITRATION.replace(
     "# Loom code index: this repository is indexed (per-merge fresh).\n",
     `# Loom code index: this repository is indexed, but its mirror was last fetched at ${when} — ` +
-      "the index may be BEHIND this checkout.\n",
+      "commits since then are not in the index.\n",
   ).replace(
-    /- The index is master; this checkout may be behind it\.[^\n]*\n/,
+    /- The code hook answers a read or search only for files unchanged since the indexed commit;[^\n]*\n/,
     `- The index holds the code as of that fetch (${when}); its lag reads 0 only because nothing ` +
-      "fetched. For files you have not modified, report the index's path:line and name its commit; " +
-      "grep only files with your own uncommitted changes.\n",
+      "fetched. The code hook answers only for files unchanged since that commit; for those, report the " +
+      "index's path:line and name its commit.\n",
   );
 }

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
 from server.memory.app import event_ref_reads, instructions, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
+from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
 from server.memory.app.event_ref_reads import Marked
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12, marker_for
@@ -81,6 +83,10 @@ class World:
     embed_error: Exception | None = None
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
     same: set[str] = field(default_factory=set)
+    # text -> its cosine with the shared vector of `same`
+    near: dict[str, float] = field(default_factory=dict)
+    # The calibration the plan resolves for every namespace; None: calibration is off.
+    calibration: CalibrationResult | None = None
     embedded: list[list[str]] = field(default_factory=list)
     served_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
@@ -250,13 +256,26 @@ class World:
         self.embedded.append(list(texts))
         if self.embed_error is not None:
             raise self.embed_error
-        # One axis per distinct text, one shared axis for the texts in `same`.
+        # One axis per distinct text, one shared axis (0) for the texts in `same`; a text
+        # in `near` leans toward the shared axis by its cosine.
         axes = {t: n + 1 for n, t in enumerate(dict.fromkeys(texts))}
         size = len(axes) + 1
-        return [
-            [1.0 if (0 if t in self.same else axes[t]) == n else 0.0 for n in range(size)]
-            for t in texts
-        ]
+
+        def vector(t: str) -> list[float]:
+            v = [0.0] * size
+            if t in self.same:
+                v[0] = 1.0
+            elif t in self.near:
+                v[0] = self.near[t]
+                v[axes[t]] = math.sqrt(1.0 - self.near[t] ** 2)
+            else:
+                v[axes[t]] = 1.0
+            return v
+
+        return [vector(t) for t in texts]
+
+    async def resolve_calibration(self, org: str, ns: str) -> CalibrationResult | None:
+        return self.calibration
 
     async def row_reach(self, org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
         return None if ns in self.unverified else ns in self.readable
@@ -289,6 +308,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(plan_module, "namespace_is_own", own)
     monkeypatch.setattr(plan_module, "_resolve_threshold", threshold)
+    monkeypatch.setattr(plan_module, "resolve_calibration", w.resolve_calibration)
     monkeypatch.setattr(instructions, "row_reach", w.row_reach)
     monkeypatch.setattr(instructions, "request_narrowed", lambda: w.scope.narrowed)
     monkeypatch.setattr(
@@ -787,6 +807,36 @@ async def test_close_listed_not_added_and_only_close_reason(world: World) -> Non
     close = out.close[0]
     assert (close.line, close.line_text, close.applied) == (1, f"- {RULE}", False)
     assert (out.added, out.reason, out.unavailable) == ([], "only_close", [])
+
+
+@pytest.mark.parametrize(
+    ("close_cut", "listed_close"),
+    [
+        (0.6, True),  # the calibration's cut, derived from rule lines
+        (0.0, False),  # a calibration published before the cut: the conflict gate
+        (None, False),  # calibration off: the conflict gate
+    ],
+)
+async def test_close_cut_comes_from_the_calibration_before_the_conflict_gate(
+    world: World, monkeypatch: pytest.MonkeyPatch, close_cut: float | None, listed_close: bool
+) -> None:
+    async def conflict_gate(org: str, ns: str, memory_type: str | None = None) -> float:
+        return 0.82
+
+    monkeypatch.setattr(instructions_plan, "_resolve_threshold", conflict_gate)
+    if close_cut is not None:
+        world.calibration = replace(
+            derive_thresholds([0.8], [0.5], [0.1], embedder_model="m"),
+            instruction_close_threshold=close_cut,
+        )
+    world.fake_embedder = False
+    reworded = "Checks have to pass before anything is pushed."
+    world.memory(1, reworded)
+    world.same = {RULE}
+    world.near = {reworded: 0.65}
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert [c.memory_id for c in out.close] == ([mid(1)] if listed_close else [])
+    assert added_ids(out) == ([] if listed_close else [mid(1)])
 
 
 async def test_embedder_down_line(world: World) -> None:

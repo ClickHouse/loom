@@ -14,14 +14,16 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import Callable, Collection, Mapping
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import org_quota, pg
+from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.core.vectors import codes_state
@@ -43,10 +45,12 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertOutput,
     _KnowledgeBulkDeleteResult,
     _KnowledgeBulkEntry,
+    _KnowledgeBulkEntryOutcome,
     _KnowledgeBulkEntryResult,
+    _KnowledgeEntryRefusal,
 )
-from server.knowledge.app import chunk_writes, document_gate
-from server.knowledge.domain import access_list, source_fields
+from server.knowledge.app import chunk_writes, datasets, document_gate, source_claims
+from server.knowledge.domain import access_list, mark_notes, source_fields, write_outcome
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.sources import (
@@ -56,8 +60,11 @@ from server.knowledge.domain.sources import (
     source_metadata,
     source_tags,
 )
+from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.observability.otel import traced
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -67,6 +74,12 @@ if TYPE_CHECKING:
     from server.embedding import Embedder
     from server.knowledge.store.chunks import ChunkInsertRow
     from server.knowledge.store.documents import DocumentInsertRow, DocumentRow
+
+# The routes of a text write: an upsert retires the earlier versions' chunks, an add
+# keeps them under the ClickHouse authority.
+TextRoute = Literal["knowledge.add", "knowledge.upsert"]
+# A write's original: (blob_path, blob_size, blob_content_type, original_filename).
+_Original = tuple[str, int, str, str]
 
 
 def authorship(
@@ -152,8 +165,6 @@ async def _drop_own_chunks(
     from, so its text and author do not outlive the erasure. The index rows the write
     put in first are then removed: a namespace whose method is `hnsw` is asked to build
     its index again, and one with no index loses its partitions of the index table."""
-    from server.knowledge.store import chunks as knowledge_repo
-
     if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
         try:
             await knowledge_repo.delete_versions(org, namespace, own)
@@ -186,8 +197,6 @@ async def _retire_orphans(
     first write's still to commit, which keeps its chunks; one that fails retires its own.
     The age is LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS, never less than an ingest
     pass and a margin for clock skew, the longest a writer holds chunks before its row."""
-    from server.knowledge.store import chunks as knowledge_repo
-
     if not source_uris:
         return {}
     age_s = max(
@@ -202,66 +211,53 @@ async def _retire_orphans(
 
 
 async def _retire_leftovers(
-    org: str, namespace: str, source_uri: str, *, operation: str, below: int | None = None
+    org: str, namespace: str, source_uri: str, *, below: int | None = None
 ) -> int | None:
-    """Retire a deleted document's leftover chunks, under the source's claim, which
-    restore holds from its read to its write-back, read again under it (the caller's
-    reads are sequentially consistent): one restored or written again meanwhile is live
-    then, keeps them, and this answers None. They go up to its version (a write that
-    inserted newer chunks and has not committed keeps them), or with `below` only the
-    versions older than that one, stamped at its delete as its tombstone retires them:
-    under the Postgres authority that retirement may still be owed, and restore finds
-    the delete by that stamp. Answers how many it retired. A claim another write holds
-    answers a retryable 503. A source with no document row is `_retire_orphans`'s."""
-    from server.knowledge.app import ingest_run
-    from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
-
-    async with ingest_run.claim_source(org, namespace, source_uri) as held:
-        if not held:
-            raise BackendUnavailableError(
-                "another write of this source holds it", operation=operation
-            )
-        doc = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
-        if doc is None or doc.superseded_at is None:
-            return None  # restored or written since
-        before = doc.version + 1 if below is None else below
-        counts = await knowledge_repo.count_active_by_uri(
-            org, namespace, [source_uri], before_version=before
-        )
-        await knowledge_repo.mark_doc_superseded(
-            org, namespace, source_uri, before_version=before, when=doc.superseded_at
-        )
+    """Retire a deleted document's leftover chunks, under the source's claim, which the
+    delete holds (as restore holds it from its read to its write-back), read again under
+    it (the caller's reads are sequentially consistent): one a writer that takes no claim
+    (an older build's) wrote again meanwhile is live then, keeps them, and this answers
+    None. They go up to its version (a write that inserted newer chunks and has not
+    committed keeps them), or with `below` only the versions older than that one, stamped
+    at its delete as its tombstone retires them: under the Postgres authority that
+    retirement may still be owed, and restore finds the delete by that stamp. Answers how
+    many it retired. A source with no document row is `_retire_orphans`'s."""
+    doc = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
+    if doc is None or doc.superseded_at is None:
+        return None  # written again since
+    before = doc.version + 1 if below is None else below
+    counts = await knowledge_repo.count_active_by_uri(
+        org, namespace, [source_uri], before_version=before
+    )
+    await knowledge_repo.mark_doc_superseded(
+        org, namespace, source_uri, before_version=before, when=doc.superseded_at
+    )
     return counts.get(source_uri, 0)
 
 
 async def _retire_late_chunks(
-    org: str, namespace: str, tombstones: dict[str, int], *, operation: str
+    org: str, namespace: str, tombstones: dict[str, int]
 ) -> dict[str, int]:
     """Under the ClickHouse authority, a delete's second look once its rows are in
-    (`tombstones`: the version of each source's): a write that stamped an older version
-    can insert its chunks after the tombstone's retirement ran and read the source
-    before the tombstone's row landed, so neither retires them. One read of the sources'
-    live chunks older than the newest of the tombstones, sequentially consistent as the
+    (`tombstones`: the version of each source's), under the claims the delete holds: a
+    write that takes no claim (an older build's) and stamped an older version can insert
+    its chunks after the tombstone's retirement ran and read the source before the
+    tombstone's row landed, so neither retires them. One read of the sources' live
+    chunks older than the newest of the tombstones, sequentially consistent as the
     caller's reads are (the insert may have landed on another replica); a source that
-    holds any has those older than its own tombstone retired under its claim, as a
-    second delete of it retires its leftovers (`_retire_leftovers`). Chunks at a
+    holds any has those older than its own tombstone retired, as a second delete of it
+    retires its leftovers (`_retire_leftovers`). Chunks at a
     tombstone's own version stay, as its first retirement leaves them: a write that
     stamped the same version is not the delete's to retire. Answers how many went at
     each such source. A failure is the delete's: its repeat retires them. Under the
     Postgres authority that write is refused, and drops its own chunks."""
-    from server.knowledge.store import chunks as knowledge_repo
-
     if pg.enabled() or not tombstones:
         return {}
     late = await knowledge_repo.count_active_by_uri(
         org, namespace, list(tombstones), before_version=max(tombstones.values())
     )
     return {
-        uri: await _retire_leftovers(
-            org, namespace, uri, operation=operation, below=tombstones[uri]
-        )
-        or 0
+        uri: await _retire_leftovers(org, namespace, uri, below=tombstones[uri]) or 0
         for uri in late
     }
 
@@ -318,12 +314,12 @@ def _require_source_metadata_kept(
 
 
 def next_revision(prior: DocumentRow | None) -> int:
-    """The revision a new version of the source publishes: one past the
-    latest, deleted or not. Sequential writes never reuse one. Ingests of a
-    source publish under its claim, one at a time; a text write takes no claim.
-    Under the Postgres authority the second of two racing writes of a source is
-    refused (`HeadMoved`); under ClickHouse's both can number the same revision
-    (the later version row wins)."""
+    """The revision a new version of the source publishes: one past the latest, deleted
+    or not. Every write of a source numbers it under the source's claim from the head it
+    read there (`source_claims`), so no two number the same one. A write of an older build
+    takes no claim: under the Postgres authority the second of two racing writes of a
+    source is refused (`HeadMoved`), and under ClickHouse's both can number the same
+    revision (the later version row wins)."""
     return (prior.revision if prior is not None else 0) + 1
 
 
@@ -415,8 +411,6 @@ async def _storable_and_admitted(
     holds its title and text (`document_gate.require`, 409 `CHECKS_REQUIRED`). Both
     come before the original's bytes, the embedding call and any chunk row. Returns the
     admission the document insert takes."""
-    from server.knowledge.store import documents as documents_repo
-
     documents_repo.check_storable(
         [{**author, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
     )
@@ -430,8 +424,6 @@ async def _storable_and_admitted(
 
 async def _duplicate_of(input: KnowledgeUpsertInput) -> str:
     """The live document under another `source_uri` with this title and content, or ''."""
-    from server.knowledge.store import chunks as knowledge_repo
-
     found = await knowledge_repo.find_doc_by_content_sha256(
         input.org,
         input.namespace,
@@ -439,6 +431,388 @@ async def _duplicate_of(input: KnowledgeUpsertInput) -> str:
         excluding_source_uri=input.source_uri,
     )
     return str(found["source_uri"]) if found else ""
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """What a write of new text stores over one head: the revision it numbers and the
+    author its rows record."""
+
+    revision: int
+    author: dict[str, str]
+
+
+def _plan(
+    head: DocumentRow | None,
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+    stamp: dict[str, str],
+    fresh_sha: str = "",
+) -> _Plan:
+    """The plan of writing `body` over `head` as `stamp` (the writer's authorship), once
+    the source's locks let it (`_require_source_tags_kept`, `_require_source_metadata_kept`
+    raise). Pure: made on the read before the claim, and again on a head that moved since,
+    under the claim."""
+    author = _author_for(head, body.content, stamp, fresh_sha)
+    _require_source_tags_kept(head, stamp["actor"], author["actor"], body.tags)
+    _require_source_metadata_kept(head, stamp["actor"], author["actor"], body.metadata)
+    return _Plan(next_revision(head), author)
+
+
+def _proposed(
+    body: KnowledgeAddInput | _KnowledgeBulkEntry, fresh_sha: str = ""
+) -> write_outcome.Proposed:
+    """What writing `body` would store, as `write_outcome.is_unchanged` compares it with
+    the live document; a bulk entry carries no original."""
+    if isinstance(body, _KnowledgeBulkEntry):
+        return write_outcome.Proposed(
+            title=body.title,
+            content=body.content,
+            description=body.description,
+            tags=tuple(body.tags),
+            metadata=body.metadata,
+        )
+    return write_outcome.Proposed(
+        title=body.title,
+        content=body.content,
+        description=body.description,
+        tags=tuple(body.tags),
+        metadata=body.metadata,
+        sends_original=bool(body.original_bytes_b64),
+        original_sha256=fresh_sha,
+        blob_content_type=body.blob_content_type.strip(),
+        original_filename=body.original_filename,
+    )
+
+
+def _settle_text(
+    body: KnowledgeAddInput | _KnowledgeBulkEntry, head: DocumentRow | None, fresh_sha: str = ""
+) -> write_outcome.Settled | None:
+    """`write_outcome.settle` for writing `body` over `head`: `unchanged` only for a
+    guarded write, since an unguarded one that sends the text the document holds means
+    to store it again (a reindex, a rechunk, a new embedding)."""
+    unchanged = body.expected_revision is not None and write_outcome.is_unchanged(
+        head, _proposed(body, fresh_sha)
+    )
+    return write_outcome.settle(
+        body.expected_revision, write_outcome.live_of(head), unchanged=unchanged
+    )
+
+
+async def _settled_after_head_moved(
+    org: str, namespace: str, source_uri: str
+) -> write_outcome.Settled:
+    """The conflict of a guarded write a Postgres commit refused (`HeadMoved`): only a
+    writer that takes no claim, an older build's during a rolling upgrade, moves a head
+    under a claim holder. It names the head read now, sequentially consistent."""
+    with own_write_reads():
+        head = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
+    live = write_outcome.live_of(head)
+    return write_outcome.Settled("conflict", live, live.current())
+
+
+@dataclass(frozen=True)
+class _Embedded:
+    """A text's chunks, each one's context and their vectors."""
+
+    chunks: list[Chunk]
+    contexts: list[str]
+    vectors: list[list[float]]
+
+
+async def _embedded(
+    embedder: Embedder, chunks: list[Chunk], title: str, description: str
+) -> _Embedded:
+    contexts = _contexts(chunks, title, description)
+    with traced("embed.chunks", model=embedder.model_name, chunk_count=len(chunks)):
+        vectors = await _embed_inline_batch(embedder, _embedding_texts(chunks, contexts))
+    return _Embedded(chunks, contexts, vectors)
+
+
+def _version_rows(
+    org: str,
+    namespace: str,
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+    text: _Embedded,
+    *,
+    plan: _Plan,
+    version: int,
+    original: _Original,
+    embedder: Embedder,
+    now: datetime,
+    access_json: str = "",
+) -> tuple[DocumentInsertRow, list[ChunkInsertRow]]:
+    """One document version's row and its chunk rows, which all record the version, the
+    plan's revision and its author."""
+    metadata = json.dumps(body.metadata, sort_keys=True)
+    blob_path, blob_size, blob_content_type, original_filename = original
+    # The builder sets every loom.documents column, content_sha256 included so
+    # cross-URI dedup can match.
+    doc_row = documents_repo.build_document_row(
+        **plan.author,
+        org=org,
+        namespace=namespace,
+        source_uri=body.source_uri,
+        doc_id=str(uuid.uuid4()),
+        title=body.title,
+        description=body.description,
+        content=body.content,
+        tags=body.tags,
+        metadata=metadata,
+        version=version,
+        ingested_at=now,
+        blob_path=blob_path,
+        blob_size=blob_size,
+        blob_content_type=blob_content_type,
+        original_filename=original_filename,
+        revision=plan.revision,
+        access_json=access_json,
+    )
+    chunk_rows = knowledge_repo.build_chunk_rows(
+        org=org,
+        namespace=namespace,
+        source_uri=body.source_uri,
+        title=body.title,
+        chunks=text.chunks,
+        contexts=text.contexts,
+        embeddings=text.vectors,
+        tags=body.tags,
+        metadata=metadata,
+        doc_version=version,
+        revision=plan.revision,
+        doc_format="",
+        embedding_model=embedder.model_name,
+        embedding_dim=embedder.dim,
+        now=now,
+        author=plan.author,
+    )
+    return doc_row, chunk_rows
+
+
+@dataclass(frozen=True)
+class PreparedText:
+    """A text write as `prepare_text` leaves it for `commit_text`: everything it computes
+    before its source's claim."""
+
+    route: TextRoute
+    body: KnowledgeAddInput
+    # The writer's authorship (`authorship`).
+    stamp: dict[str, str]
+    # The source's newest row read before the claim, a deleted one included.
+    prior: DocumentRow | None
+    plan: _Plan
+    # The sha256 of the original the write uploads; '' for none.
+    fresh_sha: str
+    admission: DocumentAdmission
+    original: _Original
+    text: _Embedded
+    embedder: Embedder
+    access_json: str
+    now: datetime
+
+
+@dataclass(frozen=True)
+class CommitResult:
+    """What `commit_text` stored: the revision, the version and the `doc_id` of the
+    document's new row, and the content hash of each of its chunks."""
+
+    revision: int
+    version: int
+    doc_id: str
+    chunk_hashes: list[str]
+
+
+async def prepare_text(
+    body: KnowledgeAddInput,
+    *,
+    route: TextRoute,
+    stamp: dict[str, str],
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
+    permissions: access_list.AccessList = access_list.UNREAD,
+) -> PreparedText | write_outcome.Settled:
+    """What a text write does before its source's claim, and takes none for: it reads the
+    source (the read under the claim decides; this one refuses early), plans the write
+    over it (the source's locks refuse here), answers a guarded write the document already
+    holds or whose `expected_revision` is not live (`write_outcome.Settled`, nothing
+    embedded), refuses a row the store cannot hold, text a required regression suite holds
+    (409 `CHECKS_REQUIRED`) and a source past the org's documents limit, then stores the
+    original's new bytes (inside `commit_guard`) and chunks and embeds the text. A refusal
+    stores nothing."""
+    embedder = get_embedder()
+    await codes_state.refuse_width("chunks", embedder.dim)
+    # Read even when nothing is live: a deleted document's revision still counts. A
+    # guarded write may answer from this read, so it reads every write that landed.
+    with own_write_reads() if body.expected_revision is not None else nullcontext():
+        prior = await documents_repo.get_one(
+            body.org, body.namespace, body.source_uri, include_superseded=True
+        )
+    fresh_sha = _fresh_sha(body)
+    plan = _plan(prior, body, stamp, fresh_sha)
+    if settled := _settle_text(body, prior, fresh_sha):
+        return settled
+    # Refused or held before anything is written, the original's bytes included.
+    admission = await _storable_and_admitted(body, plan.author)
+    await org_quota.refuse(body.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
+    with traced("chunk.text", content_len=len(body.content)):
+        chunks = chunk_text(body.content)
+    # New bytes are stored now, content-addressed; without them the prior's original
+    # carries forward, so a metadata-only edit keeps the user's download.
+    async with commit_guard() if commit_guard is not None else nullcontext():
+        original = await _resolve_blob(
+            body,
+            _original_of(prior, plan.author),
+            uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
+        )
+    text = await _embedded(embedder, chunks, body.title, body.description)
+    return PreparedText(
+        route=route,
+        body=body,
+        stamp=stamp,
+        prior=prior,
+        plan=plan,
+        fresh_sha=fresh_sha,
+        admission=admission,
+        original=original,
+        text=text,
+        embedder=embedder,
+        access_json=access_list.to_json(permissions),
+        now=datetime.now(UTC).replace(tzinfo=None),
+    )
+
+
+async def commit_text(
+    p: PreparedText,
+    *,
+    read_version: int | None = None,
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
+) -> CommitResult | write_outcome.Settled:
+    """What a text write does inside its source's claim, which its caller holds (this
+    takes none): it reads the source's head again, refuses a head that is not
+    `read_version` (HeadMoved, 409), plans and settles the write again over a head that
+    moved since `prepare_text` read it (a guarded write stores nothing when it is
+    `unchanged` or a `conflict` there), and stores the chunks and the document row over
+    that head, so the write lands above it with the next revision number. A guarded write
+    whose Postgres commit is refused (HeadMoved) is a `conflict`."""
+    body = p.body
+    org, ns, uri = body.org, body.namespace, body.source_uri
+    heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
+    head = heads.rows[uri]
+    over = documents_repo.version_of(head)
+    if read_version is not None and over != read_version:
+        raise HeadMoved(uri)
+    plan, original = p.plan, p.original
+    if uri in heads.moved:
+        plan = _plan(head, body, p.stamp, p.fresh_sha)
+        if settled := _settle_text(body, head, p.fresh_sha):  # its embedding goes unused
+            return settled
+        if not body.original_bytes_b64:  # the columns carried from the head, no I/O
+            original = await _resolve_blob(
+                body, _original_of(head, plan.author), uploader=p.stamp["user_id"]
+            )
+    doc_row, chunk_rows = _version_rows(
+        org,
+        ns,
+        body,
+        p.text,
+        plan=plan,
+        # Stamped under the claim, once embedded: a version is the clock when its chunks
+        # are written, which a delete's orphan age measures (`_retire_orphans`).
+        version=documents_repo.version_past(over),
+        original=original,
+        embedder=p.embedder,
+        now=p.now,
+        access_json=p.access_json,
+    )
+    try:
+        await _store_text(p, doc_row, chunk_rows, head, plan, commit_guard)
+    except HeadMoved:  # `_store_text` dropped its chunks
+        if body.expected_revision is None:
+            raise
+        return await _settled_after_head_moved(org, ns, uri)
+    # (L1) the write's effects, inside the claim, once its row is in
+    return CommitResult(
+        revision=plan.revision,
+        version=int(doc_row["version"]),
+        doc_id=str(doc_row["doc_id"]),
+        chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
+    )
+
+
+async def _store_text(
+    p: PreparedText,
+    doc_row: DocumentInsertRow,
+    chunk_rows: list[ChunkInsertRow],
+    head: DocumentRow | None,
+    plan: _Plan,
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
+) -> None:
+    """The new version's chunks first, then its document row over `head`, and only then
+    the older versions' chunks retired: a store that fails or is busy leaves the current
+    version searchable, not its chunks retired with no new version. The chunks of a row
+    that did not land go before the error answers."""
+    body = p.body
+    try:
+        async with commit_guard() if commit_guard is not None else nullcontext():
+            # Inside the cleanup: a chunk insert that timed out may land later.
+            with traced("ch.insert.chunks", table="loom.chunks", chunk_count=len(chunk_rows)):
+                await chunk_writes.insert_chunks(chunk_rows)
+            with traced("ch.insert.documents", table="loom.documents"):
+                await documents_repo.insert_one(
+                    doc_row,
+                    admission=p.admission,
+                    # Under the Postgres authority a write of the source that committed
+                    # since the head was read refuses this one (`HeadMoved`).
+                    over=documents_repo.version_of(head),
+                    # An upsert replaces the document. Under the Postgres authority search
+                    # serves the head's chunks alone, so an add retires the older ones
+                    # too, rather than keep chunks nothing serves.
+                    retire_older=p.route == "knowledge.upsert" or pg.enabled(),
+                    built_from=_live_id(head),
+                    chunked=True,
+                )
+    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
+        if not published_anyway(e):
+            # Shielded: a cancelled request's cleanup still runs.
+            await asyncio.shield(
+                _drop_own_chunks(
+                    body.org,
+                    body.namespace,
+                    [(body.source_uri, int(doc_row["version"]))],
+                    e,
+                    p.now,
+                    p.embedder.model_name,
+                )
+            )
+        raise
+
+
+def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
+    answer: type[A], body: KnowledgeAddInput, settled: write_outcome.Settled, **own: Any
+) -> A:
+    """The `answer` of an add or an upsert that stored nothing: the live document's id and
+    revision and, for a conflict, the live document and the sentence for the agent.
+    `own`: the fields only `answer` has (an upsert's `chunks_superseded`)."""
+    embedder = get_embedder()
+    current = settled.current
+    note = (
+        mark_notes.conflict_note(body.source_uri, current, expected=body.expected_revision)
+        if current is not None and body.expected_revision is not None
+        else ""
+    )
+    return answer(
+        doc_id=settled.live.doc_id,
+        chunks_created=0,
+        embedding_model=embedder.model_name,
+        embedding_dim=embedder.dim,
+        namespace=body.namespace,
+        source_uri=body.source_uri,
+        outcome=settled.outcome,
+        revision=settled.live.revision,
+        written=False,
+        conflict=current is not None,
+        current=current,
+        note=note,
+        **own,
+    )
 
 
 async def handle_knowledge_upsert(
@@ -462,10 +836,14 @@ async def handle_knowledge_upsert(
     `duplicate_chunk_count` (newly-inserted chunks whose hash already
     lives under a different source_uri).
 
+    The write is chunked and embedded first (`prepare_text`), then stored under the
+    source's claim over the head read there (`commit_text`). With `expected_revision` it
+    stores nothing when the document already holds what it sends (`unchanged`) or its
+    live revision is another (`conflict`).
+
     `read_version`: the version an in-process caller built `input` from (a reindex, a
-    rechunk); the write commits over it, so under the Postgres authority a source
-    written since refuses it (HeadMoved, 409) and the caller's copy never replaces a
-    newer write.
+    rechunk); a source written since refuses the write under either authority
+    (HeadMoved, 409), so the caller's copy never replaces a newer write.
 
     `permissions`: a mirrored document's permission list, for the sync's turn to pass;
     never a field of the op, so no request writes one.
@@ -482,8 +860,6 @@ async def handle_knowledge_upsert(
     neither read over the namespace's hashes and answers no hint, so its reads do not
     grow with what other writers stored there. Never a field of the op.
     """
-    from server.knowledge.store import chunks as knowledge_repo
-
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)
     if author:
@@ -491,317 +867,71 @@ async def handle_knowledge_upsert(
         input = input.model_copy(
             update={"metadata": {**input.metadata, "source_worker_subject": author}}
         )
-
-    embedder = get_embedder()
-    await codes_state.refuse_width("chunks", embedder.dim)
-    doc_id = str(uuid.uuid4())
-    now = datetime.now(UTC).replace(tzinfo=None)
-
+    org, ns, uri = input.org, input.namespace, input.source_uri
+    p = await prepare_text(
+        input,
+        route="knowledge.upsert",
+        stamp=stamp,
+        commit_guard=commit_guard,
+        permissions=permissions,
+    )
+    if isinstance(p, write_outcome.Settled):
+        return _unstored(KnowledgeUpsertOutput, input, p, chunks_superseded=0)
     duplicate_of_uri = await _duplicate_of(input) if duplicate_hints else ""
-
-    superseded_count = await knowledge_repo.count_active_for_doc(
-        input.org,
-        input.namespace,
-        input.source_uri,
-    )
-    # Blob handling — three cases:
-    #   (a) caller supplied new bytes → write them; the sweep reclaims the
-    #       prior blob once no live document names it.
-    #   (b) no new bytes but prior doc had a blob → carry the prior
-    #       blob_path forward (a metadata-only edit must not strip the
-    #       user's download capability).
-    #   (c) no new bytes and no prior blob → blob-less row, no cleanup.
-    from server.knowledge.store import documents as documents_repo
-
-    # Read even when nothing is live: a deleted document's revision still counts.
-    prior = await documents_repo.get_one(
-        input.org,
-        input.namespace,
-        input.source_uri,
-        include_superseded=True,
-    )
-    # The document row and every chunk row record the same revision.
-    revision = next_revision(prior)
-    uploader = stamp["user_id"]  # the writer's, even when the document keeps its author
-    writer = stamp["actor"]
-    stamp = _author_for(prior, input.content, stamp, _fresh_sha(input))
-    _require_source_tags_kept(prior, writer, stamp["actor"], input.tags)
-    _require_source_metadata_kept(prior, writer, stamp["actor"], input.metadata)
-    # Refused or held before anything is written, the original's bytes included.
-    admission = await _storable_and_admitted(input, stamp)
-    sources_added = documents_repo.new_source(prior)
-    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
-    chunks = chunk_text(input.content)
-    async with commit_guard() if commit_guard is not None else nullcontext():
-        blob_path, blob_size, blob_content_type, original_filename = await _resolve_blob(
-            input, _original_of(prior, stamp), uploader=uploader
+    superseded_count = await knowledge_repo.count_active_for_doc(org, ns, uri)
+    async with source_claims.holding_source(org, ns, uri):
+        r = await commit_text(p, read_version=read_version, commit_guard=commit_guard)
+    if isinstance(r, write_outcome.Settled):
+        return _unstored(KnowledgeUpsertOutput, input, r, chunks_superseded=0)
+    await _retire_overtaken(org, ns, {uri: r.version}, p.now, p.embedder.model_name)
+    duplicate_chunk_count = (
+        await knowledge_repo.count_matching_chunk_hashes(
+            org, ns, r.chunk_hashes, excluding_source_uri=uri
         )
-
-    # The new version's chunks first, then its document row, and only then the older
-    # versions' chunks retired (`retire_older`): a store that fails or is busy leaves the
-    # current version searchable, not its chunks retired with no new version.
-    contexts = _contexts(chunks, input.title, input.description)
-    embeddings = await _embed_inline_batch(embedder, _embedding_texts(chunks, contexts))
-    # Stamped once embedded: a version is the clock when its chunks are written, which a
-    # delete's orphan age measures (`_retire_orphans`).
-    version = documents_repo.version_past(documents_repo.version_of(prior))
-    rows = knowledge_repo.build_chunk_rows(
-        org=input.org,
-        namespace=input.namespace,
-        source_uri=input.source_uri,
-        title=input.title,
-        chunks=chunks,
-        contexts=contexts,
-        embeddings=embeddings,
-        tags=input.tags,
-        metadata=json.dumps(input.metadata, sort_keys=True),
-        doc_version=version,
-        revision=revision,
-        doc_format="",
-        embedding_model=embedder.model_name,
-        embedding_dim=embedder.dim,
-        now=now,
-        author=stamp,
+        if duplicate_hints
+        else 0
     )
-    doc_row = documents_repo.build_document_row(
-        **stamp,
-        org=input.org,
-        namespace=input.namespace,
-        source_uri=input.source_uri,
-        doc_id=doc_id,
-        title=input.title,
-        description=input.description,
-        content=input.content,
-        tags=input.tags,
-        metadata=json.dumps(input.metadata, sort_keys=True),
-        version=version,
-        ingested_at=now,
-        blob_path=blob_path,
-        blob_size=blob_size,
-        blob_content_type=blob_content_type,
-        original_filename=original_filename,
-        revision=revision,
-        access_json=access_list.to_json(permissions),
-    )
-    try:
-        async with commit_guard() if commit_guard is not None else nullcontext():
-            # Inside the cleanup: a chunk insert that timed out may land later.
-            await chunk_writes.insert_chunks(rows)
-            # Written over the version read (the caller's, when it built the input): under
-            # the Postgres authority a write of the source that committed since refuses
-            # this one (`pg_documents.HeadMoved`).
-            await documents_repo.insert_one(
-                doc_row,
-                admission=admission,
-                over=documents_repo.version_of(prior) if read_version is None else read_version,
-                sources_added=sources_added,
-                # A count before the prior read may miss a newly committed chunk;
-                # retiring none costs one statement.
-                retire_older=True,
-                built_from=_live_id(prior),
-                chunked=True,
-            )
-    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
-        if not published_anyway(e):
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(
-                    input.org,
-                    input.namespace,
-                    [(input.source_uri, version)],
-                    e,
-                    now,
-                    embedder.model_name,
-                )
-            )
-        raise
-    await _retire_overtaken(
-        input.org, input.namespace, {input.source_uri: version}, now, embedder.model_name
-    )
-
-    duplicate_chunk_count = 0
-    if duplicate_hints:
-        duplicate_chunk_count = await knowledge_repo.count_matching_chunk_hashes(
-            input.org,
-            input.namespace,
-            [r["content_sha256"] for r in rows],
-            excluding_source_uri=input.source_uri,
-        )
-
     return KnowledgeUpsertOutput(
-        doc_id=doc_id,
-        chunks_created=len(rows),
+        doc_id=r.doc_id,
+        chunks_created=len(r.chunk_hashes),
         chunks_superseded=superseded_count,
-        embedding_model=embedder.model_name,
-        embedding_dim=embedder.dim,
+        embedding_model=p.embedder.model_name,
+        embedding_dim=p.embedder.dim,
         duplicate_of_uri=duplicate_of_uri,
         duplicate_chunk_count=duplicate_chunk_count,
-        namespace=input.namespace,
-        source_uri=input.source_uri,
+        namespace=ns,
+        source_uri=uri,
+        outcome="published",
+        revision=r.revision,
+        written=True,
     )
-
-
-async def _prepare_document_add_rows(
-    input: KnowledgeAddInput,
-    *,
-    author: dict[str, str],
-    chunks: list[Chunk],
-    embedder: Embedder,
-    doc_id: str,
-    now: datetime,
-    revision: int,
-    base_version: int,
-    original: tuple[str, int, str, str],
-) -> tuple[DocumentInsertRow, list[ChunkInsertRow], int]:
-    """Build one document revision and its chunks without writing either."""
-    from server.knowledge.store import documents as documents_repo
-    from server.observability.otel import traced
-
-    blob_path, blob_size, blob_content_type, original_filename = original
-    from server.knowledge.store import chunks as knowledge_repo
-
-    with traced("embed.chunks", model=embedder.model_name, chunk_count=len(chunks)):
-        contexts = _contexts(chunks, input.title, input.description)
-        embeddings = await _embed_inline_batch(embedder, _embedding_texts(chunks, contexts))
-        # Stamped once embedded, as upsert's.
-        version = documents_repo.version_past(base_version)
-        rows = knowledge_repo.build_chunk_rows(
-            org=input.org,
-            namespace=input.namespace,
-            source_uri=input.source_uri,
-            title=input.title,
-            chunks=chunks,
-            contexts=contexts,
-            embeddings=embeddings,
-            tags=input.tags,
-            metadata=json.dumps(input.metadata, sort_keys=True),
-            doc_version=version,
-            revision=revision,
-            doc_format="",
-            embedding_model=embedder.model_name,
-            embedding_dim=embedder.dim,
-            now=now,
-            author=author,
-        )
-
-    # The builder sets every loom.documents column, content_sha256 included
-    # so cross-URI dedup can match.
-    doc_row = documents_repo.build_document_row(
-        **author,
-        org=input.org,
-        namespace=input.namespace,
-        source_uri=input.source_uri,
-        doc_id=doc_id,
-        title=input.title,
-        description=input.description,
-        content=input.content,
-        tags=input.tags,
-        metadata=json.dumps(input.metadata, sort_keys=True),
-        version=version,
-        ingested_at=now,
-        blob_path=blob_path,
-        blob_size=blob_size,
-        blob_content_type=blob_content_type,
-        original_filename=original_filename,
-        revision=revision,
-    )
-
-    return doc_row, rows, version
 
 
 async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
-    from server.observability.otel import traced
-
+    """Store a document's text: chunked and embedded first (`prepare_text`), then stored
+    under the source's claim over the head read there (`commit_text`); with
+    `expected_revision`, only over that live revision. Under the ClickHouse authority an
+    earlier version at the address stays searched beside it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
-    author = authorship(input)
-
-    embedder = get_embedder()
-    await codes_state.refuse_width("chunks", embedder.dim)
-    doc_id = str(uuid.uuid4())
-    now = datetime.now(UTC).replace(tzinfo=None)
-
-    with traced("chunk.text", content_len=len(input.content)):
-        chunks = chunk_text(input.content)
-
-    # Carry a prior blob forward across a metadata-only edit (no fresh
-    # bytes) so the user's download capability isn't silently dropped.
-    from server.knowledge.store import documents as documents_repo
-
-    prior = await documents_repo.get_one(
-        input.org,
-        input.namespace,
-        input.source_uri,
-        include_superseded=True,
-    )
-    # The document row and every chunk row record the same revision.
-    revision = next_revision(prior)
-    uploader = author["user_id"]  # the writer's, even when the document keeps its author
-    writer = author["actor"]
-    author = _author_for(prior, input.content, author, _fresh_sha(input))
-    _require_source_tags_kept(prior, writer, author["actor"], input.tags)
-    _require_source_metadata_kept(prior, writer, author["actor"], input.metadata)
-    # Refused or held before anything is written, the original's bytes included.
-    admission = await _storable_and_admitted(input, author)
-    sources_added = documents_repo.new_source(prior)
-    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
-    original = await _resolve_blob(input, _original_of(prior, author), uploader=uploader)
-
-    doc_row, rows, version = await _prepare_document_add_rows(
-        input,
-        author=author,
-        chunks=chunks,
-        embedder=embedder,
-        doc_id=doc_id,
-        now=now,
-        revision=revision,
-        base_version=documents_repo.version_of(prior),
-        original=original,
-    )
-
-    # The chunks first, as upsert and bulk add: a commit that answers PUBLICATION_PENDING
-    # is published by the delivery worker, which publishes the document row alone.
-    try:
-        # Inside the cleanup: a chunk insert that timed out may land later.
-        with traced("ch.insert.chunks", table="loom.chunks", chunk_count=len(rows)):
-            await chunk_writes.insert_chunks(rows)
-        with traced("ch.insert.documents", table="loom.documents"):
-            await documents_repo.insert_one(
-                doc_row,
-                admission=admission,
-                over=documents_repo.version_of(prior),
-                sources_added=sources_added,
-                built_from=_live_id(prior),
-                # Under the Postgres authority search serves the head's chunks alone, so an
-                # add retires the older ones (a failed write's left behind included), as an
-                # upsert does, rather than keep chunks nothing serves.
-                retire_older=pg.enabled(),
-                chunked=True,
-            )
-    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
-        if not published_anyway(e):
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(
-                    input.org,
-                    input.namespace,
-                    [(input.source_uri, version)],
-                    e,
-                    now,
-                    embedder.model_name,
-                )
-            )
-        raise
-    await _retire_overtaken(
-        input.org, input.namespace, {input.source_uri: version}, now, embedder.model_name
-    )
-
+    org, ns, uri = input.org, input.namespace, input.source_uri
+    p = await prepare_text(input, route="knowledge.add", stamp=authorship(input))
+    if isinstance(p, write_outcome.Settled):
+        return _unstored(KnowledgeAddOutput, input, p)
+    async with source_claims.holding_source(org, ns, uri):
+        r = await commit_text(p)
+    if isinstance(r, write_outcome.Settled):
+        return _unstored(KnowledgeAddOutput, input, r)
+    await _retire_overtaken(org, ns, {uri: r.version}, p.now, p.embedder.model_name)
     return KnowledgeAddOutput(
-        doc_id=doc_id,
-        chunks_created=len(rows),
-        embedding_model=embedder.model_name,
-        embedding_dim=embedder.dim,
-        namespace=input.namespace,
-        source_uri=input.source_uri,
+        doc_id=r.doc_id,
+        chunks_created=len(r.chunk_hashes),
+        embedding_model=p.embedder.model_name,
+        embedding_dim=p.embedder.dim,
+        namespace=ns,
+        source_uri=uri,
+        outcome="published",
+        revision=r.revision,
+        written=True,
     )
 
 
@@ -817,26 +947,51 @@ async def handle_knowledge_delete(
     versions, and once its row is in the ones a write stored after that retirement go
     too, and are counted (`_retire_late_chunks`). A source with no document row has its
     chunks older than the orphan age retired (`_retire_orphans`), and answers how many.
-    deleted=False for a source with
-    nothing, one with no document row whose chunks are all younger than the orphan age,
-    one already deleted with no active chunks, or none up to its tombstone (a newer write's
-    still to commit; only its leftover datasets go), or one restored or written again
-    before the leftovers' claim (`_retire_leftovers`); an already-deleted source with
-    leftover chunks has them retired up to its tombstone and answers deleted=True when any
-    were.
-    Every read is sequentially consistent, as a restore's are: a delete right after a
-    write sees it on any replica.
+    deleted=False for a source with nothing, one with no document row whose chunks are
+    all younger than the orphan age, one already deleted with no active chunks, or none
+    up to its tombstone (a newer ingest's still to commit; only its leftover datasets
+    go), or one a write that takes no claim wrote again meanwhile (`_retire_leftovers`);
+    an already-deleted source with leftover chunks has them retired up to its tombstone
+    and answers deleted=True when any were.
+    The delete holds the source's claim from its first read to its last retirement, and
+    every read is sequentially consistent, as a restore's are: a delete right after a
+    write sees it on any replica. With `expected_revision` a live document at another
+    revision is kept and answered as a `conflict`.
     """
-    from server.core.ch import own_write_reads
-
     with own_write_reads():
-        return await _delete(input)
+        async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
+            return await _delete(input)
+
+
+def _delete_answer(doc: DocumentRow | None, *, deleted: bool, chunks: int) -> KnowledgeDeleteOutput:
+    """`knowledge.delete`'s answer: `deleted` when it deleted anything, else `unchanged`,
+    with the live revision of `doc`, the source's head the delete read last (0 after a
+    delete)."""
+    outcome: write_outcome.Outcome = "deleted" if deleted else "unchanged"
+    return KnowledgeDeleteOutput(
+        deleted=deleted,
+        chunks_tombstoned=chunks,
+        outcome=outcome,
+        revision=0 if deleted else write_outcome.live_of(doc).revision,
+        written=write_outcome.written(outcome),
+    )
+
+
+def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteOutput:
+    """`knowledge.delete`'s answer when the live revision, `current`, is not the one it
+    named: the document is kept."""
+    return KnowledgeDeleteOutput(
+        deleted=False,
+        chunks_tombstoned=0,
+        outcome="conflict",
+        revision=current.revision,
+        written=False,
+        conflict=True,
+        current=current,
+    )
 
 
 async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
-    from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
-
     now = datetime.now(UTC).replace(tzinfo=None)
 
     active = await knowledge_repo.count_active_for_doc(
@@ -853,14 +1008,17 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         input.source_uri,
         include_superseded=True,
     )
+    live = write_outcome.live_of(doc)
+    if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
+        return _delete_conflict(current)
     if doc is None:
         if active == 0:
-            return KnowledgeDeleteOutput(deleted=False, chunks_tombstoned=0)
+            return _delete_answer(doc, deleted=False, chunks=0)
         # No document, chunks left (a failed write's cleanup that failed too, a crash, a
         # TTL that took the row): those old enough to belong to no write still to commit go.
         old = await _retire_orphans(input.org, input.namespace, [input.source_uri], now)
         n = old.get(input.source_uri, 0)
-        return KnowledgeDeleteOutput(deleted=n > 0, chunks_tombstoned=n)
+        return _delete_answer(doc, deleted=n > 0, chunks=n)
 
     # Re-delete of an already-deleted doc: deleted=False lets callers
     # distinguish a real first delete from a re-ask on something gone.
@@ -870,7 +1028,7 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         await datasets_repo.forget_published(
             input.org, input.namespace, {input.source_uri: doc.version}
         )
-        return KnowledgeDeleteOutput(deleted=False, chunks_tombstoned=0)
+        return _delete_answer(doc, deleted=False, chunks=0)
 
     if doc.superseded_at is None:
         # The tombstone retires the chunks once it is the source's head, so a delete
@@ -881,7 +1039,6 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
                 documents_repo.build_document_row(doc, version=tombstone, superseded_at=now),
                 admission=NO_NEW_TEXT,
                 over=doc.version,
-                sources_added=-1,
                 retire_older=True,
             )
         except PublicationPending:  # committed: its datasets go now, as on success
@@ -889,17 +1046,19 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
                 input.org, input.namespace, {input.source_uri: doc.version}
             )
             raise
-        late = await _retire_late_chunks(
-            input.org, input.namespace, {input.source_uri: tombstone}, operation="knowledge.delete"
-        )
+        except HeadMoved:
+            if input.expected_revision is None:
+                raise
+            moved = await _settled_after_head_moved(input.org, input.namespace, input.source_uri)
+            return _delete_conflict(moved.live.current())
+        late = await _retire_late_chunks(input.org, input.namespace, {input.source_uri: tombstone})
         active += late.get(input.source_uri, 0)
     elif active > 0:
         # Counted by what went: a newer write's chunks, still to commit, stay.
-        left = await _retire_leftovers(
-            input.org, input.namespace, input.source_uri, operation="knowledge.delete"
-        )
-        if left is None:  # restored meanwhile: nothing of it is deleted
-            return KnowledgeDeleteOutput(deleted=False, chunks_tombstoned=0)
+        left = await _retire_leftovers(input.org, input.namespace, input.source_uri)
+        if left is None:  # written again meanwhile: nothing of it is deleted
+            again = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+            return _delete_answer(again, deleted=False, chunks=0)
         active = left
     # Unserved once the document is gone; deleted without waiting.
     await datasets_repo.forget_published(
@@ -908,9 +1067,7 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
 
     # A re-ask on a deleted source whose only chunks are a newer write's still to commit
     # deleted nothing, as `active == 0` above.
-    return KnowledgeDeleteOutput(
-        deleted=doc.superseded_at is None or active > 0, chunks_tombstoned=active
-    )
+    return _delete_answer(doc, deleted=doc.superseded_at is None or active > 0, chunks=active)
 
 
 # ============================================================
@@ -918,47 +1075,185 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
 # ============================================================
 
 
-async def _edit_ingested(
-    input: KnowledgeUpdateMetadataInput,
-    read: DocumentRow,
-    edited: dict[str, Any],
-    admission: DocumentAdmission,
+async def _carry_and_edit(
+    live: DocumentRow, edited: dict[str, Any], admission: DocumentAdmission, version: int
 ) -> None:
-    """A metadata edit of an ingested document, under the source's claim (which
-    an ingest's publish and a dataset approval take): its datasets are carried
-    to the new version first, so the edit keeps serving them and no approval
-    lands between the carry and the row. Refused when the source moved since
-    it was read."""
-    from server.core.ch import own_write_reads
-    from server.knowledge.app import datasets
-    from server.knowledge.app.ingest_run import claim_source
-    from server.knowledge.store import documents as documents_repo
+    """A metadata edit of an ingested document, under the source's claim (which an
+    ingest's publish and a dataset approval take too): its datasets are carried to the
+    new version first, so the edit keeps serving them and no approval lands between the
+    carry and the row."""
+    org, ns, uri = live.org, live.namespace, live.source_uri
+    row = documents_repo.build_document_row(live, version=version, **edited)
+    documents_repo.check_storable([row])  # refused before the datasets are carried
+    await datasets.carry(org, ns, uri, live.version, version)
+    try:
+        await documents_repo.insert_one(row, admission=admission, over=live.version)
+    except BaseException as e:  # re-raised: an edit that did not land forgets them
+        if not published_anyway(e):
+            # Shielded: a cancelled request's cleanup still runs.
+            await asyncio.shield(datasets_repo.forget(org, ns, [uri], only=version))
+        raise
 
+
+def _not_found(input: KnowledgeUpdateMetadataInput) -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(
+        status_code=404,
+        detail={
+            "code": "NOT_FOUND",
+            "message": (
+                f"no live document with source_uri={input.source_uri!r} "
+                f"in {input.org}/{input.namespace}"
+            ),
+        },
+    )
+
+
+def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[str, Any], bool]:
+    """The title, description and tags the edit leaves on `row` (None keeps the stored
+    one), and whether any changed. A change of a sync-written document's `source:*` tags
+    is refused (`_require_source_tags_kept`)."""
+    from server.memory.app.provenance import writer_actor
+
+    edited: dict[str, Any] = {
+        "title": row.title if input.title is None else input.title,
+        "description": row.description if input.description is None else input.description,
+        "tags": list(row.tags if input.tags is None else input.tags),
+    }
+    _require_source_tags_kept(row, writer_actor(), row.actor, edited["tags"])
+    stored = {"title": row.title, "description": row.description, "tags": list(row.tags)}
+    return edited, edited != stored
+
+
+async def _title_admission(edited: dict[str, Any], row: DocumentRow) -> DocumentAdmission:
+    """A changed title is new text under the address, which a required regression suite
+    holds; a description or tag edit keeps the head's hash and passes."""
+    return await document_gate.require(
+        row.org, row.namespace, row.source_uri, _content_sha256(f"{edited['title']}\n{row.content}")
+    )
+
+
+def _refuse_ingested_reindex(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> None:
+    """422 for a reindex of an ingested document: its chunks were cut from the extracted
+    artifact (keys, lines, blocks), and re-cutting the rendered text would turn it into
+    a text document."""
+    if input.reindex and row.ingestion_id:
+        raise ValidationError(
+            "this document was ingested from a file: ingest it again (knowledge.ingest)"
+            " to re-index it with the new title and description"
+        )
+
+
+@dataclass(frozen=True)
+class _Edit:
+    """What a metadata edit did under the source's claim."""
+
+    # The document as the claim read it.
+    live: DocumentRow
+    edited: dict[str, Any]
+    changed: bool
+    # The version a reindex rewrites over: the edit's new row's, else `live`'s.
+    version: int
+    # The edit committed and its row is still owed to ClickHouse (Postgres authority).
+    pending: PublicationPending | None = None
+    # The edit stored nothing: `unchanged`, or a `conflict` with `expected_revision`.
+    settled: write_outcome.Settled | None = None
+
+
+async def _edit_under_claim(
+    input: KnowledgeUpdateMetadataInput,
+    existing: DocumentRow,
+    admission: DocumentAdmission | None,
+) -> _Edit:
+    """The edit inside the source's claim, which the caller holds: the document read
+    again (404 once nothing is live, 422 for a reindex once an ingest published it), the
+    edit made again over it (the source's locks refuse first), settled (`unchanged` with
+    nothing to change or reindex, then a `conflict` with `expected_revision`), and its
+    row stored over it when anything changed. `admission`: the suites' answer for the
+    edit of `existing`, read again when the document moved since."""
     org, ns, uri = input.org, input.namespace, input.source_uri
-    with own_write_reads():
-        async with claim_source(org, ns, uri) as held:
-            if not held:
-                raise BackendUnavailableError(
-                    "another write of this source holds it", operation="knowledge.update_metadata"
-                )
-            live = await documents_repo.get_one(org, ns, uri)
-            if live is None or live.version != read.version:
-                raise PreconditionFailedError(
-                    "the document changed while it was edited; read it again"
-                )
-            version = documents_repo.version_past(live.version)
-            row = documents_repo.build_document_row(live, version=version, **edited)
-            documents_repo.check_storable([row])  # refused before the datasets are carried
-            await datasets.carry(org, ns, uri, live.version, version)
-            try:
-                await documents_repo.insert_one(
-                    row, admission=admission, over=live.version, sources_added=0
-                )
-            except BaseException as e:  # re-raised: an edit that did not land forgets them
-                if not published_anyway(e):
-                    # Shielded: a cancelled request's cleanup still runs.
-                    await asyncio.shield(datasets_repo.forget(org, ns, [uri], only=version))
-                raise
+    heads = await source_claims.heads_under_claim(org, ns, {uri: existing})
+    live = heads.rows[uri]
+    if live is None or live.superseded_at is not None:
+        raise _not_found(input)
+    _refuse_ingested_reindex(input, live)
+    edited, changed = _edits(input, live)
+    settled = write_outcome.settle(
+        input.expected_revision,
+        write_outcome.live_of(live),
+        unchanged=not changed and not input.reindex,
+    )
+    if settled is not None or not changed:  # no version piles up for an applied edit
+        return _Edit(live, edited, changed, live.version, settled=settled)
+    if admission is None or uri in heads.moved:
+        admission = await _title_admission(edited, live)
+    version = documents_repo.version_past(live.version)
+    try:
+        if live.ingestion_id:
+            await _carry_and_edit(live, edited, admission, version)
+        else:
+            await documents_repo.insert_one(
+                documents_repo.build_document_row(live, version=version, **edited),
+                admission=admission,
+                over=live.version,
+            )
+    except PublicationPending as e:  # committed: a reindex still runs
+        return _Edit(live, edited, changed, version, e)
+    except HeadMoved:
+        if input.expected_revision is None:
+            raise
+        settled = await _settled_after_head_moved(org, ns, uri)
+        return _Edit(live, edited, changed, live.version, settled=settled)
+    return _Edit(live, edited, changed, version)
+
+
+async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> KnowledgeUpsertOutput:
+    """Re-run upsert with unchanged content but the edited title and description, so each
+    chunk's context (embedded and lexically scored) is current: over the version the edit
+    left, so a write of the source since refuses it. Outside the edit's claim: the upsert
+    takes its own."""
+    upsert_in = KnowledgeUpsertInput(
+        org=input.org,
+        namespace=input.namespace,
+        source_uri=input.source_uri,
+        content=edit.live.content,
+        title=edit.edited["title"],
+        description=edit.edited["description"],
+        tags=edit.edited["tags"],
+        metadata=(json.loads(edit.live.metadata) if edit.live.metadata else {}),
+    )
+    # The same text: `knowledge.upsert` keeps its author (`_author_for`).
+    try:
+        return await handle_knowledge_upsert(upsert_in, read_version=edit.version)
+    except HeadMoved:
+        if not edit.changed:  # this call wrote nothing
+            raise
+        # The edit committed (published or still owed): only the reindex was refused.
+        raise PreconditionFailedError(
+            "the metadata was committed; its reindex was refused because another write"
+            " took the source since: call knowledge.update_metadata with reindex=true"
+            " again"
+        ) from None
+
+
+def _metadata_settled(
+    live: DocumentRow, settled: write_outcome.Settled
+) -> KnowledgeUpdateMetadataOutput:
+    """`knowledge.update_metadata`'s answer when it stored nothing: the document `live`,
+    as the claim read it."""
+    return KnowledgeUpdateMetadataOutput(
+        updated=False,
+        title=live.title,
+        description=live.description,
+        tags=list(live.tags),
+        chunks_reindexed=0,
+        outcome=settled.outcome,
+        revision=settled.live.revision,
+        written=False,
+        conflict=settled.current is not None,
+        current=settled.current,
+    )
 
 
 async def handle_knowledge_update_metadata(
@@ -971,113 +1266,34 @@ async def handle_knowledge_update_metadata(
     stay untouched: their stored context (the old title and description)
     and their embeddings remain as-is, so both search legs keep matching
     the old context until `reindex=True` or a re-upload (`knowledge.upsert`).
+    The row is written under the source's claim, over the document read there; with
+    `expected_revision`, only when that is the live revision.
     """
-    from server.knowledge.store import documents as documents_repo
-
-    existing = await documents_repo.get_one(
-        input.org,
-        input.namespace,
-        input.source_uri,
-        include_superseded=False,
-    )
+    existing = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if existing is None:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "code": "NOT_FOUND",
-                "message": (
-                    f"no live document with source_uri={input.source_uri!r} "
-                    f"in {input.org}/{input.namespace}"
-                ),
-            },
-        )
-
-    if input.reindex and existing.ingestion_id:
-        # Its chunks were cut from the extracted artifact (keys, lines, blocks);
-        # re-cutting the rendered text would turn it into a text document.
-        raise ValidationError(
-            "this document was ingested from a file: ingest it again (knowledge.ingest)"
-            " to re-index it with the new title and description"
-        )
-    next_title = existing.title if input.title is None else input.title
-    next_description = existing.description if input.description is None else input.description
-    next_tags = existing.tags if input.tags is None else input.tags
-    from server.memory.app.provenance import writer_actor
-
-    _require_source_tags_kept(existing, writer_actor(), existing.actor, next_tags)
-
-    edited = {"title": next_title, "description": next_description, "tags": next_tags}
-    # No-op if nothing changed, so idempotent re-applies don't pile up versions; a
-    # reindex still runs, so a retry after one that did not finish completes it.
-    changed = (
-        next_title != existing.title
-        or next_description != existing.description
-        or list(next_tags) != list(existing.tags)
-    )
-    pending: PublicationPending | None = None
-    read_version = existing.version  # the version the reindex rewrites over
-    if changed:
-        # A changed title is new text under the address, which a required regression
-        # suite holds; a description or tag edit keeps the head's hash and passes.
-        # Before the datasets are carried and the row is written.
-        admission = await document_gate.require(
-            input.org,
-            input.namespace,
-            input.source_uri,
-            _content_sha256(f"{next_title}\n{existing.content}"),
-        )
-    if changed and existing.ingestion_id:
-        await _edit_ingested(input, existing, edited, admission)
-    elif changed:
-        read_version = documents_repo.version_past(existing.version)
-        try:
-            await documents_repo.insert_one(
-                documents_repo.build_document_row(existing, version=read_version, **edited),
-                admission=admission,
-                over=existing.version,
-                sources_added=0,
-            )
-        except PublicationPending as e:  # committed: the reindex below still runs
-            pending = e
-
-    chunks_reindexed = 0
-    if input.reindex:
-        # Re-run upsert with unchanged content but the new title + description, so
-        # each chunk's context (embedded and lexically scored) is current.
-        upsert_in = KnowledgeUpsertInput(
-            org=input.org,
-            namespace=input.namespace,
-            source_uri=input.source_uri,
-            content=existing.content,
-            title=next_title,
-            description=next_description,
-            tags=list(next_tags),
-            metadata=(json.loads(existing.metadata) if existing.metadata else {}),
-        )
-        # The same text: `knowledge.upsert` keeps its author (`_author_for`).
-        try:
-            upsert_out = await handle_knowledge_upsert(upsert_in, read_version=read_version)
-        except HeadMoved:
-            if not changed:  # this call wrote nothing
-                raise
-            # The edit committed (published or still owed): only the reindex was refused.
-            raise PreconditionFailedError(
-                "the metadata was committed; its reindex was refused because another write"
-                " took the source since: call knowledge.update_metadata with reindex=true"
-                " again"
-            ) from None
-        chunks_reindexed = upsert_out.chunks_superseded
-    if pending is not None:
-        raise pending
-
+        raise _not_found(input)
+    _refuse_ingested_reindex(input, existing)
+    edited, changed = _edits(input, existing)
+    # Held before the claim, the datasets' carry and the row.
+    admission = await _title_admission(edited, existing) if changed else None
+    with own_write_reads():
+        async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
+            edit = await _edit_under_claim(input, existing, admission)
+    if edit.settled is not None:
+        return _metadata_settled(edit.live, edit.settled)
+    # A retry after a reindex that did not finish completes it.
+    reindexed = await _reindex(input, edit) if input.reindex else None
+    if edit.pending is not None:
+        raise edit.pending
     return KnowledgeUpdateMetadataOutput(
-        updated=changed,
-        title=next_title,
-        description=next_description,
-        tags=list(next_tags),
-        chunks_reindexed=chunks_reindexed,
+        updated=edit.changed,
+        title=edit.edited["title"],
+        description=edit.edited["description"],
+        tags=edit.edited["tags"],
+        chunks_reindexed=0 if reindexed is None else reindexed.chunks_superseded,
+        outcome="updated",
+        revision=edit.live.revision if reindexed is None else reindexed.revision,
+        written=True,
     )
 
 
@@ -1086,57 +1302,63 @@ async def handle_knowledge_update_metadata(
 # ============================================================
 
 
-def _checked_authors(
-    input: KnowledgeBulkAddInput, priors: dict[str, DocumentRow], author: dict[str, str]
-) -> list[dict[str, str]]:
-    """Each entry's author (`_author_for`), once the entry passed the checks a single add
-    makes: a sync-written document keeps its `source:*` tags and `source_*` metadata, and
-    the row's key columns are storable."""
-    from server.knowledge.store import documents as documents_repo
+def _bulk_plans(
+    input: KnowledgeBulkAddInput, priors: Mapping[str, DocumentRow], stamp: dict[str, str]
+) -> dict[str, _Plan]:
+    """Each entry's plan over the row read before the claims, once the entry passed the
+    checks a single add makes: a sync-written document keeps its `source:*` tags and
+    `source_*` metadata, and the row's key columns are storable."""
+    plans = {e.source_uri: _plan(priors.get(e.source_uri), e, stamp) for e in input.entries}
+    documents_repo.check_storable(
+        [
+            {**plan.author, "org": input.org, "namespace": input.namespace, "source_uri": uri}
+            for uri, plan in plans.items()
+        ]
+    )
+    return plans
 
-    authors = []
-    for entry in input.entries:
-        prior = priors.get(entry.source_uri)
-        authors.append(_author_for(prior, entry.content, author))
-        _require_source_tags_kept(prior, author["actor"], authors[-1]["actor"], entry.tags)
-        _require_source_metadata_kept(prior, author["actor"], authors[-1]["actor"], entry.metadata)
-        documents_repo.check_storable(
-            [
-                {
-                    **authors[-1],
-                    "org": input.org,
-                    "namespace": input.namespace,
-                    "source_uri": entry.source_uri,
-                }
-            ]
-        )
-    return authors
+
+def _guarded_reads(entries: list[_KnowledgeBulkEntry]) -> AbstractContextManager[None]:
+    """Sequentially consistent reads when one of `entries` is guarded: it may answer
+    `unchanged` or `conflict` from them, so they read every write that landed."""
+    guarded = any(e.expected_revision is not None for e in entries)
+    return own_write_reads() if guarded else nullcontext()
+
+
+def _leaves_as_is(entry: _KnowledgeBulkEntry, head: DocumentRow) -> bool:
+    """Whether a replacing load's `entry` would leave the live `head` as it is: an
+    unguarded one when `head` holds the fields an entry sends, whatever its original, as
+    the `replace` field promises; a guarded one by the rule of every guarded write
+    (`write_outcome.is_unchanged`)."""
+    proposed = _proposed(entry)
+    if entry.expected_revision is None:
+        return write_outcome.holds_fields(head, proposed)
+    return write_outcome.is_unchanged(head, proposed)
 
 
 async def _unchanged(
-    input: KnowledgeBulkAddInput, priors: dict[str, DocumentRow], embedding_model: str
+    org: str,
+    namespace: str,
+    entries: list[_KnowledgeBulkEntry],
+    heads: Mapping[str, DocumentRow | None],
+    embedding_model: str,
 ) -> set[str]:
-    """The sources a replacing load leaves as they are: the live document holds the
-    entry's title, description, content, tags and metadata, and the source's live chunks
-    under `embedding_model` are that document version's alone. A source with an older
-    version still live, with no chunks under the model, or whose row a metadata edit
-    rewrote without its chunks is written again, which retires the rest."""
-    from server.knowledge.store import chunks as knowledge_repo
-
-    same = [
-        e.source_uri
-        for e in input.entries
-        if (prior := priors.get(e.source_uri)) is not None
-        and prior.superseded_at is None
-        # The text itself: the content hash folds whitespace and compatibility characters.
-        and prior.content == e.content
-        and (prior.title, prior.description, list(prior.tags)) == (e.title, e.description, e.tags)
-        and json_object(prior.metadata) == e.metadata
-    ]
-    live = await knowledge_repo.live_versions_by_uri(
-        input.org, input.namespace, same, embedding_model=embedding_model
-    )
-    return {uri for uri in same if live.get(uri) == {priors[uri].version}}
+    """The sources a replacing load leaves as they are: the live document (of `heads`)
+    holds the entry's title, description, content, tags and metadata (`_leaves_as_is`),
+    and the source's live chunks under `embedding_model` are that document version's
+    alone. A source with an older version still live, with no chunks under the model, or
+    whose row a metadata edit rewrote without its chunks is written again, which retires
+    the rest."""
+    same = {
+        e.source_uri: head.version
+        for e in entries
+        if (head := heads.get(e.source_uri)) is not None and _leaves_as_is(e, head)
+    }
+    with _guarded_reads(entries):
+        live = await knowledge_repo.live_versions_by_uri(
+            org, namespace, list(same), embedding_model=embedding_model
+        )
+    return {uri for uri, version in same.items() if live.get(uri) == {version}}
 
 
 async def _retire_overtaken(
@@ -1160,10 +1382,6 @@ async def _retire_overtaken(
     that delete's alone, which a restore brings back. A newer live row retires a
     replacing load's when it holds chunks of its own version; one that holds none is a
     metadata edit of the load's document, whose chunks stay."""
-    from server.core.ch import own_write_reads
-    from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
-
     if pg.enabled():
         return
     try:
@@ -1198,12 +1416,265 @@ async def _retire_overtaken(
         raise documents_repo.OlderNotRetired(e) from e
 
 
-def _chunk_entries(entries: list[Any]) -> list[list[Chunk]]:
-    """Each entry's chunks; one past the chunk cap refuses the batch, the entry named."""
-    return [
+@dataclass
+class _Bulk:
+    """One `knowledge.bulk_add` call as it stands before its sources' claims. Under them
+    `_store_bulk_under_claim` updates its dicts: a moved source's plan in `plans`, and in
+    `outcomes` each entry it settles, `unchanged` or `conflict`. The answer is built from
+    `outcomes`."""
+
+    input: KnowledgeBulkAddInput
+    stamp: dict[str, str]
+    embedder: Embedder
+    now: datetime
+    # Each source's newest row read before the claims.
+    priors: dict[str, DocumentRow]
+    plans: dict[str, _Plan]
+    admission: DocumentAdmission
+    outcomes: dict[str, _KnowledgeBulkEntryOutcome]
+
+
+@dataclass(frozen=True)
+class _BulkStored:
+    """One entry's version as `_store_bulk_under_claim` stores it."""
+
+    entry: _KnowledgeBulkEntry
+    doc_row: DocumentInsertRow
+    chunk_rows: list[ChunkInsertRow]
+    # The version of the head it is written over; 0 for none.
+    over: int
+    built_from: str
+
+
+def _entry_outcome(
+    uri: str,
+    outcome: write_outcome.BulkOutcome,
+    revision: int,
+    refused: _KnowledgeEntryRefusal | None = None,
+) -> _KnowledgeBulkEntryOutcome:
+    return _KnowledgeBulkEntryOutcome(
+        source_uri=uri,
+        outcome=outcome,
+        revision=revision,
+        written=write_outcome.written(outcome),
+        refused=refused,
+    )
+
+
+def _entry_settled(uri: str, settled: write_outcome.Settled) -> _KnowledgeBulkEntryOutcome:
+    """The outcome of an entry that stored nothing: `unchanged`, or a `conflict` naming
+    the live document."""
+    return _KnowledgeBulkEntryOutcome(
+        source_uri=uri,
+        outcome=settled.outcome,
+        revision=settled.live.revision,
+        written=False,
+        conflict=settled.current is not None,
+        current=settled.current,
+    )
+
+
+def _settle_entry(
+    replace: bool,
+    entry: _KnowledgeBulkEntry,
+    head: DocumentRow | None,
+    same: Collection[str],
+) -> write_outcome.Settled | None:
+    """`_settle_text` for a bulk entry over `head`; with `replace`, `unchanged` is a source
+    of `same` (`_unchanged`), guarded or not."""
+    if not replace:
+        return _settle_text(entry, head)
+    return write_outcome.settle(
+        entry.expected_revision,
+        write_outcome.live_of(head),
+        unchanged=entry.source_uri in same,
+    )
+
+
+def _refuse_repeated(uris: list[str]) -> None:
+    """One row per source per commit (`pg_documents.commit` refuses a repeat): refused
+    before anything is written."""
+    repeated = sorted(u for u, n in Counter(uris).items() if n > 1)
+    if repeated:
+        named = ", ".join(repeated[:5])
+        more = f" and {len(repeated) - 5} more" if len(repeated) > 5 else ""
+        raise ValidationError(f"entries name a source_uri more than once: {named}{more}")
+
+
+async def _kept_back(
+    input: KnowledgeBulkAddInput, priors: Mapping[str, DocumentRow], embedding_model: str
+) -> tuple[dict[str, _KnowledgeBulkEntryOutcome], DocumentAdmission]:
+    """The entries not to write, each with its outcome, before any is chunked: those that
+    settle (`_settle_entry`: with `replace`, those the live document already holds,
+    `unchanged`; a guarded one the document holds, `unchanged`, or whose revision is not
+    live, `conflict`); then, from one read of the required regression suites over the
+    rest, those a suite holds (`refused`, `CHECKS_REQUIRED`), which are listed while the
+    rest are written."""
+    org, ns = input.org, input.namespace
+    same = (
+        await _unchanged(org, ns, input.entries, priors, embedding_model)
+        if input.replace
+        else set()
+    )
+    outcomes = {
+        e.source_uri: _entry_settled(e.source_uri, settled)
+        for e in input.entries
+        if (settled := _settle_entry(input.replace, e, priors.get(e.source_uri), same))
+    }
+    admission = await document_gate.admit(
+        org,
+        ns,
+        [
+            (e.source_uri, _content_sha256(f"{e.title}\n{e.content}"))
+            for e in input.entries
+            if e.source_uri not in outcomes
+        ],
+    )
+    for held in admission.held:
+        uri = held.source_uri
+        outcomes[uri] = _entry_outcome(
+            uri,
+            "refused",
+            write_outcome.live_of(priors.get(uri)).revision,
+            _KnowledgeEntryRefusal(code=ChecksRequiredError.code),
+        )
+    return outcomes, admission
+
+
+async def _embed_entries(
+    entries: list[_KnowledgeBulkEntry], embedder: Embedder
+) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
+    """Every entry chunked before any is embedded, so one past the chunk cap refuses the
+    batch, then embedded, before any version is stamped."""
+    cut = [
         chunk_text(entry.content, what=f"entries[{i}] ({entry.source_uri})")
         for i, entry in enumerate(entries)
     ]
+    return [
+        (entry, await _embedded(embedder, chunks, entry.title, entry.description))
+        for entry, chunks in zip(entries, cut, strict=True)
+    ]
+
+
+def _bulk_version(
+    b: _Bulk, entry: _KnowledgeBulkEntry, text: _Embedded, head: DocumentRow | None
+) -> _BulkStored:
+    """The entry's new version over `head`. Like knowledge.add without fresh bytes: a
+    re-added URI keeps the head's download (blob columns carry forward)."""
+    plan = b.plans[entry.source_uri]
+    carried = _original_of(head, plan.author)
+    original: _Original = (
+        (carried.blob_path, carried.blob_size, carried.blob_content_type, carried.original_filename)
+        if carried is not None and documents_repo.serves_original(carried)
+        else ("", 0, "", "")
+    )
+    over = documents_repo.version_of(head)
+    doc_row, chunk_rows = _version_rows(
+        b.input.org,
+        b.input.namespace,
+        entry,
+        text,
+        plan=plan,
+        # Stamped under the claims, once embedded, as a single write's.
+        version=documents_repo.version_past(over),
+        original=original,
+        embedder=b.embedder,
+        now=b.now,
+    )
+    return _BulkStored(entry, doc_row, chunk_rows, over, _live_id(head))
+
+
+async def _store_bulk_under_claim(
+    b: _Bulk, writing: list[tuple[_KnowledgeBulkEntry, _Embedded]]
+) -> list[_BulkStored]:
+    """The entries of `writing` stored inside their sources' claims, which the caller
+    holds: each source's head read again; the plan of one that moved made again over it,
+    and the entry settled again over it (`_settle_entry`); then one insert of every chunk
+    and one of every document row, each over its head (`_insert_bulk`). Answers the
+    entries committed."""
+    org, ns = b.input.org, b.input.namespace
+    heads = await source_claims.heads_under_claim(
+        org, ns, {e.source_uri: b.priors.get(e.source_uri) for e, _ in writing}
+    )
+    moved = [e for e, _ in writing if e.source_uri in heads.moved]
+    for entry in moved:  # the source's locks refuse the batch here, as before the claims
+        b.plans[entry.source_uri] = _plan(heads.rows[entry.source_uri], entry, b.stamp)
+    same = (
+        await _unchanged(org, ns, moved, heads.rows, b.embedder.model_name)
+        if b.input.replace
+        else set()
+    )
+    for entry in moved:
+        uri = entry.source_uri
+        if settled := _settle_entry(b.input.replace, entry, heads.rows[uri], same):
+            b.outcomes[uri] = _entry_settled(uri, settled)
+    stored = [
+        _bulk_version(b, entry, text, heads.rows[entry.source_uri])
+        for entry, text in writing
+        if entry.source_uri not in b.outcomes
+    ]
+    committed = await _insert_bulk(b, stored)
+    # (L1) the writes' effects, inside the claims, once their rows are in
+    return committed
+
+
+async def _insert_bulk(b: _Bulk, stored: list[_BulkStored]) -> list[_BulkStored]:
+    """The chunks first, then the document rows in one commit (`_commit_bulk_rows`); the
+    entries committed. A commit that answers PUBLICATION_PENDING is published by the
+    delivery worker, which publishes the document rows alone. The chunks of rows that did
+    not land go before the error answers, but for an entry the commit left out, whose
+    chunks went already."""
+    if not stored:
+        return []
+    pending = list(stored)  # `_commit_bulk_rows` takes out each entry it leaves out
+    try:
+        # Inside the cleanup: a chunk insert that timed out may land later.
+        await chunk_writes.insert_chunks([r for s in pending for r in s.chunk_rows])
+        await _commit_bulk_rows(b, pending)
+        return pending
+    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
+        if not published_anyway(e):
+            own = [(s.entry.source_uri, int(s.doc_row["version"])) for s in pending]
+            await asyncio.shield(
+                _drop_own_chunks(
+                    b.input.org, b.input.namespace, own, e, b.now, b.embedder.model_name
+                )
+            )
+        raise
+
+
+async def _commit_bulk_rows(b: _Bulk, pending: list[_BulkStored]) -> None:
+    """The document rows of `pending` in one commit, each over its head. Under the
+    Postgres authority the commit is refused whole when a writer that takes no claim (an
+    older build's) moved one of the heads (`HeadMoved`): a guarded entry there answers
+    `conflict` and is taken out of `pending`, its chunks dropped, and the rest are
+    committed again; an unguarded one refuses the call."""
+    org, ns = b.input.org, b.input.namespace
+    while pending:
+        uris = {s.entry.source_uri for s in pending}
+        try:
+            await documents_repo.insert_many(
+                [s.doc_row for s in pending],
+                admission=b.admission,
+                over={s.entry.source_uri: s.over for s in pending},
+                built_from=[s.built_from for s in pending if s.built_from],
+                # Without `replace`, as an add's.
+                retire_older=uris if b.input.replace or pg.enabled() else frozenset(),
+                chunked=True,
+            )
+            return
+        except HeadMoved as moved:
+            gone = next((s for s in pending if s.entry.source_uri == moved.source_uri), None)
+            if gone is None or gone.entry.expected_revision is None:
+                raise
+            pending.remove(gone)
+            own = [(moved.source_uri, int(gone.doc_row["version"]))]
+            # Shielded: a cancelled request's cleanup still runs.
+            await asyncio.shield(
+                _drop_own_chunks(org, ns, own, moved, b.now, b.embedder.model_name)
+            )
+            settled = await _settled_after_head_moved(org, ns, moved.source_uri)
+            b.outcomes[moved.source_uri] = _entry_settled(moved.source_uri, settled)
 
 
 async def handle_knowledge_bulk_add(
@@ -1212,172 +1683,55 @@ async def handle_knowledge_bulk_add(
     """One CH insert for documents, one for all chunks (across all entries).
     Chunking + embedding still per-doc per the configured policy. With `replace` each
     entry replaces the document at its source, as an upsert does, and an entry its live
-    document already matches (`_unchanged`) is neither embedded nor written."""
-    author = authorship(input)
+    document already matches (`_unchanged`) is neither embedded nor written; so is an
+    entry with `expected_revision` the document already holds or whose revision is not
+    live. The entries written are stored under their sources' claims, held together
+    (`_store_bulk_under_claim`); every entry answers its outcome."""
+    stamp = authorship(input)
     folded = [e.model_copy(update={"metadata": folded_metadata(e)}) for e in input.entries]
     input = input.model_copy(update={"entries": folded})
-
-    # One row per source per commit (`pg_documents.commit` refuses a repeat): refused
-    # here, before anything is written.
     uris = [e.source_uri for e in input.entries]
-    repeated = sorted(u for u, n in Counter(uris).items() if n > 1)
-    if repeated:
-        named = ", ".join(repeated[:5])
-        more = f" and {len(repeated) - 5} more" if len(repeated) > 5 else ""
-        raise ValidationError(f"entries name a source_uri more than once: {named}{more}")
-
+    _refuse_repeated(uris)
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
-    now = datetime.now(UTC).replace(tzinfo=None)
-
-    doc_rows: list[DocumentInsertRow] = []
-    chunk_rows: list[ChunkInsertRow] = []
-    results: list[_KnowledgeBulkEntryResult] = []
-
-    from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
-
-    # Like knowledge.add without fresh bytes: a re-added URI keeps the
-    # prior document's download (blob columns carry forward).
-    priors = {
-        d.source_uri: d
-        for d in await documents_repo.get_many_by_uris(
-            input.org,
-            input.namespace,
-            uris,
-            include_superseded=True,
-        )
-    }
-
+    org, ns = input.org, input.namespace
+    with _guarded_reads(input.entries):
+        priors = {
+            d.source_uri: d
+            for d in await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
+        }
     # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
-    authors = _checked_authors(input, priors, author)
-    unchanged = await _unchanged(input, priors, embedder.model_name) if input.replace else set()
-    # One read of the required regression suites for the entries that would be written,
-    # before any is chunked or embedded: a held entry is left out and listed, and the
-    # rest are written.
-    admission = await document_gate.admit(
-        input.org,
-        input.namespace,
-        [
-            (e.source_uri, _content_sha256(f"{e.title}\n{e.content}"))
-            for e in input.entries
-            if e.source_uri not in unchanged
-        ],
-    )
-    held = {h.source_uri for h in admission.held}
-    writing = [
-        (entry, entry_author)
-        for entry, entry_author in zip(input.entries, authors, strict=True)
-        if entry.source_uri not in unchanged and entry.source_uri not in held
-    ]
-    written = {entry.source_uri for entry, _ in writing}
-    sources_added = sum(documents_repo.new_source(priors.get(u)) for u in written)
-    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
-    # Every entry chunked before any is embedded: one past the chunk cap refuses the batch.
-    cut = _chunk_entries([entry for entry, _ in writing])
-
-    # Every entry embedded before any version is stamped: a version is the clock when its
-    # chunks are written, which a delete's orphan age measures (`_retire_orphans`).
-    embedded = []
-    for (entry, _), chunks in zip(writing, cut, strict=True):
-        contexts = _contexts(chunks, entry.title, entry.description)
-        vectors = await _embed_inline_batch(embedder, _embedding_texts(chunks, contexts))
-        embedded.append((chunks, contexts, vectors))
-    for (entry, entry_author), (chunks, contexts, vectors) in zip(writing, embedded, strict=True):
-        doc_id = str(uuid.uuid4())
-        version = documents_repo.version_past(
-            documents_repo.version_of(priors.get(entry.source_uri))
-        )
-        revision = next_revision(priors.get(entry.source_uri))
-        prior = _original_of(priors.get(entry.source_uri), entry_author)
-        prior = prior if documents_repo.serves_original(prior) else None
-
-        doc_rows.append(
-            documents_repo.build_document_row(
-                **entry_author,
-                org=input.org,
-                namespace=input.namespace,
-                source_uri=entry.source_uri,
-                doc_id=doc_id,
-                title=entry.title,
-                description=entry.description,
-                content=entry.content,
-                tags=entry.tags,
-                metadata=json.dumps(entry.metadata, sort_keys=True),
-                version=version,
-                ingested_at=now,
-                blob_path=prior.blob_path if prior else "",
-                blob_size=prior.blob_size if prior else 0,
-                blob_content_type=prior.blob_content_type if prior else "",
-                original_filename=prior.original_filename if prior else "",
-                revision=revision,
-            )
-        )
-
-        chunk_rows.extend(
-            knowledge_repo.build_chunk_rows(
-                org=input.org,
-                namespace=input.namespace,
-                source_uri=entry.source_uri,
-                title=entry.title,
-                chunks=chunks,
-                contexts=contexts,
-                embeddings=vectors,
-                tags=entry.tags,
-                metadata=json.dumps(entry.metadata, sort_keys=True),
-                doc_version=version,
-                revision=revision,
-                doc_format="",
-                embedding_model=embedder.model_name,
-                embedding_dim=embedder.dim,
-                now=now,
-                author=entry_author,
-            )
-        )
-
-        results.append(
-            _KnowledgeBulkEntryResult(
-                source_uri=entry.source_uri,
-                doc_id=doc_id,
-                chunks_created=len(chunks),
-            )
-        )
-
-    # The chunks first: a commit that answers PUBLICATION_PENDING is published by the
-    # delivery worker, which publishes the document rows alone.
-    own = {str(r["source_uri"]): int(r["version"]) for r in doc_rows}
-    replaced = {uri: d for uri, d in priors.items() if uri in written}
-    try:
-        # Inside the cleanup: a chunk insert that timed out may land later.
-        await chunk_writes.insert_chunks(chunk_rows)
-        await documents_repo.insert_many(
-            doc_rows,
-            admission=admission,
-            over={uri: d.version for uri, d in replaced.items()},
-            sources_added=sources_added,
-            built_from=[i for i in map(_live_id, replaced.values()) if i],
-            # Without `replace`, as an add's.
-            retire_older=written if input.replace or pg.enabled() else frozenset(),
-            chunked=True,
-        )
-    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
-        if not published_anyway(e):
-            await asyncio.shield(
-                _drop_own_chunks(
-                    input.org, input.namespace, list(own.items()), e, now, embedder.model_name
-                )
-            )
-        raise
-    await _retire_overtaken(
-        input.org, input.namespace, own, now, embedder.model_name, replacing=input.replace
-    )
-
+    plans = _bulk_plans(input, priors, stamp)
+    outcomes, admission = await _kept_back(input, priors, embedder.model_name)
+    writing = [e for e in input.entries if e.source_uri not in outcomes]
+    new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
+    await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
+    embedded = await _embed_entries(writing, embedder)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    b = _Bulk(input, stamp, embedder, now, priors, plans, admission, outcomes)
+    stored: list[_BulkStored] = []
+    if writing:
+        async with source_claims.holding_sources(org, ns, [e.source_uri for e in writing]):
+            stored = await _store_bulk_under_claim(b, embedded)
+    for s in stored:
+        uri = s.entry.source_uri
+        b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
+    own = {s.entry.source_uri: int(s.doc_row["version"]) for s in stored}
+    await _retire_overtaken(org, ns, own, now, embedder.model_name, replacing=input.replace)
     return KnowledgeBulkAddOutput(
-        written=results,
-        unchanged=[u for u in uris if u in unchanged],
+        written=[
+            _KnowledgeBulkEntryResult(
+                source_uri=s.entry.source_uri,
+                doc_id=str(s.doc_row["doc_id"]),
+                chunks_created=len(s.chunk_rows),
+            )
+            for s in stored
+        ],
+        unchanged=[u for u in uris if input.replace and b.outcomes[u].outcome == "unchanged"],
         skipped_checks_required=[
             DocumentChecksHeld(**entry) for entry in document_gate.held_wire(admission)
         ],
+        outcomes=[b.outcomes[u] for u in uris],
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
     )
@@ -1395,21 +1749,20 @@ async def handle_knowledge_bulk_delete(
     commit, whose publication retires each source's chunks up to its tombstone, as
     `knowledge.delete` does, chunks or none, with its second look once the rows are in
     (`_retire_late_chunks`). First it retires the leftovers of an already-deleted
-    source up to that tombstone, under its claim (`_retire_leftovers`; one
-    restored meanwhile counts 0), and a source with no document row's old enough chunks
+    source up to that tombstone (`_retire_leftovers`; one written again meanwhile by a
+    write that takes no claim counts 0), and a source with no document row's old enough chunks
     (`_retire_orphans`), as `knowledge.delete` does. Answers per-uri chunk counts, and deletes
-    the datasets of the versions the tombstones retire. Every read is sequentially
-    consistent, as `knowledge.delete`'s."""
-    from server.core.ch import own_write_reads
-
+    the datasets of the versions the tombstones retire. It holds every source's claim, as
+    `knowledge.delete` holds one, and every read is sequentially consistent, as
+    `knowledge.delete`'s."""
     with own_write_reads():
-        return await _bulk_delete(input)
+        async with source_claims.holding_sources(
+            input.org, input.namespace, list(dict.fromkeys(input.source_uris))
+        ):
+            return await _bulk_delete(input)
 
 
 async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOutput:
-    from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
-
     now = datetime.now(UTC).replace(tzinfo=None)
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     # Each source's latest row before this delete, superseded or not: the datasets
@@ -1435,10 +1788,8 @@ async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOu
     for u in uris:  # each deleted source's leftovers, as `knowledge.delete`'s
         if u in live_uris or u not in retired or not counts.get(u, 0):
             continue
-        left = await _retire_leftovers(
-            input.org, input.namespace, u, operation="knowledge.bulk_delete"
-        )
-        if left is None:  # restored meanwhile: nothing of it is deleted
+        left = await _retire_leftovers(input.org, input.namespace, u)
+        if left is None:  # written again meanwhile: nothing of it is deleted
             counts.pop(u)
             retired.pop(u)
         else:  # counted by what went, as a delete's
@@ -1458,15 +1809,12 @@ async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOu
                 doc_rows,
                 admission=NO_NEW_TEXT,
                 over={d.source_uri: d.version for d in existing_docs},
-                sources_added=-len(doc_rows),
                 retire_older=live_uris,
             )
         except PublicationPending:  # committed: their datasets go now, as on success
             await datasets_repo.forget_published(input.org, input.namespace, retired)
             raise
-        late = await _retire_late_chunks(
-            input.org, input.namespace, tombstones, operation="knowledge.bulk_delete"
-        )
+        late = await _retire_late_chunks(input.org, input.namespace, tombstones)
         for u, n in late.items():
             counts[u] = counts.get(u, 0) + n
     total = sum(counts.values())

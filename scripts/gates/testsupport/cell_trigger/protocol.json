@@ -235,6 +235,7 @@
     "read_user_id",
     "traffic_class",
     "consumer",
+    "saves_to",
     "token_path"
   ],
   "page_rows": 100,

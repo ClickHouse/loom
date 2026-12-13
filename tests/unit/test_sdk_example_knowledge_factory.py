@@ -2738,6 +2738,30 @@ async def test_the_reader_is_served_the_reported_revision_while_the_plan_awaits_
     assert result["observations"] == {}
 
 
+async def test_a_review_search_that_did_not_wait_for_its_term_leg_is_sent_again(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the review judges the first answer: a search that did not wait for its
+    # term leg serves no governed hit, so the check fails and the run exits 1.
+    _, plain = await run(kf, tmp_path / "plain.json")
+    late = scripted_server(monkeypatch)
+    # From the plan's close on, two searches answer without their term leg.
+    after(CLOSE, 2, lambda loom: setattr(loom, "legs_late", 2))(late)
+    code, result = await run(kf, tmp_path / "result.json")
+    failed = [name for name, passed in checks(result).items() if not passed]
+    assert (code, failed, late.legs_late) == (0, [], 0)
+    # The reporter's second search is the review's. It and the next one answered
+    # `timed_out`, and the check judged the one after them.
+    searches = late.ops("memory.search", REPORTER)
+    assert len(searches) == len(server.ops("memory.search", REPORTER)) + 2
+    ids = {check["name"]: check["request_id"] for check in result["checks"]}
+    name = "reported_revision_served_while_the_plan_awaits_review"
+    assert ids[name] == searches[3]["request_id"]
+    assert all(found["run"] == "" for found in searches[1:4])
+    # The result document is the one of a run with no late leg.
+    assert comparable(result) == comparable(plain)
+
+
 @pytest.mark.parametrize("role,call", [("curator", 1), ("reporter", 2)])
 async def test_an_accept_by_a_writer_that_is_admitted_fails_the_stage(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, role: str, call: int

@@ -319,6 +319,11 @@ def test_outcome_pass_reason_is_the_source_from_a_fixed_vocabulary() -> None:
         "budget_unrecorded",  # A denial budget's spend could not be written
         "compound_command",  # A Bash command of several parts is never refused
         "index_unanswered",  # The index did not answer the lookup in full
+        "changed_since_index",  # A commit since the base changed the file
+        "index_base_unknown",  # No base commit both the checkout and the server hold
+        "base_diff_capped",  # Too many files differ from the indexed commit to list
+        "repeat_allowed",  # The call repeats or works around an answer
+        "shunt_off",  # The hook is turned off for the client or the repository
     }
     # The plugin's vocabulary is the same list, in the same order of concern.
     plugin = (

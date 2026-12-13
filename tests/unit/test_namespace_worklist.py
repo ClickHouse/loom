@@ -3129,6 +3129,22 @@ def test_a_writer_with_no_principal_lists_no_correction_and_sends_no_statement(
     assert corrections.asked[-1] == (None, 10)
 
 
+def test_a_writer_spelled_as_a_pipeline_actor_lists_no_correction(
+    monkeypatch: pytest.MonkeyPatch, corrections: _CorrectionReads
+) -> None:
+    """Fails when a service account named as a pipeline is listed the corrections that
+    pipeline opened, or their count."""
+    corrections.rows.append(_correction(1))
+    _ch([]).install(monkeypatch)
+    monkeypatch.setattr(knowledge_worklist, "acting_actor", lambda: "process:curator")
+    _as(monkeypatch, "writer", subject="curator")
+    out = _run()
+    kind = _correction_kind(out)
+    assert (kind.total, kind.truncated, kind.capped) == (0, False, False)
+    assert _corrections(out) == []
+    assert corrections.asked == []
+
+
 def test_a_partly_applied_plan_is_labelled_with_its_counts(
     monkeypatch: pytest.MonkeyPatch, corrections: _CorrectionReads
 ) -> None:

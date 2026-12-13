@@ -21,6 +21,7 @@ import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../li
 import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
 import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
+import { entryKey, tokenId } from "../lib/capture-review.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 const objs = [
@@ -978,7 +979,7 @@ async function windows(extra = {}) {
     TMPDIR: tmp,
     HOME: tmp,
     LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t", jti: "t1" })}.sig`,
     LOOM_NAMESPACE: "coding",
     LOOM_PROJECT_NAME: "x",
     ...extra,
@@ -994,6 +995,7 @@ async function windows(extra = {}) {
   let said = 0;
   return {
     tmp,
+    env,
     answer,
     transcript,
     flushing,
@@ -1283,6 +1285,52 @@ test("a client whose transcript is in a shape of its own is read from the turn j
       sent[1].last_messages.map((m) => m.content),
       texts(sent[0]),
     );
+  } finally {
+    await w.close();
+  }
+});
+
+test("capture review: a window carries proposed while on, and nothing where this token found the namespace shared", async () => {
+  const w = await windows({ LOOM_CAPTURE_REVIEW: "on" });
+  try {
+    w.say("held", 4);
+    await w.fire("SessionEnd", "held");
+    const [held] = await w.sent("held");
+    assert.equal(held.proposed, true);
+    assert.equal("expire_offered_before" in held, false, "nothing was offered yet");
+
+    w.say("off", 4);
+    await w.fire("SessionEnd", "off", { vars: { LOOM_CAPTURE_REVIEW: "off" } });
+    const [off] = await w.sent("off");
+    assert.equal("proposed" in off, false);
+
+    // This token's cached answer: the namespace is shared, so nothing is held.
+    const key = entryKey(w.env.LOOM_BASE_URL, "o", "coding");
+    const entry = {
+      own: false,
+      own_at: Date.now(),
+      own_token: tokenId(w.env.LOOM_API_KEY),
+      offer_at: 1,
+      offer_session: "x",
+    };
+    fs.mkdirSync(path.join(w.tmp, ".loom"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(w.tmp, ".loom", "capture-review.json"), JSON.stringify({ [key]: entry }), {
+      mode: 0o600,
+    });
+    w.say("shared", 4);
+    await w.fire("SessionEnd", "shared");
+    const [shared] = await w.sent("shared");
+    assert.equal("proposed" in shared, false);
+    assert.equal("expire_offered_before" in shared, false);
+
+    // Another token: the server decides, so the window holds and bounds the expiry by the last offer.
+    w.say("other", 4);
+    const [head, , sig] = w.env.LOOM_API_KEY.split(".");
+    const claims = Buffer.from(JSON.stringify({ org: "o", namespaces: ["coding"], sub: "t", jti: "t2" }));
+    await w.fire("SessionEnd", "other", { vars: { LOOM_API_KEY: `${head}.${claims.toString("base64url")}.${sig}` } });
+    const [other] = await w.sent("other");
+    assert.equal(other.proposed, true);
+    assert.equal(other.expire_offered_before, new Date(1).toISOString());
   } finally {
     await w.close();
   }

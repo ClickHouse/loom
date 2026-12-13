@@ -23,7 +23,7 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Import chat history](import-chat-history.md). Copy an account export or a local
   session file onto the conversation plane, then search it.
 - [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
-  Keep both, or switch the client's memory off.
+  Keep both, or import the notes into Loom and switch the client's memory off.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Build a knowledge factory](../use-cases/knowledge-factory.md). Turn source documents
@@ -34,6 +34,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Retrieve code and cite its file, lines, and revision.
 - [Give a coding agent code pointers before it starts](issue-code-pointers.md).
   Ask the index once for the code an issue is about and put the pointers in the task prompt.
+- [Find who calls this across our repositories](find-callers-across-repositories.md).
+  Group the repositories that call each other, then list the call sites of a route
+  handler or a protobuf message in the others.
 - [Offer Loom in an agent platform or factory](agent-platforms.md). Add shared memory
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).

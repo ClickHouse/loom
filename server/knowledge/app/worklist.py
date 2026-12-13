@@ -14,6 +14,7 @@ from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.memory.app.provenance import acting_actor
+from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.worklist import LISTING_ROLES, Caller, Entry
 
 
@@ -95,13 +96,14 @@ async def corrections_waiting(
     count, and at most `limit` of them, the oldest change first. An admin of the
     namespace is answered the namespace's; anyone else the ones the request's principal
     opened, as the correction list answers them, and none, with no statement sent, when
-    no principal names the caller. The read has no scan cap, so the count is exact. An
+    no principal names the caller or the principal is spelled as a pipeline's actor. The
+    read has no scan cap, so the count is exact. An
     entry holds the correction's id, its state and its plan's two counts, and no input,
     reason, plan text or opener."""
     opener = None
     if caller.role != LISTING_ROLES[-1]:
         opener = acting_actor()
-        if not opener:
+        if not opener or is_pipeline_actor(opener):
             return 0, False, []
     # A count-only call asks for one row: the first row carries the count.
     rows = await corrections_store.waiting_corrections(

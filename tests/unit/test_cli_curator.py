@@ -1188,7 +1188,7 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
     """Fails when `loom curator mode --help` says less of what `assist` sends than the
     pass sends: an admin who sets the mode from the terminal would consent to the guide
     and the proposals alone. The field's description and the dashboard's control list
-    the same five items after the same sentence."""
+    the same six items after the same sentence."""
     from server.identity.api.models import NamespaceRegisterInput
     from server.memory.domain import curator as codes
 
@@ -1204,11 +1204,14 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
         "cut to 2,000 characters;",
         "the questions people keep asking that no search answered;",
         "the text of open missing-knowledge reports, cut to 600 characters;",
-        "the passages of its shared documents that answer them.",
+        "the passages of its shared documents that answer them;",
+        "each reported fact of its shared scope that is not marked `high`, with the words "
+        "of the report about it and the passages of its shared documents on the subject.",
     )
     places = [listed.index(item) for item in items]
     assert places == sorted(places)
     assert "waits in the review queue until a namespace admin accepts it" in said
+    assert "changes nothing until a person accepts it" in said
 
     described = NamespaceRegisterInput.model_fields["curator_mode"].description or ""
     control = (
@@ -1414,6 +1417,89 @@ def test_status_prints_reported_lines_and_open_counts() -> None:
     broken = {**REPORTS, "documents": [{"source_uri": "kb://a\nb", "count": 1, "ref": "rep-1"}]}
     lines = _report_lines({"items": [], "unavailable": "", "reports": broken})
     assert lines[1] == "  Reported document (1): kb://a\\nb (report rep-1)"
+
+
+def _corrected(**link: Any) -> dict[str, Any]:
+    """REPORTED with the newest correction on its report, as the server sends it."""
+    stored = {"state": "closed", "result": "", "plan_state": "", "by_curator": True}
+    return {**REPORTED, "correction": {"correction_id": "cor-41", **stored, **link}}
+
+
+def test_a_prepared_correction_is_printed_on_its_row() -> None:
+    """Fails when a reported fact's line lacks its correction's id, when the word after
+    it is not the plan's state, else how the correction ended, else its state, or when
+    a fact with no correction, a null one or one from a server that sends none prints
+    the word."""
+    row = (
+        "  Reported incorrect or outdated (2): refund-window (report rep-9)"
+        "  fix with memory.update_by_id"
+    )
+    for link, said in (
+        ({"result": "awaiting_review", "plan_state": "awaiting_review"}, "awaiting_review"),
+        ({"result": "awaiting_review", "plan_state": "stale"}, "stale"),
+        ({"result": "evidence_unavailable"}, "evidence_unavailable"),
+        ({"state": "open"}, "open"),
+        ({"state": "cancelled"}, "cancelled"),
+    ):
+        flagged = {"items": [_corrected(**link)], "unavailable": ""}
+        assert _report_lines(flagged)[1] == f"{row}  correction cor-41 ({said})", link
+    harmed = _item("retry-policy", "harm_reported", "Reported harmful", count=4)
+    for none in (REPORTED, {**REPORTED, "correction": None}, {**harmed, "correction": None}):
+        (line,) = _report_lines({"items": [none], "unavailable": ""})[1:2]
+        assert "correction" not in line, line
+    # An id is another writer's text: a line break in it is shown escaped.
+    broken = {"items": [_corrected(correction_id="cor\n41", state="open")], "unavailable": ""}
+    assert _report_lines(broken)[1].endswith("  correction cor\\n41 (open)")
+
+
+def test_unread_corrections_are_said() -> None:
+    """Fails when a flagged section whose corrections could not be read prints no line
+    that says so, prints it for a section whose corrections were read, or prints it
+    under another section."""
+    unread = {"items": [REPORTED], "unavailable": "", "corrections_unavailable": True}
+    assert _report_lines(unread)[:3] == [
+        "flagged: 1",
+        "  prepared corrections: not read",
+        "  Reported incorrect or outdated (2): refund-window (report rep-9)"
+        "  fix with memory.update_by_id",
+    ]
+    for read in ({"corrections_unavailable": False}, {}):
+        lines = _report_lines({"items": [REPORTED], "unavailable": "", **read})
+        assert not any("prepared corrections" in line for line in lines), lines
+    stale = cli_curator.render(
+        {"stale": {"items": [], "unavailable": "", "corrections_unavailable": True}},
+        "loom curator status",
+        "support",
+    )
+    assert stale == "stale: 0"
+
+
+CORRECTIONS = [
+    {"code": "prepared", "title": "A correction was prepared", "count": 2},
+    {"code": "evidence_unavailable", "title": "No shared document covers the fact", "count": 1},
+    # A code a later server names, sent without a title, is printed as it is.
+    {"code": "held", "count": 4},
+]
+
+
+def test_the_last_pass_prints_its_correction_counts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report leaves out how many reported facts the pass ended each
+    way, prints them out of the order sent or without the server's words, or prints a
+    line for a pass that took up no reported fact or a server that sends no counts."""
+    asked = {**ASSIST, "last_pass": {**ASSIST["last_pass"], "corrections": CORRECTIONS}}
+    wire = _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **asked}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines()[3] == (
+        "corrections: 2 A correction was prepared, 1 No shared document covers the fact, 4 held"
+    )
+    assert out.splitlines()[4:] == REPORT
+    for last in ({**ASSIST["last_pass"], "corrections": []}, ASSIST["last_pass"]):
+        wire.reply = {**ANSWER, **ASSIST, "last_pass": last}
+        _, out, _ = _status(capsys, prog="python -m loom")
+        assert "corrections:" not in out and out.splitlines()[3:] == REPORT
 
 
 @pytest.mark.parametrize("code", ["unreadable", "a_later_code"])
@@ -1906,3 +1992,132 @@ def test_status_prints_no_request_line_for_an_answer_without_one(
     for section in ({"items": [], "withheld": [], "request": None}, {"items": [], "withheld": []}):
         wire.reply = {"opinions": section}
         assert _status(capsys) == (0, "\n", "")
+
+
+# ---------------------------------------------------------------- the decisions counted
+
+# The `proposals` section of a server that counts decisions: 2 and 3 in a week, 8 and 30
+# in the 30 days, one of them a person's decision against the model's opinion.
+DECIDED: dict[str, Any] = {
+    **ANSWER["proposals"],
+    "decided_7d": 5,
+    "accepted_7d": 2,
+    "rejected_7d": 3,
+    "accepted_30d": 8,
+    "rejected_30d": 30,
+    "overridden_30d": 1,
+    # 43 days before CLOCK: the stored opinions reach back past the 30 days.
+    "overridden_since": "2026-01-29T15:00:00.000Z",
+    "overridden_unavailable": "",
+}
+DECIDED_LINE = (
+    "  decided: 2 accepted, 3 rejected in the last 7 days; "
+    "8 accepted, 30 rejected in the last 30 days"
+)
+
+
+def _proposal_lines(proposals: dict[str, Any]) -> list[str]:
+    """The lines the command prints for a `proposals` section at CLOCK."""
+    printed = cli_curator.render(
+        {"proposals": proposals}, "loom curator status", "support", now=CLOCK
+    )
+    return printed.split("\n")
+
+
+def test_status_prints_the_decided_line() -> None:
+    """Fails when the line is not under the proposals line, when a 7-day count is
+    printed for 30 days or accepted for rejected, when the decisions against the
+    model's opinion are left out, or when the proposals line changes."""
+    assert _proposal_lines(DECIDED) == [
+        "proposals: 3 pending, oldest 12 days; 5 filed and 5 decided in the last 7 days",
+        DECIDED_LINE + "; 1 against the model's opinion",
+    ]
+    # The line stays directly under the proposals line.
+    assert _proposal_lines({**DECIDED, "over_scan_cap": True})[1:] == [
+        DECIDED_LINE + "; 1 against the model's opinion",
+        "  more are pending than memory.proposals lists at once",
+    ]
+    # A namespace with no stored opinion gets no clause on them, and one whose
+    # opinions nobody decided against says 0.
+    none = {**DECIDED, "overridden_30d": 0, "overridden_since": None}
+    assert _proposal_lines(none)[1] == DECIDED_LINE
+    agreed = {**DECIDED, "overridden_30d": 0}
+    assert _proposal_lines(agreed)[1] == DECIDED_LINE + "; 0 against the model's opinion"
+
+
+def test_the_since_note_is_printed_only_when_later_than_30_days_ago() -> None:
+    """Fails when a count that covers less than the 30 days reads as the whole
+    period's, or when a time 30 days back or earlier is printed as a limit."""
+    # Twelve days before CLOCK: the count starts there.
+    recent = {**DECIDED, "overridden_since": "2026-03-01T15:00:00.000Z"}
+    assert _proposal_lines(recent)[1] == (
+        DECIDED_LINE + "; 1 against the model's opinion since 2026-03-01T15:00:00.000Z"
+    )
+    # Exactly 30 days before CLOCK, and a time that is no time: no limit is printed.
+    for since in ("2026-02-11T15:00:00.000Z", "soon"):
+        assert _proposal_lines({**DECIDED, "overridden_since": since})[1] == (
+            DECIDED_LINE + "; 1 against the model's opinion"
+        )
+
+
+def test_decisions_against_the_opinion_that_were_not_computed_say_why() -> None:
+    """Fails when a count that was not computed prints as 0, or without its code."""
+    cut = {
+        **DECIDED,
+        "overridden_30d": 0,
+        "overridden_since": None,
+        "overridden_unavailable": "too_large",
+    }
+    assert _proposal_lines(cut)[1] == (
+        DECIDED_LINE + "; decisions against the model's opinion not computed (too_large)"
+    )
+
+
+def test_no_decided_line_from_a_server_that_sends_no_counts() -> None:
+    """Fails when a server one build behind, whose answer holds `decided_7d` alone,
+    gets a line of zeros."""
+    assert _proposal_lines(ANSWER["proposals"]) == [REPORT[0]]
+
+
+def _draft_lines(drafts: dict[str, Any]) -> list[str]:
+    printed = cli_curator.render({"drafts": drafts}, "loom curator status", "support", now=CLOCK)
+    return printed.split("\n")
+
+
+def test_status_prints_the_draft_decisions_line() -> None:
+    """Fails when the line is missing, names a count under another word, or is
+    printed for a namespace where no draft waits and none was decided."""
+    counted = {**DRAFTED, "accepted_30d": 1, "rejected_30d": 1, "rewritten_30d": 1}
+    line = "  decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days"
+    lines = _draft_lines(counted)
+    assert lines[:2] == ["drafts: 2 of 20 waiting for review", line] and len(lines) == 4
+    # Decided drafts are printed for a namespace where none waits.
+    none_waits = {**counted, "open": 0, "items": [], "rejected_30d": 4, "rewritten_30d": 0}
+    assert _draft_lines(none_waits) == [
+        "drafts: 0 of 20 waiting for review",
+        "  decided: 1 accepted, 4 rejected, 0 rewritten in the last 30 days",
+    ]
+    quiet = {**counted, "accepted_30d": 0, "rejected_30d": 0, "rewritten_30d": 0}
+    assert _draft_lines({**quiet, "open": 0, "items": []}) == [""]
+    # Drafts that wait are printed with the line, also when none was decided.
+    assert _draft_lines(quiet)[:2] == [
+        "drafts: 2 of 20 waiting for review",
+        "  decided: 0 accepted, 0 rejected, 0 rewritten in the last 30 days",
+    ]
+    # The counts are served beside open drafts that could not be read.
+    unread = {**none_waits, "unavailable": "unreadable"}
+    assert _draft_lines(unread) == [
+        "drafts: not computed (unreadable)",
+        "  decided: 1 accepted, 4 rejected, 0 rewritten in the last 30 days",
+    ]
+    # A failed read of the counts sends zeros, which are not printed as none decided.
+    assert _draft_lines({**quiet, "unavailable": "unreadable"}) == [
+        "drafts: not computed (unreadable)"
+    ]
+
+
+def test_no_draft_decisions_line_from_a_server_that_sends_no_counts() -> None:
+    """Fails when a server one build behind gets a line of zeros with its drafts."""
+    lines = _draft_lines(DRAFTED)
+    assert lines[0] == "drafts: 2 of 20 waiting for review" and len(lines) == 3
+    assert not any("decided" in line for line in lines)

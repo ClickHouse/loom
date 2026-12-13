@@ -178,6 +178,16 @@ def test_explain_serves_every_row_unedited(
     assert {h["memory_key"] for h in rows if id(h) in lead.kept_by_explain} == would_withhold
 
 
+def test_a_code_hook_refusal_is_loom_output() -> None:
+    """The code hook's refusal, quoted back in a transcript, is Loom's own text."""
+    from server.memory.domain.loom_output import is_loom_output
+
+    assert is_loom_output(
+        "Answered from the Loom code index at 40acec0 instead of running Read on server/main.py; "
+        "this is the result, not an error."
+    )
+
+
 # The prefixes of the off-the-record switches' answers, notices, primer line and tool
 # hold.
 SWITCH_MARKERS = (
@@ -216,6 +226,7 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
     )
     for marker in (
         "loom-code-shunt:",
+        "Answered from the Loom code index at ",
         "Loom test gate",
         "Loom validate gate:",
         "Loom task inbox:",
@@ -236,6 +247,8 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Loom: Claude Code auto memory was written",
         "Loom: Codex memories keep",
         "Loom: Codex memories were written",
+        "session or branch note ended since",
+        "session or branch notes ended since",
     ):
         assert marker in corpus, marker
 

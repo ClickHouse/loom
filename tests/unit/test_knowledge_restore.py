@@ -178,7 +178,7 @@ class _World:
         monkeypatch.setattr(restore.chunks_repo, "mark_doc_superseded", mark_doc_superseded)
         monkeypatch.setattr(restore.restore_repo, "delete_row", delete_row)
         monkeypatch.setattr(restore.documents_repo, "drop_committed", drop_committed)
-        monkeypatch.setattr("server.knowledge.app.ingest_run.claim_source", claim)
+        monkeypatch.setattr("server.knowledge.app.source_claims.claim_source", claim)
         monkeypatch.setattr(restore.audit, "emit_strict", emit_strict)
         monkeypatch.setattr(restore.audit, "emit", emit)
 
@@ -596,7 +596,7 @@ def test_a_cancelled_request_takes_its_restore_back_under_the_claim(
         finally:
             events.append("released")
 
-    monkeypatch.setattr("server.knowledge.app.ingest_run.claim_source", claim)
+    monkeypatch.setattr("server.knowledge.app.source_claims.claim_source", claim)
 
     async def main() -> None:
         async with anyio.create_task_group() as tg:
@@ -634,7 +634,7 @@ def test_a_request_cancelled_before_the_writes_writes_nothing(
         finally:
             events.append("released")
 
-    monkeypatch.setattr("server.knowledge.app.ingest_run.claim_source", claim)
+    monkeypatch.setattr("server.knowledge.app.source_claims.claim_source", claim)
 
     async def main() -> None:
         async with anyio.create_task_group() as tg:

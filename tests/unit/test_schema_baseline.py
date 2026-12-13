@@ -29,6 +29,7 @@ TRANSIENT_TABLES = {
     "read_receipts": "which revision of an item a read served: identifiers and a hash",
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
+    "code_hook_events": "a code hook's record of the local reads and searches it checked",
     "context_blobs": "offloaded context whose writer sets expires_at",
     "idempotency": "replay records of idempotency keys, gone at expires_at",
     "llm_response_cache": "a cache of model responses, refilled on a miss",
@@ -258,7 +259,10 @@ def test_the_journal_files() -> None:
         "209_code_trace_identity.sql",
         "210_usage_events_retention.sql",
         "211_scope_ending.sql",
-        "212_memory_recheck.sql",
+        "212_code_hook_events.sql",
+        "213_drop_org_usage.sql",
+        "214_instruction_close_cut.sql",
+        "215_memory_recheck.sql",
     ]
 
 

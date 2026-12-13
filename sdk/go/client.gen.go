@@ -14,6 +14,12 @@ type AdminUsersInput = wire.AdminUsersInput
 // AdminUsersOutput is the response from admin.users.
 type AdminUsersOutput = wire.AdminUsersOutput
 
+// AgentUseNote is a model used by Loom operations.
+type AgentUseNote = wire.AgentUseNote
+
+// AgentUseRow is a model used by Loom operations.
+type AgentUseRow = wire.AgentUseRow
+
 // AgentsConnectedInput is the request to agents.connected.
 type AgentsConnectedInput = wire.AgentsConnectedInput
 
@@ -227,6 +233,12 @@ type CitedChunk = wire.CitedChunk
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
 
+// CodeAgentUseInput is the request to code.agent_use.
+type CodeAgentUseInput = wire.CodeAgentUseInput
+
+// CodeAgentUseOutput is the response from code.agent_use.
+type CodeAgentUseOutput = wire.CodeAgentUseOutput
+
 // CodeAskInput is the request to code.ask.
 type CodeAskInput = wire.CodeAskInput
 
@@ -406,6 +418,12 @@ type CodeHistoryInput = wire.CodeHistoryInput
 
 // CodeHistoryOutput is the response from code.history.
 type CodeHistoryOutput = wire.CodeHistoryOutput
+
+// CodeHookEventsInput is the request to code.hook_events.
+type CodeHookEventsInput = wire.CodeHookEventsInput
+
+// CodeHookEventsOutput is the response from code.hook_events.
+type CodeHookEventsOutput = wire.CodeHookEventsOutput
 
 // CodeImpactInput is the request to code.impact.
 type CodeImpactInput = wire.CodeImpactInput
@@ -1040,6 +1058,12 @@ type CostSummaryRow = wire.CostSummaryRow
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CrossRepoBlock is a model used by Loom operations.
+type CrossRepoBlock = wire.CrossRepoBlock
+
+// CrossRepoRow is a model used by Loom operations.
+type CrossRepoRow = wire.CrossRepoRow
+
 // CuratorAsked is a model used by Loom operations.
 type CuratorAsked = wire.CuratorAsked
 
@@ -1048,6 +1072,12 @@ type CuratorBudget = wire.CuratorBudget
 
 // CuratorCode is a model used by Loom operations.
 type CuratorCode = wire.CuratorCode
+
+// CuratorCorrectionCount is a model used by Loom operations.
+type CuratorCorrectionCount = wire.CuratorCorrectionCount
+
+// CuratorCorrectionLink is a model used by Loom operations.
+type CuratorCorrectionLink = wire.CuratorCorrectionLink
 
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft = wire.CuratorDraft
@@ -1216,6 +1246,9 @@ type DocumentChunks = wire.DocumentChunks
 
 // DocumentCount is a model used by Loom operations.
 type DocumentCount = wire.DocumentCount
+
+// DocumentCurrent is a model used by Loom operations.
+type DocumentCurrent = wire.DocumentCurrent
 
 // DocumentDecisions is a model used by Loom operations.
 type DocumentDecisions = wire.DocumentDecisions
@@ -1670,6 +1703,9 @@ type KnowledgeBulkDeleteResult = wire.KnowledgeBulkDeleteResult
 // KnowledgeBulkEntry is a model used by Loom operations.
 type KnowledgeBulkEntry = wire.KnowledgeBulkEntry
 
+// KnowledgeBulkEntryOutcome is a model used by Loom operations.
+type KnowledgeBulkEntryOutcome = wire.KnowledgeBulkEntryOutcome
+
 // KnowledgeBulkEntryResult is a model used by Loom operations.
 type KnowledgeBulkEntryResult = wire.KnowledgeBulkEntryResult
 
@@ -1756,6 +1792,9 @@ type KnowledgeDeleteOutput = wire.KnowledgeDeleteOutput
 
 // KnowledgeDocCluster is a model used by Loom operations.
 type KnowledgeDocCluster = wire.KnowledgeDocCluster
+
+// KnowledgeEntryRefusal is a model used by Loom operations.
+type KnowledgeEntryRefusal = wire.KnowledgeEntryRefusal
 
 // KnowledgeFormat is a model used by Loom operations.
 type KnowledgeFormat = wire.KnowledgeFormat
@@ -2329,6 +2368,9 @@ type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
+
+// MCPUse is a model used by Loom operations.
+type MCPUse = wire.MCPUse
 
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
@@ -3380,6 +3422,9 @@ type OrgUpdateOutput = wire.OrgUpdateOutput
 // OtherClaim is a model used by Loom operations.
 type OtherClaim = wire.OtherClaim
 
+// Outcomes is a model used by Loom operations.
+type Outcomes = wire.Outcomes
+
 // OutlineCommunity is a model used by Loom operations.
 type OutlineCommunity = wire.OutlineCommunity
 
@@ -3674,8 +3719,14 @@ type QueryResultColumn = wire.QueryResultColumn
 // QuerySnapshot is a model used by Loom operations.
 type QuerySnapshot = wire.QuerySnapshot
 
+// Ratio is a model used by Loom operations.
+type Ratio = wire.Ratio
+
 // ReaderPolicy is a model used by Loom operations.
 type ReaderPolicy = wire.ReaderPolicy
+
+// ReasonCount is a model used by Loom operations.
+type ReasonCount = wire.ReasonCount
 
 // RecallByAgent is a model used by Loom operations.
 type RecallByAgent = wire.RecallByAgent
@@ -3889,6 +3940,9 @@ type SchemaFieldInput = wire.SchemaFieldInput
 
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
+
+// ScopedEnded is a model used by Loom operations.
+type ScopedEnded = wire.ScopedEnded
 
 // WireSearchHit is a model used by Loom operations.
 type WireSearchHit = wire.SearchHit
@@ -4306,6 +4360,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
+
+// TopPath is a model used by Loom operations.
+type TopPath = wire.TopPath
 
 // TrackerAnswerInput is the request to tracker.answer.
 type TrackerAnswerInput = wire.TrackerAnswerInput
@@ -5033,6 +5090,19 @@ func (s CalibrationService) Get(ctx context.Context, opts ...Option[CalibrationG
 	return callOperation[CalibrationGetOutput](s.client, ctx, "calibration.get", in)
 }
 
+// AgentUse calls code.agent_use.
+// Use WithInput to supply additional request fields.
+func (s CodeService) AgentUse(ctx context.Context, opts ...Option[CodeAgentUseInput]) (*CodeAgentUseOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeAgentUseOutput](s.client, ctx, "code.agent_use", in)
+}
+
 // Ask calls code.ask.
 // Use WithInput to supply additional request fields.
 func (s CodeService) Ask(ctx context.Context, question string, opts ...Option[CodeAskInput]) (*CodeAskOutput, error) {
@@ -5408,6 +5478,20 @@ func (s CodeService) History(ctx context.Context, opts ...Option[CodeHistoryInpu
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeHistoryOutput](s.client, ctx, "code.history", in)
+}
+
+// HookEvents calls code.hook_events.
+func (s CodeService) HookEvents(ctx context.Context, in CodeHookEventsInput) (*CodeHookEventsOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeHookEventsOutput](s.client, ctx, "code.hook_events", in)
 }
 
 // Impact calls code.impact.
@@ -11531,6 +11615,7 @@ var operationPolicies = map[string]operationPolicy{
 	"blacklist.remove":                       {idempotent: true, readOnly: false},
 	"blacklist.sweep":                        {idempotent: true, readOnly: false},
 	"calibration.get":                        {idempotent: true, readOnly: true},
+	"code.agent_use":                         {idempotent: true, readOnly: true},
 	"code.ask":                               {idempotent: true, readOnly: true},
 	"code.backport_gap":                      {idempotent: true, readOnly: true},
 	"code.backport_gaps":                     {idempotent: true, readOnly: true},
@@ -11555,6 +11640,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.first_build":                       {idempotent: true, readOnly: true},
 	"code.grep":                              {idempotent: true, readOnly: true},
 	"code.history":                           {idempotent: true, readOnly: true},
+	"code.hook_events":                       {idempotent: true, readOnly: false},
 	"code.impact":                            {idempotent: true, readOnly: true},
 	"code.index_errors":                      {idempotent: true, readOnly: true},
 	"code.index_status":                      {idempotent: true, readOnly: true},

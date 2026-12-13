@@ -28,6 +28,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import ingestions
 from server.memory.domain.provenance import pipeline_actor
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_document_row_builder import _capture_inserts, _doc, _FakeEmbedder
 
 LINK = "https://pages.example.com/page-1?tab=2"
@@ -47,17 +48,19 @@ WRITES = pytest.mark.parametrize(
 
 
 class _Store:
-    """The document and chunk rows a write inserts, over one stored document."""
+    """The document and chunk rows a write inserts, over one stored document: a read
+    answers the last row written, else `prior`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, prior: Any = None) -> None:
         self.documents = _capture_inserts(monkeypatch)
         self.chunks: list[dict[str, Any]] = []
 
         async def get_one(*a: Any, **kw: Any) -> Any:
-            return prior
+            return documents_repo.DocumentRow(**self.documents[-1]) if self.documents else prior
 
         async def get_many(*a: Any, **kw: Any) -> Any:
-            return [prior] if prior is not None else []
+            head = await get_one()
+            return [head] if head is not None else []
 
         async def insert_chunks(batch: Any, *, ch: Any = None) -> int:
             self.chunks.extend(batch)

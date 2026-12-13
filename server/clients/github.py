@@ -63,8 +63,9 @@ class MergedPR:
     # `master`, a release branch (`26.3`), the backport bot's staging branch
     # (`backport/26.3/118740`) or a feature branch. '' = not read.
     target_branch: str = ""
-    # The branch the PR was opened from (GitHub's `head.ref`), which marks a memory
-    # that calls work on that branch unfinished. '' = not read.
+    # The branch the PR was opened from (`pr_head_ref`), which marks a memory that
+    # calls work on that branch unfinished and ends that branch's scoped memories.
+    # '' = a fork's PR, or not read.
     head_ref: str = ""
 
 
@@ -304,9 +305,17 @@ def pr_base_ref(pr: dict[str, Any]) -> str:
 
 
 def pr_head_ref(pr: dict[str, Any]) -> str:
-    """`head.ref` of a REST pull-request object, '' when absent."""
-    head = pr.get("head") or {}
-    return str(head.get("ref") or "")[:200] if isinstance(head, dict) else ""
+    """`head.ref` of a REST pull-request object (GitHub's or Forgejo's) whose head branch
+    is in the base repository; '' for a fork's PR, whose branch name says nothing of the
+    repository's own branches, and when absent."""
+    head, base = pr.get("head"), pr.get("base")
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        return ""
+    head_repo, base_repo = head.get("repo"), base.get("repo")
+    if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
+        return ""  # a fork deleted since: GitHub answers `head.repo: null`
+    same = head_repo.get("id") is not None and head_repo.get("id") == base_repo.get("id")
+    return str(head.get("ref") or "")[:200] if same else ""
 
 
 async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str]:

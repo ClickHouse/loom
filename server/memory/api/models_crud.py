@@ -1021,9 +1021,10 @@ class MemoryListInput(_Identity):
     instruction_state: Literal["", "present", "declined"] = Field(
         default="", json_schema_extra=MCP_HIDDEN
     )
-    # Only memories kept for one session, one branch or one person (`fact_scope`). '' = no
-    # filter. Hidden from the MCP listing: the dashboard's Status select sends it.
-    applies: Literal["", "session", "branch", "person"] = Field(
+    # Only memories kept for one session, one branch or one person (`fact_scope`), or the
+    # session and branch memories that `ended` (the session idled, the branch merged). '' =
+    # no filter. Hidden from the MCP listing: the dashboard's Status select sends it.
+    applies: Literal["", "session", "branch", "person", "ended"] = Field(
         default="", json_schema_extra=MCP_HIDDEN
     )
     # Only pinned rows. The dashboard's Pinned status reads with it so a pinned row older
@@ -1103,6 +1104,9 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
     # Whose a person row is, as on memory.get, which the list sets; left out on any other
     # row.
     fact_scope_label: str = ""
+    # A session or branch row whose session idled or whose branch merged; left out
+    # unless true.
+    fact_scope_ended: bool = False
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
@@ -1789,9 +1793,10 @@ class MemoryVerifyInput(BaseModel):
 
 
 class MemoryVerifyOutput(BaseModel):
-    # False when the row does not exist or the caller cannot write its namespace; by
-    # memory_id, also when the caller can write more than one live namespace holding it
-    # (a restored namespace keeps the ids; pass namespace + memory_key there).
+    # False when the row does not exist, has expired or the caller cannot write its
+    # namespace; by memory_id, also when the caller can write more than one live
+    # namespace holding it (a restored namespace keeps the ids; pass namespace +
+    # memory_key).
     found: bool
     # False only when revoking a row with no attestation: every attestation writes a
     # version, a repeat by the same actor too.

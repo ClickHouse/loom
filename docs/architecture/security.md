@@ -564,10 +564,7 @@ An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklis
 `pattern_id`), such as `memory.get_by_id`, gets no namespace check from the transport.
 It declares `row_scoped=True` on its `Operation`, and the transport admits a flat token
 on its own role and a namespace-scoped token on its best namespace role in the org.
-`memory.verify`, which can also be addressed by namespace and key, declares
-`skip_namespace_authz=True` instead, which admits only a flat token (a scoped token gets
-400 `IDENTITY_INCOMPLETE`). The handler authorizes the caller on the scope that holds
-the row, on one of two paths:
+The handler authorizes the caller on the scope that holds the row, on one of two paths:
 
 - **Before the read.** `memory.get_by_id`, `memory.update_by_id` and `memory.verify`
   (by id) resolve the id to the namespaces that hold it (`id_namespace.namespace_for_id`),
@@ -582,13 +579,23 @@ the row, on one of two paths:
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
-One row-scoped op carries a `namespace` field: `extraction_policy.get`. Its `scope`
-field, not `namespace`, says whether the org's row or a namespace's is meant (a transport
-may fill `namespace` from the caller's session), so the transport cannot authorize the
-namespace and the op declares both `skip_namespace_authz=True` and `row_scoped=True`.
-Its handler authorizes the namespace the scope names
-([extraction policy](#extraction-policy)) and answers every refused caller with the same
-403, which is the answer a namespace that does not exist gets.
+`extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
+cannot authorize, because a transport may fill it from the caller's session. Both declare
+`skip_namespace_authz=True` and `row_scoped=True`, and the handler authorizes the
+namespace:
+
+- `extraction_policy.get` reads its `scope` field, not `namespace`, to tell whether the
+  org's row or a namespace's is meant. Its handler authorizes the namespace the scope
+  names ([extraction policy](#extraction-policy)) and answers every refused caller with
+  the same 403, which is the answer a namespace that does not exist gets.
+- `memory.verify` is addressed by `memory_id`, or by `namespace` and `memory_key`, and
+  ignores a `namespace` beside a `memory_id`. By key, its handler refuses a caller
+  without writer on the named namespace with 403 `FORBIDDEN` before the lookup, the same
+  answer whether or not the key exists. By id, it takes the first path above.
+
+The first-write registration of a namespace follows the transport's namespace check: the
+transport registers the namespace it authorized, so an op that skips the check registers
+no namespace there.
 
 **Why not 403.** A 403 confirms the id exists in another tenant. "Not found" makes a
 foreign row and a missing row look the same.
@@ -1732,10 +1739,16 @@ The curator's [draft step](curator.md#the-draft-step) sends a model a question p
 keep asking, or the first 600 characters of an open missing-knowledge report, and
 passages of a shared document, each inside such a fence. Each may hold text written to
 steer the model, so what the model answers reaches one place: the text
-of a review candidate that only the namespace's administrators read. That candidate is
-the curator's one content write. Its modules name no operation's handler but
-`memory.set`'s and call it only as a dry run, which
-`tests/unit/test_curator_modules.py` checks against the handler of every operation. A
+of a review candidate that only the namespace's administrators read. The curator's
+[correction step](curator.md#prepared-corrections) sends a model a reported fact, the
+words of its report and passages of a shared document, each inside such a fence, and
+what the model answers there also reaches one place: the proposed text of a correction
+plan, which changes nothing until a person who administers the namespace accepts it. The
+candidate and the plan are the curator's only content writes. Its modules name no
+operation's handler but `memory.set`'s and call it only as a dry run, which
+`tests/unit/test_curator_modules.py` checks against the handler of every operation, and
+they call no correction function but the open, the stage, the close, the cancel and two
+reads, which the same test checks. A
 candidate is written only when each quote the answer rests on stands in the cited
 revision of the document, and it becomes a fact only when a person who administers the
 namespace accepts the hash of the text they were served. The quote check does not prove

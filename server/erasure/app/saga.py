@@ -406,12 +406,6 @@ async def _mark_mirrored(row: RequestRow, scope: str | Sequence[str], completed:
         raise MirrorMarkUnavailable from e
 
 
-# The time a call keeps after its erasure's steps stop, for the writes that follow them (the
-# saga's terminal rows, collection.delete's removal of the collection, the op's audit and
-# replay rows).
-HANDOFF_BEFORE_DEADLINE_S = 60.0  # not a setting: a share of the fixed write deadline
-
-
 @dataclass
 class _Run:
     """One run of the saga: its request, its ledger row, and what its steps leave for its
@@ -467,9 +461,10 @@ async def run_saga(
         scope_value=input.scope_value,
     )
     left = write_deadline.left_s()
-    if left is not None and left <= HANDOFF_BEFORE_DEADLINE_S:
+    handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
+    if left is not None and left <= handoff:
         return _handed_off(run)  # not started
-    stop = asyncio.timeout(None if left is None else left - HANDOFF_BEFORE_DEADLINE_S)
+    stop = asyncio.timeout(None if left is None else left - handoff)
     try:
         async with stop:
             error = await _run_steps(run, residue)

@@ -973,6 +973,47 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, number)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
+-- loom.code_hook_events
+CREATE TABLE IF NOT EXISTS loom.code_hook_events
+(
+    `ts` DateTime64(3),
+    `ingested_at` DateTime DEFAULT now(),
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String,
+    `client` LowCardinality(String),
+    `actor` LowCardinality(String) DEFAULT '',
+    `event_id` FixedString(20),
+    `tool` LowCardinality(String),
+    `path` String DEFAULT '',
+    `start_line` UInt32 DEFAULT 0,
+    `end_line` UInt32 DEFAULT 0,
+    `pattern` String DEFAULT '',
+    `decision` Enum8('answered' = 1, 'ran_locally' = 2, 'no_full_answer' = 3, 'observed' = 4),
+    `reason` LowCardinality(String) DEFAULT '',
+    `tokens` UInt32 DEFAULT 0,
+    `answer_tokens` UInt32 DEFAULT 0,
+    `answer_op` LowCardinality(String) DEFAULT '',
+    `answer_tool` LowCardinality(String) DEFAULT '',
+    `as_of_commit` String DEFAULT '',
+    `base_commit` String DEFAULT '',
+    `follows_event` String DEFAULT '',
+    `follows_trace` String DEFAULT '',
+    `follow` Enum8('none' = 0, 'followed' = 1, 'worked_around' = 2, 're_ran' = 3, 'fell_back' = 4) DEFAULT 'none',
+    `trace_run_id` String DEFAULT '',
+    `redacted` UInt8 DEFAULT 0,
+    `hook_version` LowCardinality(String) DEFAULT '',
+    INDEX session_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX actor_bloom_idx actor TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (org, namespace, ts, session_id, event_id)
+TTL toDateTime(ts) + toIntervalDay(180)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
 -- loom.code_index_state
 CREATE TABLE IF NOT EXISTS loom.code_index_state
 (
@@ -3998,7 +4039,10 @@ CREATE TABLE IF NOT EXISTS loom.namespace_calibration_result
     `similar_pairs_n` UInt32,
     `distractor_pairs_n` UInt32,
     `calibrated_at` DateTime DEFAULT now(),
-    `version` UInt64
+    `version` UInt64,
+    `rule_paraphrase_p10` Float32 DEFAULT 0,
+    `rule_distractor_p90` Float32 DEFAULT 0,
+    `instruction_close_threshold` Float32 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -4378,19 +4422,6 @@ CREATE TABLE IF NOT EXISTS loom.org_retention
     `updated_at` DateTime64(3),
     `version` UInt64,
     `retention_lengthened_at` DateTime64(3) DEFAULT 0
-)
-ENGINE = ReplacingMergeTree(version)
-ORDER BY org
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
-
--- loom.org_usage
-CREATE TABLE IF NOT EXISTS loom.org_usage
-(
-    `org` String,
-    `memories` UInt64,
-    `documents` UInt64,
-    `measured_at` DateTime64(3),
-    `version` UInt64
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org

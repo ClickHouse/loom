@@ -20,10 +20,12 @@ import {
 } from "../../api";
 import {
   curatorStatus,
+  type CuratorCorrectionLink,
   type CuratorDraft,
   type CuratorFinding,
   type CuratorFlagged,
   type CuratorLastPass,
+  type CuratorProposals,
   type CuratorReports,
   type CuratorSetup,
   type CuratorStatus,
@@ -166,6 +168,24 @@ const unread = (code: string): CuratorReports => ({ ...NO_REPORTS, unavailable: 
 const REPORTED = "Reported incorrect or outdated";
 /** A fact with `count` open reports, the newest of them `ref`. */
 const problem = (key: string, count: number, ref: string) => finding(key, "problem_reported", REPORTED, { count, ref });
+/** The newest correction on a report as the server sends it: closed, with no plan, opened
+ *  by the curator's pass. */
+const correction = (over: Partial<CuratorCorrectionLink> = {}): CuratorCorrectionLink => ({
+  correction_id: "cor-41",
+  state: "closed",
+  result: "",
+  plan_state: "",
+  by_curator: true,
+  ...over,
+});
+/** A fact with one open report and `link` as the newest correction on it. */
+const corrected = (key: string, link: CuratorCorrectionLink | null) => ({
+  ...problem(key, 1, "r-1"),
+  correction: link,
+});
+/** The address of one correction in the Corrections tab for the namespace on screen. */
+const correctionHref = (id: string) => `/admin/review_queue?namespace=team&tab=corrections&correction=${id}`;
+const OPEN_CORRECTION = "Open the correction on refund-window";
 /** Every section, with `flagged` as given over a section that lists nothing. */
 const reported = (flagged: Partial<CuratorFlagged>): CuratorStatus => ({
   ...FULL,
@@ -262,6 +282,78 @@ describe("CuratorPanel", () => {
     );
     expect(budget.getByText("Over budget")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // The `proposals` section of a server that counts decisions: 2 and 3 in a week, 8 and 30 in
+  // the 30 days, one of them a person's decision against the model's opinion.
+  const DECIDED = {
+    ...FULL.proposals,
+    pending: 3,
+    oldest_days: 12,
+    filed_7d: 5,
+    decided_7d: 5,
+    accepted_7d: 2,
+    rejected_7d: 3,
+    accepted_30d: 8,
+    rejected_30d: 30,
+    overridden_30d: 1,
+    overridden_since: "2026-01-05T09:00:00.000Z",
+    overridden_unavailable: "",
+  };
+  const COUNTS = "Last 7 days: 2 accepted, 3 rejected. Last 30 days: 8 accepted, 30 rejected.";
+  /** The card's line at 14 Feb 2026, 40 days after the stored opinions begin. */
+  async function decidedLine(over: Partial<CuratorProposals> = {}) {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-02-14T09:00:00Z") });
+    try {
+      await showNext({ proposals: { ...DECIDED, ...over } });
+      return must(within(card("Proposals")).getByText(/^Last 7 days/), "the decided line").textContent;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  // Fails when the line is missing under the four figures, when a 7-day count is shown for
+  // 30 days or accepted for rejected, when the decisions against the model's opinion are
+  // left out, shown for a namespace with no stored opinion, or shown as 0 when they were
+  // not counted.
+  it("shows what was accepted and rejected over 7 and 30 days", async () => {
+    expect(await decidedLine()).toBe(`${COUNTS} People decided against the model's opinion 1 time.`);
+    expect(within(card("Proposals")).getByText("Decided in 7 days").parentElement).toHaveTextContent("5");
+    expect(await axeViolations(document.body)).toEqual([]);
+    expect(await decidedLine({ overridden_30d: 4 })).toBe(
+      `${COUNTS} People decided against the model's opinion 4 times.`,
+    );
+    expect(await decidedLine({ overridden_30d: 0 })).toBe(
+      `${COUNTS} People decided against the model's opinion 0 times.`,
+    );
+    expect(await decidedLine({ overridden_30d: 0, overridden_since: null })).toBe(COUNTS);
+    expect(await decidedLine({ overridden_30d: 0, overridden_since: null, overridden_unavailable: "too_large" })).toBe(
+      `${COUNTS} Decisions against the model's opinion are not counted: there are too many to read.`,
+    );
+    expect(await decidedLine({ overridden_30d: 0, overridden_since: null, overridden_unavailable: "later" })).toBe(
+      `${COUNTS} Decisions against the model's opinion are not available.`,
+    );
+  });
+
+  // Fails when a count that covers less than the 30 days reads as the whole period's, or
+  // when a time 30 days back or earlier is shown as a limit.
+  it("says since when decisions against the opinion are counted", async () => {
+    expect(await decidedLine({ overridden_since: "2026-02-02T09:00:00.000Z" })).toBe(
+      `${COUNTS} People decided against the model's opinion 1 time since Feb 2, as far back as the stored opinions reach.`,
+    );
+    // Exactly 30 days back: the count covers the whole period.
+    expect(await decidedLine({ overridden_since: "2026-01-15T09:00:00.000Z" })).toBe(
+      `${COUNTS} People decided against the model's opinion 1 time.`,
+    );
+  });
+
+  // Fails when a server one build behind, whose answer holds `decided_7d` alone, gets a line
+  // of zeros.
+  it("shows no decision line for a server that sends none", async () => {
+    await show(FULL);
+    expect(within(card("Proposals")).getByText("Decided in 7 days")).toBeInTheDocument();
+    expect(within(card("Proposals")).queryByText(/Last 7 days/)).toBeNull();
+    expect(within(card("Proposals")).queryByText(/model's opinion/)).toBeNull();
   });
 
   it("asks for no findings below admin and shows the shared role line", async () => {
@@ -650,6 +742,112 @@ describe("CuratorPanel", () => {
     expect(new URLSearchParams(window.location.search).get("report")).toBe("r-1");
   });
 
+  it("links a flagged fact to its prepared correction", async () => {
+    // Fails when a reported fact with a plan that awaits review does not say so, when the
+    // address lacks `tab=corrections` and `correction=<id>`, when a plain click reloads the
+    // page in place of moving, or when a fact with no correction grows the line.
+    const prepared = correction({ result: "awaiting_review", plan_state: "awaiting_review" });
+    const { container } = await show({
+      ...reported({ items: [corrected("refund-window", prepared), corrected("sla-hours", null)] }),
+      mode: "assist",
+    });
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    expect(row.getByText(/^Correction prepared/)).toBeInTheDocument();
+    const link = row.getByRole("link", { name: OPEN_CORRECTION });
+    expect(link).toHaveTextContent(/^Open the correction$/);
+    expect(link).toHaveAttribute("href", correctionHref("cor-41"));
+    const none = within(rowOf("Needs a second look", "sla-hours"));
+    expect(none.queryByText(/correction/i)).toBeNull();
+    expect(none.getAllByRole("link")).toHaveLength(1);
+    expect(await axeViolations(container)).toEqual([]);
+    // A click with a modifier is the browser's; a plain one moves without a page load.
+    const query = () => new URLSearchParams(window.location.search);
+    expect(fireEvent.click(link, { ctrlKey: true })).toBe(true);
+    expect(query().get("tab")).toBe("curator");
+    expect(fireEvent.click(link)).toBe(false);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect([query().get("tab"), query().get("correction")]).toEqual(["corrections", "cor-41"]);
+  });
+
+  it("says what would change an unavailable result", async () => {
+    // Fails when a fact no shared document covers does not say what to add, or links to
+    // a correction that holds no plan to review.
+    const unavailable = correction({ result: "evidence_unavailable" });
+    await show({ ...reported({ items: [corrected("refund-window", unavailable)] }), mode: "assist" });
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    expect(row.getByText("No shared document covers this; add one and the next pass tries again.")).toBeInTheDocument();
+    expect(row.queryByRole("link", { name: OPEN_CORRECTION })).toBeNull();
+  });
+
+  it("drops the next-pass clause outside assist", async () => {
+    // Fails when a namespace where no pass prepares a correction is promised one: in
+    // `findings` or `off` mode, or from a server that sends no mode.
+    const stale = correction({ result: "awaiting_review", plan_state: "stale" });
+    const items = [
+      corrected("refund-window", stale),
+      corrected("sla-hours", correction({ result: "evidence_unavailable" })),
+    ];
+    for (const mode of ["findings", "off", undefined]) {
+      await showNext({ ...reported({ items }), mode });
+      const changed = within(rowOf("Needs a second look", "refund-window"));
+      expect(changed.getByText("The source changed.")).toBeInTheDocument();
+      expect(changed.getByRole("link", { name: OPEN_CORRECTION })).toHaveAttribute("href", correctionHref("cor-41"));
+      const uncovered = within(rowOf("Needs a second look", "sla-hours"));
+      expect(uncovered.getByText("No shared document covers this; add one.")).toBeInTheDocument();
+      expect(screen.queryByText(/next pass/)).toBeNull();
+    }
+    await showNext({ ...reported({ items }), mode: "assist" });
+    expect(
+      within(rowOf("Needs a second look", "refund-window")).getByText(
+        "The source changed; the next pass prepares it again.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says each other state in its own words", async () => {
+    // Fails when a state of a correction is said in another state's words, when a plan's
+    // state does not win over how the correction ended, or when a row other than the one
+    // no document covers lacks the link.
+    const plan = { result: "awaiting_review" };
+    const cases: [Partial<CuratorCorrectionLink>, string][] = [
+      [{ ...plan, plan_state: "partly_applied" }, "Correction prepared"],
+      [{ ...plan, plan_state: "rejected" }, "A prepared correction was rejected."],
+      [{ ...plan, plan_state: "applied" }, "A correction was accepted; the report is still open."],
+      [{ state: "open" }, "A correction is being prepared."],
+      [{ result: "no_correction_needed" }, "The curator found nothing to correct."],
+      [{ result: "no_correction_needed", by_curator: false }, "A correction pass found nothing to correct."],
+      [{ result: "budget_exhausted" }, "The correction stopped at its spending limit."],
+      [{ state: "cancelled" }, "The last try did not finish."],
+      [{ result: "a_later_result" }, "The last try did not finish."],
+      // A plan state this build has no words for falls to the correction's own state.
+      [{ state: "open", plan_state: "a_later_state" }, "A correction is being prepared."],
+    ];
+    for (const [over, words] of cases) {
+      await showNext({ ...reported({ items: [corrected("refund-window", correction(over))] }), mode: "assist" });
+      const row = within(rowOf("Needs a second look", "refund-window"));
+      expect(row.getByText(words), JSON.stringify(over)).toBeInTheDocument();
+      expect(row.getByRole("link", { name: OPEN_CORRECTION })).toHaveAttribute("href", correctionHref("cor-41"));
+    }
+  });
+
+  it("says when the corrections could not be read", async () => {
+    // Fails when a section whose corrections were not read draws no line that says so,
+    // or when a section whose corrections were read, or a server that sends no such
+    // field, draws it.
+    const line = "The prepared corrections could not be read, so the rows show none.";
+    const items = [corrected("refund-window", null)];
+    await show(reported({ items, corrections_unavailable: true }));
+    expect(within(card("Needs a second look")).getByText(line)).toBeInTheDocument();
+    expect(within(rowOf("Needs a second look", "refund-window")).getAllByRole("link")).toHaveLength(1);
+    for (const flagged of [
+      { items, corrections_unavailable: false },
+      { items: [problem("refund-window", 1, "r-1")] },
+    ]) {
+      await showNext(reported(flagged));
+      expect(screen.queryByText(line)).toBeNull();
+    }
+  });
+
   it("lists a reported document with no apply control", async () => {
     // Fails when a reported document is not listed, when its address does not open it, when
     // its count does not link to its reports, or when the row grows a control that changes it.
@@ -957,6 +1155,27 @@ describe("CuratorPanel's scheduled pass", () => {
     await show({ ...FULL, mode: "findings", state, next_due_at: at(-0.05), last_pass: pass });
     expect(passCard().getByText(says)).toBeInTheDocument();
     expect(passCard().queryByText(/ago \(/)).toBeNull();
+  });
+
+  it("prints the last pass's correction counts", async () => {
+    // Fails when the counts of the correction step are not printed with the server's
+    // words in the order served, or when a pass that took up no reported fact, or a
+    // server that sends no counts, draws the line.
+    const corrections = [
+      { code: "prepared", title: "A correction was prepared", count: 2 },
+      { code: "evidence_unavailable", title: "No shared document covers the fact", count: 1 },
+      // A code a later server sends without words is printed as it is.
+      { code: "held", title: "", count: 4 },
+    ];
+    const assist = { ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5) };
+    await show({ ...assist, last_pass: lastPass({ mode: "assist", corrections }) });
+    expect(passCard().getByText(/^Corrections:/)).toHaveTextContent(
+      /^Corrections: A correction was prepared \(2\), No shared document covers the fact \(1\), held \(4\)\.$/,
+    );
+    for (const pass of [lastPass({ mode: "assist", corrections: [] }), lastPass({ mode: "assist" })]) {
+      await showNext({ ...assist, last_pass: pass });
+      expect(passCard().queryByText(/^Corrections:/)).toBeNull();
+    }
   });
 
   // Fails when a state or an outcome a later server names breaks the tab or is shown as one
@@ -1336,6 +1555,43 @@ describe("CuratorPanel's Drafted answers card", () => {
     vi.mocked(curatorStatus).mockClear();
     await show(FULL);
     expect(screen.queryByRole("region", { name: "Drafted answers" })).toBeNull();
+  });
+
+  // Fails when the line is missing, names a count under another word, is drawn for drafts
+  // that could not be read and none decided, or is lost when the open drafts were not read.
+  it("shows drafts accepted, rejected and rewritten over 30 days", async () => {
+    const decided = { accepted_30d: 1, rejected_30d: 1, rewritten_30d: 1 };
+    const line = "Last 30 days: 1 accepted, 1 rejected, 1 rewritten.";
+    const { container } = await show({
+      drafts: { open: 1, cap: 20, items: [draft(1)], unavailable: "", ...decided },
+    });
+    expect(draftsCard().getByText(line)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    // No draft waits: what became of the decided ones is still shown.
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "", ...decided, rejected_30d: 4 } });
+    expect(draftsCard().getByText("No drafts waiting")).toBeInTheDocument();
+    expect(draftsCard().getByText("Last 30 days: 1 accepted, 4 rejected, 1 rewritten.")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    // The counts are served beside open drafts that could not be read.
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "unreadable", ...decided } });
+    expect(draftsCard().getByText("The drafted answers could not be read just now.")).toBeInTheDocument();
+    expect(draftsCard().getByText(line)).toBeInTheDocument();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    // A section whose reads failed sends zeros: they are not shown as nothing decided.
+    const zeros = { accepted_30d: 0, rejected_30d: 0, rewritten_30d: 0 };
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "unreadable", ...zeros } });
+    expect(draftsCard().queryByText(/Last 30 days/)).toBeNull();
+  });
+
+  // Fails when a server one build behind gets a line of zeros with its drafts.
+  it("shows no draft decision line for a server that sends none", async () => {
+    await show({ drafts: { open: 1, cap: 20, items: [draft(1)], unavailable: "" } });
+    expect(draftsCard().getByText(/^1 of 20 waiting for review\./)).toBeInTheDocument();
+    expect(draftsCard().queryByText(/Last 30 days/)).toBeNull();
   });
 
   // The words the server sends for a namespace with a mirrored source.

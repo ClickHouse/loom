@@ -1,14 +1,15 @@
 """The embedding half of the repository-rules restatement gate: the share of paraphrase and
-contradiction pairs that memory.instructions_plan lists as close (at or past the conflict
-gate) instead of adding, on the deployment's embedder. The lexical half runs in CI
+contradiction pairs that memory.instructions_plan lists as close (at or past its close cut)
+instead of adding, on the deployment's embedder. The lexical half runs in CI
 (tests/unit/test_instruction_lines.py::test_restatement_gate_fixture).
 
 Manual, not CI: it embeds 200 short texts with the configured embedder.
 
-    .venv/bin/python -m scripts.instruction_close_gate --threshold 0.85
+    .venv/bin/python -m scripts.instruction_close_gate --threshold 0.6
 
-`--threshold` is the gate a plan compares with: the namespace's `conflict_threshold` when
-it sets one, else the `conflict_threshold` that `calibration.get` answers for it.
+`--threshold` is the cut a plan compares with: the `instruction_close_threshold` that
+`calibration.get` answers for the namespace, or its `conflict_threshold` when that is 0
+(no calibration, or one published before the cut existed).
 
 Exits 0 when at least 80% are close, 1 below it, 2 with no embedder configured.
 """
@@ -57,6 +58,9 @@ if __name__ == "__main__":
         "--threshold",
         type=float,
         required=True,
-        help="the conflict gate a plan compares with (the namespace's, or calibration.get's)",
+        help=(
+            "the close cut a plan compares with: calibration.get's instruction_close_threshold "
+            "(its conflict_threshold when that is 0)"
+        ),
     )
     raise SystemExit(asyncio.run(main(parser.parse_args().threshold)))

@@ -74,6 +74,24 @@ class CuratorProposals(BaseModel):
     opinion_withheld: int = 0
     # Why the section could not be computed, or "".
     unavailable: str = ""
+    # Proposals accepted, and rejected, in the last 7 days: one for each decision the
+    # audit log holds, whoever made it. `decided_7d` is their sum.
+    accepted_7d: int = 0
+    rejected_7d: int = 0
+    # The same over the last 30 days.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    # Decisions a person made against the model's stored opinion, in the last 30 days
+    # or since `overridden_since` when that is later: an acceptance of a proposal the
+    # model said does not fit the guide, or a rejection of one it said fits.
+    overridden_30d: int = 0
+    # How far back the stored opinions behind `overridden_30d` reach, UTC to the
+    # millisecond: a decision before it is not counted. Null when no stored opinion
+    # was read.
+    overridden_since: str | None = None
+    # `too_large` when `overridden_30d` was not computed: it is then 0, and
+    # `overridden_since` null.
+    overridden_unavailable: str = ""
 
 
 class CuratorPrimer(BaseModel):
@@ -98,6 +116,24 @@ class CuratorPrimer(BaseModel):
     # `pinned` and `pinned_tokens` are then 0, not computed, and `over` is true, since
     # that many pins are over their budget. "" when the section was computed.
     unavailable: str = ""
+
+
+class CuratorCorrectionLink(BaseModel):
+    """The newest correction that names a reported fact's report: its id and where it
+    stands, in codes. No word of the fact, the report or a plan is served."""
+
+    # The correction's id, the one `knowledge.corrections.get` reads.
+    correction_id: str
+    # `open` while the correction is being prepared, then `closed` or `cancelled`.
+    state: str
+    # How a closed correction ended, such as `awaiting_review`, `no_correction_needed`,
+    # `evidence_unavailable` or `budget_exhausted`; '' for one that is open or cancelled.
+    result: str = ""
+    # Where its plan stands: `awaiting_review`, `partly_applied`, `applied`, `rejected`
+    # or `stale`; '' for a correction with no plan.
+    plan_state: str = ""
+    # Whether the curator's pass opened it; false for one an agent or a person opened.
+    by_curator: bool = False
 
 
 class CuratorFinding(BaseModel):
@@ -140,6 +176,11 @@ class CuratorFinding(BaseModel):
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
     # carries no hash and is complete.
     apply: TuneApply | None = None
+    # For `problem_reported`, the correction that changed last among those that name
+    # the report in `ref`, whoever opened it. Null when no correction names the report,
+    # when the corrections were not read (`flagged.corrections_unavailable`), and for
+    # every other code.
+    correction: CuratorCorrectionLink | None = None
 
 
 class CuratorCode(BaseModel):
@@ -214,6 +255,9 @@ class CuratorFlagged(CuratorFindings):
     # The open reports, served whatever the section's own `unavailable` says; null from
     # a build that does not state them, which is not a namespace with no report.
     reports: CuratorReports | None = None
+    # True when the corrections on the listed reports could not be read: every
+    # `correction` is then null, which is not a fact with no correction.
+    corrections_unavailable: bool = False
 
 
 class CuratorOpinion(BaseModel):
@@ -524,6 +568,12 @@ class CuratorDrafts(BaseModel):
     # 0, not computed, and the answer says so in `degraded`. "" when the section was
     # computed.
     unavailable: str = ""
+    # The namespace's drafts decided in the last 30 days: accepted as written,
+    # rejected, and rewritten by the reviewer, which stores the draft as rejected with
+    # the fact that replaced it. Each decided draft is in one of the three.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    rewritten_30d: int = 0
 
 
 class CuratorQuestionCount(BaseModel):
@@ -549,6 +599,26 @@ class CuratorQuestionCount(BaseModel):
     # The code in words, the same on every surface.
     title: str
     # The questions the pass decided so.
+    count: int
+
+
+class CuratorCorrectionCount(BaseModel):
+    """How many of the namespace's reported facts the correction step of a pass ended
+    one way."""
+
+    # `prepared` for a fact with a new correction plan that awaits review, else why
+    # none was prepared: `awaiting_review`, `in_progress` or `unchanged` for a fact with
+    # an earlier correction; `no_correction_needed` or `evidence_unavailable` for what
+    # the shared documents say of it; `sensitive`, `private_scope`,
+    # `type_not_supported` or `too_long` for a fact the step does not take up;
+    # `report_closed`, `attempts_exhausted`, `waiting` or `unreadable`; or the reason a
+    # correction was cancelled with or a plan was refused with, such as `timeout`,
+    # `invalid_output`, `quote_not_found` or `target_changed`.
+    code: str
+    # The code in words, the same on every surface; the code itself for one with no
+    # title of its own.
+    title: str
+    # The reported facts the step ended so.
     count: int
 
 
@@ -588,6 +658,10 @@ class CuratorLastPass(BaseModel):
     # one made while the org's model calls were off or the curator's share of the daily
     # cost cap was spent.
     questions: list[CuratorQuestionCount] = Field(default_factory=list)
+    # What the correction step of a pass in `assist` mode did with the namespace's
+    # reported facts: a count for each code that holds a fact. No fact, report or
+    # correction is named. Empty for a pass that took up no reported fact.
+    corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
 
 
 class CuratorStatusOutput(BaseModel):

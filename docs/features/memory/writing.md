@@ -965,8 +965,12 @@ It is not a copy of the chat turn. See
 
 The coding-agent plugins do not follow this instruction for their own capture. They
 send the session to `memory.set_from_messages`, which writes extracted facts directly.
-Those facts are not proposals. The instruction covers the agent's own `memory.set`
-calls. To constrain what extraction keeps, see
+With [capture review](../integrations/claude-code.md#capture-review) on, the plugin
+sends `proposed: true` with the session, and in a namespace that is the person's own
+the server holds each extracted fact as a proposal until the person keeps it, through
+the agent ("review Loom memories") or on the dashboard. The instruction covers the
+agent's own `memory.set` calls, which capture review does not hold. To constrain what
+extraction keeps, see
 [when captures keep task-only instructions](./extraction.md#when-captures-keep-task-only-instructions).
 
 ### Citing a document on a proposal
@@ -1115,6 +1119,12 @@ person sees its agent's. Each listed proposal carries `seen_count`: 1, plus each
 later extraction by the same identity found its exact text again, which is folded into
 it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
 when the usage counts could not be read.
+
+Each listed proposal also carries `said_by` and `stage`, read as `memory.get` reads them
+([stage and speaker](./extraction.md#stage-and-speaker)), and `label`, the one
+parenthetical a printed line puts before its text: `(undecided)`, `(undecided, said=assistant)`
+or `""`. The answer's `legend` is one line explaining the labels its page carries, `""`
+when none carries one.
 
 On every page in a namespace that is the caller's own, `mine` or not, a session memory
 names the rows its keep replaces: its writer's live rows at the key it was captured over
@@ -1358,9 +1368,10 @@ nothing; a decided key that still holds a pending proposal of other text answers
 `changed`, because the hash names none of what is left. When a row of the batch changes
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
 writes no row of the batch; the retry answers each key. A decision sent while another
-call decides the same row can also answer `changed` for its key and writes nothing for
-it; the row then reads as decided, and the same decision sent again answers
-`not_proposed`. One call's decisions are one insert into the audit log.
+call decides the same row writes nothing for its key and answers as the same decision
+sent after that call does: `not_proposed` with the status the row now holds
+(`not_rejected` for a reopen), or that 503. One call's decisions are one insert into
+the audit log.
 
 ### The labelled proposal set
 
@@ -1539,7 +1550,9 @@ In this mode the curator sends content of this namespace to the deployment's mod
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
 that no search answered, the text of open missing-knowledge reports, cut to 600
-characters, and the passages of its shared documents that answer them. A namespace with
+characters, the passages of its shared documents that answer them, and each reported
+fact of its shared scope that is not marked `high`, with the words of the report about
+it and the passages of its shared documents on the subject. A namespace with
 no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,

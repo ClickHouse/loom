@@ -40,6 +40,7 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
         "fact_scope",
         "fact_branch",
         "fact_scope_label",
+        "fact_scope_ended",
     }
 )
 

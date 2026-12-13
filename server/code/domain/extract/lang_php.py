@@ -8,7 +8,8 @@ no code, and lines keep their place in the file. A namespace does not enter a qu
 name, which the file's dotted scope already keeps apart from another file's, nor does a
 function body around a type or a function: PHP declares those globally. A name a `use …
 as` declares binds the name it imports. PHP resolves function and class names whatever their
-case; the lane binds them as written.
+case; the lane binds them as written. The Laravel and Symfony routes a file registers or
+declares are its facet rows (`php_routes`).
 """
 
 from __future__ import annotations
@@ -39,7 +40,8 @@ from server.code.domain.extract.lane_units import (
     ancestor_candidates,
     ancestor_dirs,
 )
-from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.extract.lang_sql_model import Facet
+from server.code.domain.extract.treesitter import ParsedFile, node_text
 
 LANG_PHP = "php"
 
@@ -142,7 +144,7 @@ def _parser() -> Any:
     return tree_sitter.Parser(tree_sitter.Language(tree_sitter_php.language_php()))
 
 
-def _last_name(node: Any) -> Any:
+def last_name(node: Any) -> Any:
     """The name a class or function reference ends in: `Order`, `App\\Models\\Order` and
     `\\strlen` → their last name; None for any other expression (a variable, `static`'s
     relative scope, an anonymous class)."""
@@ -154,6 +156,16 @@ def _last_name(node: Any) -> Any:
         last = node.named_children[-1]
         return last if last.type == "name" else None
     return None
+
+
+def literal(node: Any, source: bytes) -> str:
+    """A quoted string's text when nothing is interpolated or escaped in it, else ''."""
+    if node is None or node.type not in ("string", "encapsed_string"):
+        return ""
+    parts = node.named_children
+    if not parts or any(p.type != "string_content" for p in parts):
+        return ""
+    return "".join(node_text(p, source) for p in parts)
 
 
 def _overlong(name: Any) -> bool:
@@ -277,7 +289,7 @@ class _PhpWalk(LaneWalk):
         unqualified alias (`OrderModel` after `use App\\Models\\Order as OrderModel`) binds
         the name it imports, `Order`. Any other expression binds '', which `site` records as
         no site."""
-        name = _last_name(ref)
+        name = last_name(ref)
         if name is None:
             return ref, ""
         text = self.text(name)
@@ -343,7 +355,7 @@ class _PhpWalk(LaneWalk):
         if arg is None:
             return ""
         if arg.type != "binary_expression":
-            path = self._literal(arg)
+            path = literal(arg, self.source)
             # `\` starts a `use` name, and a path from a Windows drive's root names no
             # repository file
             return "" if path.startswith("\\") else path
@@ -354,17 +366,8 @@ class _PhpWalk(LaneWalk):
             or "".join(self.text(left).split()) not in _FILE_DIRS
         ):
             return ""
-        tail = self._literal(arg.child_by_field_name("right"))
+        tail = literal(arg.child_by_field_name("right"), self.source)
         return f"./{tail.lstrip('/')}" if tail else ""
-
-    def _literal(self, node: Any) -> str:
-        """A quoted string's text when nothing is interpolated or escaped in it, else ''."""
-        if node is None or node.type not in ("string", "encapsed_string"):
-            return ""
-        parts = node.named_children
-        if not parts or any(p.type != "string_content" for p in parts):
-            return ""
-        return "".join(self.text(p) for p in parts)
 
 
 def parse_php(path: str, source: bytes) -> ParsedFile:
@@ -384,6 +387,13 @@ def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
     if pf.tree is None:
         return []
     return _PhpWalk(pf).run().sites
+
+
+def facets(pf: ParsedFile) -> list[Facet]:
+    """The file's facet rows: the Laravel and Symfony routes it registers or declares."""
+    from server.code.domain.extract.php_routes import route_facets  # it reads this module
+
+    return route_facets(pf)
 
 
 def _candidates(from_path: str, spec: str) -> Iterator[str]:
@@ -453,6 +463,9 @@ __all__ = [
     "LANG_PHP",
     "SITE_RULES",
     "TOP_LEVEL_UNIT",
+    "facets",
+    "last_name",
+    "literal",
     "parse_php",
     "reference_sites",
     "resolve_imports",

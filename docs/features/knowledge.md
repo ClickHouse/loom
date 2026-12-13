@@ -4,7 +4,8 @@ A knowledge document is text an agent looks things up in: a runbook, a specifica
 in `loom.documents`, split into sections and windows in `loom.chunks`, and each chunk is embedded for search. A memory
 is one claim under a key that Loom judges against its peers; a document is searched, outlined and cited by passage.
 Put the document in knowledge and a short claim pointing at it in memory. A memory value over a couple of kilobytes
-belongs here ([writing memories](./memory/writing.md)).
+belongs here ([writing memories](./memory/writing.md)). A plan or a handoff for work in progress belongs in a session
+brief or a task instead ([plans and handoffs](./plans-and-handoffs.md)).
 
 ## How do agents search documents beside their code?
 
@@ -2957,7 +2958,9 @@ is counted as an ingested file. From a checkout,
 **What a verdict does.** The op stores nothing and changes nothing, and a record that
 acts on a verdict says so where it is described: the curator's
 [draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
-when each quote it rests on reads `found`.
+when each quote it rests on reads `found`, and its
+[correction step](../architecture/curator.md#prepared-corrections) submits a plan only
+when each quote of the plan does.
 
 **`found` is not support.** It says the words are in the document. A runbook that reads
 "Never run the sweep while a backup is in progress" answers `found` for the quote "run
@@ -3250,16 +3253,17 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 
 ## Replacing, editing and deleting
 
-| You want to                            | Use                                                     | What happens                                                                                          |
-| -------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Replace a changed document             | `knowledge.upsert` (same `source_uri`)                  | New chunks are written; the previous version's chunks are marked superseded and kept for history.     |
-| Load a corpus again                    | `knowledge.bulk_add` with `replace=true`                | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)). |
-| Change the title, tags or blurb        | `knowledge.update_metadata`                             | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it. |
-| Rename a document                      | `knowledge.delete`, then `knowledge.add` at the new URI | `source_uri` is the identity agents cite, so it is not editable.                                      |
-| Remove a document                      | `knowledge.delete`                                      | Chunks and the document row are superseded; searches stop returning them at once.                     |
-| Bring a deleted document back          | `knowledge.restore`                                     | The deleted version and its chunks are live again ([below](#restoring-a-deleted-document)).           |
-| Move documents to another collection   | `knowledge.move`                                        | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).         |
-| Erase a person's or a namespace's data | [`erasure.request`](./memory/retention-and-erasure.md)  | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.    |
+| You want to                                                 | Use                                                     | What happens                                                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Replace a changed document                                  | `knowledge.upsert` (same `source_uri`)                  | New chunks are written; the previous version's chunks are marked superseded and kept for history.                         |
+| Replace a document only if its revision is the one you read | `knowledge.upsert` with `expected_revision`             | Stored only over the revision you read; otherwise `outcome: conflict` and nothing is stored ([below](#concurrent-edits)). |
+| Load a corpus again                                         | `knowledge.bulk_add` with `replace=true`                | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)).                     |
+| Change the title, tags or blurb                             | `knowledge.update_metadata`                             | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it.                     |
+| Rename a document                                           | `knowledge.delete`, then `knowledge.add` at the new URI | `source_uri` is the identity agents cite, so it is not editable.                                                          |
+| Remove a document                                           | `knowledge.delete`                                      | Chunks and the document row are superseded; searches stop returning them at once.                                         |
+| Bring a deleted document back                               | `knowledge.restore`                                     | The deleted version and its chunks are live again ([below](#restoring-a-deleted-document)).                               |
+| Move documents to another collection                        | `knowledge.move`                                        | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).                             |
+| Erase a person's or a namespace's data                      | [`erasure.request`](./memory/retention-and-erasure.md)  | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.                        |
 
 Under the ClickHouse authority `knowledge.add` does not retire an earlier version at
 the same `source_uri`; use `knowledge.upsert` to replace one, or `knowledge.bulk_add`
@@ -3341,6 +3345,108 @@ the min age well above the floor there (the 3600 default leaves about 45 minutes
 every Loom process to one replica. `loom doctor` warns about this topology
 (`replica_consistency`).
 
+### Concurrent edits
+
+Every write of a document holds its source's claim, a key per `(org, namespace,
+source_uri)` that one Loom process holds at a time: `knowledge.add`, `knowledge.upsert`,
+`knowledge.bulk_add` (for the entries it writes), `knowledge.update_metadata`,
+`knowledge.delete`, `knowledge.bulk_delete`, `knowledge.dedup_resolve`, an ingest's
+publish, `knowledge.restore`, `knowledge.move`, a dataset approval and a source's own
+rewrites of its copies. A write reads the document again under the claim and stores its
+rows over what it read there, so no other write of the address lands between that read
+and its insert. A text write chunks, embeds and stores a new original before it takes
+the claim, and holds it only for its few statements. Two writes of one address get
+consecutive revision numbers under either storage authority, and the later one is live.
+
+A write that waits more than 10 seconds for the claim stores nothing and answers 503
+`OVERLOADED` with `reason: "source_busy"` and `retry_after_s: 2`; every document write
+op is idempotent, so sending it again is safe. A write whose claim cannot be read
+answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
+
+Every answer says what the call did:
+
+| Op                                  | `outcome`                                                                                                                                     | `revision`                                                | `written`              |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ---------------------- |
+| `knowledge.add`, `knowledge.upsert` | `published`; with `expected_revision`, `unchanged` or `conflict`                                                                              | the revision the call wrote, else the live revision       | `true` for `published` |
+| `knowledge.delete`                  | `deleted`, or `unchanged` when there was nothing to delete; with `expected_revision`, `conflict`                                              | `0` after a delete, else the live revision                | `true` for `deleted`   |
+| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks, else `unchanged`; with `expected_revision`, `conflict` | the live revision after the call: only `reindex` moves it | `true` for `updated`   |
+
+`knowledge.bulk_add` answers `outcomes`, one per entry in input order, each with the
+entry's `source_uri`, `outcome`, `revision` and `written`: `published`, `unchanged` for an
+entry `replace` skipped or a guarded entry the document already holds, `conflict` for a
+guarded entry whose revision is not live, or `refused` for an entry a required regression
+suite holds, whose `refused.code` is `CHECKS_REQUIRED`. Its `written`, `unchanged` (the
+entries `replace` skipped) and `skipped_checks_required` lists keep their meaning.
+
+#### Writing over the revision you read
+
+`expected_revision` stores a write only over the revision you read: send the `revision`
+`knowledge.get` answered.
+
+| Op                                                                   | `expected_revision: 0`                               | `expected_revision: N`                     |
+| -------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------ |
+| `knowledge.add`, `knowledge.upsert`, each `knowledge.bulk_add` entry | stores only when no document is live at `source_uri` | stores only when the live revision is `N`  |
+| `knowledge.delete`                                                   | deletes nothing: a live document is a conflict       | deletes only when the live revision is `N` |
+| `knowledge.update_metadata`                                          | edits nothing: a live document is a conflict         | edits only when the live revision is `N`   |
+
+With nothing live, a guarded delete does what an unguarded one does: it retires leftover
+chunks at `source_uri` and answers `deleted` when any went, else `unchanged`.
+
+Without it a write stores over whatever is live. A deleted document keeps its revision,
+so `expected_revision: 0` after a delete creates the next one. A live document no write
+numbered (one stored before Loom numbered revisions) answers `revision: 0`, and no
+`expected_revision` names it: a guarded write that changes it answers `conflict`. Write it
+once without the field; a text write numbers it, and the writes after it can name the
+revision.
+
+```bash
+loom call knowledge.upsert --namespace handbook source_uri=policies/returns.md \
+  title=Returns content="Returns are accepted for 60 days." expected_revision:=6
+```
+
+When the live revision is another, the write stores nothing and answers 200 with
+`outcome: "conflict"`, `conflict: true`, `written: false`, `revision` (the live revision, 0
+when none is live) and `current`: the live revision's `revision`, `content_sha256`, `actor`
+(who wrote it) and `written_at`. `knowledge.add` and `knowledge.upsert` add `note`, one
+sentence for the agent:
+
+```text
+Not written: policies/returns.md is at revision 7 (by ci-bot (agent), 2026-12-12 10:04 UTC); you read 6. Read it again (knowledge.get) and redo your edit on it.
+```
+
+Read the document again and make the change on what it holds now. A write that finds the
+conflict before it embeds spends no embedding call. In `knowledge.bulk_add` a conflicting
+entry answers `conflict`, with its `current`, in `outcomes`, and the other entries are
+written.
+
+A guarded write whose title, text, description, tags, metadata and original equal the live
+document's, character for character, answers `outcome: "unchanged"` with the live revision
+and stores and embeds nothing, whatever revision it names: a client whose answer was lost
+sends the write again and gets the revision it stored. An edit of whitespace alone is
+stored. A `knowledge.update_metadata` with nothing to change and no `reindex` answers
+`unchanged` too. Without `expected_revision`, a write that sends the text the document
+holds is stored again, so a reindex or a new embedding still runs.
+
+The check runs under the source's claim, on the document read there, so once every replica
+runs this build, of any number of text writes that name one revision at most one is
+stored, under either storage authority, and no guarded text write or delete replaces a
+revision it did not name, whoever wrote that revision. A metadata edit keeps the revision
+(only `reindex` moves it), so the guard does not see a title, description or tag edit made
+since your read: two guarded `knowledge.update_metadata` calls that name one revision both
+pass it, and a guarded text write after such an edit replaces the edited title,
+description and tags with its own.
+
+A server a release behind, during a rolling upgrade, answers without `outcome`,
+`revision`, `written` or `outcomes`, which every SDK reads as null. It ignores
+`expected_revision` and stores the write: it names the field in `ignored_args`, except in
+a `knowledge.bulk_add` entry, which it drops in silence. Its text writes take no claim
+([rolling upgrades](../architecture/rolling-upgrades.md)), so under the ClickHouse
+authority one can land between a guarded write's check and its insert, and the guarded
+write can then replace a revision it did not name; under the Postgres authority the
+guarded write answers `conflict` instead. The checks above for a write a delete overtook
+cover such a write. How the claim is held and the guard checked:
+[living documents](../architecture/living-documents.md#concurrent-writes).
+
 ### How long a replaced version is kept
 
 A replaced version's chunks stay in `loom.chunks`, listed as retired in
@@ -3417,12 +3523,8 @@ as every other write does, and then writes no entry of the batch.
 A repeat of a call whose answer was lost is safe: the entries that landed are unchanged
 and the rest are written. A 503 that says the document is written means the new version
 is stored and a retirement of chunks at its address did not finish; the repeat finishes
-it. Under the ClickHouse authority, loads of one address that run at the same time
-leave the newest one's version live, and a load that finds, once its rows are stored, a
-newer delete's row at an address retires its own chunks there: the address stays
-deleted and the load's text is not searched. Under the Postgres authority the second of
-two such writes is refused (409 `PRECONDITION_FAILED`) and its script sends the batch
-again.
+it. Loads of one address that run at the same time store one after another under its
+claim ([concurrent edits](#concurrent-edits)), and the later one's version is live.
 
 Without `replace` the op adds each entry as `knowledge.add` does and `unchanged` is
 empty. While a rollout serves two builds, a server that does not know the field adds
@@ -3454,9 +3556,9 @@ listed as retired at the row's own `superseded_at`) and reads the erasure ledger
 erasure reached. The ledger keeps a request 90 days, so a restore reaches deletes of the
 last 89. `if_revision` restores only when the deleted document is at that revision
 (`knowledge.get` with `include_superseded=true` reads it). Restore takes the source's
-claim, as an ingest's publish, a metadata edit and a delete of an already deleted source
-do, and refuses with `PRECONDITION_FAILED` when the document changed between its read
-and its write; calling it again is safe. Under the Postgres authority it also answers
+claim, as every write of the source does ([concurrent edits](#concurrent-edits)), and
+refuses with `PRECONDITION_FAILED` when the document changed between its read and its
+write; calling it again is safe. Under the Postgres authority it also answers
 503 `BACKEND_UNAVAILABLE`, and calling it again is safe too, while a publication of the
 source may still land (the delete's retirement of the chunks, or any earlier write's:
 until its delivery lands, a parked one until an operator retries it, and for the insert
@@ -3641,14 +3743,15 @@ chunk's `chunk_metadata` carries its `locator` (line span, char span, TOML key p
 page or deck slide span, sheet and row span) and block ids, and its `keys` the exact
 names it defines or reads. Text writes (`knowledge.add`, `upsert`) number revisions too.
 Ingests of one source run one at a time, in the order they were asked, so
-`expected_revision` guards an ingest against another; a text write takes no such claim.
-Under the ClickHouse authority a text write that races a write of the same source can
-reuse its revision number, and the later version wins. Under the Postgres authority
-each write commits over the version it read, so the later of two racing writes is
-refused with 409 `PRECONDITION_FAILED` and each revision number is taken once
-([storage authority](../architecture/storage-authority.md#knowledge-documents)). Either
-way an ingest a later write of the source overtook (a text write, a metadata edit or a
-delete) fails `revision_conflict`.
+`expected_revision` guards an ingest against another, and every write of a source
+numbers its revision under the source's claim ([concurrent edits](#concurrent-edits)), so
+each revision number is taken once under either storage authority. Under the Postgres
+authority a write also commits over the version it read, and one that a write of a
+server a release behind overtook during a rolling upgrade is refused with 409
+`PRECONDITION_FAILED`
+([storage authority](../architecture/storage-authority.md#knowledge-documents)). An
+ingest a later write of the source overtook (a text write, a metadata edit or a delete)
+fails `revision_conflict`.
 
 `knowledge.ingest_status` follows a job: `pending`, `processing` (with its `stage`:
 `parse`, `embed`, `publish`), then `ready`, `partial`, `failed` or `cancelled`, with the
@@ -3844,10 +3947,10 @@ answers `retyped: true`. An approval answers every clarification but `past_capac
 next revision of the source keeps the approval when its columns are the same names in the
 same order, and is inferred again otherwise. A text write over the source, or
 `knowledge.delete`, stops serving its datasets; `knowledge.update_metadata` keeps them
-([datasets](../architecture/document-extraction.md#datasets)). An edit of an ingested
-document takes the source's claim, so it answers `503` while an ingest's publish or an
-approval of the source holds it, and `409 PRECONDITION_FAILED` when the source changed
-since it was read: retry either.
+([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
+the source's claim, so it waits while an ingest's publish or an approval of the source
+holds it, answers 503 `OVERLOADED` (`reason: "source_busy"`) after 10 seconds of that,
+and edits the document as it reads it under the claim.
 
 `knowledge.query` (viewer) calculates over datasets with a typed plan, no model involved:
 up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), filters
@@ -4228,5 +4331,7 @@ reports, facts or documents records the investigation as a
 - [The dashboard](./dashboard.md) — the Library page lists the documents of one place or
   of every place the person reads (`knowledge.list` with `namespaces`), uploads and
   downloads them, and finds a passage inside them, cited by revision and place.
+- [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
+  goes instead of a document.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and
   document tables from the inside.

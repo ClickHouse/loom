@@ -2019,7 +2019,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
-    await store.proposals_decided(ORG, NS, ch=ch)
+    await store.proposal_decisions(ORG, NS, ch=ch)
+    # The decisions people made on the proposals a stored opinion names.
+    await store.decisions_by_people(ORG, NS, [_UUID], since_s=0, limit=5000, ch=ch)
     await store.harmed(ORG, NS, limit=20, ch=ch)
     await store.failed_keys(ORG, NS, limit=20, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
@@ -2071,6 +2073,13 @@ async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.waiting_corrections(ORG, NS, opened_by=None, limit=20, ch=ch)
     await store.waiting_corrections(ORG, NS, opened_by="human:alice", limit=20, ch=ch)
+
+
+async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`curator.status`'s read of the newest correction on each report it lists."""
+    from server.knowledge.store import corrections as store
+
+    await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2235,6 +2244,8 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gaps.gap_heads(ORG, NS, ["gap"])
     await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
+    # The drafts decided in the last 30 days, in counts.
+    await learnings.curator_draft_decisions(ORG, NS, ch=ch)
     # The worklist's drafts that wait: their count, then the oldest of them without text.
     await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
@@ -2769,6 +2780,14 @@ def cases() -> list[Case]:
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "report_corrections",
+            "server.knowledge.store.corrections",
+            _report_corrections,
             {},
         )
     )

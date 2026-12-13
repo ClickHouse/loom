@@ -1555,6 +1555,8 @@ jobs:
           tests/integration/test_worker_authorize_routes.py
           tests/integration/test_worker_disconnect.py
           tests/integration/test_worker_setup_ops.py
+          tests/integration/test_worker_source_controls.py
+          tests/integration/test_worker_source_hints.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
@@ -1562,6 +1564,7 @@ jobs:
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_knowledge_guarded_writes.py::test_fifty_guarded_upserts_store_one_under_postgres
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
@@ -1586,6 +1589,10 @@ jobs:
           tests/integration/test_stewardship.py
           tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_proposal_triage_set.py
+          tests/integration/test_proposals_listing.py
+          tests/integration/test_proposal_citations.py
+          tests/integration/test_proposal_advice.py
+          tests/integration/test_proposal_triage.py
           tests/integration/test_documented_pending_edit_count.py
           tests/integration/test_required_suite_write_gate.py
           tests/integration/test_required_suite_batches.py
@@ -1895,11 +1902,14 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
       # Last in each storage part: `loom reconcile` acts on the whole database, the
-      # part's storage tests' rows included, so it runs after them in its file's order.
+      # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
       - name: pytest (loom reconcile drills)
         if: ${{ !cancelled() && matrix.profile == 'storage' }}
-        run: pytest -q -p no:randomly tests/integration/test_restore_reconcile.py
+        run: >-
+          pytest -q -p no:randomly
+          tests/integration/test_restore_reconcile.py
+          tests/integration/test_worker_restore_reconcile.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

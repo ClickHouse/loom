@@ -162,6 +162,14 @@ class CodeOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def agent_use(
+        self, body: _ops.CodeAgentUseBody | None = None, /, **options: Any
+    ) -> _ops.CodeAgentUseOutput:
+        """`code.agent_use`."""
+        return cast(
+            "_ops.CodeAgentUseOutput", await self._agent.call("code.agent_use", body, **options)
+        )
+
     async def ask(
         self, body: _ops.CodeAskBody | None = None, /, **options: Any
     ) -> _ops.CodeAskOutput:
@@ -356,6 +364,14 @@ class CodeOps:
         """`code.history`."""
         return cast(
             "_ops.CodeHistoryOutput", await self._agent.call("code.history", body, **options)
+        )
+
+    async def hook_events(
+        self, body: _ops.CodeHookEventsBody | None = None, /, **options: Any
+    ) -> _ops.CodeHookEventsOutput:
+        """`code.hook_events`."""
+        return cast(
+            "_ops.CodeHookEventsOutput", await self._agent.call("code.hook_events", body, **options)
         )
 
     async def impact(

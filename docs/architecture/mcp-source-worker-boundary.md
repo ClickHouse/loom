@@ -1269,7 +1269,9 @@ The Postgres tables hold collection approvals, worker accounts, their enrollment
 challenges and team reader links. Each row holds scoped identity, provenance, opaque
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
 upstream endpoint. Issuing a challenge removes its connection's consumed and expired
-ones. Account revocation keeps its generation fence until erasure.
+ones. Account revocation keeps its generation fence until erasure. A restore relies on
+that: an account row stays, active or revoked, until an erasure deletes it, so after a
+ClickHouse restore a registration whose account row is absent is one to remove again.
 
 A member ends their own accounts on one profile of a collection with
 `knowledge.source.worker_disconnect`, which names the worker and the profile digest and
@@ -1364,7 +1366,8 @@ attempts budget still ends; a pass that deleted none counts, so a worker that ne
 confirms ends the erasure abandoned. A process whose routes file is configured and not
 loaded fails the same way and asks nobody. The step runs only under the Postgres
 authority, and a restore replay never runs it: a worker's secret mount is not a restored
-store.
+store. After a Postgres restore `loom reconcile` deletes a deleted owner's accounts,
+challenges and reader links again without asking a worker.
 
 Three kinds of account are skipped, and the delete that follows removes their rows: an
 account on a profile no person authorizes, whose record is the operator's; an account

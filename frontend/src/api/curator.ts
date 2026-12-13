@@ -13,6 +13,19 @@ export interface CuratorProposals {
   decided_7d: number;
   /** Why the section was not computed, or "". */
   unavailable?: string;
+  /** Proposals accepted, and rejected, in the last 7 days and in the last 30. A server on
+   *  an earlier build sends none of the four. */
+  accepted_7d?: number;
+  rejected_7d?: number;
+  accepted_30d?: number;
+  rejected_30d?: number;
+  /** Decisions a person made against the model's stored opinion, in the last 30 days or
+   *  since `overridden_since` when that is later. */
+  overridden_30d?: number;
+  /** How far back the stored opinions behind the count reach; null when none was read. */
+  overridden_since?: string | null;
+  /** Why `overridden_30d` was not computed, or "". */
+  overridden_unavailable?: string;
 }
 
 /** The tokens the guide and the pinned facts spend of their startup budgets. */
@@ -25,6 +38,17 @@ export interface CuratorPrimer {
   over: boolean;
   /** Why the pinned facts were not measured, or "". */
   unavailable?: string;
+}
+
+/** The newest correction that names a reported fact's report: its id and where it stands,
+ *  each code as stored and "" when unset. `by_curator` is whether the curator's pass
+ *  opened it. */
+export interface CuratorCorrectionLink {
+  correction_id: string;
+  state: string;
+  result: string;
+  plan_state: string;
+  by_curator: boolean;
 }
 
 /** One fact a section lists. `title` is the server's words for `code`. */
@@ -43,6 +67,10 @@ export interface CuratorFinding {
   /** What the finding points at: a stale link's file and definition, the id of a reported
    *  fact's newest open report, or "". */
   ref?: string;
+  /** For a reported fact, the newest correction on the report in `ref`; null when none
+   *  names it or the corrections were not read, and absent from a server one release
+   *  behind. */
+  correction?: CuratorCorrectionLink | null;
 }
 
 export interface CuratorFindings {
@@ -84,6 +112,9 @@ export interface CuratorReports {
  *  a namespace with no open report. */
 export interface CuratorFlagged extends CuratorFindings {
   reports?: CuratorReports | null;
+  /** True when the corrections on the listed reports could not be read: no finding then
+   *  carries one, which is not a fact with no correction. */
+  corrections_unavailable?: boolean;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
@@ -104,6 +135,9 @@ export interface CuratorLastPass {
   /** How many questions the pass gave each code, repeated questions and open
    *  missing-knowledge reports alike; absent from an earlier build. */
   questions?: CuratorQuestionCount[];
+  /** How many reported facts the correction step of the pass ended each way, with the
+   *  server's words for each code; absent from an earlier build. */
+  corrections?: { code: string; title: string; count: number }[];
 }
 
 /** How many of its questions a pass decided one way: the questions people keep asking
@@ -270,6 +304,11 @@ export interface CuratorDrafts {
   items: CuratorDraft[];
   /** Why the section lists nothing, or "". */
   unavailable?: string;
+  /** The drafts decided in the last 30 days: accepted, rejected, and rewritten by their
+   *  reviewer. A server on an earlier build sends none of the three. */
+  accepted_30d?: number;
+  rejected_30d?: number;
+  rewritten_30d?: number;
 }
 
 /** Every section is optional: a server on an earlier build answers the ones it has. So is

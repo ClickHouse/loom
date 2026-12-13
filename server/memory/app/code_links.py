@@ -19,10 +19,11 @@ import time
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_reads import RepoReads
 from server.code.domain.anchor import (
     Definition,
     Mention,
@@ -33,6 +34,7 @@ from server.code.domain.anchor import (
     names_symbol,
     resolve,
 )
+from server.code.domain.anchor_rows import FileRead
 from server.code.domain.declaration import fingerprint_version
 from server.core import org_registry
 from server.core.ch import sequential_reads
@@ -170,7 +172,7 @@ async def _link_repository(
     if gap := await code.mirror_gap(org, cns):
         result.skip(f"link {org}/{cns}", gap)
         return [_awaiting(r, cns) for r in memories], []
-    files = link_pass.RepoReads(org, cns)
+    files = link_pass.repo_reads(org, cns)
     try:
         rows_out, gone, unparsed = await link_each(org, cns, memories, existing, files)
     except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass
@@ -241,7 +243,7 @@ async def link_each(
     cns: str,
     memories: list[dict[str, Any]],
     existing: dict[str, list[LinkRow]],
-    files: link_pass.RepoReads,
+    files: RepoReads,
 ) -> tuple[list[LinkRow], list[LinkRow], list[tuple[dict[str, Any], str]]]:
     """`_link`, and the memories it could not link, each with the file it names that does
     not parse; the others are linked all the same."""
@@ -269,7 +271,7 @@ async def _link(
     cns: str,
     memories: list[dict[str, Any]],
     existing: dict[str, list[LinkRow]],
-    files: link_pass.RepoReads,
+    files: RepoReads,
     head: str | None = None,
 ) -> tuple[list[LinkRow], list[LinkRow]]:
     """The link rows of `memories` (one repository's) at its indexed head, and their
@@ -333,7 +335,7 @@ def _awaiting(memory: dict[str, Any], cns: str) -> LinkRow:
 
 
 async def at_head(
-    files: link_pass.RepoReads, head: str, d: Definition, cited: Sequence[str] = ()
+    files: RepoReads, head: str, d: Definition, cited: Sequence[str] = ()
 ) -> Definition | None:
     """`d` as the head has it: its first overload, or for a file link the file,
     fingerprinted by its lines that hold one of the `cited` names; None when the head
@@ -348,26 +350,13 @@ async def at_head(
     return replace(d, body_hash=await asyncio.to_thread(cited_fingerprint, file.lines, cited))
 
 
-@dataclass(frozen=True)
-class FileLink:
-    """A file link read at a head."""
-
-    # the fingerprint of the file's lines that hold a name its memory cites
-    cited: str
-    # the definitions its memory names that the file holds there and the memory has no
-    # link for: each gets one
-    defined: list[Definition]
-    # a finer link takes its place: one of `defined`, or one the memory has already
-    replaced: bool
-
-
 async def file_links(
     org: str,
     cns: str,
     links: Sequence[tuple[LinkRow, str]],
     head: str,
-    files: link_pass.RepoReads,
-) -> list[FileLink | None]:
+    files: RepoReads,
+) -> list[FileRead | None]:
     """Each of `links` (a link's row and its file's path at `head`) as a file link read
     there; None for a symbol link, and for a file link whose file or memory is gone. A
     name the memory has no link for resolves as when the memory is linked (`_plan`),
@@ -438,7 +427,7 @@ def _file_link(
     return named, cited_fingerprint(file.lines, cited_names(names))
 
 
-def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> FileLink:
+def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> FileRead:
     """The file link of a memory that names the file's definitions `named` and has the
     symbol links `held`. A definition linked already keeps its link, and a name another
     link was made for (it names where that link was written) stays with that link: a
@@ -450,7 +439,7 @@ def _beside(named: dict[str, Definition], cited: str, held: list[LinkRow]) -> Fi
         if (d.path, d.qualified_name) not in at and not theirs:
             new.setdefault(d.qualified_name, d)
     linked = any((d.path, d.qualified_name) in at for d in named.values())
-    return FileLink(cited, list(new.values()), replaced=bool(new) or linked)
+    return FileRead(cited, replaced=bool(new) or linked, defined=list(new.values()))
 
 
 async def cited(org: str, memory_ids: Sequence[str]) -> dict[str, list[str]]:

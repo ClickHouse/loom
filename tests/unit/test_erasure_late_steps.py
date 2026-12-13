@@ -120,10 +120,6 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
     [
         (ledger_steps.delete_search_trace_log_by_namespace, ["loom.search_trace_log"]),
         (ledger_steps.delete_memory_exposures_by_namespace, ["loom.memory_exposures"]),
-        (
-            ledger_steps.delete_code_search_trace_by_namespace,
-            ["loom.code_search_trace", "loom.code_search_outcome"],
-        ),
         (ledger_steps.delete_events_by_namespace, ["loom.events"]),
         (ledger_steps.delete_memory_drops_by_namespace, ["loom.memory_drops"]),
         (
@@ -199,23 +195,62 @@ def test_context_blobs_are_tombstoned_in_both_scopes() -> None:
     )
 
 
+# The code telemetry tables in step order, and the statement each one's delete is: the two
+# MergeTree tables a mutation, the hook events a lightweight delete.
+_CODE_TELEMETRY = [
+    ("ALTER TABLE", "loom.code_search_trace"),
+    ("ALTER TABLE", "loom.code_search_outcome"),
+    ("DELETE FROM", "loom.code_hook_events"),
+]
+
+
+def _statements(ch: _StubCH) -> list[tuple[str, str]]:
+    """(statement kind, table) of every delete the stub saw, in order."""
+    out = []
+    for sql, _ in ch.commands:
+        head = sql.split()
+        out.append((" ".join(head[:2]), head[2]))
+    return out
+
+
+def test_a_namespace_s_code_telemetry_is_every_row_of_the_three_tables() -> None:
+    ch = _StubCH(count=3)
+    n = asyncio.run(ledger_steps.delete_code_search_trace_by_namespace("o", ["a", "b"], ch=ch))
+    assert n == 3 * len(_CODE_TELEMETRY)
+    assert _statements(ch) == _CODE_TELEMETRY
+    for sql, params in ch.commands:
+        assert "(org = {org:String} AND namespace IN {ns:Array(String)})" in sql
+        assert params["ns"] == ["a", "b"]
+    assert [sql.split("FROM ")[1].split()[0] for sql, _ in ch.counts] == [
+        table for _, table in _CODE_TELEMETRY
+    ]
+    assert all(" FINAL" not in sql for sql, _ in ch.counts)
+
+
 def test_a_users_code_telemetry_is_what_they_filed_or_made_under_any_spelling() -> None:
-    """The trace and outcome rows filed under the user id or stamped with a principal of
-    any of the user's spellings. The step deletes every one it finds; each table's census
-    row counts the same callers up to the second the erasure was recorded in."""
+    """The trace, outcome and hook-event rows filed under the user id or stamped with a
+    principal of any of the user's spellings. The step deletes every one it finds; each
+    table's census row counts the same callers up to the second the erasure was recorded
+    in: a call by its `ts`, a hook event by when it was stored."""
     ch = _StubCH(count=2)
     spellings = ["alice@example.com", "alice"]
     n = asyncio.run(ledger_steps.delete_code_search_trace_by_user("o", "Alice", spellings, ch=ch))
-    tables = ["loom.code_search_trace", "loom.code_search_outcome"]
-    assert n == 2 * len(tables)
-    assert _tables(ch) == tables
+    assert n == 2 * len(_CODE_TELEMETRY)
+    assert _statements(ch) == _CODE_TELEMETRY
     census = {s.table: s for s in erasure_census._CENSUS}
+    up_to = {
+        "loom.code_search_trace": predicates.CODE_CALLER_UP_TO,
+        "loom.code_search_outcome": predicates.CODE_CALLER_UP_TO,
+        "loom.code_hook_events": predicates.HOOK_CALLER_UP_TO,
+    }
     assert predicates.CODE_CALLER in predicates.CODE_CALLER_UP_TO
-    for table, (sql, params) in zip(tables, ch.commands, strict=True):
-        assert " DELETE" in sql and f"org = {{org:String}} AND {predicates.CODE_CALLER}" in sql
+    assert predicates.CODE_CALLER in predicates.HOOK_CALLER_UP_TO
+    assert "ingested_at <= {recorded_at:DateTime}" in predicates.HOOK_CALLER_UP_TO
+    for (_, table), (sql, params) in zip(_CODE_TELEMETRY, ch.commands, strict=True):
+        assert f"org = {{org:String}} AND {predicates.CODE_CALLER}" in sql
         assert "recorded_at" not in sql and "recorded_at" not in params
         row = census[table]
-        assert row.user_pred == predicates.CODE_CALLER_UP_TO
+        assert row.user_pred == up_to[table]
         assert (row.ns_step, row.user_step) == ("code_search_trace.delete",) * 2
         assert (params["org"], params["uid"]) == ("o", "Alice")
         assert params["label_actors"] == predicates.label_actors(spellings)

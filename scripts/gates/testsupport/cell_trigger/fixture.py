@@ -56,7 +56,7 @@ BUDGET_BYTES = 512
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"
-PROTOCOL_SHA = "bcd6b56e1efd248b30fac0eafd95b5177685e6b9ed5515f4a0481aab29b6e090"
+PROTOCOL_SHA = "d946c0ebcc334aba0dff8c2854f34a7ee25b39ad2eaa20fea456edf95e4b5b4a"
 SPEC_FIELDS = {
     "schema",
     "fixture_id",
@@ -261,7 +261,7 @@ def source(spec: dict) -> None:
             if name == "driver"
             else root / "scripts/gates/cell_trigger_acceptance.py"
             if name == "entrypoint"
-            else root / ".github/workflows/docker-smoke.yml"
+            else root / ".github/workflows/cell-nightly.yml"
             if name == "workflow"
             else HERE / name
         )

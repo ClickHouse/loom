@@ -48,7 +48,7 @@ def test_new_input_fields_default_off() -> None:
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the scope fields while it applies everywhere, and `recheck_after_seconds` for a
 # row with no recheck cadence, as these are.
-_UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label"}
+_UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",

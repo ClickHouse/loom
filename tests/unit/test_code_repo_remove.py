@@ -237,14 +237,13 @@ async def test_a_removal_near_its_write_deadline_answers_504_before_the_registry
     and its retry removes it."""
     from server.core import write_deadline
     from server.core.errors import RequestDeadlineError
-    from server.erasure.app.saga import HANDOFF_BEFORE_DEADLINE_S
     from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
     remove = CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
     write_deadline.start()
-    clock.advance(write_deadline.DEADLINE_S - HANDOFF_BEFORE_DEADLINE_S)
+    clock.advance(write_deadline.DEADLINE_S - write_deadline.HANDOFF_BEFORE_DEADLINE_S)
     with pytest.raises(RequestDeadlineError, match="too close to the request's write deadline"):
         await admin.handle_code_repo_remove(remove)
     assert plane.registry_active and plane.sagas == [] and plane.inserted == []

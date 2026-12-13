@@ -308,7 +308,7 @@ async def test_code_guidance_reads_only_authorized_repository_bindings(monkeypat
         assert ns == "code-a"
         return ""
 
-    async def link_cursor(name):
+    async def link_cursor(name, *, namespace):
         assert name == "unparsed/o/code-a"
         return ""
 
@@ -363,7 +363,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     async def checked_head(org, ns):
         return checked
 
-    async def link_cursor(name):
+    async def link_cursor(name, *, namespace):
         return unparsed
 
     async def descends(org, ns, ancestor, descendant):
@@ -437,7 +437,7 @@ async def test_guidance_judges_a_late_link_by_the_row_it_classified(monkeypatch)
         # second read would see the catch-up's rewrite at the head
         return [_link("m1", checked="c" * 40 if reads == 1 else head)]
 
-    async def link_cursor(name):
+    async def link_cursor(name, *, namespace):
         return ""
 
     async def checked_head(org, ns):
@@ -487,7 +487,7 @@ async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_read
         seen_active.append(sequential_reads_active())
         return head
 
-    async def link_cursor(name):
+    async def link_cursor(name, *, namespace):
         return ""
 
     async def descends(org, ns, ancestor, descendant):
@@ -532,7 +532,7 @@ def _two_memories(monkeypatch, links, *, owed: str = "", descends=None) -> None:
     async def checked_head(org, ns):
         return head
 
-    async def link_cursor(name):
+    async def link_cursor(name, *, namespace):
         return owed
 
     async def all_state_many(pairs):

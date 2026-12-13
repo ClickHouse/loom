@@ -88,6 +88,14 @@ SERVED: dict[str, dict[str, Served]] = {
                     " by pinning it.",
                     "The user decides it\n  by pinning it.",
                 ),
+                (  # capture review holds what the plugin's session capture writes
+                    '- Memories waiting for review (capture review): "Review" in reference.md.\n',
+                    "",
+                ),
+                (
+                    "when a task ends, and to review or hold Loom memories.",
+                    "and when a task ends.",
+                ),
                 (  # the `loom:` switches are read by the plugin's prompt hook
                     "If the user asks you not to remember something or not to use memory, give\n"
                     "them the switches to type: `loom: off-record` keeps the rest of the session\n"
@@ -99,7 +107,7 @@ SERVED: dict[str, dict[str, Served]] = {
             ),
         ),
         "reference.md": Served(
-            drop_sections=("## Team file rules",),
+            drop_sections=("## Team file rules", "## Review: memories waiting for review"),
             replace=(
                 (
                     "run `namespace.audit` and the\n"
@@ -179,19 +187,27 @@ SERVED: dict[str, dict[str, Served]] = {
                     "answers\n"
                     "> two kinds of call from the index inside an indexed repo by default: a "
                     "whole-file read\n"
-                    "> of a file over 800 lines (`Read`, or `cat` in Codex's shell) is refused "
-                    "with\n"
-                    "> the file's declarations, and a one-file grep for a symbol with its "
-                    "definition,\n"
-                    "> once per symbol per session. Targeted reads, tree-wide greps, your own "
-                    "modified\n"
-                    "> files and anything the index does not answer in full run. With\n"
+                    "> of a file over 800 lines (`Read`, or `cat`, `bat`, `less`, `more`, `nl` "
+                    "or `tac` in\n"
+                    "> the shell) is refused with the file's declarations, and a one-file grep "
+                    "for a symbol\n"
+                    "> (`Grep`, or `grep` in the shell) with its definition, once per symbol "
+                    "per session.\n"
+                    "> It answers only for files unchanged since the indexed commit: files "
+                    "your checkout\n"
+                    "> changed, targeted reads (`head`, `tail`, `sed -n` slices), tree-wide "
+                    "greps, shell\n"
+                    "> commands of several parts and anything the index does not answer in "
+                    "full run. The\n"
+                    "> refusal is the result, not an error; the identical call again runs. "
+                    "With\n"
                     "> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused "
                     "with the\n"
                     "> declarations in its span, at most twice per file per session.\n"
-                    "> `LOOM_CODE_SHUNT=off` disables it.\n\n",
+                    "> `LOOM_CODE_SHUNT=off` or `git config loom.codeShunt off` turns it off.\n\n",
                     "",
                 ),
+                (" The code hook answers\n  only for files unchanged since `as_of`.", ""),
             ),
         ),
     },

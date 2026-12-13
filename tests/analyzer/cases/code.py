@@ -514,6 +514,54 @@ async def _diagram(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.callee_paths(ORG, NS, prefix=prefix, limit=200_000)
 
 
+async def _cross_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The cross-repository reads of code.callers and code.impact given a repository
+    group, and the contract edges between a group's members."""
+    repo = _repo(ch)
+    members = [NS, f"{NS}-web"]
+    await repo.target_facets(ORG, NS, ["app/orders.py", "acme/orders/v1/orders.proto"])
+    await repo.package_exports(ORG, NS)
+    await repo.route_sites(ORG, NS)
+    await repo.lines_naming(ORG, NS, MODEL, [("app/urls.py", 3), ("app/urls.py", 9)], "list_orders")
+    await repo.match_contract_keys(
+        ORG, members, ["^GET /v1/orders/{}", "proto:acme.orders.v1.OrderRequest"]
+    )
+    await repo.consumer_kinds_present(ORG, members)
+    await repo.site_lines(ORG, MODEL, [(f"{NS}-web", "src/orders.ts", 12)])
+    await repo.provider_facets(ORG, members)
+    await repo.consumer_counts(
+        ORG, members, ["^GET /v1/orders/{}"], ["npm:@acme/sdk", "pypi:acme.orders"]
+    )
+
+
+async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.agent_use's reads: the scope's activity, org-wide or within its namespaces,
+    then every report statement over one scope."""
+    from server.code.domain.agent_use import ReportQuery, Window
+    from server.code.domain.clients import REPORT_CLIENTS
+
+    repo = _repo(ch)
+    window = Window(since=datetime(2026, 1, 1, tzinfo=UTC), until=datetime(2026, 1, 29, tzinfo=UTC))
+    named = [NS, f"{NS}-26-1"] if c["scope"] == "named" else None
+    await repo.scope_activity(ORG, window, REPORT_CLIENTS, namespaces=named)
+    q = ReportQuery(
+        org=ORG,
+        namespaces=(NS, f"{NS}-26-1"),
+        repos=("acme/api", "acme/api"),
+        clients=REPORT_CLIENTS,
+        window=window,
+    )
+    await repo.funnel_rows(q)
+    await repo.answer_outcome_rows(q)
+    await repo.top_answer_paths(q)
+    await repo.direct_call_rows(q)
+    await repo.mcp_follow_rows(q)
+    await repo.session_counts(q)
+    await repo.legacy_shunt_count(q)
+    await repo.has_own_rows(q, ["alice"])
+    await repo.has_rows_before(q)
+
+
 async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The grouped "does anyone maintain it" read the repo
     list adds to its directory state (server/code/app/context.py)."""
@@ -549,4 +597,6 @@ def cases() -> list[Case]:
         Case("code_repo.prs", MODULE, _prs, {"variant": (False, True), "before": (False, True)}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
         Case("code_repo.diagram", MODULE, _diagram, {"prefix": ("", "src/")}),
+        Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
+        Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
     ]

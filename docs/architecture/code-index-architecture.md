@@ -816,20 +816,21 @@ after one on N. Other processes keep the rows they read for up to
 
 ## Storage
 
-| Table                                                          | Engine and key                                                                                | Notes                                                                                         |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                      | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                   |
-| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`                           | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.    |
-| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                           | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name. |
-| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                 |
-| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
-| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                   |
-| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                        |
-| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                          |
-| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
-| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                |
-| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
-| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                  |
+| Table                                                          | Engine and key                                                                                | Notes                                                                                                 |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                      | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                           |
+| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`                           | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.            |
+| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                           | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name.         |
+| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                         |
+| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
+| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
+| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
+| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
+| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
+| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |
+| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
+| `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
+| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
@@ -1413,10 +1414,10 @@ insert takes. Each link row has a `covered` flag. A writer that holds the lease 
 its links covered, because the pass that follows sees them. A recheck writes every link
 it moves or finds unchanged covered. A row from the previous build is not covered.
 
-The catch-up (`_catch_up`) rechecks every live link that is not covered and not checked
-at the head, from its own checked commit, and writes it covered. It reads a page of
-`memory_code_links_batch` links in key order per pass and keeps its place in the `seen/`
-cursor, which it clears after the last page. A lost link keeps its commit and is
+The catch-up (`anchor_follow.catch_up`) rechecks every live link that is not covered and
+not checked at the head, from its own checked commit, and writes it covered. It reads a
+page of `memory_code_links_batch` links in key order per pass and keeps its place in the
+`seen/` cursor, which it clears after the last page. A lost link keeps its commit and is
 rechecked once. A link on a file that does not parse stays uncovered and is retried.
 
 The read side trusts a link only if it is checked at the checked head or covered at a
@@ -1440,9 +1441,9 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 ## The code hook
 
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
-or a search. It refuses a call only with the index's answer: by default, a whole-file read
-of a file over 800 lines with the file's declarations, and a one-file grep for a symbol with
-its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
+or a search. It refuses a call only with the index's answer, and only for files unchanged
+since the indexed commit: by default, a whole-file read of a file over 800 lines with the
+file's declarations, and a one-file grep for a symbol with its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
 with the declarations in its span, at most twice per file per session. Every other code read
 or search runs (a one-file grep that asks for lines runs as a content grep); a GitHub issue
 search is answered apart (below).
@@ -1466,6 +1467,110 @@ The hook is one policy and a thin adapter per client:
   A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
 - The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
   are pending, flushes the batch as `code.outcome` rows before the hook replies.
+
+The host decides which calls start the hook. Codex starts it before every read, search and
+shell command. Claude Code starts it before `Read` and `Grep`, and before a shell command
+one of whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
+`grep`, `rg` or `gh`: the plugin's `hooks/hooks.json` holds one handler per program, each
+the same command under a one-word `if` (`Bash(cat *)`), and any other shell command starts
+no process. The words stay single because a rule that names more than the program, such
+as `Bash(git grep *)`, also matches every command holding `$()` or backticks.
+So only Codex refuses a `git grep` or `awk` slice: under Claude Code one starts the hook
+only beside a listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
+part of a command of several parts, which is never refused. Two consequences follow:
+
+- One call can start several handlers: a command that runs two of the programs starts two,
+  and one the host cannot split into parts (a `case` block, a process substitution, a
+  heredoc with a redirect) starts all twelve, since the host then skips the `if`. Before it
+  judges, the entry creates
+  `tmpStatePath("code-call", session + "|" + tool_use_id, {ext: ".claim"})` with flag
+  `wx`; the process whose create fails with `EEXIST` prints the allow output and exits, so
+  each call is judged, answered and recorded once. Any other failure judges, since judging
+  twice is safe. The 24-hour state sweep removes old claims.
+- Under Claude Code a shell command with no read, search or issue search in it ends before
+  the policy loads, with no git call or request. Codex's shell commands still go through
+  the policy, which renews a repository lookup ten minutes old.
+
+Each handler has a 5 s timeout, after which the host runs the call. The entry ends within
+4 s. A repository lookup the cache cannot answer gives `code.repos` 2 s, or
+`LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower; its later requests get half a second
+each at least, and a lookup another process holds is waited for first, so a lookup can hold
+the call about 3 s. One that does not answer is cached as unresolved for a minute with the
+bound it had (`boundMs`), and a hook whose bound is longer, such as the prompt hook or
+the blast radius, does not take that entry and asks itself (`standsFor` in
+`lib/repo-scope.mjs`).
+
+### Which files the hook answers
+
+The hook answers from the index only for a file whose working-tree content is its content
+at the indexed commit `asOf`. It takes a base commit `B` that both the checkout and the
+server's mirror hold, and treats a file as local when any of these holds:
+
+- it is in `diff(B, HEAD)`, the commits on this checkout since `B` (read locally);
+- it is in `diff(B, asOf)`, the changes on the indexed side since `B` (read from the
+  server, or locally when `B` is `asOf`);
+- `git status --porcelain --ignored=matching -- <file>` is not empty: staged, unstaged,
+  untracked or ignored.
+
+A file in none of the three is unchanged: its status is empty, so its working-tree content
+is its content at `HEAD`; it is not in `diff(B, HEAD)`, so that is its content at `B`; it
+is not in `diff(B, asOf)`, so that is its content at `asOf`. Neither ancestry nor branch
+layout enters the argument, so it holds for any `B` both sides can diff. Diffs use
+`--no-renames`, so a renamed file is local under both names, and an ignored file runs as
+`untracked` because the index does not hold it.
+
+The base comes from one of three cases (`localChanges` in `lib/code-policy.mjs`):
+
+| Case                                                                                 | `B`                                                                                                                                                                                                        | `diff(B, asOf)`                                 | Mode                                                                 |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------- |
+| The checkout holds `asOf` (`git cat-file -e`)                                        | `asOf`                                                                                                                                                                                                     | empty                                           | `local`                                                              |
+| It does not: behind the index, a shallow clone, an unfetched branch                  | `git merge-base HEAD <ref>`, where `<ref>` is the indexed branch on the remote the entry matched through, on `origin` or on `upstream`, else that remote's or `origin`'s `HEAD`; `HEAD` when there is none | `code.changed_paths(base_commit=B, as_of=asOf)` | `server`                                                             |
+| The server does not hold `B` or `asOf`, is older than the plugin, or does not answer | none                                                                                                                                                                                                       | none                                            | `unknown`: every call in the checkout runs with `index_base_unknown` |
+
+When more than 20,000 files are in a local diff, more than 5,000 in the server's list (it
+caps the list there), or a local diff does not finish in time, every call runs with
+`base_diff_capped`. A symbol answer also needs its definition's file unchanged, since its
+line numbers come from that file.
+
+The proof covers `asOf` as the hook's repository entry names it, and that entry is cached
+for up to ten minutes while the index moves on. So a read answer is an outline whose
+`as_of.commit` is `asOf`, and a symbol answer needs the outline of its definition's file,
+with that `as_of.commit`, to list a declaration of the same bare name at the same lines,
+since `code.symbol` does not name the commit it read. The bare name is the last `::`
+segment without template arguments, which both tiers spell alike: the compiler tier
+scopes a file-local name under `$anonymous_namespace_<path>` or under the path, and names
+a member of a template without its arguments. That outline
+asks for no token budget and for the sixteen declaration kinds of `DEFINITION_KINDS`
+(functions, classes, interfaces, type aliases, enums, constants and the like), so a large
+file's list is not cut before the definition. Any other answer runs as
+`index_unanswered`. An outline at another commit also expires the cached entry, so the
+next judged call looks the repository up again, and a symbol grep it stopped keeps the
+symbol's one answer.
+
+This check narrows the window in which an answer can carry a newer commit's lines; it does
+not close it. `code.outline` reads the live rows of `code_symbols` without their
+`indexed_commit`, and its `as_of.commit` is the namespace's `git_head` as the serving
+worker last read it.
+Each worker caches that for up to 30 seconds, and only the worker that ran an ingest pass
+clears it. An ingest pass moves `git_head` after it has written a commit's rows, and a
+commit sliced over several passes after the last of them. So while a commit is being
+written, and for up to 30 seconds after `git_head` moves on every other worker, an outline
+can list the next commit's declarations under the previous `as_of.commit`, and a checkout
+at that commit can get an answer for a file the next commit changed. Closing the window
+needs `code.outline` to report the commit its rows were indexed at.
+
+The committed part depends on commits alone, so it is cached in `$TMPDIR` per checkout,
+`HEAD` and `asOf` (`code-local`): a day when built from commits, ten minutes when the
+server did not hold a commit or is older than the plugin, a minute after a timeout or a
+missing mirror. A cached server answer is kept only while its remote ref still names the
+same commit, so a fetch that moves it recomputes the base. The server's lists are cached
+the same way per server, namespace and commit pair (`code-changed`). `git status` runs on
+every call, so an edit is seen at once and no cached answer lags it.
+
+There is no overlay of local content on the index: a file the checkout changed runs where
+it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the
+call ran nowhere, and ends with how to run it anyway; the identical call within ten
+minutes runs (`repeat_allowed`).
 
 The closed sets every verdict and event names (clients, decisions, reasons, tool names)
 are in `lib/code-contract.mjs`. The server keeps the same reasons

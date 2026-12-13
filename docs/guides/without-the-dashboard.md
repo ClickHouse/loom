@@ -402,8 +402,9 @@ $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
 last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
+  decided: 1 accepted, 1 rejected in the last 7 days; 8 accepted, 30 rejected in the last 30 days; 1 against the model's opinion since 2027-01-02T07:59:00.000Z
 flagged: 2
-  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
+  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id  correction cor-5d0e8a41c7b29f36a1c4-01 (awaiting_review)
   Reported harmful (4): refund-window  fix with memory.update_by_id
   Reported document (1): handbook/returns.md (report 2b8e6d1f0a4c7359)
 reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days
@@ -433,6 +434,15 @@ document the namespace holds, then the namespace's open reports of each kind wit
 age of the oldest, and a line `reports: 3 reported items are not listed` when some are
 not. Reports the server could not read print `reports: not computed (unreadable)` and no
 count ([the `flagged` section](../architecture/curator.md#flagged)).
+
+A reported fact's line ends with the newest correction on its report, when one names
+it: the correction's id, the one `knowledge.corrections.get` reads, and in brackets
+where it stands, its plan's state, else how it ended, else its state
+([where a correction shows](../architecture/curator.md#where-a-correction-shows)). When
+the corrections could not be read, the line `prepared corrections: not read` follows the
+`flagged` line and no fact names one. In `assist` mode a `corrections:` line under the
+last pass counts how the pass's correction step ended each reported fact it took up,
+such as `corrections: 1 A correction was prepared`.
 
 Between the state and the newest pass the command prints one line for each thing the namespace's mode needs
 that is not met, with who can change it
@@ -467,6 +477,14 @@ Waiting for 2 questions recorded before this rule to expire.
 
 `--json` prints every entry, met or not, under `setup`.
 
+Under the proposals line, the `decided` line says how many proposals were accepted and
+rejected in the last 7 and the last 30 days. Its last clause counts the decisions of the
+last 30 days that a person made against the model's stored opinion: an acceptance of a
+proposal the model said does not fit the guide, or a rejection of one it said fits. The
+clause ends with a time when the stored opinions reach back less than 30 days, and the
+count starts there. A namespace with no stored opinion prints no such clause
+([decisions against an opinion](../architecture/curator.md#decisions-against-an-opinion)).
+
 Then it prints one line per section and one per finding: why the fact is listed, its key and
 the operation that fixes it. No fact's value is printed. `--json` prints the
 `curator.status` answer, where each finding's `apply.args` holds the arguments of its
@@ -497,10 +515,14 @@ the namespace owns. Under it is the newest reminder, with its week and its statu
 A namespace in `assist` mode with drafted answers waiting for review also prints a
 `drafts` line and one line per draft: its key, whether its question is still kept, or
 the id of the missing-knowledge report it answers, and the quote check's verdict, with
-the reason of one that is not `found`:
+the reason of one that is not `found`. A `decided` line under the `drafts` line says
+how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
+days. A namespace where no draft waits prints the two lines when a draft was decided in
+that time, in every curator mode:
 
 ```console
 drafts: 3 of 20 waiting for review
+  decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days
   curator/gap/3f9a1c0b7d2e: question current, evidence found
   curator/gap/a81b22c94f10: question expired, evidence unchecked (superseded)
   curator/report/7c1d0a9e44b2: report 0d4c6f0e5b7a4c1e9a3f2b8d6e1c7a90, evidence found
@@ -571,11 +593,15 @@ request curq-1799999940: done, 2 of 2 answered, $0.0026
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
 reports and calls no model, or `assist`, under which it also asks a model whether each
 pending proposal fits the namespace's guide and drafts an answer to a question people
-keep asking, or to an open missing-knowledge report, from a shared document. In `assist`
+keep asking, or to an open missing-knowledge report, from a shared document, and
+prepares a correction plan for a reported fact that a shared document contradicts,
+which changes nothing until a person accepts it. In `assist`
 mode the curator sends content of this namespace to the deployment's model provider:
 the guide, the text of each pending proposal of its shared scope that is not marked
 `high`, the questions people keep asking, the text of open missing-knowledge reports,
-cut to 600 characters, and the passages of its shared documents that answer them
+cut to 600 characters, the passages of its shared documents that answer them, and each
+reported fact of its shared scope that is not marked `high`, with the words of the
+report about it and the passages of its shared documents on the subject
 ([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
 The command reads the namespace, prints the row it would send and sends nothing until
 you add `--apply`:

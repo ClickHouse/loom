@@ -151,6 +151,76 @@ def session_gap_checks(health: dict[str, Any]) -> list[Check]:
     return [("client:session_search", WARN, gap) for gap in gaps]
 
 
+_ON_WORDS = frozenset({"on", "true", "1", "yes"})
+_OFF_WORDS = frozenset({"off", "false", "0", "no"})
+
+
+def capture_review_switch(home: Path, env: Mapping[str, str]) -> bool | None:
+    """Capture review's switch as the plugin's hooks read it, None when nothing sets it:
+    LOOM_CAPTURE_REVIEW, then `capture_review` in ~/.loom/config.json. The plugin option
+    reaches the plugin's hooks alone."""
+    word = env.get("LOOM_CAPTURE_REVIEW", "").strip().lower()
+    if word in _ON_WORDS:
+        return True
+    if word in _OFF_WORDS:
+        return False
+    value = loom_config(home, dict(env)).get("capture_review")
+    return value if isinstance(value, bool) else None
+
+
+def capture_review_checks(
+    switch: bool | None,
+    own: bool | None,
+    counts: dict[str, Any] | None,
+    namespace: str,
+    *,
+    shaped: bool = False,
+) -> list[Check]:
+    """The capture review gap a client with the switch on meets, one WARN line, else none:
+    the namespace is not the token's own (`own` false from `namespace.get`; `shaped`, its
+    `own_with_personal_token`, names the token as the cause), or the server's count lacks
+    `expiring_3d`, so the server does not serve capture review yet."""
+    name = "client:capture_review"
+    gap = "unavailable: capture review — "
+    if not switch:
+        return []
+    if own is False and shaped:
+        cause = f'this token does not act as {namespace}\'s owner; use a "My coding agent" token'
+        return [(name, WARN, gap + cause)]
+    if own is False:
+        used = "memories from your sessions there are saved and used as before"
+        return [(name, WARN, f"{gap}{namespace} is shared; {used}")]
+    if counts is not None and "expiring_3d" not in counts:
+        return [(name, WARN, gap + "the server does not support it yet; upgrade the server")]
+    return []
+
+
+def capture_review_probe(
+    base_url: str,
+    token: str,
+    org: str,
+    namespace: str,
+    post_json: PostJson,
+    switch: bool | None,
+) -> list[Check]:
+    """Ask the server what `capture_review_checks` needs, only with the switch on: one
+    `namespace.get` and, unless that answer says the namespace is not own, one
+    `memory.proposals` count of the caller's waiting memories."""
+    if not switch:
+        return []
+    where = {"org": org, "namespace": namespace}
+    status, ns = post_json(base_url, "namespace.get", where, token, 10.0)
+    found = status == 200 and isinstance(ns, dict) and ns.get("found") is True
+    own = ns.get("own") if found and isinstance(ns.get("own"), bool) else None
+    shaped = found and ns.get("own_with_personal_token") is True
+    if own is False:
+        return capture_review_checks(switch, own, None, namespace, shaped=shaped)
+    count_body = {**where, "count_only": True, "mine": True}
+    status, counts = post_json(base_url, "memory.proposals", count_body, token, 10.0)
+    answered = counts if status == 200 and isinstance(counts, dict) else None
+    return capture_review_checks(switch, own, answered, namespace, shaped=shaped)
+
+
 def _agent_token_fix(base_url: str) -> str:
     # An agent's token came from --token or LOOM_API_KEY, and `loom init` refuses in agent mode.
     return (
@@ -514,23 +584,23 @@ def claude_code_checks(
     name = "client:claude-code:plugin"
     enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
-        reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
+        move = _claude_move(home, project, env, "loom@loom", plugin_endpoint(base_url))
         out.append(
             (
                 name,
                 WARN,
                 "`loom@loom` is installed: the marketplace lists the plugin as "
                 "clickhouse-loom, so this install gets no updates and fails to load "
-                f"once the marketplace is refreshed. Fix: {reinstall}.",
+                f"once the marketplace is refreshed. {move}",
             )
         )
     elif not plugin and "clickhouse-loom@loom" in recorded:
         # Recorded, and every enabledPlugins entry for it is false.
-        managed = _claude_managed_setter(home, project, env, "clickhouse-loom@loom")
+        managed_off = _claude_managed_off(home, project, env, "clickhouse-loom@loom")
         fix = (
-            f"It is turned off in the managed settings in {managed}, which override every "
-            "other settings file. Fix: ask whoever sets them to turn it on."
-            if managed
+            f"It is turned off in the managed settings in {managed_off}, which override "
+            "every other settings file. Fix: ask whoever sets them to turn it on."
+            if managed_off
             else "Fix: `claude plugin enable clickhouse-loom@loom`; "
             "`claude plugin install clickhouse-loom@loom --config "
             f'"server_url={plugin_endpoint(base_url)}"` points it here.'
@@ -539,7 +609,7 @@ def claude_code_checks(
             (
                 name,
                 WARN,
-                f"the loom plugin is installed but disabled: no hooks, no primer, no "
+                "the loom plugin is installed but disabled: no hooks, no primer, no "
                 f"capture. {fix}",
             )
         )
@@ -1150,17 +1220,39 @@ def _claude_enabled(
     return _claude_merged(home, project, "enabledPlugins", env)
 
 
-def _claude_managed_setter(
+def _claude_managed_off(
     home: Path, project: Path | None, env: Mapping[str, str] | None, plugin_id: str
 ) -> str | None:
-    """The managed settings file whose `enabledPlugins` decides `plugin_id`,
-    or None when a user or project file does: `claude plugin enable` writes
-    neither the managed settings nor anything above them."""
-    setter = None
+    """The managed settings source that turns `plugin_id` off, or None when
+    a user or project file decides it or it is on. `claude plugin enable`
+    writes only those files, and refuses an id the managed settings turn off."""
+    off_in = None
     for label, doc, managed in _claude_settings_docs(home, project, env):
-        if plugin_id in _object(doc, "enabledPlugins"):
-            setter = label if managed else None
-    return setter
+        plugins = _object(doc, "enabledPlugins")
+        if plugin_id in plugins:
+            off_in = label if managed and plugins[plugin_id] is False else None
+    return off_in
+
+
+def _claude_move(
+    home: Path,
+    project: Path | None,
+    env: Mapping[str, str] | None,
+    plugin_id: str,
+    endpoint: str = "<endpoint>",
+) -> str:
+    """The fix that replaces `plugin_id` with clickhouse-loom@loom. When the
+    managed settings turn that id off, moving first would leave no plugin, so
+    whoever sets them comes first."""
+    reinstall = _claude_reinstall(plugin_id, endpoint)
+    off_in = _claude_managed_off(home, project, env, "clickhouse-loom@loom")
+    if off_in is None:
+        return f"Fix: {reinstall}."
+    return (
+        f"The managed settings in {off_in}, which override every other settings file, "
+        "turn clickhouse-loom@loom off. Fix: ask whoever sets them to turn it on, "
+        f"then {reinstall}."
+    )
 
 
 def _claude_settings_env(
@@ -1342,19 +1434,19 @@ def _claude_node_check(
             name,
             WARN,
             f"the installed plugin at {install} is not on disk. "
-            f"Fix: {_claude_reinstall(plugin_id)}.",
+            f"{_claude_move(home, project, env, plugin_id)}",
         )
     if not _hooks_run_node(install):
         fix = (
-            _claude_reinstall(plugin_id)
+            _claude_move(home, project, env, plugin_id)
             if plugin_id == "loom@loom"
-            else "`claude plugin update clickhouse-loom@loom`"
+            else "Fix: `claude plugin update clickhouse-loom@loom`."
         )
         return (
             name,
             WARN,
             f"the installed plugin at {install} starts its hooks through an older wiring "
-            f"this check does not judge. Fix: {fix}.",
+            f"this check does not judge. {fix}",
         )
     settings = _claude_settings_env(home, project, env)
     code, line = _path_node({**env, **settings})
@@ -1508,6 +1600,10 @@ def client_checks(
         checks.append(namespace_check(target, rows, token, auth[1] == PASS))
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
         checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
+        if auth[1] == PASS:
+            org = str(claims.get("org") or "dev")
+            switch = capture_review_switch(home, env)
+            checks.extend(capture_review_probe(base_url, token, org, target, post_json, switch))
     probe = post_json if server[1] != FAIL else None
     checks.extend(
         claude_code_checks(home, base_url, post_json=probe, now=now, project=project, env=env)

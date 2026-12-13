@@ -328,6 +328,20 @@ on its own branch; the hook surfaces (the startup primer, prompt recall, file co
 ones from this task to the person and asks whether any should apply everywhere, which
 `memory.apply_everywhere` does.
 
+**Ended notes.** A session memory ends once its lineage has had no run open for a day
+(`memory_session_scope_idle_seconds`), and a branch memory once a pull request from its
+branch merged at or after it was written ([scoped
+memories](memory-architecture.md#scoped-memories)). Once a week the session-start hook
+asks the startup `context.pack` for the caller's ended session and branch memories of
+the repository (`scoped_ended_since`: when the pack last answered that count, else a week
+ago; `lib/session-start.mjs::scopedEndedSince`). It records each answer, printed or not
+(`scopedEndedAnswered`), so it asks again a week later; an answer without the count (an
+older server, or a count the server could not read) is asked again at the next start.
+When any ended, it prints one attention line naming the keys that fit
+(`lib/attention.mjs::endedScopeAttention`): `2 session or branch notes ended since 5 Dec
+("deploy_url", "skip_e2e"); offer to apply one everywhere with loom_op
+memory.apply_everywhere.`
+
 ## Restatements of a replaced value
 
 A fact is often stated twice under different keys: `staging_deploy_day` says deploys run
@@ -503,6 +517,61 @@ a Claude Code session, and `""` for another client or when git gave no answer. I
 guess, because an import of the folder's notes skips those an off-the-record span of a session
 in that project covers, and `""` counts for every folder. A readable record keeps what it holds;
 a record without the key reads as `""`, and one whose `main_root` is not a string is unreadable.
+
+### Importing the notes
+
+`loom import-native-memory` (`server/cli/import_native_memory.py`) writes the notes as
+memories, one per Claude Code topic file and one per section of a Codex memory file
+(`server/cli/native_entries.py`), into the namespace the plugin hooks write to from the
+project (`scopeFor`, `LOOM_PROJECT_SCOPE=namespace` included). A key names the client, the
+project scope, the file and the section, never the text, so a later run finds it again and
+compares the live row's `content_sha256` with the note's. The scope is the main checkout's
+folder name and 8 hex of the token's subject and the checkout's real path, as Claude Code
+keeps one notes folder per main checkout: every linked worktree shares it, and a second
+clone, a project of the same name or another person's checkout at the same path does
+not. Codex's summary is keyed `global-` and 8 hex of the subject, and a Codex task group
+is the project's when it applies under the main checkout or one of its linked worktrees
+(`git worktree list`), numbered among those, so every checkout produces the same keys.
+Nothing in a key names the machine, so one subject's machines share the summary's keys
+and those of main checkouts at the same path. `memory.list` withholds a `high` row's
+hash, so the import reads that key's with `memory.get`; a key whose hash it cannot read
+is `failed`, never written without a precondition. Every op but the ledger's `run.list`
+(which `ledger_mark` waits out the same way) goes through one caller (`OpCaller`) that
+waits out a 429 by its `retry_after_s` and sends again; any other answer, a 5xx included,
+is the entry's.
+
+A note's text leaves the machine only after three local checks:
+
+- **Parse and size.** An unreadable file, an unknown Codex format or a note over 16,000
+  characters is skipped, and a skipped file keeps its imported sections from reading as
+  removed.
+- **Personal notes.** Claude Code's `user` notes and Codex's profile and preference
+  sections go only into a namespace that is the caller's own, private and granted to
+  nobody else (`namespace.get`, one `grants.list` page); a failed read counts as shared.
+- **Off the record.** A note file says only when it last changed, so every session that
+  could reach its folder counts: the ever-off session records and the offhold files of
+  this user (`client_state.ever_off_records`), other than the other client's and, for a
+  Claude Code folder, other than those whose `main_root` names another project's folder.
+  A record without a root, a custom folder and every Codex folder count for all. Any such
+  off span that began at or before the note's last change skips it; so does the note's
+  origin session when its record, offhold file or run ledger says off (`off_view`). A
+  record or folder that cannot be read skips every note.
+
+The rest are probed with `memory.set` `dry_run`, at most 500 per run in four threads, and
+with `--apply` written with `if_match_sha256` set to the live sha, or `absent` for a new
+key, so a row changed meanwhile is never overwritten. A merge or a duplicate writes
+nothing. A tombstoned key is not written again without `--include-deleted`, and a deletion
+also makes Loom refuse the deleted text under any key (`memory.delete_version` records it),
+which the import lists as `deleted` rather than failed.
+
+Each run tags its writes `import-batch:imp_<16 hex>` and prints the undo command with the
+namespace and agent (and the server and org when they are not the defaults), also on stderr
+when a run with `--apply` stops after sending a write. `--undo` lists the batch's rows and
+reads each key's history, page after page while the oldest version read carries the batch
+tag: a key changed since the import is kept, one the import revised gets the version
+before it back through `memory.set` with `if_match_sha256` (unless history serves no text
+of that version: a redacted or withheld one), and one it created, or whose earlier text is
+gone, is deleted with `memory.delete_version` at the version it read.
 
 ## Transcript import
 

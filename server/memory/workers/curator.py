@@ -3,8 +3,9 @@ in each namespace whose mode is not `off`, count what `curator.status` reports, 
 the namespace's finding counts and record the pass as one run ledger row; in `assist`
 mode, also ask a model whether each pending proposal fits the namespace's guide, decide
 which of the questions people keep asking, and of the namespace's open
-missing-knowledge reports, a shared document could answer, and draft an
-answer to those as candidates for an administrator's review; and at every tick, before
+missing-knowledge reports, a shared document could answer, draft an
+answer to those as candidates for an administrator's review, and prepare a correction
+plan for a reported fact that a shared document contradicts; and at every tick, before
 its passes, serve the requests for a model's opinion on chosen proposals that wait in
 the ledger.
 
@@ -21,7 +22,8 @@ the count of each rule, one row a namespace and UTC day, once every live replica
 the migration that adds that table; it stores no finding. In `assist` mode its row
 also holds the model's answers (`curator_opinions`) and
 a count of the pass's questions by what was found of each (`curator_questions`,
-`curator_drafts`); in any other mode it calls no model. A tick does nothing until every
+`curator_drafts`) and a count of its reported facts by how the correction step ended
+each (`curator_corrections`); in any other mode it calls no model. A tick does nothing until every
 live replica has the migration that adds the mode. It then takes the namespaces whose
 newest pass started
 more than the cadence ago, and those set to `assist` whose newest pass ran in another
@@ -45,6 +47,7 @@ from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import restricted_access
 from server.knowledge.app import gaps
 from server.memory.app import (
+    curator_corrections,
     curator_drafts,
     curator_opinions,
     curator_questions,
@@ -393,9 +396,10 @@ async def _recorded_pass(
 ) -> None:
     """Open the pass row, count the sections, run the namespace's reports and close the
     row with how the pass ended. An `assist` pass that counted every section then runs
-    the model step and, when that left the mode as it was, the question walk and the
-    draft step; its row says what each did. With `counts_ready`, a pass that ended `ok`
-    or at its time bound stores its finding counts before it closes its row. A pass
+    the model step and, when that left the mode as it was, the question walk, the
+    draft step and the correction step; its row says what each did. With
+    `counts_ready`, a pass that ended `ok` or at its time bound stores its finding
+    counts before it closes its row. A pass
     stopped by the supervisor or by a lost lease writes nothing more: its row stays
     `active` and a later tick closes it as abandoned."""
     began = time.monotonic()
@@ -408,6 +412,8 @@ async def _recorded_pass(
     walked: curator_questions.Walk | None = None
     # None for a pass that ran no report.
     found: _Found | None = None
+    # None for a pass whose correction step did not run.
+    corrected: curator_corrections.CorrectionWork | None = None
     try:
         outcome = await _count(org, namespace, began, counts, unavailable)
         if counts_ready and outcome == codes.OUTCOME_OK:
@@ -428,10 +434,16 @@ async def _recorded_pass(
             await _draft(org, namespace, began, started_s, walked, work)
             if work.mode_changed:
                 outcome = codes.OUTCOME_MODE_CHANGED
+        if work is not None and outcome == codes.OUTCOME_OK:
+            corrected = await _correct(org, namespace, began, started_s, work)
+            if work.mode_changed:
+                outcome = codes.OUTCOME_MODE_CHANGED
         # An erasure that reaches the namespace may have deleted what was counted, a
-        # proposal the model step names, or a question the walk decided.
+        # proposal the model step names, a question the walk decided, or a fact or a
+        # report the correction step counted.
         if await gaps.erasure_since(org, namespace, started_s, set()):
             outcome, counts, unavailable, walked = codes.OUTCOME_ERASURE, {}, {}, None
+            corrected = None
             if work is not None:
                 work.opinions, work.unanswered = [], []
     except Exception:
@@ -448,6 +460,7 @@ async def _recorded_pass(
     )
     stored = _metadata(outcome, counts, unavailable, began, mode=mode, findings_stored=kept)
     stored |= (work.metadata() if work else {}) | (walked.metadata() if walked else {})
+    stored |= corrected.metadata() if corrected else {}
     await run.close_pass(row, failed=False, metadata=stored)
 
 
@@ -517,6 +530,21 @@ async def _draft(
     except Exception as e:  # noqa: BLE001 — a failed draft step must not lose the pass's row
         log.warning("curator: draft step failed in %s/%s: %s", org, namespace, type(e).__name__)
         pass_context.note_failure(e, "drafts")
+
+
+async def _correct(
+    org: str, namespace: str, began: float, started_s: int, work: curator_opinions.ModelWork
+) -> curator_corrections.CorrectionWork | None:
+    """The correction step of an `assist` pass. None for a step that raised: the
+    failure is noted, and the pass keeps its counts, its opinions and its questions."""
+    try:
+        return await curator_corrections.run_step(org, namespace, began, started_s, work)
+    except Exception as e:  # noqa: BLE001 — a failed correction step must not lose the pass's row
+        log.warning(
+            "curator: correction step failed in %s/%s: %s", org, namespace, type(e).__name__
+        )
+        pass_context.note_failure(e, "corrections")
+        return None
 
 
 async def _count(

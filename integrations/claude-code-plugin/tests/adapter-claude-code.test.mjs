@@ -6,11 +6,14 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, parse, reply } from "../lib/adapters/claude-code.mjs";
+import { ALLOW_OUTPUT, CLIENT, mcpTool, parse, reply } from "../lib/adapters/claude-code.mjs";
+import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, PLUGIN, STALLING_MODULE, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
+import { withEnv } from "./host-env.mjs";
 
 const CWD = "/work/repo";
 const posix = process.platform !== "win32";
@@ -30,8 +33,17 @@ test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any oth
     tool_use_id: "toolu_02grep",
     tool: "Grep",
     kind: "grep",
-    grep: { pattern: "f1", path: "src/a.cpp", output_mode: undefined, input: grep.tool_input, wants_lines: true },
+    grep: {
+      pattern: "f1",
+      path: "src/a.cpp",
+      glob: undefined,
+      output_mode: undefined,
+      input: grep.tool_input,
+      wants_lines: true,
+    },
   });
+  // The glob is part of the call: the same pattern over other files is another call.
+  assert.equal(parse({ ...grep, tool_input: { ...grep.tool_input, glob: "*.h" } }).grep.glob, "*.h");
   // Asking for an output mode is not asking for lines.
   const listed = { ...grep, tool_input: { ...grep.tool_input, output_mode: "files_with_matches" } };
   assert.equal(parse(listed).grep.wants_lines, false);
@@ -41,6 +53,13 @@ test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any oth
     tool: "Bash",
     kind: "shell",
     shell: { command: 'gh issue list --search "merge hangs"', cwd: CWD },
+  });
+  assert.deepEqual(parse(payload("claude-code", "bash-read", CWD)), {
+    ...base,
+    tool_use_id: "toolu_04cat",
+    tool: "Bash",
+    kind: "shell",
+    shell: { command: "cat src/a.cpp", cwd: CWD },
   });
   // Only Claude Code's own field names are read: another client's spelling of a call is no call.
   const others = [
@@ -80,6 +99,35 @@ test("each verdict is the exact output Claude Code reads", () => {
   });
 });
 
+test("a refusal names each Loom tool as Claude Code's model sees it: the plugin's full name under the plugin", () => {
+  withEnv({ CLAUDE_PLUGIN_ROOT: PLUGIN }, () => {
+    assert.equal(mcpTool("code.symbol"), "mcp__plugin_clickhouse-loom_loom__loom_code_symbol");
+    assert.equal(mcpTool("code.outline"), "mcp__plugin_clickhouse-loom_loom__loom_code_outline");
+  });
+  withEnv({ CLAUDE_PLUGIN_ROOT: undefined }, () => assert.equal(mcpTool("code.symbol"), "loom_code_symbol"));
+});
+
+test("a refusal of the maximum size reaches the model whole", () => {
+  const declarations = Array.from({ length: 400 }, (_, i) => ({
+    qualified_name: `DB::Namespace::Class::method_${i}`,
+    signature: `void method_${i}(const Context & context, size_t limit)`,
+    start_line: i * 10 + 1,
+    end_line: i * 10 + 9,
+  }));
+  const args = { path: 'src/a b/"x".cpp', sha: "0123456789ab", namespace: "code-x" };
+  const text = withEnv({ CLAUDE_PLUGIN_ROOT: PLUGIN }, () => {
+    const answer = readAnswer({ ...args, lineCount: 4000, declarations, mcpTool });
+    return refusalText({ sha: args.sha, tool: "Read", path: args.path, answer });
+  });
+  assert.ok(text.length <= MAX_REFUSAL_CHARS && text.length > MAX_REFUSAL_CHARS - 200, String(text.length));
+  assert.match(
+    text,
+    /\n\d+ more declarations omitted; call mcp__plugin_clickhouse-loom_loom__loom_code_outline path="src\/a b\/\\"x\\".cpp" namespace="code-x" for all\n/,
+  );
+  const { stdout } = reply({ action: "deny", text, events: [] });
+  assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason, text);
+});
+
 test("no adapter writes an allow literal of its own", () => {
   const dir = path.join(PLUGIN, "lib", "adapters");
   for (const name of fs.readdirSync(dir)) {
@@ -109,7 +157,7 @@ test("the entry's static imports reach only Node's built-in modules", () => {
     }
   };
   visit(path.join(PLUGIN, "hooks", "loom-code-shunt.mjs"));
-  const expected = ["allow-output", "hook-bounds", "hook-client", "hook-stdin", "shell-command", "tmp-state"];
+  const expected = ["allow-output", "hook-client", "hook-stdin", "shell-command"];
   assert.deepEqual(
     [...closure].map((file) => path.relative(PLUGIN, file)).sort(),
     expected.map((name) => path.join("lib", `${name}.mjs`)),
@@ -147,6 +195,42 @@ test("the entry prints the policy's verdict, and the allow output for a payload 
   }
 });
 
+test("a shell command with no read or search ends before the policy loads, and one process judges a call", async () => {
+  const copy = pluginCopy({ "lib/code-policy.mjs": DENYING_POLICY });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-claim-"));
+  try {
+    const read = payload("claude-code", "bash-read", CWD);
+    // A listed program started the hook, but the command reads and searches
+    // nothing the parser can name: the allow output, with no policy loaded.
+    for (const command of ["ps aux | grep node", "head -1 <(git log)", "cat src/a.cpp | head -5", "gh pr view 12"]) {
+      const r = await runEntry(copy.entry, ["PreToolUse"], { ...read, tool_input: { command } });
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, ALLOW_OUTPUT, ""], command);
+    }
+    // Every handler started for one call: the first to claim it prints the
+    // policy's verdict, the others the allow output.
+    const env = { TMPDIR: tmp };
+    const runs = await Promise.all(
+      Array.from({ length: 12 }, () => runEntry(copy.entry, ["PreToolUse"], read, { env })),
+    );
+    assert.deepEqual(
+      runs.map((r) => [r.status, r.stderr]),
+      Array(12).fill([0, ""]),
+    );
+    const outputs = runs.map((r) => r.stdout).sort();
+    assert.deepEqual(outputs.slice(0, 11), Array(11).fill(ALLOW_OUTPUT));
+    assert.match(outputs[11], /"permissionDecisionReason":"judged claude-code shell"/);
+    // A call with no id has nothing to claim it by: each process judges it.
+    const anonymous = { ...read, tool_use_id: undefined };
+    for (let i = 0; i < 2; i++) {
+      const r = await runEntry(copy.entry, ["PreToolUse"], anonymous, { env });
+      assert.match(r.stdout, /judged claude-code shell/);
+    }
+  } finally {
+    copy.cleanup();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("an adapter or policy that throws, and one that never finishes, give the allow output and exit 0", async () => {
   const cases = [
     [{ "lib/adapters/claude-code.mjs": "throw new Error('adapter failed to load');\n" }, false],
@@ -157,13 +241,11 @@ test("an adapter or policy that throws, and one that never finishes, give the al
   for (const [replaced, stalls] of cases) {
     const copy = pluginCopy(replaced);
     try {
-      const r = await runEntry(copy.entry, ["PreToolUse"], payload("claude-code", "read", CWD), {
-        env: { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000" },
-      });
+      const r = await runEntry(copy.entry, ["PreToolUse"], payload("claude-code", "read", CWD));
       const what = Object.keys(replaced)[0];
       assert.deepEqual([r.status, r.stdout, r.stderr], [0, ALLOW_BY_CLIENT["claude-code"], ""], what);
-      // A stall ends at the deadline: the repository lookup's bound plus four seconds.
-      if (stalls) assert.ok(r.ms >= 4900 && r.ms < 9000, `${what}: ${r.ms} ms`);
+      // A stall ends at the 4 s deadline, before the 5 s timeout hooks.json gives the handler.
+      if (stalls) assert.ok(r.ms >= 3900 && r.ms < 5000, `${what}: ${r.ms} ms`);
     } finally {
       copy.cleanup();
     }

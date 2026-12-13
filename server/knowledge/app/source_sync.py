@@ -1352,16 +1352,11 @@ def _waiting(turn: TurnResult, f: dict[str, Any]) -> list[Any] | None:
 
 async def _org_full(org: str, turn: TurnResult) -> bool:
     """Whether the org holds its documents limit, so a new item is held back unfetched:
-    under the ClickHouse authority from this process's usage, at no read, for each item;
-    under the Postgres authority from at most one read a turn, taken only for an org this
-    process saw at its limit (`org_quota.room`)."""
-    if org_quota.measure_mode():
-        room = org_quota.headroom(org, org_quota.DOCUMENTS)
-    else:
-        if turn.org_room is _Unread.UNREAD:
-            turn.org_room = await org_quota.room(org, org_quota.DOCUMENTS)
-        room = turn.org_room
-    return room is not None and room <= 0
+    from at most one read a turn, taken only for an org this process saw at its limit
+    (`org_quota.room`); never on a ClickHouse-only deployment."""
+    if turn.org_room is _Unread.UNREAD:
+        turn.org_room = await org_quota.room(org, org_quota.DOCUMENTS)
+    return turn.org_room is not None and turn.org_room <= 0
 
 
 async def sync_item(

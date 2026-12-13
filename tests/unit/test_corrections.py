@@ -49,6 +49,8 @@ from server.knowledge.app import record_writes, report_refs
 from server.knowledge.app.report_refs import Inspected, RefRead
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
+from server.memory.app.provenance import acting_actor
+from server.memory.domain.provenance import CURATOR_ACTOR
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -180,12 +182,22 @@ def _erasure(monkeypatch: pytest.MonkeyPatch, running: bool) -> list[set[str] | 
     return asked
 
 
-def _as(monkeypatch: pytest.MonkeyPatch, subject: str | None, role: Role = Role.WRITER) -> None:
+def _as(
+    monkeypatch: pytest.MonkeyPatch,
+    subject: str | None,
+    role: Role = Role.WRITER,
+    *,
+    service_account: bool = False,
+) -> None:
     auth = (
         None
         if subject is None
         else AuthInfo(
-            subject=subject, org=ORG, namespaces=(NS,), roles=(role,), is_service_account=False
+            subject=subject,
+            org=ORG,
+            namespaces=(NS,),
+            roles=(role,),
+            is_service_account=service_account,
         )
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
@@ -419,6 +431,35 @@ def test_a_blank_opener_is_refused(store: _Store, monkeypatch: pytest.MonkeyPatc
         _open()
     assert refused.value.to_detail()["reason"] == "signed_out"
     assert store.inserts == [] and store.reads == []
+
+
+def test_a_token_spelled_as_a_pipeline_actor_is_no_opener(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The curator's job opens a correction as its own actor.
+    job = corrections_app.Caller(CURATOR_ACTOR, "", True)
+    body = KnowledgeCorrectionsOpenInput(org=ORG, namespace=NS, inputs=["report:r1", MEMORY])
+    cid = asyncio.run(corrections_app.open_correction(body, job)).correction.correction_id
+    assert store.rows[cid]["opened_by"] == "process:curator"
+    written = len(store.inserts)
+    # A service account named `curator` is spelled as that actor and is not the job.
+    _as(monkeypatch, "curator", service_account=True)
+    assert acting_actor() == CURATOR_ACTOR
+    assert asyncio.run(corrections_app.token_caller(ORG, NS, reads=False)).opener == ""
+    with pytest.raises(ValidationError) as refused:
+        _open()
+    assert refused.value.to_detail()["reason"] == "signed_out"
+    assert _get(cid).model_dump() == {"found": False, "correction": None}
+    assert _list().items == [] and store.listings == []
+    with pytest.raises(NotFoundError):
+        _cancel(cid)
+    assert len(store.inserts) == written
+    # An admin so named reads it as any admin does, and is still no opener.
+    _as(monkeypatch, "curator", Role.ADMIN, service_account=True)
+    assert asyncio.run(corrections_app.token_caller(ORG, NS, reads=True)) == (
+        corrections_app.Caller("", "curator", True)
+    )
+    assert _get(cid).found
 
 
 def test_an_erasure_that_reaches_the_row_stores_nothing(
@@ -1436,6 +1477,23 @@ def test_the_correction_modules_import_no_model_client() -> None:
         assert imported, module
         model = [n for n in imported if any(n == b or n.startswith(b + ".") for b in banned)]
         assert not model, (module, model)
+
+
+def test_the_newest_correction_on_each_report_is_read_with_sequential_consistency() -> None:
+    """Fails when a replica behind a reject, a close or an open can answer the read: a
+    reported fact would show its correction's earlier state beside a report that is
+    read sequentially."""
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append((sql, params))
+            return []
+
+    assert asyncio.run(corrections_store.newest_by_reports(ORG, NS, ["r1", "r2"], ch=_Ch())) == []
+    ((sql, params),) = asked
+    assert sql.endswith(" LIMIT 1 BY report_id SETTINGS select_sequential_consistency = 1")
+    assert params == {"org": ORG, "ns": NS, "ids": ["r1", "r2"]}
 
 
 def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() -> None:

@@ -54,10 +54,12 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — a memory.search or memory.search_trace reads the whole namespace and the
-    namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
-    read_scope (own_user with user_id, own_session with session_id), user_id, session_id
-    or session_ids, or an agent under scope private."""
+    """422 — the scope is too large: a memory.search or memory.search_trace over a
+    namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use`
+    report past its latency budget. Narrow a search with read_scope (own_user with user_id,
+    own_session with session_id), user_id, session_id or session_ids, or an agent under
+    scope private; narrow a report with fewer days (since_days), one branch or one
+    client."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -266,8 +268,10 @@ class PreconditionFailedError(LoomServerError):
     `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
     that would render a table's TTL past the server's `max_query_size`: clear another
     namespace's value, or have the operator raise the limit.
-    `knowledge.corrections.open` answers it with `reason:
-    "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
+    `/v1/admin/tenant_quota.set` answers it on a ClickHouse-only deployment to a request
+    that sets a `memories` or `documents` limit, which only the Postgres memory authority
+    holds; a clear is taken in both modes. `knowledge.corrections.open` answers it with
+    `reason: "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
     `reason: "state"` and the `state` of a correction that is closed: only an open
     correction is cancelled. `knowledge.corrections.checkpoint` and
@@ -498,19 +502,17 @@ class WrongCellError(LoomServerError):
 
 
 class QuotaExceededError(LoomServerError):
-    """409 — the write would take its org past its limit on what it holds: `unit`
-    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
-    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
-    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
-    stay open: delete what the org no longer needs, or ask a platform admin to raise the
-    org's limit (`/v1/admin/tenant_quota.set`)."""
+    """409 — the write would take its org past its limit on what it holds, under the
+    Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's
+    `usage` as counted at `measured_at` (UTC). `adding` is what the write adds. Nothing
+    was written. Revisions of live memories and sources, deletes and erasure stay open:
+    delete what the org no longer needs, or ask a platform admin to raise the org's limit
+    (`/v1/admin/tenant_quota.set`)."""
 
     code = "QUOTA_EXCEEDED"
     status_code = 409
 
-    def __init__(
-        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
-    ) -> None:
+    def __init__(self, unit: str, limit: int, usage: int, adding: int, measured_at: str) -> None:
         super().__init__(
             f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
             f"of {limit}: delete some, or ask a platform admin to raise the limit",
@@ -776,17 +778,19 @@ class OverloadedError(LoomServerError):
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
-    unfinished (`retry_after_s` 60); a commit of a memory row with a recheck time under the
-    Postgres authority while a live process lacks the recheck columns, or when no live
-    process was read because ClickHouse did not answer or no server runs (`retry_after_s`
-    30). Safe to resend on an idempotent op, when it came before the handler ran, or when
-    the error says `retryable`; `retry_after_s` is the wait."""
+    unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
+    another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
+    nothing was written); a commit of a memory row with a recheck time under the Postgres
+    authority while a live process lacks the recheck columns, or when no live process was
+    read because ClickHouse did not answer or no server runs (`retry_after_s` 30). Safe to
+    resend on an idempotent op, when it came before the handler ran, or when the error says
+    `retryable`; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 1) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class OverrideBusyError(OverloadedError):

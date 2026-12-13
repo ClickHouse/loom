@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from loom.ops import UseGuidance
+from loom.ops import EventFlag, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -527,12 +527,26 @@ class MemorySearchHit:
     # True when the row is past the recheck time its writer set: still served, but check
     # the fact at its source, then confirm it (`verify`) or replace it.
     recheck_due: bool = field(default=False, kw_only=True)
+    # The merged or closed PR, issue or branch that makes the served revision out of
+    # date; None when none does.
+    event: EventFlag | None = field(default=None, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
     session_id: str = ""
     speaker: str = ""
     about_other: bool = False
+    # The source roles in the content and whether the row records a decision.
+    said_by: str = field(default="", kw_only=True)
+    stage: str = field(default="", kw_only=True)
+    # Where the row applies: `session`, `branch` or `person` for a row kept for one of
+    # them, else `everywhere`; the branch of a branch row; the label a printed line
+    # carries, such as `(this session only)`; and True once the session idled or the
+    # branch merged.
+    fact_scope: str = field(default="everywhere", kw_only=True)
+    fact_branch: str = field(default="", kw_only=True)
+    fact_scope_label: str = field(default="", kw_only=True)
+    fact_scope_ended: bool = field(default=False, kw_only=True)
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
@@ -783,11 +797,18 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         verified=bool(r.get("verified") or False),
         use_guidance=r.get("use_guidance"),
         recheck_due=bool(r.get("recheck_due") or False),
+        event=r.get("event"),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
         speaker=str(r.get("speaker") or ""),
         about_other=bool(r.get("about_other") or False),
+        said_by=str(r.get("said_by") or ""),
+        stage=str(r.get("stage") or ""),
+        fact_scope=str(r.get("fact_scope") or "everywhere"),
+        fact_branch=str(r.get("fact_branch") or ""),
+        fact_scope_label=str(r.get("fact_scope_label") or ""),
+        fact_scope_ended=bool(r.get("fact_scope_ended") or False),
         entities=tuple(str(x) for x in (r.get("entities") or [])),
         derived_from=tuple(str(x) for x in (r.get("derived_from") or [])),
         body_truncated=bool(r.get("body_truncated") or False),

@@ -509,6 +509,28 @@ def test_compact_coding_grep_advertises_common_args_and_help_lists_the_rest():
     assert advanced <= set(help_row["optional"])
 
 
+@pytest.mark.parametrize(
+    ("profile", "listed"),
+    [
+        ("standard", True),
+        ("full", True),
+        ("compact", False),
+        ("plugin", False),
+        ("plugin-code", False),
+    ],
+)
+def test_only_the_full_size_listings_advertise_repo_group_on_callers_and_impact(
+    profile: str, listed: bool
+):
+    """A compact or plugin listing leaves `repo_group` out of code.callers and code.impact,
+    which take it all the same; the coding listing shows it."""
+    tools = {t["name"]: t for t in _listing("coding", False, profile)}
+    for op in ("code.callers", "code.impact"):
+        schema = tools[OPS[op].mcp_tool_name]["inputSchema"]
+        assert ("repo_group" in schema["properties"]) is listed, (profile, op)
+        assert "repo_group" in OPS[op].input_model.model_fields
+
+
 def test_compact_coding_grep_context_bounds_apply_to_the_advertised_type():
     def radius(profile):
         tool = next(t for t in _listing("coding", True, profile) if t["name"] == "loom_code_grep")
@@ -586,7 +608,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_970
+CODING_CEILING = 10_017
 COMPACT_CEILING = 3_700
 
 
@@ -614,20 +636,20 @@ def test_listing_budget_chars_over_four():
     # The write tool carries the recheck fields on every listing here, and the pin tool
     # where it is listed (38 tokens a tool): an agent that writes a fact about the world
     # sets when it wants the fact looked at again.
-    assert _tok({"tools": _listing("core", True)}) <= 10_239
+    # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
+    assert _tok({"tools": _listing("core", True)}) <= 10_260
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_822
-    # The coding listing carries the sentence of `loom_search` that says how to cite a
-    # knowledge hit (19 tokens): its agents get the document's link on the hit's line
-    # and need the rule that goes with it.
+    assert _tok({"tools": _listing("core", False)}) <= 6_803
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it (51 tokens).
+    # `repo_group` on code.callers and code.impact, with the clause in each text on the
+    # `cross_repo` block it adds (66 tokens).
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_141
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_122
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -949,7 +971,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     union = _listing("core", True) and asyncio.run(mt._tools_descriptor(toolset="coding+tracker"))
     assert len(union) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS | _MCP_TRACKER_OPS) + 3
     # The write tool's recheck fields (38 tokens) ride the coding half.
-    assert _tok({"tools": union}) <= 12_040
+    # `repo_group` on code.callers and code.impact, with the clause in each text on the
+    # `cross_repo` block it adds (66 tokens).
+    assert _tok({"tools": union}) <= 12_106
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

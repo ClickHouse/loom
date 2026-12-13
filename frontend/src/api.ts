@@ -250,6 +250,9 @@ export interface FactScopeFields {
   fact_scope?: FactScope;
   fact_branch?: string;
   fact_scope_label?: string;
+  /** A session row whose session idled, or a branch row written before its branch merged
+   *  (memory.list only; memory.get does not tell). */
+  fact_scope_ended?: boolean;
 }
 
 export interface MemoryListEntry extends FactScopeFields {

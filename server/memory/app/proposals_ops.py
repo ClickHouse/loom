@@ -37,7 +37,7 @@ from server.memory.api.models_proposals import (
 from server.memory.app import capture_review, proposal_citations, proposal_sources
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.app.provenance import deciding_actor
-from server.memory.domain import memory_stage, proposal_advice
+from server.memory.domain import memory_stage, proposal_advice, served_label
 from server.memory.domain.capture_review import (
     DAY_SECONDS,
     epoch_seconds,
@@ -289,6 +289,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
         stated[mid] = (str(r.get("source_class") or ""), str(r.get("source_trace") or ""))
+        said_by = memory_stage.said_by_of(r.get("tags") or ())
+        stage = memory_stage.row_stage(r)
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
@@ -320,6 +322,9 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             ),
             # Last written before the cutoff: the expiry rule drops it within 3 days.
             expiring=int(r.get("updated") or 0) < expiring_cut,
+            said_by=said_by,
+            stage=stage,
+            label=served_label.label(stage, said_by),
         )
         kept.append((proposal, int(r["version"])))
     # The text is read for the rows this answer returns; a high value is readable by key
@@ -373,6 +378,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         policy=policy,
         next_cursor=_next_cursor(bound, located, rows, left_over=left_over, cap=cap),
         capture_ttl_days=settings.memory_capture_proposal_ttl_days if input.mine else 0,
+        legend=served_label.legend(p.label for p in page),
     )
 
 

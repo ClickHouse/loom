@@ -1,14 +1,11 @@
-import { execFileSync } from "node:child_process";
-
 // The rules and refusal text of the code hook, which lib/code-policy.mjs
-// applies to every client's calls. Pure functions of what the policy hands in
-// (runLocalGrep, the one exception, takes its exec as a parameter), so every
-// rule is unit-testable.
+// applies to every client's calls. Pure functions of what the policy hands
+// in, so every rule is unit-testable.
 //
 // An agent spends most of its tokens on reflexive I/O, whole-file reads and
 // tree-wide greps, before it thinks. The index already holds every symbol
-// with its path, line span, callers and as-of commit, so the shunt redirects
-// the BULK reflex to it; anything targeted passes.
+// with its path, line span, callers and as-of commit, so the hook answers the
+// BULK reflex from it; anything targeted runs.
 //
 // A refusal costs the agent a request, so it must hand over what the call was
 // after: a read is refused only with the declarations of the lines it asked
@@ -18,9 +15,10 @@ import { execFileSync } from "node:child_process";
 // units of tests, build files and SQL. An interface, type alias, enum or
 // constant is not among them, and the refusal says so.
 //
-// The index describes merged code at its as-of commit. A file the checkout
-// modified or git does not track always passes: only the working tree can
-// answer for it (blast radius covers the diff after an edit).
+// The rules here judge a call by its shape: classifyRead and classifyGrep
+// name the calls the hook would refuse. Whether it may refuse one now is the
+// policy's: the file must be unchanged since the indexed commit, the call not
+// a repeat, its budget not spent, and the index must answer in full.
 //
 // Shell parsing lives in shell-command.mjs, accounting in shunt-ledger.mjs,
 // which repository the checkout is in repo-scope.mjs, the closed sets the
@@ -29,11 +27,11 @@ import { execFileSync } from "node:child_process";
 
 export const DEFAULT_MAX_LINES = 800;
 
-// Read-window cap. A RANGED read (offset/limit given) of an indexed,
-// unmodified file whose span is longer than this many lines is refused with
-// the declarations in its lines; 0 = off, the default until a bench sets one.
-// The cap has a per-session, per-file budget so a model that insists is never
-// denied the same file forever.
+// Read-window cap. A RANGED read (offset/limit given) of an indexed file,
+// unchanged since the indexed commit, whose span is longer than this many
+// lines is refused with the declarations in its lines; 0 = off, the default
+// until a bench sets one. The cap has a per-session, per-file budget so a
+// model that insists is never denied the same file forever.
 export const DEFAULT_READ_CAP = 0;
 export const READ_CAP_DENIALS_PER_FILE = 2;
 
@@ -47,6 +45,29 @@ export const READ_CAP_DENIALS_PER_FILE = 2;
 // the server counts an entry at a quarter of its JSON length, so long
 // signatures make a longer refusal.
 export const DEFAULT_OUTLINE_BUDGET = 4000;
+
+// The kinds of the outline that confirms a symbol answer, asked with no token
+// budget so that no entry is cut: the declaration kinds the parsers record for
+// the names a symbol grep finds (code.outline takes at most 16). A definition
+// of another kind runs.
+export const DEFINITION_KINDS = Object.freeze([
+  "function",
+  "method",
+  "fixture",
+  "class",
+  "struct",
+  "record",
+  "interface",
+  "trait",
+  "enum",
+  "union",
+  "type",
+  "module",
+  "const",
+  "var",
+  "macro",
+  "table",
+]);
 
 const BINARY_EXT = new Set([
   ".png",
@@ -128,63 +149,60 @@ export function capBudgetSpent(counts, rel, perFile = READ_CAP_DENIALS_PER_FILE)
   return Number.isFinite(n) && n >= perFile;
 }
 
-/** The counts map after one more denial of `rel` (a new object). */
-export function spendCapBudget(counts, rel) {
+/** The counts map after `by` more denials of `rel` (a new object); `by` -1
+ *  gives one back, never below zero. */
+export function spendCapBudget(counts, rel, by = 1) {
   const base = counts && typeof counts === "object" ? counts : {};
   const n = Number(base[rel]);
-  return { ...base, [rel]: (Number.isFinite(n) && n > 0 ? n : 0) + 1 };
-}
-
-/** The ranged-read verdict under the read-window cap, or null when the cap
- *  does not apply (off, whole-file read, span within the cap, unknown length).
- *  Rule order: a modified or untracked file is never capped — the index
- *  cannot describe it, so the read is the only way to the truth. */
-function classifyRangedRead(ctx) {
-  const cap = Number(ctx.readCap ?? DEFAULT_READ_CAP);
-  if (!(cap > 0)) return null;
-  const { rel, prefixes, modified } = ctx;
-  if (looksBinary(rel) || !underPrefixes(rel, prefixes) || modified) return null;
-  const span = readSpan(ctx);
-  if (!span.start || span.end - span.start + 1 <= cap) return null;
-  if (capBudgetSpent(ctx.capCounts, rel)) return { deny: null, reason: "cap_spent" };
-  return { deny: denyCapText(ctx, span, cap), reason: "hit", capped: true };
+  return { ...base, [rel]: Math.max(0, (Number.isFinite(n) && n > 0 ? n : 0) + by) };
 }
 
 /**
- * Classify a Read call. `ctx` = {rel, prefixes, lineCount, modified, offset, limit,
- * readCap, capCounts, declarations}. `declarations` are the index's, for the
- * lines asked for (declarationsInSpan); the denial text lists them. The hook
- * asks for them once the verdict is a hit and refuses only when it holds them.
- * `modified` may be a boolean or the git
- * status class ("modified" | "untracked"). Returns {deny, reason}: deny is the
- * denial text (null on a pass), reason is "hit" for a deny and one of
- * RAN_LOCALLY_REASONS (lib/code-contract.mjs) for a pass; a hit under the read-window cap also carries
- * `capped: true`. Rule ORDER is the attribution: a targeted read of a
- * modified file is targeted_span, a whole-file read of one is `modified`;
- * a ranged read over `readCap` lines of an indexed, unmodified file is a hit
- * until the file's denial budget is spent, then `cap_spent`.
+ * The verdict on a read by its shape: `{reason: "hit"}` for a read the hook
+ * would refuse with the declarations of its lines (`capped: true` for a ranged
+ * read longer than the read-window cap, which spends one of the file's
+ * denials), else `{reason}` with the RAN_LOCALLY_REASONS reason it runs with
+ * (lib/code-contract.mjs). `ctx` = {rel, prefixes, lineCount, offset, limit,
+ * readCap}. Rule order is the attribution: a ranged read within the cap is
+ * targeted_span whatever the file, a short whole file under_max_lines.
  */
 export function classifyRead(ctx, maxLines = DEFAULT_MAX_LINES) {
-  const { rel, prefixes, lineCount, modified } = ctx;
-  const pass = (reason) => ({ deny: null, reason });
-  if (rel == null || rel === "") return pass("not_indexed");
-  if (ctx.offset != null || ctx.limit != null) {
-    // A ranged read has a window too. `capped: true` on the
-    // verdict tells the hook to spend one of the file's denials.
-    return classifyRangedRead(ctx) || pass("targeted_span");
+  const { rel, prefixes, lineCount } = ctx;
+  if (rel == null || rel === "") return { reason: "not_indexed" };
+  const ranged = ctx.offset != null || ctx.limit != null;
+  if (ranged) {
+    const cap = Number(ctx.readCap ?? DEFAULT_READ_CAP);
+    const span = readSpan(ctx);
+    if (!(cap > 0) || !span.start || span.end - span.start + 1 <= cap) return { reason: "targeted_span" };
   }
-  if (looksBinary(rel)) return pass("binary");
-  if (!underPrefixes(rel, prefixes)) return pass("not_indexed"); // nothing better to offer
-  if (modified) return pass(modified === "untracked" ? "untracked" : "modified");
-  if (!(lineCount > maxLines)) return pass("under_max_lines");
-  return { deny: denyReadText(ctx), reason: "hit" };
+  if (looksBinary(rel)) return { reason: "binary" };
+  if (!underPrefixes(rel, prefixes)) return { reason: "not_indexed" };
+  if (!ranged && !(lineCount > maxLines)) return { reason: "under_max_lines" };
+  return ranged ? { reason: "hit", capped: true } : { reason: "hit" };
 }
 
-/** The redirect names the repository's own namespace so the
- *  substituted call lands on THIS index, not the deployment default. */
-function scopeSentence(ctx) {
-  if (!ctx || !ctx.namespace) return "";
-  return ` Pass namespace: "${ctx.namespace}" on that call — this checkout's index.`;
+/**
+ * The verdict on a grep by its shape: `{reason: "hit", symbol}` for a
+ * one-file grep for a symbol under the indexed prefixes, which the hook would
+ * refuse with the symbol's definition, else `{reason}` as classifyRead's.
+ * `ctx` = {rel (of the search root; null outside the checkout), isFile,
+ * prefixes, outputMode, symbol (symbolInPattern of a one-file grep)}.
+ */
+export function classifyGrep(ctx) {
+  const { rel, isFile, prefixes } = ctx;
+  if (rel == null) return { reason: "not_indexed" };
+  if (isFile) {
+    if (!ctx.symbol) return { reason: "single_file_grep" };
+    if (!underPrefixes(rel, prefixes)) return { reason: "not_indexed" };
+    return { reason: "hit", symbol: ctx.symbol };
+  }
+  if (!underPrefixes(rel, prefixes)) return { reason: "not_indexed" };
+  // A list of files or of counts is the cheap way to locate code.
+  if (ctx.outputMode && ctx.outputMode !== "content") return { reason: "file_list_grep" };
+  // Matching lines pass too: measured in paired agent runs, a tree-wide content grep
+  // returned a median ~500 tokens, and its redirect cost a turn plus a code.grep
+  // answer about twice that size.
+  return { reason: "tree_content_grep" };
 }
 
 /** The outline entries a read of `span` would show: the declarations that
@@ -202,173 +220,147 @@ export function declarationsInSpan(outline, span) {
 
 /** One line per declaration: its lines, its qualified name, its header. */
 function declarationLines(declarations) {
-  return (Array.isArray(declarations) ? declarations : [])
-    .map((e) => {
-      const header = String(e.signature || "")
-        .replace(/\s+/g, " ")
-        .trim();
-      return `${e.start_line}-${e.end_line || e.start_line} ${e.qualified_name}${header ? ` ${header}` : ""}`;
-    })
-    .join("\n");
+  return (Array.isArray(declarations) ? declarations : []).map((e) => {
+    const header = String(e.signature || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return `${e.start_line}-${e.end_line || e.start_line} ${e.qualified_name}${header ? ` ${header}` : ""}`;
+  });
 }
 
-// What a read refusal's list holds, said in the refusal: code.outline's default kinds.
-const OUTLINE_COLUMNS =
-  "(lines, qualified name, header; it lists functions, methods, classes and structs, " +
-  "not interfaces, type aliases, enums or constants)";
+// --- the refusal ------------------------------------------------------------------
+// One text for every client: what answered the call, the answer, and the one
+// way to the original call. The adapter places it in its client's reply.
 
-const READ_DIRECTLY = "Uncommitted edits are invisible to the index: if you changed this file, read it directly.";
+// Not a setting: Claude Code keeps 10,000 characters of a hook's text and
+// Codex spills hook text over 2,500 tokens to a file, so the whole refusal
+// stays under both; a read answer's declarations are cut from the end to fit.
+export const MAX_REFUSAL_CHARS = 9_000;
 
-function denyCapText(ctx, span, cap) {
-  const { rel } = ctx;
-  const n = span.end - span.start + 1;
-  return (
-    `loom-code-shunt: Read of ${rel} lines ${span.start}-${span.end} is ${n} lines, over the ` +
-    `${cap}-line read window, and the file is in loom's code index` +
-    `${ctx.asOf ? ` (as of ${ctx.asOf.slice(0, 12)})` : ""}. The index's outline of those lines ` +
-    `${OUTLINE_COLUMNS}:\n${declarationLines(ctx.declarations)}\n` +
-    `Read the ones you need, at most ${cap} lines at a time, or call loom_code_symbol ` +
-    `name=<qualified name> for one definition with its callers. ${READ_DIRECTLY}` +
-    scopeSentence(ctx)
-  );
+const REPEAT_LINE = "To run the original anyway, repeat the identical call once.";
+
+// What a read answer's list holds, said in the answer: code.outline's default kinds.
+const READ_ANSWER_CONTENTS =
+  "lines, qualified name, header; functions, methods, classes and structs, " +
+  "not interfaces, type aliases, enums or constants";
+
+/** `key="value"`, the value escaped as in JSON: how every hint names an argument. */
+function arg(key, value) {
+  return `${key}=${JSON.stringify(String(value))}`;
 }
 
-function denyReadText(ctx) {
-  const { rel, lineCount } = ctx;
-  return (
-    `loom-code-shunt: ${rel} is ${lineCount} lines and is in loom's code index` +
-    `${ctx.asOf ? ` (as of ${ctx.asOf.slice(0, 12)})` : ""}. The index's outline of it ` +
-    `${OUTLINE_COLUMNS}:\n${declarationLines(ctx.declarations)}\n` +
-    `Read the lines you need (a ranged read passes this hook), or call loom_code_symbol ` +
-    `name=<qualified name> for one definition with its callers. ${READ_DIRECTLY}` +
-    scopeSentence(ctx)
-  );
+/** The lines that fit in `room` characters (each with its newline); when not
+ *  all do, the first ones and `more(k)` for the k left out. */
+function fitLines(lines, room, more) {
+  const cost = (line) => line.length + 1;
+  if (!lines.length || lines.reduce((n, line) => n + cost(line), 0) <= room) return lines;
+  // The note for every line left out is the longest the note can be.
+  let left = room - cost(more(lines.length));
+  let keep = 0;
+  while (keep < lines.length && cost(lines[keep]) <= left) left -= cost(lines[keep++]);
+  return [...lines.slice(0, keep), more(lines.length - keep)];
 }
 
 /**
- * Classify a Grep call. `ctx` = {rel (of the search root), isFile, prefixes, pattern,
- * symbol, symbolBudgetSpent, answer}. Returns {deny, reason} like classifyRead; a
- * root outside the repo is `not_indexed` (the hook does not log it — nothing
- * indexed was in play). A symbol hit names `symbol`; its text carries `answer`,
- * the index's definition (wholeSymbolAnswer), which the hook asks for and
- * without which it lets the grep run.
+ * The refusal text: the line that says the index answered at `sha` instead of
+ * running `tool` on `path`, the answer, and how to run the call anyway. At
+ * most MAX_REFUSAL_CHARS characters: `answer` is {head, lines, tail, more}
+ * (readAnswer, symbolAnswer), and its `lines` are cut from the end to fit,
+ * `more(k)` naming the call that lists the k cut.
  */
-export function classifyGrep(ctx) {
-  const { rel, isFile, prefixes } = ctx;
-  const pass = (reason) => ({ deny: null, reason });
-  if (rel == null) return pass("not_indexed"); // outside the repo
-  if (isFile) {
-    if (ctx.modified) return pass(ctx.modified === "untracked" ? "untracked" : "modified");
-    // A single-file grep for one symbol is a symbol lookup.
-    if (ctx.symbol && underPrefixes(rel, prefixes)) {
-      if (ctx.symbolBudgetSpent) return pass("symbol_grep_spent");
-      return { deny: denySymbolGrepWithAnswer(ctx, ctx.answer || ""), reason: "hit", symbol: ctx.symbol };
-    }
-    return pass("single_file_grep");
-  }
-  if (!underPrefixes(rel, prefixes)) return pass("not_indexed");
-  // A list of files or of counts is the cheap way to locate code.
-  if (ctx.outputMode && ctx.outputMode !== "content") return pass("file_list_grep");
-  // Matching lines pass too: measured in paired agent runs, a tree-wide content grep
-  // returned a median ~500 tokens, and its redirect cost a turn plus a code.grep
-  // answer about twice that size.
-  return pass("tree_content_grep");
+export function refusalText({ sha, tool, path, answer }) {
+  const open =
+    `Answered from the Loom code index at ${String(sha).slice(0, 7)} instead of running ${tool} on ${path}; ` +
+    "this is the result, not an error.";
+  const fixed = [open, answer.head, answer.tail, REPEAT_LINE].join("\n").length;
+  const lines = fitLines(answer.lines || [], MAX_REFUSAL_CHARS - fixed, answer.more);
+  return [open, answer.head, ...lines, answer.tail, REPEAT_LINE].join("\n");
 }
 
-/** The local-first switch, OFF by default and
- *  the shunt's only opt-out short of LOOM_CODE_SHUNT=off.
- *  `LOOM_CODE_LOCAL_FIRST=on` (or the plugin's `local_first` option, which
- *  Claude Code exports as CLAUDE_PLUGIN_OPTION_LOCAL_FIRST) says "I work from
- *  my local tree": the shunt stands down entirely, whatever the commits. */
+/**
+ * The index's answer to a read of `path` at `sha`: the declarations of the
+ * lines it asked for. `span` and `cap` are set for a ranged read longer than
+ * the read-window cap. `mcpTool` names an op's tool as the client's model sees
+ * it (the adapter's).
+ */
+export function readAnswer({ path, lineCount, sha, namespace, declarations, mcpTool, span = null, cap = 0 }) {
+  const since = `unchanged since ${String(sha).slice(0, 7)}`;
+  const symbolCall = `${mcpTool("code.symbol")} ${arg("name", "<qualified name>")} ${arg("namespace", namespace)}`;
+  const head = span
+    ? `Lines ${span.start}-${span.end} of ${path} are ${span.end - span.start + 1} lines, over the ${cap}-line read ` +
+      `window, and the file is ${since}. Their declarations (${READ_ANSWER_CONTENTS}):`
+    : `${path} has ${lineCount} lines and is ${since}. Its declarations (${READ_ANSWER_CONTENTS}):`;
+  const read = span
+    ? `Read only the lines you need, at most ${cap} at a time`
+    : "Read only the lines you need (a ranged read runs locally)";
+  return {
+    head,
+    lines: declarationLines(declarations),
+    tail: `${read}, or call ${symbolCall} for one definition with its callers.`,
+    more: (k) =>
+      `${k} more declarations omitted; call ${mcpTool("code.outline")} ${arg("path", path)} ` +
+      `${arg("namespace", namespace)} for all`,
+  };
+}
+
+/** The one definition a code.symbol answer holds, or null when it holds none
+ *  or several (a choice the caller's own grep settles). */
+export function soleDefinition(result) {
+  const defs = Array.isArray(result?.definitions) ? result.definitions : [];
+  const d = defs.length === 1 ? defs[0] : null;
+  return d && d.path && d.start_line > 0 ? d : null;
+}
+
+/** A definition's lines as an answer names them: `start-end`, or one line. */
+function definitionSpan(d) {
+  return d.end_line && d.end_line !== d.start_line ? `${d.start_line}-${d.end_line}` : `${d.start_line}`;
+}
+
+/**
+ * The index's answer to a one-file grep whose `pattern` names `symbol`: its
+ * one `definition` (soleDefinition), unchanged since `sha`, and the calls for
+ * its callers.
+ */
+export function symbolAnswer({ pattern, symbol, definition: d, sha, namespace, mcpTool }) {
+  const name = d.symbol || symbol;
+  const span = definitionSpan(d);
+  const where = [namespace, d.tier ? `${d.tier} tier` : ""].filter(Boolean).join(", ");
+  return {
+    head:
+      `${JSON.stringify(String(pattern))} names a symbol. ${name} is defined at ${d.path}:${span} (${where}), ` +
+      `unchanged since ${String(sha).slice(0, 7)}.`,
+    tail:
+      `For its callers call ${mcpTool("code.symbol")} ${arg("name", name)} ${arg("namespace", namespace)}: its lead ` +
+      `counts the callers and lists the first three; ${mcpTool("code.callers")} for all or more hops.`,
+  };
+}
+
+/** One line naming where a code.symbol answer says the symbol is defined, as
+ *  the prompt pack shows it: "" when it names no definition. */
+export function symbolAnswerText(result, { asOf = "", namespace = "" } = {}) {
+  const defs = Array.isArray(result?.definitions) ? result.definitions : [];
+  const d = defs.find((x) => x && x.path && x.start_line);
+  if (!d) return "";
+  const at = String(asOf || "").slice(0, 9);
+  const span = definitionSpan(d);
+  const where = [`${namespace || "index"}${at ? ` @ ${at}` : ""}`, d.tier ? `${d.tier} tier` : ""]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    `Index answer: ${d.symbol || "the symbol"} is defined at ${d.path}:${span} (${where})` +
+    `${defs.length > 1 ? `; ${defs.length - 1} more definition(s) — call loom_code_symbol for all` : ""}.`
+  );
+}
+
+/** The local-first switch, OFF by default: `LOOM_CODE_LOCAL_FIRST=on` (or the
+ *  plugin's `local_first` option, which Claude Code exports as
+ *  CLAUDE_PLUGIN_OPTION_LOCAL_FIRST) says "I work from my local tree": the
+ *  hook stands down entirely. */
 export function localFirstOn(env = process.env) {
   const v = String(env.LOOM_CODE_LOCAL_FIRST || env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || "")
     .trim()
     .toLowerCase();
   return v === "on" || v === "true" || v === "1" || v === "yes";
-}
-
-/** The index's answer to "where is this symbol defined".
- *  `result` is a code.symbol response; `asOf` the indexed commit the
- *  session-start cache recorded (information, never a condition). "" when
- *  the index has no definition.
- *  `localGrep` / `dirtyFiles`: the caller's own lines from named files it has
- *  modified, the one thing the index cannot know. */
-export function symbolAnswerText(result, { asOf = "", namespace = "", localGrep = "", dirtyFiles = [] } = {}) {
-  const defs = Array.isArray(result?.definitions) ? result.definitions : [];
-  const d = defs.find((x) => x && x.path && x.start_line);
-  if (!d) return "";
-  const at = String(asOf || "").slice(0, 9);
-  const span = d.end_line && d.end_line !== d.start_line ? `${d.start_line}-${d.end_line}` : `${d.start_line}`;
-  const where = [`${namespace || "index"}${at ? ` @ ${at}` : ""}`, d.tier ? `${d.tier} tier` : ""]
-    .filter(Boolean)
-    .join(", ");
-  let text =
-    `Index answer: ${d.symbol || "the symbol"} is defined at ${d.path}:${span} (${where})` +
-    `${defs.length > 1 ? `; ${defs.length - 1} more definition(s) — call loom_code_symbol for all` : ""}.`;
-  if (localGrep) {
-    const changed = dirtyFiles.length ? dirtyFiles.join(", ") : "the files you named";
-    text += ` You have local changes in ${changed}; your lines from there follow, so no grep is needed:\n${localGrep}`;
-  }
-  return text;
-}
-
-/** The symbol answer a refusal may carry, or "" when it is not whole: the
- *  index holds exactly one definition (several are a choice the caller's own
- *  grep settles), and the caller's lines from modified files all fit
- *  (`localGrep` is null when they do not). */
-export function wholeSymbolAnswer(result, opts = {}) {
-  const defs = Array.isArray(result?.definitions) ? result.definitions : [];
-  return defs.length === 1 && opts.localGrep !== null ? symbolAnswerText(result, opts) : "";
-}
-
-/** The grep the model asked for, run by the hook over the named files the
- *  caller has modified. `files` are the paths the model named; `grep` runs
- *  directly, no shell, with the loom grep shim switched off so a shim on
- *  PATH cannot call back into Loom. Fixed-string match on the pattern; ""
- *  on no match, error or timeout. */
-export function runLocalGrep(cwd, pattern, files, { exec = execFileSync, timeoutMs = 2000, env = process.env } = {}) {
-  const names = (Array.isArray(files) ? files : []).map((f) => String(f || "")).filter(Boolean);
-  if (!pattern || !names.length) return "";
-  try {
-    return String(
-      exec("grep", ["-n", "-F", "--", String(pattern), ...names], {
-        cwd,
-        env: { ...env, LOOM_GREP_SHIM: "off" },
-        encoding: "utf8",
-        timeout: timeoutMs,
-        maxBuffer: 256 * 1024,
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-      }) || "",
-    );
-  } catch {
-    return ""; // exit 1 = no match; anything else reads as no lines
-  }
-}
-
-/** The local grep's lines with the command and HEAD named; "" for no lines,
- *  null when they exceed `maxLines` or `maxChars`: a cut list is not the
- *  grep's answer, so the caller lets the grep run. */
-export function localGrepText(output, { pattern = "", files = [], head = "", maxLines = 12, maxChars = 1500 } = {}) {
-  const lines = String(output || "")
-    .split("\n")
-    .filter(Boolean);
-  if (!lines.length) return "";
-  const body = lines.join("\n");
-  if (lines.length > maxLines || body.length > maxChars) return null;
-  const cmd = `grep -n ${JSON.stringify(String(pattern))} ${files.join(" ")}`.trim();
-  return `${cmd}${head ? ` (HEAD ${String(head).slice(0, 9)})` : ""}:\n${body}`;
-}
-
-/** The symbol-grep denial: the index's answer first, the callers pointer,
- *  the scope — no round trip left for the model to make. */
-export function denySymbolGrepWithAnswer(ctx, answer) {
-  const { pattern, symbol } = ctx;
-  return (
-    `loom-code-shunt: ${JSON.stringify(String(pattern))} names a symbol. ${answer}${answer.includes("\n") ? "\n" : " "}` +
-    `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))}: its lead counts the callers and lists the first three; loom_code_callers for all or more hops.` +
-    scopeSentence(ctx)
-  );
 }
 
 /** Claude Code's Read returns this many lines when `limit` is omitted. */

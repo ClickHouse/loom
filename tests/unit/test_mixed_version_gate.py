@@ -1319,3 +1319,86 @@ def test_a_recheck_time_n_set_must_survive_the_base_builds_version_write(
     assert len(scenario.failures) == failures, scenario.failures
     written = ("memory.update_by_id", {"org": scenario.org, "memory_id": "m1", "tags": ["touched"]})
     assert (written in old.calls) is not base_reads_it
+
+
+_CONFLICT = {"outcome": "conflict", "current": {"revision": 1}}
+_GUARDED = (_CONFLICT, {"outcomes": [_CONFLICT]})
+
+
+def _guarded_writes(
+    answers: dict[str, tuple[dict[str, object], dict[str, object]]],
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """The failures and the calls of `guarded_writes_across` when each build answers its
+    guarded upsert and bulk_add with `answers[build]`."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append((build, op))
+        if "expected_revision" not in body and op == "knowledge.upsert":
+            return {"outcome": "published", "revision": 1}
+        upsert, bulk = answers[build]
+        return upsert if op == "knowledge.upsert" else bulk
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.guarded_writes_across()
+    return scenario.failures, calls
+
+
+@pytest.mark.parametrize(
+    ("upsert", "bulk", "failures"),
+    [
+        pytest.param({"ignored_args": ["expected_revision"]}, {"written": []}, 0, id="older"),
+        pytest.param(
+            {"outcome": "published", "ignored_args": ["expected_revision"]},
+            {"outcomes": [{"outcome": "published"}]},
+            0,
+            id="outcome-without-the-guard",
+        ),
+        pytest.param(_CONFLICT, {"outcomes": [{"outcome": "conflict"}]}, 0, id="guarded"),
+        pytest.param({}, {"written": []}, 1, id="silent"),
+        pytest.param(
+            {"ignored_args": ["expected_revision"]},
+            {"outcomes": [{"outcome": "published"}]},
+            1,
+            id="outcomes-without-the-guard",
+        ),
+        pytest.param(_CONFLICT, {"outcomes": [{"outcome": "published"}]}, 1, id="entry-stored"),
+    ],
+)
+def test_each_build_applies_expected_revision_or_shows_it_did_not(
+    upsert: dict[str, object], bulk: dict[str, object], failures: int
+) -> None:
+    """Fails when a base build that stores a guarded write over another revision passes
+    the gate without a sign a client reads: `expected_revision` in `ignored_args` and,
+    for a bulk entry, no `outcomes`."""
+    failed, calls = _guarded_writes({"N-1": (upsert, bulk), "N": _GUARDED})
+    assert len(failed) == failures
+    assert calls == [
+        ("N", "knowledge.upsert"),
+        ("N-1", "knowledge.upsert"),
+        ("N-1", "knowledge.bulk_add"),
+        ("N", "knowledge.upsert"),
+        ("N", "knowledge.upsert"),
+        ("N", "knowledge.bulk_add"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "upsert",
+    [
+        pytest.param({"outcome": "published"}, id="outcome-without-the-guard"),
+        pytest.param({"ignored_args": ["expected_revision"]}, id="older"),
+    ],
+)
+def test_n_that_stores_a_guarded_write_fails_as_such(
+    upsert: dict[str, object], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when N storing a write over a revision it was not named is reported as a
+    missing `ignored_args` name, or skipped as a base build would be."""
+    failed, _ = _guarded_writes({"N-1": _GUARDED, "N": (upsert, {"outcomes": [upsert]})})
+    assert failed == ["N stores no write that names a revision that is not live"]
+    assert "skip" not in capsys.readouterr().out

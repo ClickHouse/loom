@@ -642,6 +642,16 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         assert t in erasure_census.census_tables("namespace"), t
 
 
+def test_code_hook_events_are_counted_in_both_scopes_and_deleted_lightweight() -> None:
+    assert "loom.code_hook_events" in erasure_census.census_tables("namespace")
+    assert "loom.code_hook_events" in erasure_census.census_tables("user_id")
+    assert "loom.code_hook_events" in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    # the two code telemetry MergeTree tables keep their mutation
+    assert not {"loom.code_search_trace", "loom.code_search_outcome"} & (
+        erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    )
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_census_counts_a_draft_of_an_erased_report(tmp_path) -> None:
     """Fails when a draft stored by a pass that raced the erasure is not residue: the

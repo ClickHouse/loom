@@ -376,6 +376,75 @@ def test_session_search_gaps_are_warn_lines_naming_the_operator() -> None:
     ]
 
 
+def test_capture_review_switch_reads_the_variable_then_the_config(tmp_path: Path) -> None:
+    (tmp_path / ".loom").mkdir()
+    assert dc.capture_review_switch(tmp_path, {}) is None
+    (tmp_path / ".loom" / "config.json").write_text(json.dumps({"capture_review": True}))
+    assert dc.capture_review_switch(tmp_path, {}) is True
+    assert dc.capture_review_switch(tmp_path, {"LOOM_CAPTURE_REVIEW": "off"}) is False
+    assert dc.capture_review_switch(tmp_path, {"LOOM_CAPTURE_REVIEW": "ON"}) is True
+
+
+def test_capture_review_gap_names_the_token_or_the_shared_namespace() -> None:
+    name = "client:capture_review"
+    assert dc.capture_review_checks(None, False, None, "ns") == []
+    assert dc.capture_review_checks(True, True, {"total": 0, "expiring_3d": 0}, "ns") == []
+    # token-cause gap line for a personal namespace
+    assert dc.capture_review_checks(True, False, None, "personal-dev", shaped=True) == [
+        (
+            name,
+            "WARN",
+            "unavailable: capture review — this token does not act as personal-dev's owner; "
+            'use a "My coding agent" token',
+        )
+    ]
+    assert dc.capture_review_checks(True, False, None, "team") == [
+        (
+            name,
+            "WARN",
+            "unavailable: capture review — team is shared; "
+            "memories from your sessions there are saved and used as before",
+        )
+    ]
+    assert dc.capture_review_checks(True, True, {"total": 3}, "ns") == [
+        (
+            name,
+            "WARN",
+            "unavailable: capture review — the server does not support it yet; upgrade the server",
+        )
+    ]
+
+
+def test_capture_review_probe_asks_only_with_the_switch_on() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    own = {"own": False}
+
+    def post_json(
+        base: str, op: str, body: dict[str, Any], token: str, timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        calls.append((op, body))
+        if op == "namespace.get":
+            return 200, {"found": True, "own_with_personal_token": True, **own}
+        return 200, {"total": 3}
+
+    assert dc.capture_review_probe("https://h", "t", "o", "personal-dev", post_json, False) == []
+    assert calls == []
+    # Not own: the gap line, and no count.
+    checks = dc.capture_review_probe("https://h", "t", "o", "personal-dev", post_json, True)
+    assert [c[1] for c in checks] == ["WARN"]
+    assert "does not act as personal-dev's owner" in checks[0][2]
+    assert [op for op, _ in calls] == ["namespace.get"]
+    # Own: the count, here from a server that lacks `expiring_3d`.
+    calls.clear()
+    own["own"] = True
+    checks = dc.capture_review_probe("https://h", "t", "o", "personal-dev", post_json, True)
+    assert "does not support it yet" in checks[0][2]
+    assert calls[1] == (
+        "memory.proposals",
+        {"org": "o", "namespace": "personal-dev", "count_only": True, "mine": True},
+    )
+
+
 # ---- client wiring ----
 
 
@@ -521,6 +590,20 @@ def test_a_plugin_the_managed_settings_turn_off_asks_whoever_sets_them(tmp_path:
     remote.write_text(json.dumps({"enabledPlugins": {"other@x": True}}))
     assert "`claude plugin enable clickhouse-loom@loom`" in detail()
     assert "managed settings" not in detail()
+    # Beside a loom@loom that loads, the move to clickhouse-loom@loom waits for
+    # whoever keeps it off: moving first would leave no plugin.
+    both = {"clickhouse-loom@loom": install, "loom@loom": install}
+    record.write_text(json.dumps({"version": 2, "plugins": both}))
+    (tmp_path / ".claude" / "settings.json").write_text("{}")
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    assert detail().startswith("`loom@loom` is installed")
+    assert f"The managed settings in {remote}, which override every other" in detail()
+    assert "settings file, turn clickhouse-loom@loom off" in detail()
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in detail()
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": True}}))
+    assert "managed settings" not in detail()  # the managed settings turn it on: the plain move
+    remote.unlink()
+    assert "managed settings" not in detail()  # nothing keeps it off: the plain move
 
 
 def test_the_start_dir_and_the_managed_settings_decide(

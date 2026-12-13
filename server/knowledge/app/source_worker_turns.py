@@ -63,7 +63,7 @@ from typing import Any, NamedTuple
 from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
 from server.core import leases
-from server.core.ch import sequential_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
     ChecksRequiredError,
@@ -95,6 +95,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.app import (
     copy_freshness,
     document_gate,
+    source_claims,
     source_exclusions,
     source_retirements,
     writes,
@@ -946,32 +947,35 @@ async def _keeps_chunks(
     the copy holds, since its text did not change. A text that differs in spacing alone
     has the copy's hash and is not the copy's text: the upsert stores it as sent.
 
-    The row is written over the version read, under the turn's commit guard, as the
-    upsert's writes are. A copy another write changed since the put read it is left to
-    the upsert."""
+    The row is written under the source's claim, over the version read there, and under
+    the turn's commit guard, as the upsert's writes are. A copy another write changed
+    since the put read it is left to the upsert, and so is one whose claim another write
+    holds: the upsert waits for the claim."""
     src = turn.src
-    live = await documents_repo.get_one(src.org, src.namespace, uri)
-    if (
-        live is None
-        or live.actor != SYNC_WORKER_ACTOR
-        or (live.title, live.content, live.tags) != upload
-    ):
-        return False
-    kept = {key: value for key, value in metadata.items() if key != DATE_KEY}
-    if date := domain.json_object(live.metadata).get(DATE_KEY):
-        kept[DATE_KEY] = date
-    row = documents_repo.build_document_row(
-        live,
-        version=documents_repo.version_past(live.version),
-        metadata=json.dumps(kept, sort_keys=True),
-    )
-    # The row holds the copy's title and text, and so its hash: the read admits it.
-    admission = await document_gate.admit(src.org, src.namespace, [(uri, live.content_sha256)])
-    async with _commit_guard(turn):
-        with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
-            await documents_repo.insert_one(
-                row, admission=admission, over=live.version, sources_added=0
-            )
+    async with source_claims.claim_source(src.org, src.namespace, uri, wait_s=0) as held:
+        if not held:
+            return False
+        with own_write_reads():
+            live = await documents_repo.get_one(src.org, src.namespace, uri)
+        if (
+            live is None
+            or live.actor != SYNC_WORKER_ACTOR
+            or (live.title, live.content, live.tags) != upload
+        ):
+            return False
+        kept = {key: value for key, value in metadata.items() if key != DATE_KEY}
+        if date := domain.json_object(live.metadata).get(DATE_KEY):
+            kept[DATE_KEY] = date
+        row = documents_repo.build_document_row(
+            live,
+            version=documents_repo.version_past(live.version),
+            metadata=json.dumps(kept, sort_keys=True),
+        )
+        # The row holds the copy's title and text, and so its hash: the read admits it.
+        admission = await document_gate.admit(src.org, src.namespace, [(uri, live.content_sha256)])
+        async with _commit_guard(turn):
+            with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
+                await documents_repo.insert_one(row, admission=admission, over=live.version)
     return True
 
 

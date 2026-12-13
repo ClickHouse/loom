@@ -26,9 +26,11 @@ import {
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
 import { claudeStartDir } from "../lib/claude-start-dir.mjs";
+import { captureReviewCheck, entryKey, tokenId } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
+  captureReviewEnv,
   entryIsFixed,
   helperEnvHidden,
   helperToken,
@@ -111,6 +113,10 @@ export async function clientStatus({
   // The native memory beside Loom (`nativeStatusLine`), in the doctor's
   // words; "" where it cannot be read.
   native = "",
+  // Capture review's switch and this namespace's entry, `{ key, env, config }`
+  // (lib/capture-review.mjs), where the memory plane runs; unset, the check
+  // is left out.
+  captureReview,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -178,6 +184,20 @@ export async function clientStatus({
         add("namespace", "PASS", `${scope.namespace} has ${row.role} grant for hook writes`);
       } else {
         add("namespace", "FAIL", `${scope.namespace} has no listed writer grant`);
+      }
+      if (captureReview) {
+        // The hooks' server: it keys the entry these answers are cached in.
+        const ask = async (op, body) => {
+          const res = await requestJson(`${exchangeUrl}/v1/${op}`, {
+            body: { ...body, consumer: "loom-client-status" },
+            token,
+            timeoutMs: 10000,
+            fetchImpl,
+          });
+          return res.status >= 200 && res.status < 300 ? res.body : null;
+        };
+        const review = await captureReviewCheck({ ...captureReview, scope, digest: tokenId(token), ask, now });
+        add("capture review", review.grade, review.detail);
       }
     } else if (auth.status === 401 || auth.status === 403) {
       add("auth", "FAIL", `server rejected token (HTTP ${auth.status})`);
@@ -324,6 +344,11 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
       instructionsSync:
         planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
       native: nativeLine(fixed ? "codex" : "claude-code"),
+      // The entry the hooks keyed by their server; the plugin option the last
+      // SessionStart saved stands in for the one that reaches hooks alone.
+      captureReview: planeEnabled("memory", { LOOM_MODE: mode })
+        ? { key: entryKey(exchangeUrl, scope.org, scope.namespace), env: captureReviewEnv(), config }
+        : undefined,
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;
