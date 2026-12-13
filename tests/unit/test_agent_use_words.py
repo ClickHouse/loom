@@ -13,6 +13,7 @@ import pytest
 
 from server.code.domain.agent_use import EMPTY_REASONS, NEW_OP_KEYS, NOTE_CODES
 from server.code.domain.clients import CLIENT_IDS, CLIENT_LABELS, REPORT_CLIENTS
+from server.code.domain.diagram import REPLY_CAUSES, REPLY_TIERS
 from server.code.domain.hook_events import (
     DECISIONS,
     FOLLOWS,
@@ -62,6 +63,8 @@ def _keys(name: str) -> set[str]:
         ("EMPTY_WORDS", EMPTY_REASONS),
         ("NOTE_PLACEMENT", NOTE_CODES),
         ("NEW_OP_WORDS", NEW_OP_KEYS),
+        ("DIAGRAM_CAUSE_WORDS", REPLY_CAUSES),
+        ("TIER_WORDS", REPLY_TIERS),
     ],
 )
 def test_each_code_the_server_answers_has_words(name: str, server: Iterable[str]) -> None:

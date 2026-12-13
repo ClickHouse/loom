@@ -435,12 +435,18 @@ export interface CodeDiagram {
   omitted_nodes: number;
   omitted_edges: number;
   node_index: CodeDiagramNode[];
+  // change: "path:line" of each run of changed lines no symbol holds.
+  unplaced: string[];
   cached: boolean;
   trace_run_id: string;
 }
 
-// A definition's unit_id, or a name when the unit has no id (the code.symbol forms).
-export type CodeDiagramAsk = { kind: "calls"; symbol_id: string } | { kind: "calls"; name: string };
+// A pull request merged inside the indexed commit or open; a definition's unit_id, or a name
+// when the unit has no id (the code.symbol forms).
+export type CodeDiagramAsk =
+  | { kind: "change"; pr_number: number }
+  | { kind: "calls"; symbol_id: string }
+  | { kind: "calls"; name: string };
 
 // The dashboard sends no max_nodes, max_edges, depth or direction: the server's defaults are
 // the reviewer's view.
