@@ -347,7 +347,7 @@ async def _sign_in(
     """Record who signed in on `device`: the outcome, and the IdP tokens no
     longer needed with the IdP each came from."""
     subject, org, namespaces, roles = identity
-    held = device["upstream_refresh"], Via.of_session(device)
+    held = device["upstream_refresh"], Via.from_session(device)
     # One principal is its (org, subject): an `alice` of another org is someone else.
     if device["subject"] and (device["org"], device["subject"]) != (org, subject):
         await oauth.store.save_device(
@@ -399,7 +399,7 @@ async def device_approve(request: Request) -> Response:
             or not secrets.compare_digest(device["ticket"], token_id(ticket))
         ):
             return _expired_page()
-        via = Via.of_session(device)
+        via = Via.from_session(device)
         # The org connection it signed in through may have changed since: then it mints nothing.
         if approved and (
             await scim.refuses_subject(

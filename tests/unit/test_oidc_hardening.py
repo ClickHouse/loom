@@ -7,7 +7,10 @@ failed callback never echoes the IdP's response to the browser.
 
 from __future__ import annotations
 
+import asyncio
+import gzip
 import json
+import time
 from typing import Any
 
 import httpx
@@ -125,6 +128,67 @@ async def test_every_reply_of_an_identity_provider_is_read_up_to_the_bound(
     claims = {"sub": "s", "email": "a@x.io", "email_verified": True}
     with pytest.raises(ValueError, match="larger than"):
         await oidc.with_userinfo(claims, "access", provider=p)
+
+
+async def test_an_identity_provider_call_ends_at_its_deadline_however_it_drips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reply that keeps sending a byte, each within httpx's per-read timeout, ends at the
+    deadline on the whole call."""
+
+    async def drip() -> Any:
+        while True:
+            await asyncio.sleep(0.05)
+            yield b" "
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=drip())
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        oidc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(reply), **kw)
+    )
+    monkeypatch.setattr(settings, "identity_provider_timeout_s", 0.3)
+    url = f"{_ISS}/.well-known/openid-configuration"
+    started = time.monotonic()
+    # The outer bound only keeps a regression from hanging the run (it raises TimeoutError).
+    with pytest.raises(httpx.TimeoutException):
+        async with asyncio.timeout(5):
+            await issuer_keys.request("GET", url, tenant=False)
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("tenant", [True, False])
+async def test_an_org_connections_reply_is_taken_only_uncompressed(
+    monkeypatch: pytest.MonkeyPatch, tenant: bool
+) -> None:
+    """httpx inflates a whole network read before the bound counts it: an org admin's IdP
+    is asked for its reply uncompressed, and a compressed one is refused unread."""
+    from server.core import webhooks
+
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers["accept-encoding"])
+        body = gzip.compress(json.dumps({"issuer": _ISS}).encode())
+        return httpx.Response(200, content=body, headers={"content-encoding": "gzip"})
+
+    async def public(url: str, **_: Any) -> tuple[str, str, str, str]:
+        return "", url, "", ""
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        oidc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(reply), **kw)
+    )
+    monkeypatch.setattr(webhooks, "pinned_target", public)
+    url = f"{_ISS}/.well-known/openid-configuration"
+    if tenant:
+        with pytest.raises(ValueError, match="compressed"):
+            await issuer_keys.request("GET", url, tenant=True)
+        assert asked == ["identity"]
+    else:  # the deployment's own IdP, the operator's choice, is read as before
+        assert (await issuer_keys.request("GET", url, tenant=False)).json() == {"issuer": _ISS}
+        assert "gzip" in asked[0]
 
 
 async def test_one_fetch_per_jwks_uri(monkeypatch: pytest.MonkeyPatch) -> None:

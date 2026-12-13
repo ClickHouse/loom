@@ -137,15 +137,18 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
 
 
 def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
-    """What org.sso.set's audit row records: what it set, never the secret; a field left out
-    (None) was kept."""
-    return {
-        "connection_id": input.connection_id,
-        "issuer": input.issuer,
-        "client_id": input.client_id,
-        "secret_changed": bool(input.client_secret),
-        "email_domains": input.email_domains,
-        "jit_role": input.jit_role,
-        "admin_group": input.admin_group,
-        "enabled": input.enabled,
-    }
+    """What org.sso.set's audit row records: the connection as the answer lists it, so the
+    id a create made and each field's value, set, kept or defaulted; never the secret,
+    which no answer holds."""
+    issuer = (input.issuer or "").rstrip("/")
+    written = next(
+        (
+            c
+            for c in output["connections"]
+            # A create names no id; an org has one connection per issuer.
+            if c["connection_id"] == input.connection_id
+            or (not input.connection_id and c["issuer"] == issuer)
+        ),
+        {"connection_id": input.connection_id},  # deleted again before the answer was read
+    )
+    return {**written, "secret_changed": bool(input.client_secret)}

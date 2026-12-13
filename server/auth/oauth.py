@@ -621,7 +621,11 @@ async def start_oidc_login(
     oidc_state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
-    via = org_connections.Via.of(connection) if connection else org_connections.DEPLOYMENT_IDP
+    via = (
+        org_connections.Via.from_connection(connection)
+        if connection
+        else org_connections.DEPLOYMENT_IDP
+    )
     record = {
         **data,
         **via.pending_fields(),
@@ -1010,7 +1014,7 @@ async def _connection_idp(via: org_connections.Via) -> oidc.Provider | None:
     except Exception as e:  # noqa: BLE001 — a best-effort revocation must not fail its caller
         log.warning("oauth: the org's sign-in connection could not be read: %s", e)
         return None
-    return connection.provider() if connection and via.names(connection) else None
+    return connection.provider() if via.names(connection) else None
 
 
 async def revoke_at_idp(token: str, via: org_connections.Via) -> None:
@@ -1969,7 +1973,7 @@ async def _revoke_upstream(grant: Grant | Device) -> None:
         return
     from server.auth import oidc
 
-    via = org_connections.Via.of_session(grant)
+    via = org_connections.Via.from_session(grant)
     if via.connection_id:
         provider = await _connection_idp(via)
         if provider is None:
@@ -2114,7 +2118,7 @@ async def _session_connection(grant: Grant) -> org_connections.Connection:
     disabled, another issuer, or connections no longer serve) the session ends with no IdP
     call."""
     connection = await org_connections.serving(grant["org"])
-    if connection is None or not org_connections.Via.of_session(grant).names(connection):
+    if not org_connections.Via.from_session(grant).names(connection):
         await end_session(grant, "the org's sign-in connection changed")
         raise _invalid_grant("this org's sign-in changed; sign in again")
     return connection

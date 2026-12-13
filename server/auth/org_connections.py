@@ -23,7 +23,7 @@ import dataclasses
 import logging
 import uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, TypeGuard
 
 from server.auth import oidc, org_host, scim_people
 from server.core import pg
@@ -100,7 +100,7 @@ class Via:
     version: int = 0
 
     @classmethod
-    def of(cls, c: Connection) -> Via:
+    def from_connection(cls, c: Connection) -> Via:
         return cls(c.org, c.connection_id, c.issuer, c.version)
 
     @classmethod
@@ -125,14 +125,14 @@ class Via:
         }
 
     @classmethod
-    def of_session(cls, record: Mapping[str, Any]) -> Via:
+    def from_session(cls, record: Mapping[str, Any]) -> Via:
         """The IdP of a code, device grant or refresh grant (`oauth_store`), which keeps the
         connection's id and issuer beside its own org."""
         if not record.get("connection_id"):
             return cls()
         return cls(record["org"], record["connection_id"], record.get("connection_issuer", ""))
 
-    def names(self, c: Connection | None) -> bool:
+    def names(self, c: Connection | None) -> TypeGuard[Connection]:
         """Whether `c` is the connection this names, at the same issuer."""
         return c is not None and (c.connection_id, c.issuer) == (self.connection_id, self.issuer)
 

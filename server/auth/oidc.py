@@ -17,8 +17,9 @@ the IdP it calls as a `Provider`: the deployment's (`env`, from the oidc_* setti
 org connection's, built from its row, and no setting is read for a connection.
 
 Loom's own calls to the IdP (discovery, token, revocation, UserInfo, its
-signing keys) go through `issuer_keys.request`, which follows no redirect and reads a reply
-up to `issuer_keys.MAX_BYTES`. For the deployment's IdP, with
+signing keys) go through `issuer_keys.request`, which ends each within
+`identity_provider_timeout_s`, follows no redirect and reads a reply up to
+`issuer_keys.MAX_BYTES`. For the deployment's IdP, with
 `LOOM_OIDC_BACKCHANNEL_BASE_URL` those to the issuer's host go to that base instead, the
 issuer's host in `Host` and its scheme and host as `X-Forwarded-Proto` and
 `X-Forwarded-Host`, which an IdP behind a TLS-terminating proxy builds its issuer and

@@ -343,7 +343,9 @@ def test_a_device_signed_in_through_a_connection_is_approved_only_while_it_serve
     grant = _start(c)
     org_connection_fake.serve(monkeypatch, acme)
     user_code = device.normalize_user_code(grant["user_code"])
-    page = asyncio.run(device.signed_in(user_code, _USER, "", via=org_connections.Via.of(acme)))
+    page = asyncio.run(
+        device.signed_in(user_code, _USER, "", via=org_connections.Via.from_connection(acme))
+    )
     assert page.status_code == 200
     changed = () if now is None else (org_connection_fake.connection("acme", **now),)
     org_connection_fake.serve(monkeypatch, *changed)

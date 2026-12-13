@@ -21,9 +21,11 @@ symmetric key and an RSA key under 2048 bits are dropped. A key that is also a f
 key (`jwt_public_keys_json`) is marked, and an end-user token never verifies with it.
 
 Every call Loom makes to an identity provider, these fetches and `server.auth.oidc`'s,
-goes through `request`: its reply is read up to `MAX_BYTES`, and no redirect is followed.
-A URL an org admin set (`tenant`) is called only over https at a public address, vetted at
-each call and connected to as vetted (`webhooks.pinned_target`).
+goes through `request`: the whole call, its reply read included, ends at
+`identity_provider_timeout_s`, its reply is read up to `MAX_BYTES`, and no redirect is
+followed. A URL an org admin set (`tenant`) is called only over https at a public address,
+vetted at each call and connected to as vetted (`webhooks.pinned_target`), and its reply is
+asked for and taken only uncompressed, so `MAX_BYTES` bounds what is held in memory.
 """
 
 from __future__ import annotations
@@ -190,11 +192,31 @@ async def request(
     data: Mapping[str, str] | None = None,
 ) -> httpx.Response:
     """One call to an identity provider, as the module docstring says. Raises
-    RefusedAddress for a tenant's URL that is refused, and ValueError for a reply past
-    `MAX_BYTES`."""
+    RefusedAddress for a tenant's URL that is refused, httpx.TimeoutException for a call
+    past `identity_provider_timeout_s`, and ValueError for a reply past `MAX_BYTES` or a
+    tenant's compressed reply."""
+    timeout = settings.identity_provider_timeout_s
+    try:
+        # httpx's timeout bounds each read; this bounds the whole call.
+        async with asyncio.timeout(timeout):
+            return await _call(method, url, tenant, dict(headers or {}), data, timeout)
+    except TimeoutError as e:
+        raise httpx.TimeoutException(
+            f"the identity provider did not answer within {timeout} s"
+        ) from e
+
+
+async def _call(
+    method: str,
+    url: str,
+    tenant: bool,
+    sent: dict[str, str],
+    data: Mapping[str, str] | None,
+    per_read_s: float,
+) -> httpx.Response:
     from server.core import webhooks
 
-    target, sent, extensions = url, dict(headers or {}), {}
+    target, extensions = url, {}
     if tenant:
         refusal, target, host, server_name = await webhooks.pinned_target(url, schemes=("https",))
         if refusal:
@@ -203,12 +225,15 @@ async def request(
             sent["Host"] = host
         if server_name:
             extensions["sni_hostname"] = server_name
+        # httpx inflates a whole network read before read_capped counts it.
+        sent["Accept-Encoding"] = "identity"
     async with (
-        httpx.AsyncClient(
-            timeout=settings.identity_provider_timeout_s, follow_redirects=False
-        ) as client,
+        httpx.AsyncClient(timeout=per_read_s, follow_redirects=False) as client,
         client.stream(method, target, headers=sent, data=data, extensions=extensions) as response,
     ):
+        encoding = response.headers.get("content-encoding", "").strip().lower()
+        if tenant and encoding not in ("", "identity"):
+            raise ValueError("the identity provider's reply is compressed")
         body = await read_capped(response, MAX_BYTES)
     if body is None:
         raise ValueError(f"the identity provider's reply is larger than {MAX_BYTES} bytes")

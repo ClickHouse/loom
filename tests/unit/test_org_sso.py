@@ -345,11 +345,31 @@ async def test_an_org_names_one_org(table: _Table) -> None:
             await org_sso.handle_get(OrgSsoGetInput(org=org))
 
 
-def test_the_set_keeps_no_copy_of_the_secret() -> None:
+async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
+    table: _Table,
+) -> None:
     op = OPERATIONS_BY_NAME["org.sso.set"]
     assert op.retains_no_payload and not op.replays and op.audit
-    subject = org_sso.set_audit_subject(_set(), None)
-    assert "s3cret" not in repr(subject) and subject["secret_changed"] is True
+    await org_sso.handle_set(_set(issuer="https://idp.other.example", enabled=False))
+    made = _set(issuer=ISSUER + "/")
+    out = (await org_sso.handle_set(made)).model_dump(mode="json")
+    (c,) = [c for c in out["connections"] if c["issuer"] == ISSUER]
+    subject = org_sso.set_audit_subject(made, out)
+    # A create records the id it made and the defaults it took.
+    assert subject == {**c, "secret_changed": True}
+    assert (subject["jit_role"], subject["enabled"], subject["email_domains"]) == (
+        "writer",
+        True,
+        [],
+    )
+    # A change records the fields it kept.
+    change = OrgSsoSetInput(org="acme", connection_id=c["connection_id"], enabled=False)
+    subject = org_sso.set_audit_subject(
+        change, (await org_sso.handle_set(change)).model_dump(mode="json")
+    )
+    kept = {**c, "enabled": False, "serving": False, "version": 2, "secret_changed": False}
+    assert subject == kept
+    assert "s3cret" not in repr(subject)
     assert "s3cret" not in repr(_set())
     for name in ("org.sso.set", "org.sso.get", "org.sso.delete"):
         assert "org" in OPERATIONS_BY_NAME[name].input_model.model_fields

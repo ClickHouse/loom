@@ -1470,8 +1470,9 @@ enabled, and an enabled one names an admin group: it closes the org's other ways
 without one nobody could sign in able to change it. A change keeps every field it leaves
 out. The issuer must be https at a public address, and is not the deployment's own; each
 later call to its discovery, keys, token or UserInfo endpoints is vetted the same way
-(`webhooks.pinned_target`), and its reply is read up to 1 MiB. With ClickHouse alone there
-is no table, `org.sso.*` answers 409, and sign-in is the deployment's as before.
+(`webhooks.pinned_target`) and ends within `LOOM_IDENTITY_PROVIDER_TIMEOUT_S`, its reply
+read included; the reply is taken only uncompressed and read up to 1 MiB. With ClickHouse
+alone there is no table, `org.sso.*` answers 409, and sign-in is the deployment's as before.
 
 A connection serves only with org hosts on (`LOOM_ORG_HOST_SUFFIX`), since its provider
 calls back on `https://<org>.<suffix>/oauth/callback`, and not on a cell that requires
@@ -1497,8 +1498,10 @@ refresh never raises a role. Once the connection is disabled, deleted, or points
 issuer, or connections stop serving, its sessions end at their next refresh with no call to
 any provider. A session the org's people started another way before the connection served is
 refused at its next refresh with "sign in again". A sign-in in flight finishes, at its
-callback and at a link, consent or device approval page after it, only at the connection
-version it started at.
+callback and at a link or consent page after it, only at the connection version it started
+at. A device approval after the callback checks only that the same connection still serves
+at the same issuer, so a role the connection lowers in between holds from the session's
+first refresh.
 
 Each process keeps an org's rows and the set of orgs with an enabled connection for at
 most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every process within it. A set

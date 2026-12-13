@@ -139,7 +139,13 @@ async def test_the_deployments_idp_reads_past_what_a_connection_wrote(
     assert await sso_links.reaching("victim@b.example") == []
     unlinked = await sso_links.unlinked_accounts("victim@b.example")
     assert [(a["org"], a["namespace"]) for a in unlinked] == [("beta", "victim")]
-    emails = ["victim@b.example", "other@b.example", "sso@b.example"]
+    # frank's beta account has a password and no link: only acme's link names the address.
+    ch.create(
+        _account("beta", "frank", "frank@b.example", "argon2-hash"),
+        _account("acme", "frank", "frank@b.example", "argon2-hash"),
+        _link("frank@b.example", "acme", "frank", ACME_ISSUER),
+    )
+    emails = ["victim@b.example", "other@b.example", "sso@b.example", "frank@b.example"]
     assert await sso_links.reached_by_sso(emails) == {"other@b.example", "sso@b.example"}
     # Every row of an org whose connection serves is out of the deployment IdP's view.
     dave = await login.resolve_identity_for_email("dave@a.example")
