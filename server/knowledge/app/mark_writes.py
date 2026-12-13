@@ -50,9 +50,9 @@ from server.observability.metrics import record_anchor_marks
 CLAIM_WAVE = 50  # not a setting: documents the worker claims together (one path batch)
 STAMP_DEBOUNCE_S = 10  # not a setting: one write stamp per repository per process this often
 WRITTEN_KEY = "doc_anchors_written"  # the state key of a repository's write stamp
-# not a setting: how long a repository's body_marks option is reused; the anchor pass
-# reflags open marks only once a change is older (`anchor_pass.BODY_MARKS_SETTLE_S`)
-BODY_MARKS_TTL_S = 60
+# how long a repository's body_marks option is reused; the anchor pass reflags open
+# marks only once a change is older (`anchor_pass.BODY_MARKS_SETTLE_S`)
+BODY_MARKS_TTL_S = 60  # not a setting: the anchor pass's settle time is derived from it
 
 DocKey = tuple[str, str]  # (namespace, source_uri)
 
