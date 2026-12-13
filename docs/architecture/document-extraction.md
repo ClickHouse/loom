@@ -552,26 +552,32 @@ contents' page numbers that way. A colour is judged against the run's highlight,
 (its own, then its style's), its table cell's, its table's, the page colour (`w:background`, which Word shows only when
 the settings turn `w:displayBackgroundShape` on), else white. A shading paints its fill under a clear pattern and its
 colour when solid; any other pattern (a blend, stripes) leaves the background unknown, and text over it is not judged.
-A table style's shading is not read. Only a colour with a hex value is judged: `auto` and a theme colour that carries no
-value are not, and neither is text in a text box, whose shape's fill is not read. The paragraph mark's properties hide no text (a run-in heading sets `specVanish` there), and a run of
-spacing alone hides nothing.
+Which cells a table style shades is not read, so in a table whose style sets any shading the background of a cell with
+none of its own is unknown. Only a colour with a hex value is judged: `auto` and a theme colour that carries no value
+are not, and neither is text in a text box, whose shape's fill is not read. The paragraph mark's properties hide no text
+(a run-in heading sets `specVanish` there), and a run of spacing alone hides nothing.
 
 **HTML.** The `hidden` attribute hides an element unless its value is `until-found` (the browser's find shows it).
-`display:none`, `opacity:0` and `hidden` hide the whole subtree; a descendant's `visibility:visible` shows it again under
-`visibility:hidden` or `collapse`, and a descendant's own absolute size under `font-size:0` (one relative to a zero size,
-`2em` or `150%`, stays zero). A text colour, set by `color` or a `<font color>`, is judged against the nearest background
-an element or an ancestor sets inline (`background-color`, the first colour of `background`, `bgcolor`), and the page's
-background is white only when the page holds no stylesheet: a `<style>` element or a stylesheet `<link>` may set any
-element's colours, so with one a colour is judged only against a background set inline. A background image, a gradient
-or a value the reader does not resolve (`var()`) leaves the background unknown, and text over it is not judged by
-colour. An element whose `role` is `tabpanel` is not hidden by its own `hidden`, `display:none` or `visibility:hidden`,
-as a documentation site's inactive tab writes it: its text is the page's. Every declaration of an inline style is read,
-its comments parting tokens as CSS reads them. Styles follow the elements as HTML nests them: the end tags HTML lets a
-writer leave out are implied, an end tag or an implied end closes nothing across HTML's scopes (a cell, a button, a
-list), so a stray one never ends a hidden element early, and a slash ends no element that is not void (`<span hidden/>`
+`display:none`, `opacity:0` and `hidden` hide the whole subtree; a descendant's `visibility:visible` shows it again
+under `visibility:hidden` or `collapse`, and a descendant's own absolute size under `font-size:0` (one relative to a
+zero size, `2em` or `150%`, stays zero). A text colour, set by `color` or a `<font color>`, is judged against the
+nearest background an element or an ancestor sets inline (`background-color`, the first colour of `background`,
+`bgcolor`), and the page's background is white only when the page holds no stylesheet: a `<style>` element or a
+stylesheet `<link>` may set any element's colours, so with one a colour is judged only against a background set inline.
+A background image, a gradient or a value the reader does not resolve (`var()`) leaves the background unknown, and text
+over it is not judged by colour. Neither is text that an element or an ancestor paints other than in its colour: a
+background clipped to the text (`background-clip: text`, gradient text), a `-webkit-text-fill-color` or a
+`-webkit-text-stroke`. An element whose `role` is `tabpanel` is not hidden by its own `hidden`, `display:none` or
+`visibility:hidden`, as a documentation site's inactive tab writes it: its text is the page's. Every declaration of an
+inline style is read, its comments parting tokens as CSS reads them. Styles follow the elements as HTML nests them: the
+end tags HTML lets a writer leave out are implied, an end tag or an implied end closes nothing across HTML's scopes (a
+table, a cell, a button, a list, MathML's text elements), so a stray one never ends a hidden element early, an `option`
+ends only an `option` that is the innermost open element, and a slash ends no element that is not void (`<span hidden/>`
 hides what follows it up to `</span>`). A table does not end an open `p`, as in a page without a doctype, so its text
 reads as hidden rather than shown. A formatting element (`b`, `font`) that HTML opens again after a block closed it is
-not followed. Past 1,024 open elements, the deeper ones keep the styles above them.
+not followed. Past 1,024 open elements the page is not checked: an element there is read under the styles of the deepest
+one followed, and once one reads as hidden the rest of the page does too, since end tags that deep are counted, not
+matched.
 
 **PDF.** The render mode is graphics state: `q` and `Q` save and restore it, and a form XObject draws in its own. A `Tr`
 operand written as a real number is cut to a whole one (`3.0` is 3), and one outside 0 to 7 leaves the mode as it was,
@@ -582,9 +588,10 @@ over a scan is the scan's text layer and is read as text: a scan is an image of 
 image stretched over a page is none) under which any visible text, such as a stamp, a filing header or a page number
 added to the scan, holds under a tenth of the invisible text's characters. So invisible text over an image of its own,
 with little visible text over that image, reads as text, by design: a scanned page stays readable, OCR's text layers
-included. A page's hidden lines are one block after its other blocks, and a page read
-as its text layer reads its visible lines. A page whose drawing could not be read whole, or past 2,000,000 tests of a run
-against a picture, keeps its invisible text over no known scan as text. Colour is not read.
+included. A page's hidden lines are one block after its other blocks, and a page read as its text layer reads its
+visible lines and, as rotated paragraphs, its visible text in another direction. A page whose drawing could not be read
+whole, or past 2,000,000 tests of a run against a picture, keeps its invisible text over no known scan as text. Colour
+is not read.
 
 Not detected: styles from a stylesheet or a class, `aria-hidden`, a closed `<details>`, render mode 7 and colour in a
 PDF, Markdown comments, Unicode tag characters, and text drawn in an image. A PPTX hidden slide and an XLSX hidden sheet

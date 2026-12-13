@@ -656,6 +656,12 @@ def _emit(
         else:
             kind: BlockType = "list" if e.kind == "item" else "paragraph"
             acc.add(kind, e.text, loc, **marks)
+    _emit_rotated(acc, read)
+
+
+def _emit_rotated(acc: Blocks, read: _Page) -> None:
+    """The page's visible text in another direction, a paragraph block per run."""
+    loc = Locator(page_start=read.number, page_end=read.number)
     for s in read.other:
         acc.add("paragraph", s.text, loc, orientation="rotated")
 
@@ -793,10 +799,13 @@ def extract_pdf(data: bytes) -> Artifact:
             # a scan's layout not trusted: its OCR lines are its text
             text = "\n".join(ln.text for ln in read.lines)
             _page(acc, text, read.number, read.headings, shift, ocr=True)
-        elif read.elements is None:
-            # its visible lines when some text was hidden: the text layer holds both
-            text = "\n".join(ln.text for ln in read.lines) if read.hidden else read.text
+        elif read.elements is None and read.hidden:
+            # its visible text, as the layout read it: the text layer holds the hidden too
+            text = "\n".join(ln.text for ln in read.lines)
             _page(acc, text, read.number, read.headings, shift)
+            _emit_rotated(acc, read)
+        elif read.elements is None:
+            _page(acc, read.text, read.number, read.headings, shift)
         else:
             _emit(acc, read, budget, tables, failed)
         _emit_hidden(acc, read)

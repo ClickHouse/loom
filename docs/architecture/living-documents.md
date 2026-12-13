@@ -364,10 +364,11 @@ original's formatting, so detection happens there, and the artifact carries what
   of the invisible text's characters: a stamp or a page number added to a scan leaves it a scan, while the page's own
   text over a blank image does not make the hidden text beside it readable.
 - **Unsure reads as hidden.** Where the reader keeps an HTML element open that a browser might close (an end tag that
-  matches nothing open, a table after an open `p`), text keeps the enclosing styles; past the depth followed, deeper
-  text keeps them too, and the artifact says it was not checked. PDF text pypdf hands over while an invisible operator
-  runs is hidden with it. Text the reader cannot judge (a colour over an unknown background or a shading pattern, text
-  in a DOCX text box) is not marked.
+  matches nothing open, a table after an open `p`), text keeps the enclosing styles. Past the depth followed, where end
+  tags can only be counted, once an element reads as hidden the rest of the page does too, and the artifact says it was
+  not checked. PDF text pypdf hands over while an invisible operator runs is hidden with it. Text the reader cannot
+  judge (a colour over an unknown background, a shading pattern or a table style that shades, gradient or outlined text,
+  text in a DOCX text box) is not marked.
 
 The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
 text says, and no model reads it.

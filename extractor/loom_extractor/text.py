@@ -520,7 +520,10 @@ class _Table:
 _VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
 # HTML's scopes: the open elements a search for the nearest open element of a name
 # stops at, so a stray end tag or an implied end never ends a hidden element early.
-_SCOPE = frozenset({"applet", "caption", "html", "table", "td", "th", "marquee", "object"})
+# MathML's text elements are among them; SVG and template contents are not read.
+_SCOPE = frozenset(
+    "applet caption html table td th marquee object mi mo mn ms mtext annotation-xml".split()
+)
 _BUTTON_SCOPE = _SCOPE | {"button"}
 _LIST_SCOPE = _SCOPE | {"ol", "ul"}
 _TABLE_SCOPE = frozenset({"html", "table", "template"})
@@ -549,11 +552,12 @@ _IMPLIED: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     **dict.fromkeys(_ENDS_P, (frozenset({"p"}), _BUTTON_SCOPE)),
     "li": (frozenset({"li"}), _ITEM_STOPS),
     **dict.fromkeys(("dd", "dt"), (frozenset({"dd", "dt"}), _ITEM_STOPS)),
-    **dict.fromkeys(("td", "th"), (frozenset({"td", "th"}), frozenset({"tr"}))),
-    "tr": (frozenset({"tr"}), frozenset({"table"})),
-    **dict.fromkeys(_GROUPS, (_GROUPS, frozenset({"table"}))),
-    "option": (frozenset({"option"}), frozenset()),
+    **dict.fromkeys(("td", "th"), (frozenset({"td", "th"}), _TABLE_SCOPE | {"tr"})),
+    "tr": (frozenset({"tr"}), _TABLE_SCOPE),
+    **dict.fromkeys(_GROUPS, (_GROUPS, _TABLE_SCOPE)),
 }
+# The start tags that end an `option`, only when it is the current element.
+_ENDS_OPTION = frozenset({"optgroup", "option"})
 # What an end tag does not close across, by its name: a table part's stops at a
 # table, `</p>` at its button scope, `</li>` at its list item scope, another special
 # element's at its scope (`_SCOPE`), and any other element's at a special one.
@@ -576,6 +580,10 @@ _ABSOLUTE_SIZE = re.compile(
 _TOKEN = re.compile(r"[^\s(]+\([^)]*\)?|\S+")
 # A `background` or `background-image` that shows what is behind it.
 _NO_IMAGE = frozenset({"none", "transparent", "inherit", "initial", "unset"})
+# What paints text other than in its colour: a background clipped to it (gradient
+# text), a fill colour, a stroke.
+_CLIPS = ("background", "background-clip", "-webkit-background-clip")
+_PAINTS = frozenset({"-webkit-text-fill-color", "-webkit-text-stroke", "-webkit-text-stroke-width"})
 _STYLE_TAG = re.compile(r"<style\b", re.I)
 _LINK_TAG = re.compile(r"<link\b", re.I)
 _STYLESHEET = re.compile(r"\bstylesheet\b", re.I)
@@ -598,6 +606,13 @@ def _has_stylesheet(text: str) -> bool:
     return False
 
 
+def _paints_text(style: dict[str, str]) -> bool:
+    """Whether a style paints its text other than in its colour."""
+    return not _PAINTS.isdisjoint(style) or any(
+        t == "text" for k in _CLIPS for t in _TOKEN.findall(style.get(k, "").replace(",", " "))
+    )
+
+
 def _color_of(value: str, legacy: bool) -> Rgb | str | None:
     """A colour as `css_color` reads it; a legacy attribute (`bgcolor`, a font's
     `color`) may also spell hex without its `#`."""
@@ -615,6 +630,7 @@ class _Css:
     zero_size: bool = False  # font-size:0 in force (a child's own absolute size lifts it)
     color: Rgb | str | None = None  # the text colour, `transparent`, or None when unknown
     background: Rgb | None = None  # the nearest known background; None when unknown
+    painted: bool = False  # text painted other than in its colour, which is then not judged
 
     def reason(self) -> str:
         """Why text under these styles is hidden, '' when it shows."""
@@ -624,10 +640,13 @@ class _Css:
             return "visibility_hidden"
         if self.zero_size:
             return "font_size_zero"
-        if self.color == "transparent" or (
-            isinstance(self.color, tuple)
-            and self.background is not None
-            and low_contrast(self.color, self.background)
+        if not self.painted and (
+            self.color == "transparent"
+            or (
+                isinstance(self.color, tuple)
+                and self.background is not None
+                and low_contrast(self.color, self.background)
+            )
         ):
             return "color_matches_background"
         return ""
@@ -661,6 +680,7 @@ class _Css:
             zero_size,
             self._color(style, attrs.get("color") if tag == "font" else None),
             self._background(style, attrs.get("bgcolor")),
+            self.painted or _paints_text(style),
         )
 
     def _color(self, style: dict[str, str], font: str | None) -> Rgb | str | None:
@@ -729,8 +749,16 @@ class _Elements:
         open element of `stops` lies above it."""
         at = max((p[-1] for n in names if (p := self._names.get(n))), default=-1)
         stop = self._stops[stops]
-        if at < 0 or (stop and stop[-1] > at):
-            return
+        if at >= 0 and not (stop and stop[-1] > at):
+            self._close_from(at)
+
+    def close_current(self, name: str) -> None:
+        """Close the current element if it is a `name`."""
+        if self._open and self._open[-1].tag == name:
+            self._close_from(len(self._open) - 1)
+
+    def _close_from(self, at: int) -> None:
+        """Close the open element at `at` and those inside it."""
         for element in reversed(self._open[at:]):
             for p in element.places:
                 p.pop()
@@ -754,6 +782,7 @@ class _HTMLBlocks(HTMLParser):
         # stylesheet may set its background.
         self._styles = _Elements(_Css(background=None if stylesheet else WHITE))
         self._unpushed = 0  # elements opened past MAX_STYLE_DEPTH, so not followed
+        self._deep_hidden = ""  # why the rest of the page hides, once an element past it hid
         self.overflow = False  # whether any was: its hidden text was not checked
         # Hidden elements open, by tag: counts, not a stack, so nesting costs
         # nothing per tag (an end tag closes the latest of its kind).
@@ -782,23 +811,28 @@ class _HTMLBlocks(HTMLParser):
 
     def _push(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """A start tag: the elements it ends leave the stack, and unless it is void
-        it goes on with its styles."""
-        if self._unpushed:  # inside an element opened past the depth followed
-            if tag not in _VOID:
-                self._unpushed += 1
-            return
-        implied = _IMPLIED.get(tag)
-        if implied is not None:
-            self._styles.close(*implied)
+        it goes on with its styles. Past MAX_STYLE_DEPTH an element is only counted,
+        its styles read under the deepest element followed, and once one reads as
+        hidden the rest of the page does: end tags there are counted, not matched, so
+        where the hidden element ends is not known."""
+        if not self._unpushed:  # past the depth, what a start tag ends is not known
+            if (implied := _IMPLIED.get(tag)) is not None:
+                self._styles.close(*implied)
+            elif tag in _ENDS_OPTION:
+                self._styles.close_current("option")
         if tag in _VOID:
-            return
-        if len(self._styles) >= MAX_STYLE_DEPTH:
-            self._unpushed, self.overflow = 1, True
             return
         css = self._styles.css()
         # the first of a repeated attribute, as HTML keeps it
         named = {k: v or "" for k, v in reversed(attrs)}
-        self._styles.push(tag, css.child(tag, named) if named.keys() & _STYLED else css)
+        if named.keys() & _STYLED:
+            css = css.child(tag, named)
+        if self._unpushed or len(self._styles) >= MAX_STYLE_DEPTH:
+            self._unpushed += 1
+            self.overflow = True
+            self._deep_hidden = self._deep_hidden or css.reason()
+        else:
+            self._styles.push(tag, css)
 
     def _end(self, tag: str) -> None:
         """An end tag closes its element as HTML would, or nothing. The page's own
@@ -1059,7 +1093,8 @@ class _HTMLBlocks(HTMLParser):
             return
         self.seen += _visible(data)
         line = self.getpos()[0]
-        hidden = self._styles.css().reason() if data.strip() else ""  # spacing alone hides nothing
+        # spacing alone hides nothing
+        hidden = (self._deep_hidden or self._styles.css().reason()) if data.strip() else ""
         if self._table is not None:
             t = self._table
             # Spacing between cells or rows starts no run of text; within one it parts words.

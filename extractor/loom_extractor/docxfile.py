@@ -83,8 +83,9 @@ _P, _R, _T = q("w:p"), q("w:r"), q("w:t")
 _PIECES = {q("w:tab"): "\t", q("w:br"): "\n", q("w:cr"): "\n", q("w:noBreakHyphen"): "-"}
 _HEX6 = re.compile(r"[0-9A-Fa-f]{6}")
 _PATTERN = "pattern"  # a shading whose colour is not read: what it shows behind text is unknown
+_TBL = q("w:tbl")
 # A table and a table cell, and the properties their shading is in.
-_SHADED = {q("w:tbl"): q("w:tblPr"), q("w:tc"): q("w:tcPr")}
+_SHADED = {_TBL: q("w:tblPr"), q("w:tc"): q("w:tcPr")}
 _SIZE = re.compile(r"[0-9]{1,6}")
 _ON = {"", "1", "true", "on"}
 _OFF = {"0", "false", "off"}
@@ -164,12 +165,15 @@ def _on(rpr: Element, tag: str) -> bool | None:
 
 def _shading(props: Element | None) -> str | None:
     """The colour the shading (`w:shd`) of run, paragraph, cell or table properties
-    paints: its fill under a clear pattern, its pattern colour when solid, `_PATTERN`
-    for any other pattern (a blend, stripes) or a solid one of no hex colour; None
-    when it paints nothing (none set, `nil`, an `auto` fill)."""
+    paints (`_paint`), None when they set none."""
     shd = props.find(q("w:shd")) if props is not None else None
-    if shd is None:
-        return None
+    return None if shd is None else _paint(shd)
+
+
+def _paint(shd: Element) -> str | None:
+    """The colour a shading paints: its fill under a clear pattern, its pattern
+    colour when solid, `_PATTERN` for any other pattern (a blend, stripes) or a
+    solid one of no hex colour; None when it paints nothing (`nil`, an `auto` fill)."""
     pattern = shd.get(q("w:val"), "clear")
     if pattern == "nil":
         return None
@@ -207,23 +211,28 @@ def _look(rpr: Element | None) -> _Look:
 
 
 class _Styles:
-    """`word/styles.xml`, read once: the paragraph styles that make headings, and
-    the run properties each paragraph and character style sets along its chain."""
+    """`word/styles.xml`, read once: the paragraph styles that make headings, the
+    run properties each paragraph and character style sets along its chain, and
+    the table styles that shade."""
 
     def __init__(self, root: Element | None) -> None:
         # (style type, id): its own run properties, its paragraph shading, the style it is based on
         self._own: dict[tuple[str, str], tuple[_Look, str | None, str]] = {}
         self._chains: dict[tuple[str, str], tuple[_Look, str | None]] = {}
-        self._default = {"paragraph": "", "character": ""}  # each type's default style
+        self._tables: dict[str, tuple[bool, str]] = {}  # id: whether it paints a shading, based on
+        self._default = {"paragraph": "", "character": "", "table": ""}  # each type's default style
         headings: dict[str, tuple[str, str, str]] = {}  # id: (name, outline level, based on)
         for s in root.iter(q("w:style")) if root is not None else ():
             kind, sid = s.get(q("w:type"), ""), s.get(q("w:styleId"), "")
             if kind not in self._default:
                 continue
             ppr, based = s.find(q("w:pPr")), _val(s, "w:basedOn")
+            if kind == "table":
+                self._tables[sid] = (any(_paint(shd) for shd in s.iter(q("w:shd"))), based)
+            else:
+                self._own[kind, sid] = (_look(s.find(q("w:rPr"))), _shading(ppr), based)
             if kind == "paragraph":
                 headings[sid] = (_val(s, "w:name").lower(), _val(ppr, "w:outlineLvl"), based)
-            self._own[kind, sid] = (_look(s.find(q("w:rPr"))), _shading(ppr), based)
             if s.get(q("w:default"), "").lower() in _ON - {""}:
                 self._default[kind] = sid
         defaults = f"{q('w:docDefaults')}/{q('w:rPrDefault')}/{q('w:rPr')}"
@@ -244,6 +253,18 @@ class _Styles:
                 shading, cur, hops = shading or fill, based, hops + 1
             self._chains[kind, sid] = (_nearest(*looks), shading)
         return self._chains[kind, sid]
+
+    def shades(self, table_style: str) -> bool:
+        """Whether a table style, or one it is based on, paints a shading anywhere (its
+        cells', its rows' or a conditional one's); a style the part does not hold
+        reads as the default table style."""
+        cur, hops = table_style if table_style in self._tables else self._default["table"], 0
+        while cur in self._tables and hops < _MAX_BASED_ON:
+            painted, cur = self._tables[cur]
+            if painted:
+                return True
+            hops += 1
+        return False
 
 
 def _vanished(own: _Look, char: _Look, para: _Look, defaults: _Look) -> bool:
@@ -285,13 +306,6 @@ class _Context:
 _BODY = _Context()
 
 
-def _within(cell_or_table: Element, around: _Context) -> _Context:
-    """`around` inside a table or one of its cells, whose own shading, if any, is
-    the one behind its text."""
-    props = cell_or_table.find(_SHADED[cell_or_table.tag])
-    return replace(around, cell=_shading(props) or around.cell)
-
-
 class _Runs:
     """Reads a paragraph, a table cell or a note as its visible text and its
     hidden passages, each run judged as one unit."""
@@ -329,12 +343,22 @@ class _Runs:
                 if tag == _R:
                     reason = self.reason(node, ctx)
                 elif tag in _SHADED:
-                    ctx = _within(node, ctx)
+                    ctx = self.within(node, ctx)
                 for child in node:
                     visit(child, ctx, reason, in_paragraph)
 
         visit(el, around, "", False)
         return "".join(visible).strip(), passages.read()
+
+    def within(self, cell_or_table: Element, around: _Context) -> _Context:
+        """`around` inside a table or one of its cells, whose own shading, if any, is
+        the one behind its text. Inside a table whose style shades, it is unknown
+        behind a cell of no shading of its own: which cells a style shades is not read."""
+        props = cell_or_table.find(_SHADED[cell_or_table.tag])
+        own = _shading(props)
+        if cell_or_table.tag == _TBL and self.styles.shades(_val(props, "w:tblStyle")):
+            own = _PATTERN
+        return replace(around, cell=own or around.cell)
 
     def context(self, p: Element, around: _Context, *, textbox: bool) -> _Context:
         ppr = p.find(q("w:pPr"))
@@ -522,7 +546,7 @@ class _Body:
         self.tables += 1
         kept = _kept(tbl)
         self.pictures = self.pictures or any(_pictures(tc) for row in kept for tc in row)
-        around = _within(tbl, _BODY)
+        around = self.runs.within(tbl, _BODY)
         cells = [[self.runs.split(tc, around) for tc in row] for row in kept]
         text, rows, columns = _table([[t for t, _ in row] for row in cells])
         hidden = [p for row in cells for _, passages in row for p in passages]

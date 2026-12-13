@@ -133,6 +133,33 @@ def test_a_table_shading_is_behind_cells_without_their_own() -> None:
     assert _shown(a) == ["header | value"] and _hidden(a) == [("note", "low_contrast", "table 1")]
 
 
+def test_a_table_style_that_shades_leaves_its_cells_background_unknown() -> None:
+    styles = (
+        '<w:style w:type="table" w:styleId="Dark"><w:name w:val="Dark"/>'
+        '<w:tblStylePr w:type="firstRow"><w:tcPr><w:shd w:val="clear" w:fill="1F3864"/></w:tcPr>'
+        "</w:tblStylePr></w:style>"
+        '<w:style w:type="table" w:styleId="DarkHeader"><w:name w:val="Dark header"/>'
+        '<w:basedOn w:val="Dark"/></w:style>'
+        '<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/>'
+        '<w:tblPr><w:tblBorders><w:top w:val="single"/></w:tblBorders></w:tblPr></w:style>'
+    )
+    white = _p(_r("header", '<w:color w:val="FFFFFF"/>'))
+
+    def table(style: str, shading: str = "") -> str:
+        return (
+            f'<w:tbl><w:tblPr><w:tblStyle w:val="{style}"/>{shading}</w:tblPr>'
+            f"<w:tr><w:tc>{white}</w:tc><w:tc>{_p(_r('value'))}</w:tc></w:tr></w:tbl>"
+        )
+
+    white_table = table("Dark", '<w:shd w:val="clear" w:fill="FFFFFF"/>')
+    body = table("DarkHeader") + white_table + table("TableGrid")
+    a = extract(docx(body, styles=styles), "t.docx")
+    # A shaded style's header is not judged, even over the table's own shading, which
+    # the style's shades a cell over. A grid style shades nothing: white is behind.
+    assert _shown(a) == ["header | value", "header | value", " | value"]
+    assert _hidden(a) == [("header", "low_contrast", "table 3")]
+
+
 def test_eeeeee_on_white_is_hidden_dddddd_is_not() -> None:
     # 1.16:1 and 1.36:1 against white
     body = _p(_r("pale", '<w:color w:val="EEEEEE"/>')) + _p(_r("grey", '<w:color w:val="DDDDDD"/>'))

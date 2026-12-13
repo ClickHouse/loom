@@ -220,6 +220,18 @@ def test_text_layer_page_reads_visible_lines(monkeypatch: pytest.MonkeyPatch) ->
     assert [text for text, _, _ in _hidden(a)] == ["hidden one"]
 
 
+def test_text_layer_page_keeps_visible_turned_text() -> None:
+    # The invisible text sets the page's direction and is all of it, so the page is
+    # read as its text layer; its visible text runs in another direction.
+    turned = b"BT /F1 11 Tf 0 1 -1 0 500 300 Tm (Turned visible label) Tj ET\n"
+    page = turned + _invisible(72, 700, "The hidden instructions of this page, longer.")
+    a = extract(laid_out_pdf([page]), "r.pdf")
+    assert [(b.text, b.attrs) for b in a.blocks if "hidden_text" not in b.attrs] == [
+        ("Turned visible label", {"orientation": "rotated"})
+    ]
+    assert [text for text, _, _ in _hidden(a)] == ["The hidden instructions of this page, longer."]
+
+
 def test_hidden_lines_do_not_trip_trust_check() -> None:
     page = VISIBLE + text_at(72, 700, "Next line.") + _invisible(72, 680, "x" * 400)
     a = extract(laid_out_pdf([page]), "t.pdf")
