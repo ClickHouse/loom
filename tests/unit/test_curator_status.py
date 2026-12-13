@@ -4665,6 +4665,23 @@ async def test_an_opinion_stored_after_the_decision_is_not_compared(
     assert queue.overridden_30d == 1
 
 
+async def test_a_newer_unclear_opinion_is_the_one_compared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision counts against an older `fits` or `does_not_fit` while a
+    newer row stored `unclear` on the same content before the decision."""
+    passes = [
+        _opined(DAY, (1, "unclear"), (2, "unclear")),
+        _opined(3 * DAY, (1, "fits"), (2, "does_not_fit")),
+    ]
+    decisions = [_decided("reject", 60, 1), _decided("accept", 60, 2)]
+    queue = await _queue(monkeypatch, passes=passes, decisions=decisions)
+    assert _against(queue) == (0, _iso(NOW - 3 * DAY), "")
+    # A decision between the two rows came after the older verdict alone.
+    queue = await _queue(monkeypatch, passes=passes, decisions=[_decided("reject", 2 * DAY, 1)])
+    assert queue.overridden_30d == 1
+
+
 async def test_overridden_since_is_the_oldest_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neither range at its bound: fails when the time is not the start of the oldest
     row read, a pass's or a request's, or is null while a row holds an opinion."""

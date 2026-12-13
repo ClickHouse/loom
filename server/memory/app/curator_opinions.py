@@ -578,24 +578,28 @@ async def overridden(org: str, namespace: str, lookback: LookbackOnce) -> Overri
     `does_not_fit` opinion in the rows no decision is read. With more decisions than
     `OVERRIDE_DECISION_ROWS` the count is withheld: a cut count would read as whole."""
     read = await lookback.get()
-    # Each proposal's judged content, by id and hash prefix: the start of every row
-    # that holds a `fits` or `does_not_fit` opinion on it with that verdict, the
-    # newest row first.
+    # Each proposal's judged content, by id and hash prefix: the start and the verdict
+    # of every row that holds an opinion on it, the newest row first. `unclear` is
+    # kept: the newest opinion before a decision is the one compared, so an `unclear`
+    # one hides an older verdict.
     judged: dict[tuple[str, str], list[tuple[int, str]]] = {}
-    held = False
     for started_s, metadata in read.rows:
         for o in _opinions_of(metadata):
-            held = True
-            if o.verdict in codes.OVERRIDDEN_BY.values():
-                judged.setdefault((o.memory_id, o.hash_prefix), []).append((started_s, o.verdict))
-    if not held or read.whole_from_s is None:
+            judged.setdefault((o.memory_id, o.hash_prefix), []).append((started_s, o.verdict))
+    if not judged or read.whole_from_s is None:
         return Overridden()
-    if not judged:
+    # A proposal whose opinions are all `unclear` has no decision that could count.
+    ids = {
+        memory_id
+        for (memory_id, _), stored in judged.items()
+        if any(verdict in codes.OVERRIDDEN_BY.values() for _, verdict in stored)
+    }
+    if not ids:
         return Overridden(since_s=read.whole_from_s)
     decisions = await store.decisions_by_people(
         org,
         namespace,
-        sorted({memory_id for memory_id, _ in judged}),
+        sorted(ids),
         since_s=read.whole_from_s,
         limit=codes.OVERRIDE_DECISION_ROWS,
     )
