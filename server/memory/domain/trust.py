@@ -25,10 +25,10 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from server.core.hashing import (
+    _no_repeated_key,
     hash_text,
     native_rendered_value,
     served_content_sha256,
-    served_row_value,
     sha256_value_json,
 )
 from server.memory.domain.provenance import is_pipeline_actor
@@ -177,18 +177,60 @@ def _row_field(row: Any, name: str) -> Any:
     return getattr(row, name, None)
 
 
+def _parse_served(raw: str) -> Any:
+    """The parse `_hydrate` applies to the served text (`parse_memory_value`): decoded
+    JSON, else the raw text."""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return raw
+
+
+def _is_object_text(text: str) -> bool:
+    """Whether `SERVED_VALUE`'s first branch takes the text: valid JSON starting with
+    `{` after whitespace, as ClickHouse's `isValidJSON` accepts it — a repeated key is
+    not valid, where `json.loads` alone would keep the last one."""
+    if not text.lstrip().startswith("{"):
+        return False
+    try:
+        json.loads(text, object_pairs_hook=_no_repeated_key)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _served_object(row: Mapping[str, Any]) -> Any:
+    """The value the row serves, parsed as a read hydrates it: the stored `value` text
+    when it is a valid JSON object (null and empty members, whole floats and as-written
+    strings preserved), else the `value_json` rendering when it is longer than `{}`,
+    else the `value` text — the decision `SERVED_VALUE` of `memory.store.sql` makes for
+    the row's columns. A listing hashes a raw mapping and a point read hashes the
+    `MemoryRow` it hydrates from the same text, so both compute the same object."""
+    text = str(row.get("value") or "")
+    if _is_object_text(text):
+        return _parse_served(text)
+    rendering = str(row.get("value_json") or "")
+    if len(rendering) > 2:
+        return _parse_served(rendering)
+    return _parse_served(text)
+
+
 def _row_value(row: Any) -> Any:
-    """A row's full decoded value: `served_row_value` for a raw mapping, the `value`
-    attribute for a MemoryRow."""
+    """A row's full decoded served value: `_served_object` for a raw mapping, the
+    `value` a MemoryRow was hydrated with — the same `SERVED_VALUE` text parsed, so
+    both branches hash one object."""
     if isinstance(row, Mapping):
-        return served_row_value(row)
+        return _served_object(row)
     return getattr(row, "value", None)
 
 
 def row_content_hash(row: Any) -> str:
     """The canonical hash of the value a row serves under the current mode — the one a read
     token, verify's precondition and an attestation must agree on. `complete` hashes the
-    value the row serves (`served_row_value`); `projection` hashes the row's `value_json`
+    value the row serves (its `SERVED_VALUE` text parsed, the object a point read
+    hashes); `projection` hashes the row's `value_json`
     column — the exact
     text the previous build's `SERVED_VALUE` served (the `len > 2` rule
     reproduces its text fallback for scalar rows, so those hash their raw text in both

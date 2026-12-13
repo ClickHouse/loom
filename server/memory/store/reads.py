@@ -2165,8 +2165,9 @@ async def _served_hashes(
         return {}
     if heads is not None:
         # memory.get serves the authority's head; every revision here is its head's
-        # version (`_served`). The token hashes the head row's `value_json` projection
-        # (the text Postgres kept), the hash the previous build issued for the same row.
+        # version (`_served`). The token hashes the head row's served value: Postgres
+        # keeps the stored text in both columns, and row_content_hash reads it back
+        # from the `value` text exactly as a point read parses it.
         return {_revision_key(r): _trust.row_content_hash(heads[_row_key(r)]) for r in revisions}
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
@@ -2181,7 +2182,8 @@ async def _served_hashes(
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
-    # Hashed as the row's projection: value_json is the JSON column's rendering (the
-    # previous build's SERVED_VALUE), so the token matches across builds; the trivial
-    # fallback hashes the served text, reproducing the old build's short-rendering hash.
+    # Hashed by row_content_hash: under `complete` it reads the served value back from
+    # the `value` text (value is SERVED_VALUE's output here) exactly as a point read
+    # parses it; under `projection` it hashes value_json, the JSON column's rendering
+    # (the previous build's SERVED_VALUE), so the token matches across builds.
     return {_revision_key(r): _trust.row_content_hash(r) for r in rows}
