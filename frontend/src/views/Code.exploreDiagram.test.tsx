@@ -185,7 +185,7 @@ describe("Explore calls diagram", () => {
     expect(screen.queryByText("Calls diagram source")).toBeNull();
   });
 
-  it("asks by name for a definition with no id", async () => {
+  it("asks by its place for a definition with no id", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     codeDiagram.mockResolvedValue(diagram("flowchart LR"));
@@ -193,7 +193,7 @@ describe("Explore calls diagram", () => {
     await act(async () => {
       fireEvent.click(copyButtons()[0]);
     });
-    expect(codeDiagram).toHaveBeenCalledWith(ID, { kind: "calls", name: "load" });
+    expect(codeDiagram).toHaveBeenCalledWith(ID, { kind: "calls", name: "src/app.py:3" });
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("```mermaid\nflowchart LR\n```\n"));
   });
 

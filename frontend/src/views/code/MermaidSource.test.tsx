@@ -64,7 +64,7 @@ describe("MermaidSource", () => {
   it("draws no badge for an exact diagram, and no tier without edges", () => {
     render(
       <MermaidSource
-        diagram={diagram({ epistemic: "exact", causes: [], tier: "", unplaced: [] })}
+        diagram={diagram({ epistemic: "exact", causes: [], tier: "", edges: 0, unplaced: [] })}
         label="Change diagram"
       />,
     );

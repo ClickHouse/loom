@@ -441,8 +441,8 @@ export interface CodeDiagram {
   trace_run_id: string;
 }
 
-// A pull request merged inside the indexed commit or open; a definition's unit_id, or a name
-// when the unit has no id (the code.symbol forms).
+// A pull request merged inside the indexed commit or open; a definition's unit_id, or its
+// path:line when the unit has no id (a code.symbol form).
 export type CodeDiagramAsk =
   | { kind: "change"; pr_number: number }
   | { kind: "calls"; symbol_id: string }

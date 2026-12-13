@@ -186,7 +186,10 @@ export function CallsDiagram({ id, unit }: { id: CodeId; unit: CodeUnit }) {
     setCopyFailed(false);
     const asked = codeDiagram(
       id,
-      unit.unit_id ? { kind: "calls", symbol_id: unit.unit_id } : { kind: "calls", name: unit.symbol },
+      // Without an id, path:line names this definition alone; a bare name may name several.
+      unit.unit_id
+        ? { kind: "calls", symbol_id: unit.unit_id }
+        : { kind: "calls", name: `${unit.path}:${unit.start_line}` },
     );
     asked.then(
       (d) => mounted.current && setRead({ diagram: d }),
