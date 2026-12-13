@@ -36,7 +36,9 @@ def _code(span: str) -> str:
 
 def _first_mispaired_line(text: str) -> int | None:
     """The first line where backticks, paired page-wide as the chunker (code blocks masked) or
-    the translation check (fences masked) pairs them, differ from Markdown's code spans."""
+    the translation check (fences masked) pairs them, differ from Markdown's code spans. A
+    span Markdown reads inline is placed at its block's first line, so the line never comes
+    after the difference."""
     tokens = MarkdownIt("commonmark").enable("table").parse(text)
     blocks = list(text)
     for a, b in chunks._code_blocks(text):
@@ -48,17 +50,27 @@ def _first_mispaired_line(text: str) -> int | None:
         for token in tokens:
             # Markdown pairs nothing in a code or HTML block; the pipeline pairs what is unmasked.
             if token.type in {"fence", "code_block", "html_block"} and token.map:
+                block = "\n".join(lines[slice(*token.map)])
                 markdown += [
-                    m[2] for m in chunks.CODE_SPAN.finditer("\n".join(lines[slice(*token.map)]))
+                    (token.map[0] + 1 + block.count("\n", 0, m.start()), m[2])
+                    for m in chunks.CODE_SPAN.finditer(block)
                 ]
-            for child in token.children or []:
+            children = list(token.children or [])
+            while children:
+                child = children.pop(0)
+                children[:0] = child.children or []  # an image's alt text holds its own spans
                 if child.type == "code_inline":
-                    markdown.append(child.content)
+                    markdown.append((token.map[0] + 1, child.content))
                 elif child.type == "html_inline":
-                    markdown += [m[2] for m in chunks.CODE_SPAN.finditer(child.content)]
+                    markdown += [
+                        (token.map[0] + 1, m[2]) for m in chunks.CODE_SPAN.finditer(child.content)
+                    ]
         for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), markdown):
-            if got is None or want is None or _code(got[2]) != _code(want):
-                first.append(masked.count("\n", 0, got.start() if got else len(masked)) + 1)
+            if got is None or want is None or _code(got[2]) != _code(want[1]):
+                at = [want[0]] if want else []
+                if got:
+                    at.append(masked.count("\n", 0, got.start()) + 1)
+                first.append(min(at))
                 break
     return min(first, default=None)
 
@@ -73,7 +85,9 @@ def _first_mispaired_line(text: str) -> int | None:
         ("Text `a`.\n\n    x = `\n\nMore `b` and `c`.\n", 3),
         ("- `a\n  <summary>` b\n", 1),
         ("```\na ` b\n\nc\n```\n\nText `d`.\n", None),
+        ("See `a`.\n\n```` ``` ```` is not a fence.\n\nThen `b`.\n", 3),
         ("!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n", None),
+        ("![The `x` panel](a.png) and <!-- `y` --> then `z`.\n", None),
     ],
 )
 def test_mispaired_backticks_are_found_at_their_first_line(text: str, line: int | None) -> None:
