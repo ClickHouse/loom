@@ -12234,6 +12234,7 @@ export interface UserCorrectionOffer {
   instruction: string;
   stated_key?: string;
   sessions?: UserCorrectionSession[];
+  reopened_at?: string | null;
 }
 
 export interface UserCorrectionSession {

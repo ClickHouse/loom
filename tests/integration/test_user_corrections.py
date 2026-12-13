@@ -531,3 +531,26 @@ async def test_two_authors_accept_me_keep_two_rows(control_plane_url, mint_test_
         assert len(ids) == 2, "two rows, one per author"
         assert (await _startup_keys(dana, dana_id, user)) & set(keys.values()) == {keys["dana"]}
         assert (await _startup_keys(eli, eli_id, user)) & set(keys.values()) == {keys["eli"]}
+
+
+async def test_undecline_reopens_a_declined_offer(client, me) -> None:
+    """A declined offer is closed; an undecline by its id reopens it at the same count,
+    and the offer names when, which the plugin keys its item on."""
+    user = "u-undecline"
+    await _seed(client, me, user)
+    offer = await _twice(client, me, user, served_keys=[SEED_KEY])
+    assert offer["reopened_at"] is None
+    scope = {"org": me["org"], "namespace": me["namespace"]}
+    declined = await _ok(
+        client, "memory.user_corrections.decline", scope | {"offer_id": offer["offer_id"]}
+    )
+    assert declined == {"declined": True, "reason": ""}
+    assert await _offers(client, me) == []
+
+    undone = await _ok(
+        client, "memory.user_corrections.undecline", scope | {"subject": offer["offer_id"]}
+    )
+    assert undone == {"undeclined": 1}
+    (again,) = await _offers(client, me)
+    assert (again["offer_id"], again["n"]) == (offer["offer_id"], offer["n"])
+    assert again["reopened_at"], again

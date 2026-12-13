@@ -6,6 +6,7 @@ no reader waits past its own bound for it. CH-free."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -86,8 +87,8 @@ async def test_author_sees_mark_other_does_not(monkeypatch: pytest.MonkeyPatch) 
     _q8(monkeypatch, _said(DANA))
     by_key = await uc_mark.read_contradicted(REQ, 1.0)
     mine, theirs = _hit(), _hit()
-    uc_mark.apply_user_contradicted([mine], by_key)
-    uc_mark.apply_user_contradicted([theirs], by_key, viewer=EVE)
+    uc_mark.apply_user_contradicted([mine], by_key, "n")
+    uc_mark.apply_user_contradicted([theirs], by_key, "n", viewer=EVE)
     assert (mine.contradicted_by_user, theirs.contradicted_by_user) == ("2026-11-18", "")
     assert label("", "", contradicted_on=mine.contradicted_by_user) == (
         "(contradicted by the user on 2026-11-18; confirm first)"
@@ -98,7 +99,7 @@ async def test_second_author_marks_for_everyone(monkeypatch: pytest.MonkeyPatch)
     _q8(monkeypatch, _said(DANA, at=AT), _said(EVE, at=AT.replace(day=20)))
     by_key = await uc_mark.read_contradicted(REQ, 1.0)
     hit = _hit()
-    uc_mark.apply_user_contradicted([hit], by_key, viewer="human:fay@example.com")
+    uc_mark.apply_user_contradicted([hit], by_key, "n", viewer="human:fay@example.com")
     assert hit.contradicted_by_user == "2026-11-20", "the newest correction's day"
 
 
@@ -106,8 +107,42 @@ async def test_revision_clears_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     _q8(monkeypatch, _said(DANA), _said(EVE))
     by_key = await uc_mark.read_contradicted(REQ, 1.0)
     revised = _hit(sha="b" * 64)
-    uc_mark.apply_user_contradicted([revised], by_key)
+    uc_mark.apply_user_contradicted([revised], by_key, "n")
     assert revised.contradicted_by_user == ""
+
+
+async def test_a_hit_of_another_namespace_is_not_marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under `all_mine` the hits of the caller's other namespaces are served beside the
+    home ones; the map is the home namespace's, so they carry no mark, even with no
+    stored hash and written before the correction."""
+    _q8(monkeypatch, _said(DANA))
+    by_key = await uc_mark.read_contradicted(REQ, 1.0)
+    home, elsewhere, unhashed = _hit(), _hit(), _hit(sha="", version=1)
+    elsewhere.namespace = unhashed.namespace = "other"
+    uc_mark.apply_user_contradicted([home, elsewhere, unhashed], by_key, "n")
+    assert [h.contradicted_by_user for h in (home, elsewhere, unhashed)] == ["2026-11-18", "", ""]
+
+
+async def test_search_guidance_marks_the_hits_it_keeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`attach_search_guidance` reads the map beside its other reads and marks the kept
+    hits of the request's namespace."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import guidance
+    from tests.unit.test_search_use_guidance import _head
+    from tests.unit.test_search_use_guidance import _hit as _guided
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {key: _head() for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    _q8(monkeypatch, _said(DANA, key="notes/deploy"))
+    home, elsewhere = _guided(), _guided()
+    elsewhere.namespace = "other"
+    kept = await guidance.attach_search_guidance(
+        MemorySearchInput(org="o", namespace="n", query="deploy"), [home, elsewhere]
+    )
+    assert kept == [home, elsewhere]
+    assert (home.contradicted_by_user, elsewhere.contradicted_by_user) == ("2026-11-18", "")
 
 
 def test_a_row_without_a_stored_hash_is_marked_by_when_it_was_written() -> None:
@@ -128,7 +163,7 @@ async def test_dismiss_clears_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     q8.rows = []
     uc_mark.forget_namespace("o", "n")
     hit = _hit()
-    uc_mark.apply_user_contradicted([hit], await uc_mark.read_contradicted(REQ, 1.0))
+    uc_mark.apply_user_contradicted([hit], await uc_mark.read_contradicted(REQ, 1.0), "n")
     assert hit.contradicted_by_user == "" and q8.calls == 2
 
 
@@ -220,6 +255,26 @@ async def test_for_file_row_marked(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (
         for_file._stage_of(row).printed == "(contradicted by the user on 2026-11-18; confirm first)"
     )
+
+
+async def test_for_file_handler_prints_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`memory.for_file` marks its selected rows before it lays them out, so the printed
+    line carries the label and the legend explains it."""
+    from tests.unit.test_memory_for_file import _flags_by_key, _for_file, _row
+
+    _q8(monkeypatch, _said(DANA, key="auth"))
+    # Cached, as after an earlier lookup: the handler's launch is done at once.
+    assert await uc_mark.read_contradicted(SimpleNamespace(org="o", namespace="ns"), 1.0)
+    _flags_by_key(monkeypatch, {})
+    rows = [
+        _row("auth", json.dumps("Auth uses the legacy token."), content_sha256=SHA, version=1),
+        _row("plain", json.dumps("Deploys are Tue/Thu."), content_sha256="b" * 64, version=1),
+    ]
+    lines = (await _for_file(monkeypatch, rows)).rendered.splitlines()
+    marked = "(contradicted by the user on 2026-11-18; confirm first)"
+    assert f"- auth: {marked} Auth uses the legacy token." in lines
+    assert "- plain: Deploys are Tue/Thu." in lines
+    assert f"{CONTRADICTED_PART}." in lines
 
 
 async def test_for_file_revision_clears_mark(monkeypatch: pytest.MonkeyPatch) -> None:

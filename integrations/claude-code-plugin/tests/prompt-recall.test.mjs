@@ -875,7 +875,8 @@ test("a record behind a scope label holds its stored text to the end", () => {
 test("the contradicted part of the legend stays while a kept line carries the label, which is no part of the text", () => {
   const contradicted =
     "(contradicted by the user on <date>) means the user said in a session that saw this memory that it is " +
-    "wrong, so confirm it with them first and call memory.user_corrections.dismiss {memory_key} if it still holds";
+    "wrong, so confirm it with them first, and if it still holds, the authors of the corrections or an admin " +
+    "of the namespace dismiss them with memory.user_corrections.dismiss {memory_key}";
   const npm = "Install dependencies with npm";
   const marked = `- [memory:app/pm] (contradicted by the user on 2026-03-05; confirm first) ${JSON.stringify(npm)}`;
   const plain = "- [memory:app/plain] Deploys are Tue/Thu.";

@@ -2926,11 +2926,11 @@ Accept one of the caller's offers, on the user's yes: pin the correction as a me
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `memory_key` | `str` | The key written or pinned; with `already_accepted` or `team_key_held`, the key that holds it. |
-| `status` | `str` | "stored", "proposed" (waits for an admin's review), "pinned" (a memory already stating it), or "" when nothing was written. |
+| `memory_key` | `str` | The key written or pinned; with `already_accepted`, `team_key_held`, `merged` or `duplicate`, the key that holds it when the caller may read it. |
+| `status` | `str` | "stored", "proposed" (waits for an admin's review), "pinned" (a memory already stating it, or the one the write merged into), or "" when nothing was written. |
 | `applied_to` | `Literal['me', 'team', '']` | Who the pin applies to; "" when nothing was written. |
 | `says` | `str` | One sentence for the user on what happened. |
-| `reason` | `str` | "" on success; "not_found", "already_accepted", "team_key_held", or the refusal code of the write. |
+| `reason` | `str` | "" on success; "not_found", "already_accepted", "team_key_held", "merged" or "duplicate" (another memory the caller may not pin holds it), or the refusal code of the write. |
 
 ## `memory.user_corrections.decline`
 
@@ -2987,8 +2987,8 @@ List the user corrections session captures recorded in a namespace, with the nam
 | --- | --- | --- |
 | `counting` | `bool` | Whether a session capture here that declares it counts user corrections now: the server settings allow it, the namespace's switch is not off and every replica is ready. |
 | `shown` | `Literal['own', 'all', 'totals']` | "own" (the caller's events), "all" (every author's) or "totals" (no event). |
-| `corrections` | `int` | The namespace's corrections over `weeks`, dismissed ones left out. |
-| `turns` | `int` | The namespace's user turns captures examined over `weeks`. |
+| `corrections` | `int` | The namespace's corrections over `weeks`, dismissed ones left out; 0 with `offers_only`, which reads no totals. |
+| `turns` | `int` | The namespace's user turns captures examined over `weeks`; 0 with `offers_only`. |
 | `events` | `list[UserCorrectionEvent]` | The events `shown` names, newest first; empty for totals and with `offers_only`. |
 | `offers` | `list[UserCorrectionOffer]` | With `offers_only`, the caller's open offers, newest correction first, at most 20; empty for a token narrowed below the namespace. |
 

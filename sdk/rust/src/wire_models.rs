@@ -62264,6 +62264,8 @@ pub struct UserCorrectionOffer {
     pub stated_key: String,
     #[serde(default = "default_user_correction_offer_sessions")]
     pub sessions: Vec<UserCorrectionSession>,
+    #[serde(default = "default_user_correction_offer_reopened_at")]
+    pub reopened_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93296,6 +93298,9 @@ fn default_user_correction_session_goal() -> String {
 }
 fn default_user_correction_offer_sessions() -> Vec<UserCorrectionSession> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_user_correction_offer_reopened_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_user_corrections_list_output_offers() -> Vec<UserCorrectionOffer> {
     serde_json::from_str("[]").expect("schema default")

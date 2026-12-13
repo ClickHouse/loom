@@ -11,7 +11,7 @@ import logging
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -48,7 +48,7 @@ from server.memory.domain import user_corrections as uc
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
 from server.operations.base import Role
 from server.tasks.app.run import run_goals
@@ -71,9 +71,16 @@ _SAYS = {
         "with memory.update_by_id, or accept for me."
     ),
     "already_accepted": "Already accepted as {key}.",
+    "held": "Not pinned: another memory you cannot pin already holds it.",
 }
-# An offer as the handlers keep it: the wire offer and the repository its group is of.
-_Offer = tuple[UserCorrectionOffer, str]
+
+
+class _Offer(NamedTuple):
+    """An offer as the handlers keep it: the wire offer and the repository its group is
+    of."""
+
+    offer: UserCorrectionOffer
+    repo: str
 
 
 def _midnight(day: date) -> datetime:
@@ -102,14 +109,15 @@ async def _none() -> list[Any]:
 async def handle_user_corrections_list(
     input: UserCorrectionsListInput,
 ) -> UserCorrectionsListOutput:
-    """The namespace's totals over the requested weeks, with the caller's own corrections,
-    every author's for an admin who asks for `all`, or the caller's open offers."""
+    """The namespace's totals over the requested weeks, with the caller's own corrections
+    or every author's for an admin who asks for `all`; or, with `offers_only`, the caller's
+    open offers alone, which a session start reads."""
     since = _midnight(_first_week(input.weeks))
     shown = await _shown(input)
     owner = session_owner()
     # Independent reads under one latency budget: together, not in turn.
     weeks, rows, offers, on = await asyncio.gather(
-        store.weekly_counts(input.org, input.namespace, since),
+        _none() if input.offers_only else store.weekly_counts(input.org, input.namespace, since),
         store.corrections(
             input.org,
             input.namespace,
@@ -131,7 +139,7 @@ async def handle_user_corrections_list(
         corrections=sum(int(w["corrections"]) for w in weeks),
         turns=sum(int(w["turns"]) for w in weeks),
         events=[_event(r) for r in rows],
-        offers=[offer for offer, _ in offers],
+        offers=[o.offer for o in offers],
     )
 
 
@@ -179,7 +187,7 @@ async def _open_offers(org: str, namespace: str, author: str, *, goals: bool) ->
             )
         )
     return [
-        (
+        _Offer(
             UserCorrectionOffer(
                 offer_id=uc.offer_id(str(r["group_key"])),
                 n=int(r["n"]),
@@ -188,6 +196,7 @@ async def _open_offers(org: str, namespace: str, author: str, *, goals: bool) ->
                 instruction=str(r["instruction"]),
                 stated_key=str(r["stated_key"]),
                 sessions=by_group[str(r["group_key"])],
+                reopened_at=version_time(r["reopened"]) if int(r["reopened"] or 0) else None,
             ),
             str(r["repo_tag"]),
         )
@@ -201,7 +210,7 @@ async def _own_offer(org: str, namespace: str, owner: str, offer_id: str) -> _Of
     if request_narrowed():
         return None
     offers = await _open_offers(org, namespace, owner, goals=False)
-    return next((o for o in offers if o[0].offer_id == offer_id), None)
+    return next((o for o in offers if o.offer.offer_id == offer_id), None)
 
 
 async def _rewrite(rows: list[dict[str, Any]], **changes: Any) -> None:
@@ -260,8 +269,8 @@ async def handle_user_corrections_decline(
                     input.org, input.namespace, owner, group, "decline", str(version)
                 ),
                 observed_at=naive_utc_now(),
-                subject=found[0].subject,
-                repo_tag=found[1],
+                subject=found.offer.subject,
+                repo_tag=found.repo,
                 actor=writer_actor(),
                 version=version,
             )
@@ -289,23 +298,14 @@ async def handle_user_corrections_undecline(
     return UserCorrectionsUndeclineOutput(undeclined=len(rows))
 
 
-def _refusal(e: Exception) -> str | None:
-    """The code of a write's refusal (a 4xx), None for any other failure."""
-    if isinstance(e, LoomServerError) and 400 <= e.status_code < 500:
-        return e.code
-    if isinstance(e, HTTPException) and 400 <= e.status_code < 500:
-        detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
-        return str(detail.get("code") or e.status_code)
-    return None
-
-
 async def handle_user_corrections_accept(
     input: UserCorrectionsAcceptInput,
 ) -> UserCorrectionsAcceptOutput:
     """Accept the caller's open offer: pin the memory that already states it, or write
     one, for the caller (`me`) or for everyone in the namespace (`team`), through
     `memory.pin` or `memory.set`. A refused write is answered with its code and records
-    no accept, so the offer stays open."""
+    no accept, so the offer stays open; so is a write another memory absorbed that the
+    caller may not pin (`_settled`)."""
     owner = session_owner()
     found = await _own_offer(input.org, input.namespace, owner, input.offer_id)
     group = uc.offer_group(input.offer_id)
@@ -323,10 +323,16 @@ async def handle_user_corrections_accept(
             says=_SAYS["already_accepted"].format(key=key),
         )
     try:
-        out = await _accept(input, *found, owner)
-    except Exception as e:
-        if (code := _refusal(e)) is None:
+        out = await _accept(input, found.offer, found.repo, owner)
+    except (LoomServerError, HTTPException) as e:
+        # A refusal (a 4xx) is answered with its code; any other failure raises.
+        if not 400 <= e.status_code < 500:
             raise
+        if isinstance(e, LoomServerError):
+            code = e.code
+        else:
+            detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
+            code = str(detail.get("code") or e.status_code)
         return UserCorrectionsAcceptOutput(reason=code)
     if not out.reason:
         await store.insert(
@@ -343,9 +349,9 @@ async def handle_user_corrections_accept(
                     group_key=group,
                     event_id=uc.decision_id(input.org, input.namespace, owner, group, "accept"),
                     observed_at=naive_utc_now(),
-                    subject=found[0].subject,
+                    subject=found.offer.subject,
                     memory_key=out.memory_key,
-                    repo_tag=found[1],
+                    repo_tag=found.repo,
                     actor=writer_actor(),
                     version=time.time_ns(),
                 )
@@ -362,21 +368,13 @@ async def _accept(
     `me` accept of any other stated row writes the caller's own row with its words."""
     row = await _stated_row(input, offer.stated_key, owner) if offer.stated_key else None
     if row is not None:
-        scope = fact_scope.fact_scope_of(row.tags)
-        if (input.apply_to, scope) in (("team", "everywhere"), ("me", "person")):
-            pinned = await _pin(row)
-            proposed = pinned.status == "proposed"
-            says = (
-                f"{input.apply_to}_proposed"
-                if proposed
-                else ("stated_team" if input.apply_to == "team" else "me")
-            )
-            return _answer(input, row.memory_key, "proposed" if proposed else "pinned", says)
+        if (pinned := await _pin_covered(input, row)) is not None:
+            return pinned
         if input.apply_to == "me":
             return await _write_me(input, offer, repo, owner, row.value, row.memory_type)
     if input.apply_to == "me":
         return await _write_me(input, offer, repo, owner, offer.instruction, "semantic")
-    return await _write_team(input, offer, repo)
+    return await _write_team(input, offer, repo, owner)
 
 
 def _answer(
@@ -390,28 +388,64 @@ def _answer(
     )
 
 
-def _written(
-    input: UserCorrectionsAcceptInput, key: str, out_status: str
+async def _pin_covered(
+    input: UserCorrectionsAcceptInput, row: MemoryRow
+) -> UserCorrectionsAcceptOutput | None:
+    """Pin `row` when the yes covers it: a `team` accept of a row that applies everywhere
+    or a `me` accept of the caller's own person row; None for any other row."""
+    scope = fact_scope.fact_scope_of(row.tags)
+    if (input.apply_to, scope) not in (("team", "everywhere"), ("me", "person")):
+        return None
+    proposed = (await _pin(row)).status == "proposed"
+    says = (
+        f"{input.apply_to}_proposed"
+        if proposed
+        else ("stated_team" if input.apply_to == "team" else "me")
+    )
+    return _answer(input, row.memory_key, "proposed" if proposed else "pinned", says)
+
+
+async def _settled(
+    input: UserCorrectionsAcceptInput, key: str, out: MemorySetOutput, owner: str
 ) -> UserCorrectionsAcceptOutput:
-    proposed = out_status == "proposed"
-    says = f"{input.apply_to}_proposed" if proposed else input.apply_to
-    return _answer(input, key, "proposed" if proposed else "stored", says)
+    """The answer to the write at `key`. A write that left no served row there, a merge
+    into another key's row (`noop`) or a duplicate of another row, pins that row when
+    the yes covers it, as for a stated row; else it answers `merged` or `duplicate` and
+    records no accept."""
+    merged = out.noop
+    if not merged and out.status != "duplicate":
+        proposed = out.status == "proposed"
+        says = f"{input.apply_to}_proposed" if proposed else input.apply_to
+        return _answer(input, key, "proposed" if proposed else "stored", says)
+    holder = out.memory_id if merged else out.duplicate_of
+    row = await _readable_row(input, holder, owner) if holder else None
+    pinned = await _pin_covered(input, row) if row is not None else None
+    return pinned or UserCorrectionsAcceptOutput(
+        memory_key=row.memory_key if row is not None else "",
+        says=_SAYS["held"],
+        reason="merged" if merged else "duplicate",
+    )
 
 
 async def _stated_row(input: UserCorrectionsAcceptInput, key: str, owner: str) -> MemoryRow | None:
-    """The one live row at the stated key the caller may read; None when the key is gone,
-    live under several identities, or another person's person row, whose words are
-    never copied."""
+    """The one live row at the stated key the caller may read (`_readable_row`); None
+    when the key is gone or live under several identities."""
     from server.memory.app.update import live_rows_for_key
 
     live = await live_rows_for_key(
         MemoryUpdateInput(org=input.org, namespace=input.namespace, memory_key=key),
         get_client(),
     )
-    if len(live) != 1:
-        return None
+    return await _readable_row(input, str(live[0]["memory_id"]), owner) if len(live) == 1 else None
+
+
+async def _readable_row(
+    input: UserCorrectionsAcceptInput, memory_id: str, owner: str
+) -> MemoryRow | None:
+    """The live row `memory_id` the caller may read; None for any other id and for
+    another person's person row, whose words are never copied or pinned."""
     row = await reads.get_by_id(
-        str(live[0]["memory_id"]),
+        memory_id,
         scope=request_scope(),
         org=input.org,
         namespace=input.namespace,
@@ -456,7 +490,8 @@ async def _write_me(
     value: Any,
     memory_type: Any,
 ) -> UserCorrectionsAcceptOutput:
-    """The caller's own pinned row at their `me` key; a repeat of the same value merges."""
+    """The caller's own pinned row at their `me` key; a repeat of the same value restates
+    it."""
     from server.memory.app.write import handle_memory_set
 
     key = uc.me_key(uc.offer_group(offer.offer_id), input.org, owner)
@@ -467,11 +502,11 @@ async def _write_me(
         ),
         op=ACCEPT_OP,
     )
-    return _written(input, key, out.status)
+    return await _settled(input, key, out, owner)
 
 
 async def _write_team(
-    input: UserCorrectionsAcceptInput, offer: UserCorrectionOffer, repo: str
+    input: UserCorrectionsAcceptInput, offer: UserCorrectionOffer, repo: str, owner: str
 ) -> UserCorrectionsAcceptOutput:
     """The team row at the group's key, written only where the key is free: a key that
     holds other text (another author's row, a proposal, a hand-written row) is never
@@ -493,7 +528,9 @@ async def _write_team(
             says=_SAYS["team_key_held"].format(key=key),
         )
     if held:
-        return _written(input, key, str(held[0]["status"]))
+        # A retry: answered as the write that stored the row would have been.
+        stored = MemorySetOutput(version=0, status=str(held[0]["status"]))
+        return await _settled(input, key, stored, owner)
     out = await handle_memory_set(
         _accepted_set(
             input,
@@ -504,7 +541,7 @@ async def _write_team(
         ),
         op=ACCEPT_OP,
     )
-    return _written(input, key, out.status)
+    return await _settled(input, key, out, owner)
 
 
 async def user_corrections_rate(org: str, namespace: str, weeks: int) -> UserCorrectionRate | None:

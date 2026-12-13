@@ -5,6 +5,7 @@ correction; dismiss takes a correction out of every count and mark. CH-free."""
 
 from __future__ import annotations
 
+import inspect
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +49,7 @@ def _group(n: int = 2, **over: Any) -> dict[str, Any]:
         "instruction": "use pnpm, not npm",
         "stated_key": "",
         "repo_tag": REPO,
+        "reopened": 0,
         **over,
     }
 
@@ -142,7 +144,7 @@ async def test_two_sessions_one_offer(monkeypatch: pytest.MonkeyPatch, table: _S
     table.groups[DANA] = [_group()]
 
     async def weekly(*a: Any, **kw: Any) -> list[dict[str, Any]]:
-        return []
+        raise AssertionError("a session start's read of the offers reads no totals")
 
     async def counts_now(org: str, namespace: str) -> bool:
         return True
@@ -160,8 +162,8 @@ async def test_two_sessions_one_offer(monkeypatch: pytest.MonkeyPatch, table: _S
         offer.sessions[0].goal.startswith("fix the importer x")
         and len(offer.sessions[0].goal) == 80
     )
-    assert offer.sessions[1].goal == ""
-    assert out.events == []
+    assert offer.sessions[1].goal == "" and offer.reopened_at is None
+    assert (out.events, out.corrections, out.turns) == ([], 0, 0)
     # Another author, and a token narrowed below the namespace, are offered nothing.
     _caller(monkeypatch, EVE)
     assert (
@@ -179,10 +181,10 @@ async def test_two_sessions_one_offer(monkeypatch: pytest.MonkeyPatch, table: _S
 
 def test_open_offers_needs_two_sessions_no_accept_and_a_correction_after_the_decline() -> None:
     """Q6 groups the author's corrections, never dismissed ones, and holds a group open
-    while it has two sessions, no accept and a correction newer than its last decline."""
-    import inspect
-
+    while it has two sessions, no accept and a correction newer than its last decline. A
+    decline an undecline rewrote is dismissed: the newest one's version is `reopened`."""
     sql = inspect.getsource(store.open_offers)
+    assert "maxIf(version, kind = 'decline' AND dismissed = 1) AS reopened" in sql
     assert "HAVING n >= 2 AND accepted = 0 AND last_correction > last_decline" in sql
     assert "uniqExactIf(session_id, {live})" in sql and "dismissed = 0" in sql
     assert "author = {{author:String}}" in sql
@@ -200,6 +202,17 @@ async def test_goals_unread_leaves_the_offer(
     monkeypatch.setattr(ops, "run_goals", broken)
     ((offer, repo),) = await ops._open_offers("o", "n", DANA, goals=True)
     assert [s.goal for s in offer.sessions] == ["", ""] and repo == REPO
+
+
+async def test_an_undeclined_offer_says_when_it_was_reopened(
+    monkeypatch: pytest.MonkeyPatch, table: _Store
+) -> None:
+    """Q6 answers the version of the newest decline an undecline rewrote: the plugin keys
+    the item on it, so a reopened offer is shown again at the same count."""
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group(reopened=1_795_000_000_123_456_789)]
+    ((offer, _),) = await ops._open_offers("o", "n", DANA, goals=False)
+    assert offer.reopened_at == datetime(2026, 11, 18, 11, 6, 40, 123456)
 
 
 async def test_third_repeat_same_offer(monkeypatch: pytest.MonkeyPatch, table: _Store) -> None:
@@ -267,6 +280,30 @@ async def test_undecline_by_subject_or_offer_id(
             UserCorrectionsUndeclineInput(org="o", namespace="n", subject="nothing")
         )
     ).undeclined == 0
+
+
+def test_decisions_are_audited_with_ids_only() -> None:
+    """`loom.audit_log` outlives an erasure of the events: an undecline keeps an offer id
+    as sent and a subject, model output from the user's session text, as its hash."""
+    from server.core.hashing import sha256_text
+    from server.memory.api import ops_user_corrections
+
+    subject = ops_user_corrections.user_corrections_undecline.audit_subject
+    assert subject is not None
+
+    def undecline(named: str, undeclined: int) -> dict[str, Any]:
+        sent = UserCorrectionsUndeclineInput(org="o", namespace="n", subject=named)
+        return subject(sent, {"undeclined": undeclined})
+
+    assert undecline("use_internal_db01_host", 1) == {
+        "subject_sha256": sha256_text("use_internal_db01_host"),
+        "undeclined": 1,
+    }
+    assert undecline(OFFER, 0) == {"offer_id": OFFER, "undeclined": 0}
+    for op in ops_user_corrections.OPERATIONS:
+        if op.audit and op.audit_subject is None:
+            # Shaped by `audit.input_subject`, which keeps a naming field as sent.
+            assert "subject" not in op.input_model.model_fields, op.name
 
 
 # --- dismiss -------------------------------------------------------------------
@@ -384,6 +421,8 @@ class _Writes:
         self.pins: list[Any] = []
         self.sets: list[tuple[Any, str]] = []
         self.status = "stored"
+        # More of the set's answer: a merge's `noop` and `memory_id`, a `duplicate_of`.
+        self.answer: dict[str, Any] = {}
         self.refusal: Exception | None = None
 
     async def live_rows_for_key(self, input: Any, ch: Any) -> list[dict[str, Any]]:
@@ -405,7 +444,7 @@ class _Writes:
         if self.refusal is not None:
             raise self.refusal
         self.sets.append((input, op))
-        return MemorySetOutput.model_construct(status=self.status)
+        return MemorySetOutput.model_construct(status=self.status, **self.answer)
 
 
 @pytest.fixture
@@ -588,6 +627,82 @@ async def test_team_accept_retry_writes_accept_row(
     assert writes.sets == [] and out.reason == "" and out.says == "Pinned for everyone in n."
     (accept,) = table.inserted
     assert accept["memory_key"] == uc.team_key(GROUP)
+
+
+async def test_a_me_write_merged_into_the_callers_own_row_pins_it(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+) -> None:
+    """The caller's own person row at another key already holds the words, and the offer
+    names no stated memory: the write merges into it and leaves nothing at the `me` key,
+    so the accept pins that row and records its key."""
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group()]
+    writes.status, writes.answer = "", {"noop": True, "memory_id": "m-1"}
+    writes.row = _row("my editor", ["scope:person", fact_scope.person_tag("o", DANA)])
+    out = await _accept()
+    assert [p.memory_key for p in writes.pins] == ["my editor"]
+    assert (out.memory_key, out.status, out.reason) == ("my editor", "pinned", "")
+    assert out.says.startswith("Pinned for you")
+    (accept,) = table.inserted
+    assert accept["memory_key"] == "my editor"
+
+
+async def test_a_team_write_stored_as_a_duplicate_pins_the_row_it_repeats(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+) -> None:
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group()]
+    writes.status, writes.answer = "duplicate", {"duplicate_of": "m-1"}
+    writes.row = _row("package manager", [])
+    out = await _accept("team")
+    assert [p.memory_key for p in writes.pins] == ["package manager"]
+    assert (out.memory_key, out.status) == ("package manager", "pinned")
+    assert out.says == "Pinned package manager for everyone in n."
+    assert [r["memory_key"] for r in table.inserted] == ["package manager"]
+
+
+@pytest.mark.parametrize(
+    "answer, reason",
+    [
+        ({"noop": True, "memory_id": ""}, "merged"),
+        ({"status": "duplicate", "duplicate_of": ""}, "duplicate"),
+    ],
+    ids=["merged_unreadable", "duplicate_unreadable"],
+)
+async def test_a_write_absorbed_by_a_row_the_caller_cannot_pin_records_no_accept(
+    monkeypatch: pytest.MonkeyPatch,
+    table: _Store,
+    writes: _Writes,
+    answer: dict[str, Any],
+    reason: str,
+) -> None:
+    """A row outside the caller's read scope absorbed the write: the set names no id, so
+    nothing is pinned, the answer says so and the offer stays open."""
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group()]
+    writes.status, writes.answer = answer.pop("status", ""), answer
+    out = await _accept()
+    assert (out.reason, out.status, out.memory_key) == (reason, "", "")
+    assert out.says == "Not pinned: another memory you cannot pin already holds it."
+    assert writes.pins == [] and table.inserted == []
+
+
+async def test_a_team_key_holding_this_text_as_a_duplicate_records_no_accept(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+) -> None:
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group()]
+    value = "use pnpm, not npm (the user corrected this in 2 sessions: 2026-11-03, 2026-11-01)"
+    writes.held = [
+        {
+            "tombstoned_at": None,
+            "content_sha256": served_content_sha256(value),
+            "status": "duplicate",
+        }
+    ]
+    out = await _accept("team")
+    assert (out.reason, out.status) == ("duplicate", "")
+    assert writes.sets == [] and table.inserted == []
 
 
 async def test_accept_twice_answers_already_accepted(

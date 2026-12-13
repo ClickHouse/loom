@@ -370,6 +370,6 @@ async def attach_search_guidance(
                     hit.code_state = UNLINKED
         kept.append(hit)
     apply_marks(hits, marks)
-    apply_user_contradicted(kept, await contradicted)
+    apply_user_contradicted(kept, await contradicted, input.namespace)
     mark_hits(input.org, kept, await current_serve_line(input.org, input.namespace))
     return kept

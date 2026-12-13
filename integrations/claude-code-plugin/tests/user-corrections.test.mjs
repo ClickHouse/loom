@@ -115,7 +115,7 @@ test("a 200-character instruction is cut in the line, and the trailer stays whol
   assert.ok(tokensOf(out.section) <= MAX_TOKENS);
 });
 
-test("the counting notice goes first, once, and a printed offer waits for its count to rise", (t) => {
+test("the counting notice goes first, once, a printed offer waits for its count to rise, and a reopened one comes back", (t) => {
   const where = dirs(t);
   const run = (now) => {
     const { items, notices } = userCorrectionsAttention(reply(), WHERE);
@@ -130,6 +130,12 @@ test("the counting notice goes first, once, and a printed offer waits for its co
   const second = run(NOW + 1);
   assert.equal(second.section, "");
   assert.equal(second.notice, "");
+  // Declined, then reopened with undecline at the same count: shown at the next start.
+  const reopenedAt = "2026-03-06T09:30:00";
+  const reopened = userCorrectionsAttention(reply([{ ...OFFER, reopened_at: reopenedAt }]), WHERE);
+  const third = compose({ ...reopened, systemMessage: true, scopeKey: SCOPE, now: NOW + 2, ...where });
+  assert.deepEqual(third.printed, [`user-correction:uc_0123456789abcdef:${reopenedAt}`]);
+  assert.match(third.notice, /^Loom: you corrected the agent on "use pnpm, not npm"/);
 });
 
 test("a capture declares only once the person was told in this scope, and not with the feature off", (t) => {

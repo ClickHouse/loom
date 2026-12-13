@@ -6,7 +6,8 @@
 // them (the "user-corrections-counted" notice). The session start asks for the
 // person's open offers: a correction they gave in two or more sessions. Each is
 // a slot-6 line asking the agent to ask the person first, and words for the
-// person naming the sessions it was given in.
+// person naming the sessions it was given in. An offer reopened with
+// `memory.user_corrections.undecline` is a new item.
 
 import { durableStateDir, noticeShown } from "./attention.mjs";
 import { envSwitch, loomConfig, postBounded, requestTimeoutMs } from "./loom-client.mjs";
@@ -72,9 +73,11 @@ function offerItem(offer, { serverUrl, namespace }) {
   const n = Number(offer.n);
   const sessions = sessionsNamed(offer.sessions);
   const link = memoriesUrl(serverUrl, namespace, oneLine(offer.stated_key));
+  // An undecline reopens the offer as a new item, shown at the next start.
+  const reopened = oneLine(offer.reopened_at);
   return {
     slot: 6,
-    key: `user-correction:${offer.offer_id}`,
+    key: `user-correction:${offer.offer_id}${reopened ? `:${reopened}` : ""}`,
     line: `Ask the user whether to pin ${offer.offer_id} (corrected in ${n} sessions); accept only on yes, decline on no: ${instruction}`,
     noun: ["repeated correction", "repeated corrections"],
     // Counted once in "Also waiting"; shown again when its sessions rose.

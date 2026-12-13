@@ -724,9 +724,10 @@ in.
   corrections counted: **loom-session-start, user corrections**, below), each a
   line that asks the agent to ask the person whether to pin it, followed by one
   line naming `memory.user_corrections.accept` and `.decline`; an offer's line
-  is printed when the offer first appears and again only when its count of
-  sessions rose and its last print is a week old, and one counted in "Also
-  waiting" brings no such line. The notice, the first due by priority: a start
+  is printed when the offer first appears, again only when its count of
+  sessions rose and its last print is a week old, and at the next start after
+  `memory.user_corrections.undecline` reopened it (its `reopened_at` makes it a
+  new item); one counted in "Also waiting" brings no such line. The notice, the first due by priority: a start
   that could keep no record of a session continuing an off-the-record one, at
   every such start;
   a shared namespace that
@@ -740,9 +741,9 @@ in.
   when that option is turned on; with `record_sessions` on in a shared
   namespace, once, that its admin sets its recording; once per server, org and
   namespace where the list answers `counting: true`, that Loom counts user
-  corrections there, who sees them and how to stop it; then, with a printed
-  offer line, the offer worded for the person with its sessions and the
-  Memories page's link; then the review notice for conflicted rows, at most
+  corrections there, who sees them and how to stop it; then the first due
+  offer worded for the person (it can be one counted in "Also waiting"), with
+  its sessions and the Memories page's link; then the review notice for conflicted rows, at most
   once a day unless the count changed; once
   on this machine whatever the server or namespace, the `loom:` switches; last,
   the native memory notice (below). A server

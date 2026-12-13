@@ -130,13 +130,16 @@ def contradicted_date(
 
 
 def apply_user_contradicted(
-    hits: Iterable[Any], by_key: ContradictedMap, viewer: str | None = None
+    hits: Iterable[Any], by_key: ContradictedMap, namespace: str, viewer: str | None = None
 ) -> None:
-    """Set each search hit's `contradicted_by_user` from the map."""
+    """Set the `contradicted_by_user` of each search hit of `namespace`, the request's,
+    from its map; a hit of another namespace (`all_mine`) is left unmarked."""
     if not by_key:
         return
     who = session_owner() if viewer is None else viewer
     for hit in hits:
+        if hit.namespace and hit.namespace != namespace:
+            continue
         hit.contradicted_by_user = contradicted_date(
             str(hit.memory_key),
             hash_text(hit._row_content_sha256),

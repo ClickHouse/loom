@@ -167,8 +167,10 @@ offer is open while:
 `memory.user_corrections.list` with `offers_only` answers the caller's open offers (at most
 20, the newest correction first): the offer id (`uc_` and 16 hex), the newest correction's
 subject, what was wrong and what to do instead, the stated memory when there is one, the
-count of sessions and the newest five sessions with their date and their run's goal. Nobody
-else sees an author's offers, and a token narrowed below the namespace sees none.
+count of sessions, the newest five sessions with their date and their run's goal, and
+`reopened_at`, when the caller last reopened it with an undecline. It reads no totals:
+`corrections` and `turns` are 0. Nobody else sees an author's offers, and a token narrowed
+below the namespace sees none.
 
 The author answers an offer through their agent:
 
@@ -198,9 +200,12 @@ ends in that tag's 16 hex: two authors who accept the same correction for themse
 two rows. The team row's value
 is the instruction followed by the dates of its sessions. A team key that already holds
 other text (another author's row, a proposal, a memory written by hand) is never written
-over: the accept answers `team_key_held` and names the key. An accept replayed after it
-succeeded answers `already_accepted` with the key. A refused write answers the refusal's
-code and records no accept, so the offer stays open.
+over: the accept answers `team_key_held` and names the key. A write that another memory of
+the same scope absorbs, merged into its key or stored as its duplicate, pins that memory
+instead, as for a stated memory; when the caller may not pin it, the accept answers `merged`
+or `duplicate` and records no accept. An accept replayed after it succeeded answers
+`already_accepted` with the key. A refused write answers the refusal's code and records no
+accept, so the offer stays open.
 
 An id the caller has no open offer for answers `not_found`. Accept, decline, undecline and
 dismiss are audited with ids only.
@@ -213,10 +218,10 @@ A memory a user said is wrong carries a label where it is served:
 (contradicted by the user on 2026-11-18; confirm first)
 ```
 
-The label marks search hits (`contradicted_by_user` holds the date), the lines of
-`context.pack` and `memory.ask`, and the rows of `memory.for_file`. It is shown to the
-author of a correction that contradicts the memory, and to everyone once two or more
-authors did. A memory is marked while the revision it holds now is the one a correction
+The label marks search hits of the request's namespace (`contradicted_by_user` holds the
+date), the `context.pack` lines built from search hits (not its pinned or listed lines),
+`memory.ask` lines and the rows of `memory.for_file`. It is shown to the author of a
+correction that contradicts the memory, and to everyone once two or more authors did. A memory is marked while the revision it holds now is the one a correction
 contradicted and the correction was not dismissed: any revision of the memory clears the
 mark. A row written before content hashes were stored is matched by the time of its
 revision. A token narrowed below the namespace sees no mark. When several labels apply,
@@ -263,9 +268,10 @@ Ask the user whether to pin uc_0123456789abcdef (corrected in 2 sessions); accep
 ```
 
 and after it one line names the ops: accept on yes, decline on no, and
-`apply_to: "team"` only after asking. An offer is shown when it first appears, and again
-only when its count of sessions rose and a week passed since it was last shown. The person
-sees a notice naming the instruction, its sessions and a link to the Memories page. The
+`apply_to: "team"` only after asking. An offer is shown when it first appears, again only
+when its count of sessions rose and a week passed since it was last shown, and at the next
+start after an undecline reopened it. The person sees a notice naming the instruction, its
+sessions and a link to the Memories page. The
 first session start in a namespace that counts corrections shows the notice that Loom
 counts them, who sees them, and how to stop it on that machine.
 
@@ -276,10 +282,10 @@ receipts](../../architecture/read-receipts.md)) and a declared capture can name 
 ## From the command line
 
 ```bash
-loom memory user-corrections list                 # your corrections and the namespace's totals
-loom memory user-corrections list --all --weeks 4 # every author's, for a namespace admin
-loom memory user-corrections dismiss <event_id|memory_key>
-loom memory user-corrections undecline <subject|offer_id>
+loom memory user-corrections list --namespace <ns>                 # your corrections and the totals
+loom memory user-corrections list --namespace <ns> --all --weeks 4 # every author's, for an admin
+loom memory user-corrections dismiss <event_id|memory_key> --namespace <ns>
+loom memory user-corrections undecline <subject|offer_id> --namespace <ns>
 ```
 
 `list` takes `--dismissed` to include dismissed corrections and `--json` for the raw answer.

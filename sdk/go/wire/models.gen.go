@@ -18437,6 +18437,7 @@ type UserCorrectionOffer struct {
 	Instruction string                   `json:"instruction"`
 	StatedKey   *string                  `json:"stated_key,omitempty"`
 	Sessions    *[]UserCorrectionSession `json:"sessions,omitempty"`
+	ReopenedAt  Optional[string]         `json:"reopened_at,omitempty"`
 }
 
 // UserCorrectionRate is a model used by Loom operations.

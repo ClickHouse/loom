@@ -377,7 +377,8 @@ needs-attention section's last slot, which prints one line a start: an offer's l
 followed by one naming accept and decline, and the rest are counted in "Also waiting" with
 no such line. The agent asks the person and answers with `memory.user_corrections.accept`
 or `.decline` (`server/memory/app/user_corrections_ops.py`). An offer's line shows again only
-when its count of sessions rose and a week passed (`onRise` in `lib/attention.mjs`). A
+when its count of sessions rose and a week passed (`onRise` in `lib/attention.mjs`), or at
+the next start after an undecline reopened it: its `reopened_at` is part of the item's key. A
 memory a correction contradicts carries `(contradicted by the user on <date>; confirm
 first)` on search hits, recalled lines and file-context rows for its author, or for
 everyone once two authors made one, until it is revised or the corrections are dismissed

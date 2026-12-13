@@ -32,10 +32,12 @@ OUT_OF_DATE_PART: Final = (
     "so don't rely on it and, once per session, ask the user about all such memories "
     "together whether to update, delete or keep each"
 )
+# Every viewer reads it, and only the authors of the corrections or an admin may dismiss.
 CONTRADICTED_PART: Final = (
     "(contradicted by the user on <date>) means the user said in a session that saw this "
-    "memory that it is wrong, so confirm it with them first and call "
-    "memory.user_corrections.dismiss {memory_key} if it still holds"
+    "memory that it is wrong, so confirm it with them first, and if it still holds, the "
+    "authors of the corrections or an admin of the namespace dismiss them with "
+    "memory.user_corrections.dismiss {memory_key}"
 )
 # Only a server with sign-in tells one writer from another: without it every row is the
 # one user's, though a line still prints `by=unknown` or a pipeline actor.

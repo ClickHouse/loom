@@ -24277,6 +24277,7 @@ class UserCorrectionOffer(TypedDict, total=False):
     instruction: Required[str]
     stated_key: NotRequired[str]
     sessions: NotRequired[list["UserCorrectionSession"]]
+    reopened_at: NotRequired[Optional[str]]
 
 
 class UserCorrectionSession(TypedDict, total=False):

@@ -122,8 +122,9 @@ async def open_offers(
 ) -> list[dict[str, Any]]:
     """`author`'s open offers, newest correction first, at most 20: the groups corrected
     in two or more sessions (dismissed corrections left out), never accepted, and
-    corrected again since their last decline. Each with its count of sessions and the
-    subject, text, stated key and repository of its newest correction."""
+    corrected again since their last decline. Each with its count of sessions, the
+    subject, text, stated key and repository of its newest correction, and the version
+    of its newest decline an undecline rewrote (`reopened`, 0 for none)."""
     live = "kind = 'correction' AND dismissed = 0"
     return await (ch or _default_client()).query_all(
         f"""
@@ -131,6 +132,7 @@ async def open_offers(
                uniqExactIf(session_id, {live}) AS n,
                maxIf(observed_at, {live}) AS last_correction,
                maxIf(observed_at, kind = 'decline' AND dismissed = 0) AS last_decline,
+               maxIf(version, kind = 'decline' AND dismissed = 1) AS reopened,
                countIf(kind = 'accept') AS accepted,
                argMaxIf(subject, observed_at, {live}) AS subject,
                argMaxIf(claim, observed_at, {live}) AS claim,
@@ -219,11 +221,12 @@ async def rows_to_rewrite(
 ) -> list[dict[str, Any]]:
     """Whole rows not yet dismissed, at most 200: the correction `event`, the served
     corrections of the memory `key`, or the declines of `subject` or `group`; only
-    `author`'s unless None."""
+    `author`'s unless None. The columns of `COLS` only, so a column a later migration
+    adds never reaches `event_row`."""
     by_author = " AND author = {author:String}" if author is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT * FROM {TABLE} FINAL
+        SELECT {", ".join(COLS)} FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND {_REWRITE_TAILS[by]} AND dismissed = 0{by_author}
         LIMIT 200

@@ -33,9 +33,8 @@ async def contradicted_by_users(
     if not wanted:
         return 0, len(rows) >= _CONTRADICTED_ROWS, []
     live = {
-        (str(h["memory_key"]), str(h["content_sha256"])): h
-        for h in await reads.rows_at_keys(org, namespace, [key for key, _ in wanted])
-        if h["tombstoned_at"] is None
+        (str(h["memory_key"]), h["content_sha256"]): h
+        for h in await reads.served_heads_holding(org, namespace, wanted)
     }
     held = [said for said in wanted if said in live]
     entries = [

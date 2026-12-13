@@ -348,17 +348,15 @@ def _contradiction(author: str, key: str = "policy/refunds", sha: str = "a" * 64
     }
 
 
-async def _live_at_keys(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
-    """Each key's live row at the revision `_contradiction` names."""
+async def _served_heads(
+    org: str, namespace: str, said: list[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The served rows holding `said`: every key's live row is at the revision
+    `_contradiction` names by default."""
     return [
-        {
-            "memory_key": key,
-            "content_sha256": "a" * 64,
-            "tombstoned_at": None,
-            "agent": "bot",
-            "memory_id": _id(9),
-        }
-        for key in keys
+        {"memory_key": key, "content_sha256": sha, "agent": "bot", "memory_id": _id(9)}
+        for key, sha in said
+        if sha == "a" * 64
     ]
 
 
@@ -1505,7 +1503,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
     drafts.rows.append(_draft(1))
     contradicted.extend(_contradiction(who) for who in ("human:ann", "human:bo"))
-    monkeypatch.setattr(user_corrections_worklist.reads, "rows_at_keys", _live_at_keys)
+    monkeypatch.setattr(user_corrections_worklist.reads, "served_heads_holding", _served_heads)
     under_stewardship.append(_steward_item("policy/refunds", "overdue"))
     disputed.disputes = [_dispute("refund")]
     skill_acts.append(_act("triage", 1, "save", 1))
@@ -3327,19 +3325,19 @@ def test_user_contradicted_kind_lists_two_author_keys(
             _contradiction("human:bo", "gone/key"),
         ]
     )
-    asked: list[list[str]] = []
+    asked: list[list[tuple[str, str]]] = []
 
-    async def live(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
-        asked.append(sorted(keys))
-        rows = await _live_at_keys(org, namespace, keys)
-        return [{**r, "tombstoned_at": AT} if r["memory_key"] == "gone/key" else r for r in rows]
+    async def live(org: str, namespace: str, said: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        asked.append(sorted(said))
+        rows = await _served_heads(org, namespace, said)
+        return [r for r in rows if r["memory_key"] != "gone/key"]
 
-    monkeypatch.setattr(user_corrections_worklist.reads, "rows_at_keys", live)
+    monkeypatch.setattr(user_corrections_worklist.reads, "served_heads_holding", live)
     total, capped, entries = asyncio.run(
         user_corrections_worklist.contradicted_by_users("o", "n", 5, Caller("viewer", "ann"))
     )
     assert (total, capped) == (1, False)
-    assert asked == [["deploy/target", "gone/key", "lint/rule"]]
+    assert asked == [[("deploy/target", "a" * 64), ("gone/key", "a" * 64), ("lint/rule", "b" * 64)]]
     assert [dataclasses.asdict(e) for e in entries] == [
         {
             "kind": "user_contradicted",

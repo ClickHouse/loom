@@ -66,7 +66,7 @@ class UserCorrectionOffer(BaseModel):
 
     # The id `memory.user_corrections.accept` and `.decline` take.
     offer_id: str
-    # The sessions the correction was given in.
+    # How many sessions the correction was given in.
     n: int
     # The newest correction's subject, what was wrong and what to do instead.
     subject: str
@@ -76,6 +76,9 @@ class UserCorrectionOffer(BaseModel):
     stated_key: str = ""
     # The newest sessions the correction was given in, at most 5.
     sessions: list[UserCorrectionSession] = Field(default_factory=list)
+    # When the caller last reopened it with `memory.user_corrections.undecline`; null when
+    # never.
+    reopened_at: datetime | None = None
 
 
 class UserCorrectionsListInput(BaseModel):
@@ -107,9 +110,10 @@ class UserCorrectionsListOutput(BaseModel):
     counting: bool
     # "own" (the caller's events), "all" (every author's) or "totals" (no event).
     shown: Literal["own", "all", "totals"]
-    # The namespace's corrections over `weeks`, dismissed ones left out.
+    # The namespace's corrections over `weeks`, dismissed ones left out; 0 with
+    # `offers_only`, which reads no totals.
     corrections: int
-    # The namespace's user turns captures examined over `weeks`.
+    # The namespace's user turns captures examined over `weeks`; 0 with `offers_only`.
     turns: int
     # The events `shown` names, newest first; empty for totals and with `offers_only`.
     events: list[UserCorrectionEvent] = Field(default_factory=list)
@@ -157,18 +161,19 @@ class UserCorrectionsAcceptInput(_Identity):
 
 
 class UserCorrectionsAcceptOutput(BaseModel):
-    # The key written or pinned; with `already_accepted` or `team_key_held`, the key that
-    # holds it.
+    # The key written or pinned; with `already_accepted`, `team_key_held`, `merged` or
+    # `duplicate`, the key that holds it when the caller may read it.
     memory_key: str = ""
     # "stored", "proposed" (waits for an admin's review), "pinned" (a memory already
-    # stating it), or "" when nothing was written.
+    # stating it, or the one the write merged into), or "" when nothing was written.
     status: str = ""
     # Who the pin applies to; "" when nothing was written.
     applied_to: Literal["me", "team", ""] = ""
     # One sentence for the user on what happened.
     says: str = ""
-    # "" on success; "not_found", "already_accepted", "team_key_held", or the refusal code
-    # of the write.
+    # "" on success; "not_found", "already_accepted", "team_key_held", "merged" or
+    # "duplicate" (another memory the caller may not pin holds it), or the refusal code of
+    # the write.
     reason: str = ""
 
 

@@ -53,7 +53,12 @@ def add_parser(commands: Any) -> None:
         "--all", action="store_true", help="every author's, for an admin of the namespace"
     )
     listing.add_argument(
-        "--weeks", type=int, default=12, metavar="N", help="ISO weeks back, 1-12 (default 12)"
+        "--weeks",
+        type=int,
+        choices=range(1, 13),
+        default=12,
+        metavar="N",
+        help="ISO weeks back, 1-12 (default 12)",
     )
     listing.add_argument("--dismissed", action="store_true", help="also the dismissed ones")
     dismiss = actions.add_parser("dismiss", help="dismiss a correction, or a memory's")
@@ -101,8 +106,6 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
         scope = {"org": agent.org, "namespace": args.namespace}
         command = args.corrections_command
         if command == "list":
-            if not 1 <= args.weeks <= 12:
-                raise ValueError("--weeks takes 1 to 12")
             body: dict[str, Any] = {
                 **scope,
                 "scope": "all" if args.all else "mine",
