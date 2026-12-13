@@ -434,9 +434,15 @@ def _history_below(input: MemoryHistoryInput) -> int | None:
 def _served_sha256(r: HistoryVersion) -> str:
     """The hash of the value the version serves: what memory.get answers for it as the
     head, and what a required suite's results for a restore of it are recorded under.
-    The stored text can hold a null member, an empty object or a whole float that the
-    served value drops or renders otherwise, so its own hash can differ."""
-    return sha256_value(served_row_value({"value": r.value, "value_json": r.value_json}))
+    Under ClickHouse an object is served as its JSON column renders it (`SERVED_VALUE`),
+    without a null member or an empty object, with a whole float as an integer and a
+    dotted key nested, so the hash of the stored text can differ. Under Postgres a head
+    serves its stored text, and the history's JSON column is ClickHouse's copy, which is
+    not what it serves."""
+    from server.core import pg
+
+    column = "" if pg.enabled() else r.value_json
+    return sha256_value(served_row_value({"value": r.value, "value_json": column}))
 
 
 def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
