@@ -1454,7 +1454,10 @@ def test_a_clickhouse_loom_that_failed_to_load_is_told_to_reinstall(
     assert "claude plugin enable" not in result.stdout
     assert "claude plugin uninstall clickhouse-loom@loom && claude plugin install" in result.stdout
     assert "for this server: `claude plugin marketplace update loom && " in result.stdout
-    assert 'schema_profile=plugin"`\n' in result.stdout
+    assert (
+        'schema_profile=plugin"`, with a `--config` for each other option that was set '
+        "(the uninstall deletes them)\n" in result.stdout
+    )
 
 
 def test_an_installed_clickhouse_loom_names_a_failed_loom_at_loom(
