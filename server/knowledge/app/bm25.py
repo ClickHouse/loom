@@ -36,8 +36,7 @@ from server.core.logging_config import log_value
 from server.core.repo_base import _Reads
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import state as index_state
-from server.knowledge.domain import chunk_terms as terms
-from server.knowledge.domain.chunk_terms import TERMS
+from server.knowledge.domain import chunk_terms as postings
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms
@@ -124,7 +123,7 @@ _CORPUS_SQL = (
     FROM (
         SELECT namespace, count() AS n, toFloat32(avg(doc_len)) AS avgdl,
             countIf("""
-    + terms.WITH_VECTOR_SQL
+    + postings.WITH_VECTOR_SQL
     + """) AS rankable
         FROM loom.chunks
         WHERE org = {org:String} AND namespace IN {nss:Array(String)}
@@ -132,7 +131,7 @@ _CORPUS_SQL = (
           AND """
     + live_chunk_sql(namespaces="nss", model="model")
     + " AND "
-    + terms.WITH_TEXT_SQL
+    + postings.WITH_TEXT_SQL
     + """
         GROUP BY namespace
     ) AS held
@@ -188,8 +187,8 @@ async def postings_namespaces(
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
     if values is None:
         return frozenset()
-    states = {ns: values.get((ns, TERMS), "") for ns in namespaces}
-    asked = [ns for ns, state in states.items() if terms.text_ranking_reason(state) is None]
+    states = {ns: values.get((ns, postings.TERMS), "") for ns in namespaces}
+    asked = [ns for ns, state in states.items() if postings.text_ranking_reason(state) is None]
     if not asked:
         return frozenset()
     try:
@@ -204,7 +203,7 @@ async def postings_namespaces(
     return frozenset(
         ns
         for ns, found in stats.items()
-        if terms.text_ranking_reason(
+        if postings.text_ranking_reason(
             states[ns], rankable=found.rankable, chunk_rows=found.chunk_rows
         )
         is None

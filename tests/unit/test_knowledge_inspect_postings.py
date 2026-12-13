@@ -1,5 +1,5 @@
 """The postings section of `knowledge.inspect`: the state of a namespace's postings
-with its counts, and the finding on a large namespace whose postings are not complete.
+with its counts, and the finding on a large namespace a search ranks from its chunks' text.
 
 The handler cases stub the store read; the statement runs on clickhouse-local over the
 production tables, beside the worker that writes the `terms` row it reads.
