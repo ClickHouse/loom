@@ -8,6 +8,7 @@ from server.code.domain.diagram import (
     CAUSE_MODULE_EDGES_CAPPED,
     CAUSE_MODULE_EDGES_SKIPPED,
     EXTERNALS_MAX,
+    SUMMARY_MAX,
     ModuleDir,
     ModuleEdge,
     external_bucket,
@@ -141,6 +142,9 @@ def test_the_externals_reached_most_are_drawn_up_to_their_cap():
     assert len(externals) == EXTERNALS_MAX
     assert externals[0].label == f"ext{EXTERNALS_MAX + 2}/ (outside)"
     assert graph.omitted_edges == 3 and graph.truncated
+    summary = summary_for(graph)
+    assert "; 3 edges to or from directories not drawn." in summary
+    assert summary.endswith(" Narrow with prefix=a/.")
     # one node in five under a small max_nodes
     small = _graph([("a", 1)], edges, base="", max_nodes=10)
     assert sum(n.cls == "external" for n in small.nodes) == 2
@@ -153,6 +157,25 @@ def test_a_tree_too_wide_is_drawn_shallower_and_says_so():
     summary = summary_for(graph)
     assert "to depth 1" in summary and "depth lowered from 2 to fit 5 nodes" in summary
     assert summary.endswith(" Narrow with prefix=src/a/.")
+
+
+def test_the_narrowing_prefix_is_whole_when_the_summary_is_cut():
+    base = "services/payments/internal/adapters/storage/postgres/versions/"
+    assert len(base) > 60
+    lever = f" Narrow with prefix={base}migrations/."
+    folded = _graph([("migrations", 9), ("seeds", 1)], [], base=base, edges_skipped=True)
+    assert summary_for(folded).endswith(lever)
+    # past SUMMARY_MAX the head is cut, never the prefix
+    dirs = [("migrations/a", 50)] + [(f"d{i:02d}/x", 1) for i in range(40)]
+    edges = [_edge("migrations/a", f"d{i:02d}/x") for i in range(40)]
+    wide = _graph(dirs, edges, base=base, max_nodes=5, max_edges=1, edges_capped=True)
+    summary = summary_for(wide)
+    assert len(summary) == SUMMARY_MAX and summary.endswith("…" + lever)
+    # a prefix too long to quote within the line is named by where to find it
+    deep = base * 3
+    summary = summary_for(_graph([("migrations", 9)], [], base=deep, edges_skipped=True))
+    assert summary.endswith(" Narrow with prefix set to a directory path from node_index.")
+    assert len(summary) <= SUMMARY_MAX
 
 
 def test_a_diagram_drawn_whole_ends_at_its_counts():

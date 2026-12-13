@@ -584,7 +584,9 @@ def test_listing_budget_chars_over_four():
     # must know its next recall does not return it.
     # `loom_search`'s `include_scoped` field (40 tokens) is on every listing here: it is
     # how an agent reaches the memories kept for its own session or branch.
-    assert _tok({"tools": _listing("core", True)}) <= 10_116
+    # The first sentence of `loom_code_callers` names code.diagram (17 tokens), here and
+    # on the coding listing: no curated listing carries the diagram op.
+    assert _tok({"tools": _listing("core", True)}) <= 10_133
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.

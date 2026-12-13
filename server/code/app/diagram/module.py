@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from server.code.app.spans import code_span, span_attrs
@@ -62,11 +63,11 @@ async def build_module(
     capped = False
     if not skipped:
         with code_span("diagram.module.edges", depth=read_depth) as sp:
-            pairs = await repo.module_call_edges(
-                org, ns, prefix=prefix, base=base, depth=read_depth, limit=MODULE_PAIR_ROWS
-            )
-            paths = await repo.callee_paths(
-                org, ns, sorted({str(p["to_symbol_id"]) for p in pairs})
+            pairs, paths = await asyncio.gather(
+                repo.module_call_edges(
+                    org, ns, prefix=prefix, base=base, depth=read_depth, limit=MODULE_PAIR_ROWS
+                ),
+                repo.callee_paths(org, ns, prefix=prefix),
             )
             edges, folded_capped = fold_module_edges(pairs, paths, prefix=prefix, base=base)
             capped = len(pairs) >= MODULE_PAIR_ROWS or folded_capped

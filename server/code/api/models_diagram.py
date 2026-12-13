@@ -74,8 +74,8 @@ class CodeDiagramOutput(BaseModel):
     tier: str
     # exact or lower_bound: whether the diagram may miss nodes or edges.
     epistemic: str
-    # Why it may: calls_only (module), truncated, treesitter_only_files and the other
-    # coverage causes of code.callers.
+    # Why it may: calls_only, module_edges_skipped and module_edges_capped (module),
+    # truncated, treesitter_only_files and the other coverage causes of code.callers.
     causes: list[str] = []
     # The flowchart; paste it unchanged inside a ```mermaid code block.
     mermaid: str

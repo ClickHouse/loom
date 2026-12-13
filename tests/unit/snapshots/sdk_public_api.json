@@ -455,6 +455,18 @@
               "body",
               "options"
             ],
+            "repo_group_delete": [
+              "body",
+              "options"
+            ],
+            "repo_group_list": [
+              "body",
+              "options"
+            ],
+            "repo_group_set": [
+              "body",
+              "options"
+            ],
             "repo_remote_branches": [
               "body",
               "options"

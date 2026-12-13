@@ -605,7 +605,7 @@ One Mermaid flowchart drawn from index rows.
 | `as_of` | `str` | The indexed commit the diagram was drawn at. |
 | `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, or '' without edges. |
 | `epistemic` | `str` | exact or lower_bound: whether the diagram may miss nodes or edges. |
-| `causes` | `list[str]` | Why it may: calls_only (module), truncated, treesitter_only_files and the other coverage causes of code.callers. |
+| `causes` | `list[str]` | Why it may: calls_only, module_edges_skipped and module_edges_capped (module), truncated, treesitter_only_files and the other coverage causes of code.callers. |
 | `mermaid` | `str` | The flowchart; paste it unchanged inside a ```mermaid code block. |
 | `nodes` | `int` | The nodes drawn, the `more` node aside. |
 | `edges` | `int` | The edges drawn. |

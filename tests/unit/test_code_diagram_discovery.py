@@ -21,7 +21,7 @@ def _first_sentence(text: str) -> str:
 
 def test_the_first_sentence_of_code_callers_points_at_the_diagram():
     first = _first_sentence(TOOL_DESCRIPTIONS["code.callers"])
-    assert "code.diagram" in first and "diagram" in first and "Mermaid" in first
+    assert "code.diagram" in first and "Mermaid" in first
 
 
 def test_code_diagram_is_on_no_curated_listing_and_loom_op_routes_it():

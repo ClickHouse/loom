@@ -878,9 +878,7 @@ work again, on any replica.
 - **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
   session content, and `code_index.purge` deletes them with the namespace.
 
-## Diagrams and scope bundles
-
-### Diagrams
+## Diagrams
 
 `code.diagram` (`server/code/app/diagram/`) answers with one Mermaid flowchart drawn from
 index rows. `server/code/domain/diagram.py` builds each kind's graph without I/O, with its
@@ -899,9 +897,11 @@ statements.
 - **Module.** `module_tree` counts the live indexed files of the scope per directory key
   cut to `depth` levels (`code_files`, at most 5,000 keys; a wider tree is read a level
   shallower). `module_call_edges` groups the live call edges whose call site is in the
-  scope per directory key and callee, strongest first, at most 200,000 rows, and
-  `callee_paths` reads each callee's defining file through `code_symbol_ids`. A scope of
-  more than 20,000 files reads no edges.
+  scope per directory key and callee, strongest first, at most 200,000 rows. Beside it,
+  `callee_paths` reads the defining file of every callee of the scope's call edges in one
+  statement, the callees an IN subquery: `code_symbols` is sorted by name, so a bound
+  list of ids would read most of the namespace once per statement. A scope of more than
+  20,000 files reads no edges.
 - **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
   `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
   coverage envelope, on call edges, one walk per direction asked, run together.

@@ -6,7 +6,6 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _gather_batched
 
 # A path's directories under `base`, cut to `depth` levels: '' for a file in `base` itself.
 _KEY = """arrayStringConcat(
@@ -106,32 +105,33 @@ class DiagramReadsMixin(CodeRepoBase):
             },
         )
 
-    async def callee_paths(self, org: str, ns: str, symbol_ids: list[str]) -> dict[str, str]:
-        """{symbol_id: its live defining path}, the first path in sort order for an id
-        two files share (a header and its source). The id filter is a key read of the
-        `code_symbol_ids` side table; the ids go in batches, four at a time."""
-
-        async def read(ids: list[str]) -> list[dict[str, Any]]:
-            return await self._ch.query_all(
-                """
-                SELECT symbol_id, min(def_path) AS callee_path
-                FROM (
-                    SELECT symbol_id, argMax(path, version) AS def_path
-                    FROM loom.code_symbols
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND (tier, qualified_name, symbol_id) IN (
-                          SELECT tier, qualified_name, symbol_id
-                          FROM loom.code_symbol_ids
-                          WHERE org = {org:String} AND namespace = {ns:String}
-                            AND symbol_id IN {ids:Array(String)}
-                      )
-                    GROUP BY tier, qualified_name, symbol_id
-                    HAVING argMax(tombstoned_at IS NULL, version) = 1
-                )
-                GROUP BY symbol_id
-                """,
-                {"org": org, "ns": ns, "ids": ids},
+    async def callee_paths(self, org: str, ns: str, *, prefix: str) -> dict[str, str]:
+        """{symbol_id: its live defining path} for the callees of the call edges whose call
+        site is under `prefix`, the first path in sort order for an id two files share (a
+        header and its source). The callees are an IN subquery, so the namespace's symbols
+        are read once: `code_symbols` is sorted by name, so a bound list of ids would read
+        most of the namespace once per statement. Independent of `module_call_edges`, so
+        the two run together."""
+        scope = "AND startsWith(path, {prefix:String})" if prefix else ""
+        rows = await self._ch.query_all(
+            f"""
+            SELECT symbol_id, min(def_path) AS callee_path
+            FROM (
+                SELECT symbol_id, argMax(path, version) AS def_path
+                FROM loom.code_symbols
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND symbol_id IN (
+                      SELECT to_symbol_id
+                      FROM loom.code_edges
+                      WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                        AND edge_kind = 'calls'
+                        {scope}
+                  )
+                GROUP BY tier, qualified_name, symbol_id
+                HAVING argMax(tombstoned_at IS NULL, version) = 1
             )
-
-        batches = await _gather_batched(list(dict.fromkeys(s for s in symbol_ids if s)), 1000, read)
-        return {str(r["symbol_id"]): str(r["callee_path"]) for rows in batches for r in rows}
+            GROUP BY symbol_id
+            """,
+            {"org": org, "ns": ns, "prefix": prefix},
+        )
+        return {str(r["symbol_id"]): str(r["callee_path"]) for r in rows}

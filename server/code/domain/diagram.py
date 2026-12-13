@@ -58,6 +58,8 @@ EXTERNALS_MAX = 12  # not a setting: what keeps the drawing legible, not a cost
 # An edge whose best evidence is under this confidence is name-resolved only: drawn dotted.
 SOLID_CONFIDENCE = 0.8
 SUMMARY_MAX = 300  # not a setting: the summary is one line of at most this many characters
+# A narrowing sentence longer than this names no path: the summary's head keeps the rest.
+_ADVICE_MAX = SUMMARY_MAX // 2
 SHORT_NAME_MAX = 40  # not a setting: a node's symbol name, before its path:line
 _PATH_SHOWN = 60  # characters of a path a summary quotes
 _MORE_KEY = "\0more"  # the `more` node's key: no path or symbol id holds a NUL
@@ -74,8 +76,8 @@ class DiagramGraph:
     subgraphs: list[MSubgraph] = field(default_factory=list)
     direction: Direction = "LR"
     title: str = ""  # the summary's head, before the counts
-    noun: str = "nodes"  # what the summary counts the nodes as
-    more_noun: str = ""  # what the `more` node says it stands for ("directories ")
+    noun: tuple[str, str] = ("node", "nodes")  # what the summary counts the nodes as
+    more_noun: str = ""  # what the `more` node says it stands for ("directories")
     edge_note: str = ""  # after the summary's edge count
     notes: list[str] = field(default_factory=list)
     advice: str = ""
@@ -94,7 +96,8 @@ class DiagramGraph:
         """The drawn nodes plus the `more` node that stands for the omitted ones."""
         if not self.omitted_nodes:
             return list(self.nodes)
-        label = f"{self.omitted_nodes:,} more {self.more_noun}not shown"
+        noun = f"{self.more_noun} " if self.more_noun else ""
+        label = f"{self.omitted_nodes:,} more {noun}not shown"
         return [*self.nodes, MNode(key=_MORE_KEY, label=label, cls="more")]
 
     @property
@@ -140,18 +143,20 @@ def trim(graph: DiagramGraph, *, keep_nodes: int, keep_edges: int) -> DiagramGra
 
 def summary_for(graph: DiagramGraph) -> str:
     """The reply's first line: what was drawn, what was cut and, when something was,
-    the levers still open; at most SUMMARY_MAX characters."""
-    nodes = _counted(len(graph.nodes), graph.noun)
-    text = f"{graph.title}: {nodes}, {_counted(len(graph.edges), 'edges')}{graph.edge_note}"
+    the levers still open; at most SUMMARY_MAX characters. Past that the head is cut and
+    the levers stay whole, since a cut path would name a prefix that matches nothing."""
+    nodes = _count(len(graph.nodes), *graph.noun)
+    edges = _count(len(graph.edges), "edge", "edges")
+    text = f"{graph.title}: {nodes}, {edges}{graph.edge_note}"
     clauses = list(graph.notes)
     if graph.fit_nodes or graph.fit_edges:
         clauses.append(
             f"{graph.fit_nodes:,} nodes and {graph.fit_edges:,} edges dropped to fit the reply size"
         )
     text += "".join(f"; {c}" for c in clauses) + "."
-    if clauses and graph.advice:
-        text += f" {graph.advice}"
-    return text if len(text) <= SUMMARY_MAX else text[: SUMMARY_MAX - 1] + "…"
+    advice = f" {graph.advice}" if clauses and graph.advice else ""
+    room = SUMMARY_MAX - len(advice)
+    return (text if len(text) <= room else text[: room - 1] + "…") + advice
 
 
 # ---- paths ----------------------------------------------------------------------------
@@ -286,7 +291,7 @@ def module_graph(
     nodes = [
         MNode(
             key=f"d:{k}",
-            label=f"{f'{k}/' if k else base or '(root)'} ({_count(files, 'file')})",
+            label=f"{f'{k}/' if k else base or '(root)'} ({_count(files, 'file', 'files')})",
             path=f"{base}{k}/" if k else base,
             group=k.split("/")[0] if k.split("/")[0] in groups else "",
         )
@@ -304,6 +309,7 @@ def module_graph(
     )
     drawn = inside[:max_edges]
     capped_edges = len(inside) - len(drawn)
+    undrawn_ends = len(pairs) - len(inside)
     omitted_edges = len(pairs) - len(drawn)
     truncated = bool(folded or omitted_edges)
     notes = [
@@ -313,27 +319,35 @@ def module_graph(
             if d < requested_depth
             else []
         ),
-        *([f"{capped_edges:,} edges past the cap"] if capped_edges else []),
+        *([f"{_count(capped_edges, 'edge', 'edges')} past the cap"] if capped_edges else []),
+        *(
+            [f"{_count(undrawn_ends, 'edge', 'edges')} to or from directories not drawn"]
+            if undrawn_ends
+            else []
+        ),
         *([f"{scope_files:,} files in scope, so no call edges were read"] if edges_skipped else []),
         *(["only the strongest call edges were read"] if edges_capped else []),
     ]
     children = sorted(
         ((k, n) for k, n in _dirs_at(dirs, 1).items() if k), key=lambda kv: (-kv[1], kv[0])
     )
+    advice = f"Narrow with prefix={base}{children[0][0]}/." if children else ""
+    if len(advice) > _ADVICE_MAX:
+        advice = "Narrow with prefix set to a directory path from node_index."
     return DiagramGraph(
         nodes=nodes,
         edges=[
-            MEdge(src, dst, _calls_label(sites), _style(conf))
+            MEdge(src, dst, _count(sites, "call", "calls"), _style(conf))
             for (src, dst), (sites, conf, _) in drawn
         ],
         subgraphs=[MSubgraph(g, f"{base}{g}/") for g in groups],
         direction="TB",
         title=f"Module diagram of {_tail(base) or '(root)'} to depth {d}",
-        noun="directories",
-        more_noun="directories ",
+        noun=("directory", "directories"),
+        more_noun="directories",
         edge_note=" (call sites aggregated)",
         notes=notes,
-        advice=f"Narrow with prefix={_tail(base + children[0][0])}/." if children else "",
+        advice=advice,
         omitted_nodes=folded,
         omitted_edges=omitted_edges,
         truncated=truncated,
@@ -518,7 +532,7 @@ def calls_graph(
     levers = _calls_levers(direction, depth, max_nodes)
     graph.notes = [
         *([f"{folded:,} more not shown{levers}"] if folded else []),
-        *([f"{capped_edges:,} edges past the cap"] if capped_edges else []),
+        *([f"{_count(capped_edges, 'edge', 'edges')} past the cap"] if capped_edges else []),
         *([f"walk truncated at {walk_cap:,} edges"] if walk_cap else []),
     ]
     return graph
@@ -628,19 +642,8 @@ def node_label(name: str, path: str, line: int) -> str:
     return f"{name} ({path}:{line})"
 
 
-def _count(n: int, noun: str) -> str:
-    return f"{n:,} {noun}" if n == 1 else f"{n:,} {noun}s"
-
-
-_ONE = {"directories": "directory", "nodes": "node", "edges": "edge"}
-
-
-def _counted(n: int, plural: str) -> str:
-    return f"{n:,} {_ONE.get(plural, plural) if n == 1 else plural}"
-
-
-def _calls_label(sites: int) -> str:
-    return _count(sites, "call")
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n:,} {one if n == 1 else many}"
 
 
 def _style(confidence: float) -> EdgeStyle:

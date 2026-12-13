@@ -101,7 +101,7 @@ class _Repo:
             }
         ]
 
-    async def callee_paths(self, org: str, ns: str, ids: list[str]) -> dict[str, str]:
+    async def callee_paths(self, org: str, ns: str, *, prefix: str) -> dict[str, str]:
         self.calls.append("callee_paths")
         return {"s1": "src/store/db.py"}
 
