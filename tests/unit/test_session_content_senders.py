@@ -70,7 +70,7 @@ def test_shipped_automatic_senders_have_an_admission_class_or_reviewed_exception
     assert not _unclassified(sites, classified, exceptions), (
         "Sends of ops not marked session_content with no entry in the JSON's sites"
     )
-    assert set(exceptions) == {site.key for site in sites if site.op not in classified}, (
+    assert not set(exceptions) - {site.key for site in sites if site.op not in classified}, (
         "Entries in the JSON's sites that match no send of an op not marked session_content"
     )
     assert not _changed_sources(ROOT, reviewed["reviewed_source_sha256"]), (
@@ -99,10 +99,12 @@ def test_independent_delivery_roots_are_present_in_the_actual_census():
         "integrations/generic/ingest.sh",
         "server/cli/_ingest_http.py",
         "sdk/python/loom/memory.py",
+        *(
+            f"integrations/{plugin}/{file}"
+            for plugin in ("claude-code-plugin", "codex-plugin")
+            for file in ("hooks/loom-capture.mjs", "lib/flush-job.mjs")
+        ),
     } <= paths, "A delivery root has no send the census finds"
-    for plugin in ("claude-code-plugin", "codex-plugin"):
-        assert f"integrations/{plugin}/hooks/loom-capture.mjs" in paths
-        assert f"integrations/{plugin}/lib/flush-job.mjs" in paths
 
 
 @pytest.mark.parametrize(

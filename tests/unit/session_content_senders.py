@@ -236,21 +236,21 @@ def collect(root: Path) -> set[Site]:
     sites = set()
     for path in sorted(paths):
         rel = path.relative_to(root).as_posix()
-        text = path.read_text(encoding="utf-8")
-        if path.suffix == ".sh":
-            code = "\n".join(
-                line
-                for line in text.splitlines()
-                if line.strip() and not line.lstrip().startswith("#")
-            )
-            sites.add(Site(rel, "<shell-entry>", _digest(code), 1))
-        else:
-            try:
+        try:
+            text = path.read_text(encoding="utf-8")
+            if path.suffix == ".sh":
+                code = "\n".join(
+                    line
+                    for line in text.splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")
+                )
+                sites.add(Site(rel, "<shell-entry>", _digest(code), 1))
+            else:
                 sites.update(
                     python_sites(text, rel, classes, attrs)
                     if path.suffix == ".py"
                     else javascript_sites(text, rel)
                 )
-            except ValueError as e:
-                raise ValueError(f"{rel}: {e}") from e
+        except ValueError as e:
+            raise ValueError(f"{rel}: {e}") from e
     return sites
