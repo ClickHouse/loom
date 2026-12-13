@@ -197,7 +197,8 @@ def _synthesized_result(
         pool_chunks=_pool_chunks,
         when_evidence_turns=ans.when_turns_used,
         memory_keys=ans.cited,
-        recheck_due_keys=due_keys(run.memories, ans.cited),
+        # The deep pass may cite rows it opened from past the window.
+        recheck_due_keys=due_keys(run.memories + ans.deep_extra, ans.cited),
         results=run.results,
         embedding_model=run.model,
         synth_model=_LAST_SYNTH_MODEL.get() or str(getattr(ans.client, "model", "") or ""),

@@ -560,6 +560,70 @@ def test_an_ask_names_the_due_rows_it_cites() -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_a_bulk_read_of_a_redacted_head_says_it_is_not_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the ClickHouse bulk read's fetch leaves out `redacted_at`, so a redacted
+    head past its recheck time reads as due on memory.bulk_get, where memory.get and
+    memory.list say it is not."""
+    import re
+
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    passed = _NOW - timedelta(days=1)
+    stored = _row().model_dump() | {"recheck_at": passed, "redacted_at": passed}
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "FINAL" in sql:  # the locate: key columns only
+                return [{c: stored[c] for c in reads._LOCATE_COLUMNS.split(", ")}]
+            # The fetch: the stored row as ClickHouse projects it onto the SELECT list.
+            listed = sql.split("SELECT", 1)[1].split("FROM", 1)[0]
+            return [{c: stored[c] for c in re.findall(r"\w+", listed) if c in stored}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    identity = SimpleNamespace(org="o", namespace="ns", agent="a", user_id="-", session_id="-")
+    rows = await reads.get_many_by_keys(
+        identity, [stored["memory_key"]], scope=WHOLE_NAMESPACE, ch=_CH()
+    )
+    assert rows and rows[0].redacted_at is not None
+    assert recheck.read_fields(rows[0], _NOW)["recheck_due"] is False
+
+
+def test_an_ask_names_a_due_row_only_its_deep_pass_cited() -> None:
+    """Fails when a due row the deep pass opened from past the window, and the answer
+    cites, is in `memory_keys` but not in `recheck_due_keys`."""
+    from server.memory.app.ask import cascade, pool
+    from server.memory.app.ask.context_blocks import AskBlock
+    from server.memory.app.ask.pipeline import _synthesized_result
+
+    run = pool._AskRun(
+        search_input=None, question="q", settings=None, target_k=1, window=1, recency_weight=0
+    )
+    run.memories = [_hit(memory_key="window")]
+    ans = cascade._AskAnswer(tier="strong", reason="", client=object())
+    ans.answer, ans.cited = (
+        "600 a minute [window] [vendor/rate_limit]",
+        ["window", "vendor/rate_limit"],
+    )
+    ans.deep_extra = [_hit(recheck_due=True)]
+    out = _synthesized_result(
+        run,
+        SimpleNamespace(world_knowledge=False),
+        ans,
+        verdict=SimpleNamespace(label="", score=0.0, contradicted=False),
+        note="",
+        premise=SimpleNamespace(conflict=False),
+        premise_text="",
+        deferred_run=None,
+        block=AskBlock(),
+    )
+    assert (out.memory_keys, out.recheck_due_keys) == (ans.cited, ["vendor/rate_limit"])
+
+
 def test_the_worklist_lists_due_rows_under_their_own_kind() -> None:
     row_kinds = [k.kind for k in KINDS if k.row and k.kind != "evidence_changed"]
     assert row_kinds == list(KIND_SQL)

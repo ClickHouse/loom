@@ -1368,7 +1368,7 @@ _BULK_FETCH_SQL = """
             content_sha256, duplicate_of, superseded_by, recall_count, last_recalled_at,
             verified_by, verified_at, verified_sha256, sensitivity, actor, source_class,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            recheck_at, recheck_after_seconds
+            recheck_at, recheck_after_seconds, redacted_at
         FROM loom.memory
         WHERE org = {org:String}
           AND namespace = {ns:String}
