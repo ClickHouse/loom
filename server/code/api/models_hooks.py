@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from server.code.api.models_common import _CodeIdentity
 
 # The most paths `code.changed_paths` lists; a longer diff answers `capped`.
-CHANGED_PATHS_CAP = 5_000
+CHANGED_PATHS_CAP = 5_000  # not a setting: the reply's size bound; past it no path is listed
 # Why `code.changed_paths` lists no paths ('' when it lists them all).
 ChangedPathsReason = Literal["", "base_unknown", "no_mirror", "capped", "as_of_unknown"]
 
