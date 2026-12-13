@@ -74,7 +74,7 @@ async def test_the_schema_guard_reads_the_ledger_under_its_own_tag(
     client = ch.CHClient.__new__(ch.CHClient)
     client._client = driver  # type: ignore[assignment]
     monkeypatch.setattr(ch, "get_client", lambda: client)
-    with request_work.bind(request_work.begin()), ch.query_tag(task_tag):
+    with request_work.bind(request_work.RequestWork()), ch.query_tag(task_tag):
         await client.query_all(_REPO_READ)
         assert ch.current_query_tag() == task_tag
     (ledger_sql, ledger), (read_sql, read) = (
