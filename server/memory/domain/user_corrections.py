@@ -25,7 +25,7 @@ MIGRATION: Final = 216
 # so a replayed capture never revives a dismissed row.
 CAPTURE_VERSION: Final = 1
 # The most corrections one reply is read for: one window holds a few at most.
-MAX_ITEMS: Final = 10
+MAX_ITEMS: Final = 10  # not a setting: REPLY_TOKENS is sized for this many items
 # The corrections call's output budget: MAX_ITEMS items of about 60 tokens each.
 REPLY_TOKENS: Final = 1024
 # The end of the assistant turn a user turn answers, as the corrections call is shown it.

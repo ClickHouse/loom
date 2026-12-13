@@ -2662,7 +2662,7 @@ class KnowledgeSettings(BaseModel):
         int, LIVE, AfterValidator(_retired_purge_window)
     ] = Field(default=604_800, ge=0)
     # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
-    # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
+    # stopped at its 16 lists of versions or at its time budget (1 to 3600).
     knowledge_retired_purge_behind_interval_seconds: int = Field(default=300, ge=1, le=3600)
     # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped
     # at its budget with postings left to write (1 to 60).

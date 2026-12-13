@@ -1,6 +1,8 @@
 """The statements on `loom.chunk_terms`, the postings of loom.chunks, outside an
 erasure. The view `loom.chunk_terms_mv` writes the rows inside each chunk insert; this
-module removes them when a write removes its own chunks, and holds what the worker
+module removes them when a write removes its own chunks or the retired-version purge
+deletes a version's (that purge's read of whether a namespace holds a posting is in
+`server/knowledge/store/retired_purge.py`), and holds what the worker
 `knowledge_chunk_terms` sends: the read of every namespace's chunks and state, the
 sweep's reads and its fill, the read of the versions whose chunks are gone, and the
 `terms` row of `loom.chunk_vector_state`, which that worker alone writes. It also holds
@@ -69,22 +71,25 @@ async def delete_versions(
     versions: Sequence[tuple[str, int]],
     *,
     ch: _CHClient | None = None,
-) -> None:
+) -> bool:
     """Delete the postings of these (source, version) pairs, after their chunks: the
     term rows, then every row left once a count finds no term row of the versions. A
     term row carries no writer, so the chunk row is what an erasure of the writer and its
     census find a chunk's words by, and it stays while one of them is stored. The second
     delete names both kinds of row: a chunk of the versions written after the count has
     its term rows in no earlier delete. The term rows' delete is waited for on every
-    replica, since the count reads it back; the second is not: no caller reads it back."""
+    replica, since the count reads it back; the second is not: no caller reads it back.
+    False when term rows stayed, so their chunk rows did."""
     if not versions:
-        return
+        return True
     ch = ch or _default_client()
     row = await ch.query_one(
         f"SELECT {_VERSION_IDS} AS ids",
         params={"ns": namespace, "rows": [(u, int(v)) for u, v in versions]},
     )
-    await delete_version_ids(org, namespace, [int(i) for i in row["ids"]] if row else [], ch=ch)
+    return await delete_version_ids(
+        org, namespace, [int(i) for i in row["ids"]] if row else [], ch=ch
+    )
 
 
 async def delete_version_ids(

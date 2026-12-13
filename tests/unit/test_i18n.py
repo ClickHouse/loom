@@ -26,6 +26,38 @@ def test_page_requests_reconstruct_the_anchored_source(source: str) -> None:
     assert "\n".join(t.english_requests(text)) == t.anchor_headings(text, Counter())
 
 
+def _code_spans_across_blocks(text: str) -> list[int]:
+    """The lines where a code span, paired across the page as the chunker and the
+    translation check pair backticks, crosses a blank line or a table row. Markdown ends a
+    span at either, so such a span means unmatched backticks: the rest of the page reads as
+    inline code no reply may translate, and a large page has no point to split."""
+    from scripts.i18n import chunks
+
+    masked = list(text)
+    for a, b in chunks._code_blocks(text):
+        masked[a:b] = ["\n" if c == "\n" else " " for c in text[a:b]]
+    joined, rows = "".join(masked), set(chunks._table_rows(text))
+    return [
+        text.count("\n", 0, m.start()) + 1
+        for m in chunks.CODE_SPAN.finditer(joined)
+        if re.search(r"\n[ \t]*\n", m[0]) or any(m.start() < r < m.end() for r in rows)
+    ]
+
+
+def test_no_code_span_crosses_a_table_row_or_blank_line() -> None:
+    stray = "| Field | Meaning |\n| --- | --- |\n| `a` | Use a ```mermaid block. |\n| `b` | x |\n"
+    assert _code_spans_across_blocks(stray) == [3]
+    found = [
+        f"{source}:{line}"
+        for source in t.sources()
+        for line in _code_spans_across_blocks((ROOT / source).read_text())
+    ]
+    assert not found, (
+        "unmatched backticks pair across a table row or blank line; balance or remove them "
+        f"(in a generated reference, in the source comment): {found}"
+    )
+
+
 def test_a_short_page_goes_in_one_request_and_a_long_one_by_section() -> None:
     short = "# T\n\nintro\n\n## One\n\nx\n\n## Two\n\ny\n"
     assert len(t.english_requests(short)) == 1
