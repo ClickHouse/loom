@@ -560,6 +560,131 @@ async def test_a_delete_that_could_not_finish_is_failed_with_its_deferred_503(
     assert [rows[0]["done"] for t, rows in ch.inserts if t == "loom.delete_version_checks"] == [0]
 
 
+def _under_postgres(monkeypatch: pytest.MonkeyPatch, heads: dict[str, MemoryRow]) -> Any:
+    """Postgres mode with its commit faked: the admission's recheck of each key runs
+    against `heads`, the key's head when the commit locks it, and no other row of a key
+    is served. Returns the rows each commit wrote (`committed`) and the steps of the
+    versioned delete that ran (`steps`): its key lease, delete checks, publication wait
+    and history reads, each of which raises."""
+    import server.memory.store as memory_repo
+    from server.core import pg
+    from server.memory.app import pg_admission
+    from server.memory.store import pg_publish
+
+    seen = SimpleNamespace(committed=[], steps=[])
+
+    async def _commit(rows: Any, *, admission: Any, **_: Any) -> Any:
+        for key in admission.head_keys:
+            admission.recheck(key, heads.get(key[-1]))
+        seen.committed.extend(rows)
+        return SimpleNamespace()
+
+    async def _publish(*_: Any, **__: Any) -> None:
+        return None
+
+    async def _served_key_rows(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    def _step(name: str) -> Any:
+        def run(*_: Any, **__: Any) -> Any:
+            seen.steps.append(name)
+            raise AssertionError(f"the versioned delete's {name}")
+
+        return run
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_publish, "commit", _commit)
+    monkeypatch.setattr(pg_publish, "publish", _publish)
+    monkeypatch.setattr(memory_repo, "served_key_rows", _served_key_rows)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", _step("key lease"))
+    monkeypatch.setattr(pg_admission, "wait_key_published", _step("publication wait"))
+    monkeypatch.setattr(memory_repo, "record_delete_check", _step("delete check"))
+    monkeypatch.setattr(memory_repo, "fetch_version_rows", _step("history read"))
+    monkeypatch.setattr(memory_repo, "versions_above", _step("history read"))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_deletes_take_no_key_lease_and_no_clickhouse_insert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres each row is deleted by the plain delete held to the resolved head,
+    which its commit checks: no key lease, delete check, publication wait or history read
+    per row, and ClickHouse takes no insert. As the versioned delete does, it retires only
+    the removed value's own chunks."""
+    from server.memory.app import set_chunks
+
+    ch = _CH()
+    rows = {key: _row(key) for key in ("a", "b", "c")}
+    _stub(monkeypatch, rows, ch)
+    pg_mode = _under_postgres(monkeypatch, rows)
+    chunks_of: list[tuple[str, bool]] = []
+
+    async def _tombstone_chunks(row: Any, *, only_its_own: bool = False, **_: Any) -> int:
+        chunks_of.append((row.memory_key, only_its_own))
+        return 0
+
+    monkeypatch.setattr(set_chunks, "tombstone_row_chunks_fail_open", _tombstone_chunks)
+
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID, target=_rows("a", "b", "c"), action="delete", reason="stale", dry_run=False
+        )
+    )
+    assert [(r.memory_key, r.status, r.detail) for r in out.rows] == [
+        (key, "applied", "") for key in ("a", "b", "c")
+    ]
+    tombstones = pg_mode.committed
+    assert [(r["memory_key"], r["tombstoned_at"] is not None) for r in tombstones] == [
+        (key, True) for key in ("a", "b", "c")
+    ]
+    assert [r.version for r in out.rows] == [r["version"] for r in tombstones]
+    assert all(r["version"] > 100 for r in tombstones)
+    assert chunks_of == [(key, True) for key in ("a", "b", "c")]
+    assert pg_mode.steps == [] and ch.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", ["before_the_read", "before_the_commit"])
+async def test_under_postgres_a_delete_of_a_head_that_moved_is_refused(
+    monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """A write since `resolve` is not deleted: whether the delete's own read finds it (the
+    409 of `expected_version`) or only its commit does (the head recheck), the row is
+    refused with the one detail and nothing is committed."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    later = _row("a", version=200, value="edited since")
+    pg_mode = _under_postgres(monkeypatch, {"a": later})
+    _later_head(monkeypatch, ch, later, seen_by_the_handler=moved == "before_the_read")
+
+    out = await handle_memory_apply(_enforce("delete"))
+    assert [(r.status, r.detail) for r in out.rows] == [("refused", ROW_CHANGED_DETAIL)]
+    assert pg_mode.committed == pg_mode.steps == [] and ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_key_another_agent_holds_is_a_noop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resolved row was deleted since and another agent of the same user holds the
+    key: the delete reads the call's exact identity only, so it answers `noop` and leaves
+    the other agent's row."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    other = _row("a", agent="other", version=300)
+    pg_mode = _under_postgres(monkeypatch, {"a": other})
+
+    async def _get_by_key(identity: Any, key: str, **_: Any) -> MemoryRow | None:
+        return other if identity.agent == "*" else None
+
+    monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+
+    out = await handle_memory_apply(_enforce("delete"))
+    assert [(r.status, r.detail) for r in out.rows] == [("noop", "")]
+    assert pg_mode.committed == pg_mode.steps == [] and ch.inserts == []
+
+
 # ------------------------------------------------- the head the call resolved
 
 _ACTIONS: dict[str, dict[str, Any]] = {
