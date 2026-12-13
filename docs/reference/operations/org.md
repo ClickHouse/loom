@@ -244,6 +244,7 @@ A field left out keeps its stored value on a change, or takes its default on a c
 | `org` | `str` | The org the connections belong to. |
 | `connections` | `list[OrgSsoConnection]` | The org's connections. |
 | `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+| `connection_id` | `str` | The connection this call created or changed. |
 
 ## `org.update`
 

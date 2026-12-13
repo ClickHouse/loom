@@ -11,6 +11,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoGetInput,
     OrgSsoOutput,
     OrgSsoSetInput,
+    OrgSsoSetOutput,
 )
 from server.identity.app import org_sso as h
 from server.operations.base import Operation, Role
@@ -36,7 +37,7 @@ OPERATIONS: list[Operation] = [
     _op(
         "org.sso.set",
         OrgSsoSetInput,
-        OrgSsoOutput,
+        OrgSsoSetOutput,
         h.handle_set,
         idempotent=True,
         replays=False,

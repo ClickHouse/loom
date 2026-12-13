@@ -9796,10 +9796,7 @@ fn org_sso_set() {
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::OrgSsoOutput = serde_json::from_str(
-        "{\"org\":\"sample\",\"connections\":[],\"takes_effect_within_s\":1.0}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::OrgSsoSetOutput = serde_json::from_str("{\"org\":\"sample\",\"connections\":[],\"takes_effect_within_s\":1.0,\"connection_id\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

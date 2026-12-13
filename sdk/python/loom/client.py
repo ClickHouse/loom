@@ -3701,15 +3701,15 @@ class OrgOps:
 
     async def sso_get(
         self, body: _ops.OrgSsoGetBody | None = None, /, **options: Any
-    ) -> _ops.OrgSsoOutput:
+    ) -> _ops.OrgSsoGetOutput:
         """`org.sso.get`."""
-        return cast("_ops.OrgSsoOutput", await self._agent.call("org.sso.get", body, **options))
+        return cast("_ops.OrgSsoGetOutput", await self._agent.call("org.sso.get", body, **options))
 
     async def sso_set(
         self, body: _ops.OrgSsoSetBody | None = None, /, **options: Any
-    ) -> _ops.OrgSsoOutput:
+    ) -> _ops.OrgSsoSetOutput:
         """`org.sso.set`."""
-        return cast("_ops.OrgSsoOutput", await self._agent.call("org.sso.set", body, **options))
+        return cast("_ops.OrgSsoSetOutput", await self._agent.call("org.sso.set", body, **options))
 
     async def update(
         self, body: _ops.OrgUpdateBody | None = None, /, **options: Any

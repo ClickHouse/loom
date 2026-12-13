@@ -98,6 +98,10 @@ class OrgSsoOutput(BaseModel):
     )
 
 
+class OrgSsoSetOutput(OrgSsoOutput):
+    connection_id: str = Field(description="The connection this call created or changed.")
+
+
 class OrgSsoGetInput(BaseModel):
     org: str = Field(description=_ORG)
 

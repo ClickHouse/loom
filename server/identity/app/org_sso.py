@@ -24,6 +24,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoGetInput,
     OrgSsoOutput,
     OrgSsoSetInput,
+    OrgSsoSetOutput,
 )
 from server.identity.app.org_admin import one_org
 from server.settings import settings
@@ -72,7 +73,7 @@ async def _refuse_issuer(issuer: str) -> None:
         raise PreconditionFailedError(f"the issuer is refused: {refusal}")
 
 
-async def handle_set(input: OrgSsoSetInput) -> OrgSsoOutput:
+async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
     org = input.org
     one_org(org)
     _require_postgres()
@@ -118,7 +119,8 @@ async def handle_set(input: OrgSsoSetInput) -> OrgSsoOutput:
         ) from None
     if written is None:
         raise NotFoundError(f"the org has no connection {input.connection_id!r}")
-    return await _output(org)
+    out = await _output(org)
+    return OrgSsoSetOutput(**out.model_dump(), connection_id=written.connection_id)
 
 
 async def handle_get(input: OrgSsoGetInput) -> OrgSsoOutput:
@@ -137,18 +139,12 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
 
 
 def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
-    """What org.sso.set's audit row records: the connection as the answer lists it, so the
-    id a create made and each field's value, set, kept or defaulted; never the secret,
-    which no answer holds."""
-    issuer = (input.issuer or "").rstrip("/")
+    """What org.sso.set's audit row records: the connection the answer names, as it lists
+    it, so the id a create made and each field's value, set, kept or defaulted; never the
+    secret, which no answer holds."""
+    connection_id = output["connection_id"]
     written = next(
-        (
-            c
-            for c in output["connections"]
-            # A create names no id; an org has one connection per issuer.
-            if c["connection_id"] == input.connection_id
-            or (not input.connection_id and c["issuer"] == issuer)
-        ),
-        {"connection_id": input.connection_id},  # deleted again before the answer was read
+        (c for c in output["connections"] if c["connection_id"] == connection_id),
+        {"connection_id": connection_id},  # deleted again before the answer was read
     )
     return {**written, "secret_changed": bool(input.client_secret)}

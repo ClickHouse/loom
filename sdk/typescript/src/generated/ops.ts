@@ -13983,7 +13983,7 @@ export interface OrgSsoConnection {
   not_serving_reason: string;
 }
 
-export interface OrgSsoOutput {
+export interface OrgSsoGetOutput {
   /** The org the connections belong to. */
   org: string;
   /** The org's connections. */
@@ -14011,6 +14011,17 @@ export interface OrgSsoSetInput {
   admin_group?: string | null;
   /** Whether the connection signs the org's people in; default true, at most one is enabled. */
   enabled?: boolean | null;
+}
+
+export interface OrgSsoSetOutput {
+  /** The org the connections belong to. */
+  org: string;
+  /** The org's connections. */
+  connections: OrgSsoConnection[];
+  /** Seconds within which a change reaches every process. */
+  takes_effect_within_s: number;
+  /** The connection this call created or changed. */
+  connection_id: string;
 }
 
 export interface OrgUpdateInput {
@@ -17455,8 +17466,8 @@ export interface OpMap {
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
-  "org.sso.get": { input: OrgSsoGetInput; output: OrgSsoOutput };
-  "org.sso.set": { input: OrgSsoSetInput; output: OrgSsoOutput };
+  "org.sso.get": { input: OrgSsoGetInput; output: OrgSsoGetOutput };
+  "org.sso.set": { input: OrgSsoSetInput; output: OrgSsoSetOutput };
   "org.update": { input: OrgUpdateInput; output: OrgClaimed };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };

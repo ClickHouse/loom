@@ -1108,8 +1108,9 @@ org's own OIDC provider, apart from the deployment's:
    the group whose members sign in as the org's admin, which an enabled connection needs:
    the org's other ways in close, so its admins sign in through it. Optionally name the
    email domains a first sign-in must be at and the role a sign-in carries (`writer` by
-   default, or `viewer`). A later `org.sso.set` with the connection's id changes only the
-   fields it names. `org.sso.get` shows whether it serves, and why not.
+   default, or `viewer`). The answer's `connection_id` names the connection; a later
+   `org.sso.set` with that id changes only the fields it names. `org.sso.get` shows whether
+   it serves, and why not.
 
 From then on the org host offers only that provider, and the org's passwords,
 self-signup, set-password links, agent claims and password invites are refused. A

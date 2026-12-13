@@ -5824,7 +5824,7 @@ OPS: dict[str, OpSpec] = {
         "org.sso.get",
         "OrgSsoGetInput",
         "OrgSsoGetBody",
-        "OrgSsoOutput",
+        "OrgSsoGetOutput",
         True,
         "org_admin",
         "experimental",
@@ -5836,7 +5836,7 @@ OPS: dict[str, OpSpec] = {
         "org.sso.set",
         "OrgSsoSetInput",
         "OrgSsoSetBody",
-        "OrgSsoOutput",
+        "OrgSsoSetOutput",
         True,
         "org_admin",
         "experimental",
@@ -26600,7 +26600,7 @@ class OrgSsoGetBody(TypedDict, total=False):
     org: NotRequired[str]
 
 
-class OrgSsoOutput(TypedDict, total=False):
+class OrgSsoGetOutput(TypedDict, total=False):
     org: Required[str]
     connections: Required[list["OrgSsoConnection"]]
     takes_effect_within_s: Required[float]
@@ -26645,6 +26645,13 @@ class OrgSsoSetBody(TypedDict, total=False):
     jit_role: NotRequired[Optional[Literal["viewer", "writer"]]]
     admin_group: NotRequired[Optional[str]]
     enabled: NotRequired[Optional[bool]]
+
+
+class OrgSsoSetOutput(TypedDict, total=False):
+    org: Required[str]
+    connections: Required[list["OrgSsoConnection"]]
+    takes_effect_within_s: Required[float]
+    connection_id: Required[str]
 
 
 class OrgUpdateInput(TypedDict, total=False):

@@ -70491,6 +70491,15 @@ impl OrgSsoGetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSsoSetOutput {
+    pub org: String,
+    pub connections: Vec<OrgSsoConnection>,
+    pub takes_effect_within_s: f64,
+    pub connection_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum OrgSsoSetInputJitRole {
@@ -70658,7 +70667,7 @@ impl OrgSsoSetInput {
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<OrgSsoOutput>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<OrgSsoSetOutput>, crate::CallFailure> {
         client.call("org.sso.set", &self, options).await
     }
 }

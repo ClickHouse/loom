@@ -5236,7 +5236,7 @@ impl crate::blocking::Client {
     pub fn org_sso_set(
         &self,
         request: crate::OrgSsoSetInput,
-    ) -> Result<crate::OrgSsoOutput, crate::Error> {
+    ) -> Result<crate::OrgSsoSetOutput, crate::Error> {
         self.org_sso_set_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -5246,7 +5246,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgSsoSetInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::OrgSsoOutput>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgSsoSetOutput>, crate::CallFailure> {
         self.call("org.sso.set", &request, options)
     }
     /// Call `org.sso.get`.

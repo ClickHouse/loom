@@ -137,6 +137,7 @@ def _set(**kw: Any) -> OrgSsoSetInput:
 async def test_a_connection_is_created_read_and_serves(table: _Table) -> None:
     out = await org_sso.handle_set(_set(email_domains=["@Acme.example", " "], admin_group="g"))
     (c,) = out.connections
+    assert out.connection_id == c.connection_id
     assert (c.issuer, c.client_id, c.email_domains, c.jit_role) == (
         ISSUER,
         "c",
@@ -353,7 +354,8 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
     await org_sso.handle_set(_set(issuer="https://idp.other.example", enabled=False))
     made = _set(issuer=ISSUER + "/")
     out = (await org_sso.handle_set(made)).model_dump(mode="json")
-    (c,) = [c for c in out["connections"] if c["issuer"] == ISSUER]
+    (c,) = [c for c in out["connections"] if c["connection_id"] == out["connection_id"]]
+    assert c["issuer"] == ISSUER
     subject = org_sso.set_audit_subject(made, out)
     # A create records the id it made and the defaults it took.
     assert subject == {**c, "secret_changed": True}

@@ -14297,7 +14297,16 @@ type OrgSsoSetInput struct {
 }
 
 // OrgSsoSetOutput is the response from org.sso.set.
-type OrgSsoSetOutput = OrgSsoOutput
+type OrgSsoSetOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	Connections        []OrgSsoConnection `json:"connections"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+	ConnectionID       string             `json:"connection_id"`
+}
 
 // OrgUpdateInput is the request to org.update.
 type OrgUpdateInput struct {
