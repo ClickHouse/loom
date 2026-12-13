@@ -602,7 +602,11 @@ export function Inspector({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <SectionHeading level={2} label={isSeed ? "Seed" : "Selected"} />
-            <div className="text-sm font-semibold font-mono break-words">{n.entity}</div>
+            <div className="text-sm font-semibold font-mono break-words">
+              {n.entity}
+              {/* In the heading, where it moves nothing below when the facts land. */}
+              {nodeType && <span className="font-normal text-text-muted"> ({nodeType})</span>}
+            </div>
           </div>
           <IconButton label="Clear selection" onClick={() => onSelect(null)} icon="cross" size="sm" />
         </div>
@@ -614,7 +618,6 @@ export function Inspector({
         <MetaRow label="degree">
           {deg.n} — {deg.what}
         </MetaRow>
-        {nodeType && <MetaRow label="type">{nodeType}</MetaRow>}
         {hasCommunities && (
           <MetaRow label="community">
             <span className="inline-flex items-start gap-1.5 min-w-0">

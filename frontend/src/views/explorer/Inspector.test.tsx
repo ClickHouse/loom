@@ -305,8 +305,8 @@ describe("Inspector failed reads", () => {
 });
 
 // An entity's accepted type (facts.list's subject_type and object_type) is named after the
-// entity in each fact and in the node's details; an untyped end, or a server a release
-// behind that sends no type, shows none.
+// entity in each fact and after the selected entity's name; an untyped end, or a server a
+// release behind that sends no type, shows none.
 describe("Inspector entity types", () => {
   const typed = (subject_type?: string, object_type?: string) => ({
     subject: "mergetree",
@@ -323,15 +323,16 @@ describe("Inspector entity types", () => {
   });
   const serve = (rows: unknown[]) =>
     vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+  /** The selected entity's name in the pane's heading. */
+  const heading = (entity: string) => screen.getByText(entity, { selector: ".font-semibold" });
 
-  it("names the other end's type in the fact and the selected entity's in its details", async () => {
+  it("names the other end's type in the fact and the selected entity's after its name", async () => {
     serve([typed("table_engine", "service")]);
     const { container } = mount();
     const keeper = await screen.findByRole("button", { name: "keeper" });
     expect(keeper.nextElementSibling).toHaveTextContent(/^\(service\)$/);
-    const details = screen.getByLabelText("Node detail");
-    expect(details).toHaveTextContent("type");
-    expect(details).toHaveTextContent("table_engine");
+    expect(heading("mergetree")).toHaveTextContent(/^mergetree \(table_engine\)$/);
+    expect(screen.getByLabelText("Node detail")).not.toHaveTextContent("table_engine");
     expect(await axeViolations(container)).toEqual([]);
     vi.mocked(listFacts).mockImplementation(async () => facts as never);
   });
@@ -341,12 +342,12 @@ describe("Inspector entity types", () => {
     const view = mount();
     const keeper = await screen.findByRole("button", { name: "keeper" });
     expect(keeper.closest("li")).not.toHaveTextContent("(");
-    expect(screen.getByLabelText("Node detail")).not.toHaveTextContent("type");
+    expect(heading("mergetree")).toHaveTextContent(/^mergetree$/);
     serve([typed()]);
     view.rerender(inspector({ selection: { kind: "node", entity: "keeper" } }));
     const mergetree = await screen.findByRole("button", { name: "mergetree" });
     expect(mergetree.closest("li")).not.toHaveTextContent("(");
-    expect(screen.getByLabelText("Node detail")).not.toHaveTextContent("type");
+    expect(heading("keeper")).toHaveTextContent(/^keeper$/);
     vi.mocked(listFacts).mockImplementation(async () => facts as never);
   });
 });

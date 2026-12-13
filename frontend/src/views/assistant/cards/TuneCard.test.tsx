@@ -716,6 +716,33 @@ describe("the tune card's entity type drafts", () => {
     expect(sentTo(APPLY)[0].body).not.toHaveProperty("draft_entity_types");
   });
 
+  it("a card restored with them on reads nothing, applies nothing, and reads them again on Read again", async () => {
+    const readAt = Date.UTC(2026, 8, 19, 8, 0);
+    const turn: Turn = {
+      id: "restored-types",
+      question: "What could be improved here?",
+      answer: "",
+      state: "card",
+      card: {
+        op: "namespace.tune",
+        args: { draftEntityTypes: true },
+        data: { ...TUNE, proposals: [TYPE] },
+        readAt,
+      },
+      at: readAt,
+    };
+    useChat.setState({ id: "c1", namespace: "team", turns: [turn] });
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    expect(button(card)).toHaveAttribute("aria-pressed", "true");
+    expect(sentTo(TUNE_READ)).toEqual([]);
+    const accept = within(draftOf(card, TYPE)).getByRole("button", { name: "Accept service" });
+    expect(accept).toHaveAccessibleDescription(/^Read again to apply; this read is from /);
+    await userEvent.click(within(card).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(sentTo(TUNE_READ)).toHaveLength(1));
+    expect(sentTo(TUNE_READ)[0].body.draft_entity_types).toBe(true);
+  });
+
   it("a caller below admin cannot turn them on", async () => {
     useStore.setState({ myNamespaces: [row("writer")] });
     resetNamespaceRoleCache();

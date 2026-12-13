@@ -162,8 +162,8 @@ stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
   256 of them, chosen by a hash of the row id among every row that ever gave it an accepted type, so a retired or
   deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
   and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
-  read looks it up. The dashboard's Graph view shows the type after each entity in the selected entity's facts, and in
-  its details.
+  read looks it up. The dashboard's Graph view shows the type after each entity in the selected entity's facts, and
+  after the selected entity's name.
 - A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
 - A `high` row gets no type: a type is read from the row's text.
 - A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or making
