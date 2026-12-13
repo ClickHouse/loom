@@ -4,9 +4,10 @@ import { Panel, SectionHeading } from "./ui";
 /**
  * Which store a coding session saved to, as its run carries it (`metadata.store_writes`,
  * written by the Claude Code and Codex plugins at the session's end): the agent's saves to
- * Loom, its saves to the client's native memory, and the native files the client wrote
- * itself. A count is null where the plugin could not know it. The server shows them to the
- * session's person and the namespace's admins only; anyone else's run carries none.
+ * Loom, its saves to the client's native memory, and the native files new or changed during
+ * the session that no edit of its agent names. A count is null where the plugin could not
+ * know it. The server shows them to the session's person and the namespace's admins only;
+ * anyone else's run carries none.
  */
 export interface StoreWrites {
   client: "claude-code" | "codex";
