@@ -108,9 +108,11 @@ sum by (loom_error_code) (
   rate(loom_request_errors_total{job="loom/<name>", loom_status_class="server"}[1h]))
 ```
 
-and `loom_process_refusals_total` by `loom_error_code` for a process that refuses
-everything (`CONFIG_DRIFT`, `AUTH_UNAVAILABLE`). A planned model change refuses with
-`MODEL_CHANGE_IN_PROGRESS`: silence the alert for it.
+and `loom_process_refusals_total` by `loom_error_code` for a process that refuses everything
+(`CONFIG_DRIFT`, `AUTH_UNAVAILABLE`). A planned model change refuses with
+`MODEL_CHANGE_IN_PROGRESS` and fires both server-fault burns: silence
+`alertname=~"LoomServerFault(Fast|Slow)Burn"` from its start until 30 minutes after it ends,
+when the slow burn's short window no longer holds its refusals.
 
 ## LoomServerFaultSlowBurn
 
@@ -119,7 +121,8 @@ server, with at least 5 failures in the 6 hours: 5% of the 99.9% objective's 30-
 budget in 6 hours.
 
 First step: the server-class codes, as for LoomServerFaultFastBurn, over `[6h]`; a code
-that stands out is a dependency failing now and then.
+that stands out is a dependency failing now and then. A planned model change fires this
+alert too, up to 30 minutes after it ends: silence it with the fast burn.
 
 ## LoomClickHousePoolSaturated
 

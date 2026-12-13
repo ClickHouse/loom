@@ -477,11 +477,12 @@ failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
   Both biases read toward a fault, and only while the revocation list is unloaded or the
   process refuses everything. The other refusal reasons (`missing`, `malformed`,
   `expired`, `revoked`, `invalid`) are the caller's and stay out of both terms.
-- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a
-  process its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and
-  `GATEWAY_REQUIRED` are server faults; silence the alert for a planned model change.
-  `PROCESS_STOPPING` is the drain of every rolling restart and is left out by name, so a
-  code added later counts as a fault until this page says otherwise.
+- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a process
+  its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and `GATEWAY_REQUIRED`
+  are server faults; for a planned model change silence both server-fault burns,
+  `alertname=~"LoomServerFault(Fast|Slow)Burn"`. `PROCESS_STOPPING` is the drain of every
+  rolling restart and is left out by name, so a code added later counts as a fault until
+  this page says otherwise.
 - Refusals without a ledger row have no SLO class, so per-class panels leave them out.
 - Latency panels read `loom_request_duration_milliseconds` at `loom_status_class="ok"`:
   every refusal made before dispatch is recorded too, at 0 ms.

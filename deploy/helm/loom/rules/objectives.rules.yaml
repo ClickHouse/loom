@@ -10,8 +10,9 @@
 # latency fast burn is a warning: no production deployment has confirmed the op budgets.
 # Each ratio is written in the alert that reads it: the burns share no window, so per-window
 # recording rules would hold the same ratios and save only each floor's repeat of its long
-# window's count. ops.incidents reports the same states from sli_minute in the
-# ClickHouse-only mode (server/insights/domain/objectives.py).
+# window's count. In the ClickHouse-only mode ops.incidents judges the objectives from
+# sli_minute by the same thresholds and windows, for the caller's org
+# (server/insights/domain/objectives.py).
 groups:
   - name: loom-objectives
     rules:

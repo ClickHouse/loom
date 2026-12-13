@@ -269,8 +269,8 @@ def _judged(objective: Objective, slo_class: str, windows: dict[str, Calls]) -> 
 
 
 def _objectives(rows: list[dict[str, Any]]) -> list[OpsObjective]:
-    """The server-fault objective over every class of the org's calls, as the chart counts
-    it, then the latency objective of each class with ok calls in the last 6 hours."""
+    """The server-fault objective over every class of the org's calls, then the latency
+    objective of each class with ok calls in the last 6 hours."""
     out: list[OpsObjective] = []
     faults = {
         w: Calls(

@@ -568,8 +568,9 @@ ORDER BY time ASC
 ```
 
 Each series (a process, transport, status class and `loom.over_budget` value) is
-stepped on its own before the sum, as in the calls and errors query above; a counter
-that reset on a process restart counts from zero.
+stepped on its own before the sum, as in the calls and errors query above. A cumulative
+series' first export in the range is its baseline, a restarted process's included, so a
+restart loses the calls made before the new process's first export.
 </details>
 
 ---
