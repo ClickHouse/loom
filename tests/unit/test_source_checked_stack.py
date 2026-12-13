@@ -274,6 +274,40 @@ async def test_a_copy_only_the_mixed_selection_holds_is_served_with_its_source_s
     assert (store.document_reads, store.state_reads) == reads
 
 
+async def test_the_procedures_and_the_knowledge_section_run_together(world, monkeypatch):
+    """A stack that matches procedures collects its knowledge beside them, so the
+    knowledge section's reads add no time after the procedures. The procedures here end
+    only once the knowledge section's first search has begun. Fails when the two run one
+    after the other: the procedures wait out their bound. The entries keep their order,
+    the procedure ahead of the knowledge."""
+    searching = asyncio.Event()
+    ranked = search.hybrid_search
+
+    async def searched(query):
+        searching.set()
+        return await ranked(query)
+
+    async def procedures(_input, fill):
+        await asyncio.wait_for(searching.wait(), 5)
+        fill.add(
+            _StackEntry(
+                section="procedure",
+                memory_key="deploy",
+                memory_type="procedure",
+                value="matched",
+                tokens=1,
+            )
+        )
+
+    monkeypatch.setattr(search, "hybrid_search", searched)
+    monkeypatch.setattr(stack, "_stack_procedures", procedures)
+    asked = request().model_copy(update={"procedure_limit": 2})
+    checked = await stack.run_checked_stack(asked, world.plan)
+    values = [entry.value for entry in checked.output.entries]
+    assert values == ["prefix", "matched", "private", "first-a"]
+    assert world.state.queries == [2, 8]
+
+
 async def test_optional_wider_failure_keeps_the_first_ordinary_pass_without_retry(world, caplog):
     world.state.first = [
         hit("rule", tags=("source-kind:assistant_turn", "agent:other")),

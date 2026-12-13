@@ -390,6 +390,30 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: procedure.match fan-out failed (non-fatal): %s", e)
 
 
+async def _no_section() -> None:
+    """A section the request did not ask for."""
+
+
+async def _stack_knowledge(
+    input: MemoryStackInput, seed: str, plan: ReadPlan
+) -> StackKnowledge | None:
+    """Section 5 (optional): the knowledge passages closest to `seed`, with the source
+    state of each that may be a worker's copy. None when the request asks for none, has
+    no seed, or the section failed."""
+    if not (input.include_knowledge and input.knowledge_top_k > 0 and seed):
+        return None
+    from server.memory.app import stack_knowledge
+
+    try:
+        return await stack_knowledge.collect(
+            input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
+        )
+    except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
+        degradations.partial("memory.stack", "knowledge_dropped", e)
+        log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
+        return None
+
+
 def _render(
     fill: _StackFill, hits: list[Any], source_states: dict[tuple[str, str], str] | None = None
 ) -> MemoryStackOutput:
@@ -498,24 +522,14 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             await _stack_pinned(ch, input, fill)
             most_recent_excerpt = await _stack_recent(ch, input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
-            if input.seed_query and input.procedure_limit > 0:
-                await _stack_procedures(input, fill)
-            knowledge = None
-            if input.include_knowledge and input.knowledge_top_k > 0 and seed:
-                from server.memory.app import stack_knowledge
-
-                try:
-                    knowledge = await stack_knowledge.collect(
-                        input.org,
-                        input.namespace,
-                        input.agent,
-                        seed,
-                        int(input.knowledge_top_k),
-                        plan,
-                    )
-                except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
-                    degradations.partial("memory.stack", "knowledge_dropped", e)
-                    log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
+            # The procedures fill the stack and the knowledge is rendered after them; the
+            # two read nothing of each other, so they are collected together.
+            _, knowledge = await asyncio.gather(
+                _stack_procedures(input, fill)
+                if input.seed_query and input.procedure_limit > 0
+                else _no_section(),
+                _stack_knowledge(input, seed, plan),
+            )
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 
