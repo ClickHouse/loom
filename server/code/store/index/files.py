@@ -470,11 +470,12 @@ class FilesMixin(CodeRepoBase):
         repair at that head records that it finished after it. A heal or a `--paths-file`
         repair that ran to its end with no failed file records `repair_done` with the head as
         its value (the `name_table` row an aborted repair also writes is not read), and a
-        reconcile pass whose heal failed no file records `reconcile` with the head's first twelve
-        characters in its detail. Each is written after the rows its repair wrote, so a tombstone older than the
-        newest such row is the repair's own and an idle branch settles without a new commit.
-        A repair still running, aborted or failed in a file, or none, leaves its tombstones
-        counted, as does a tombstone written after the record and a record of another head. A chunk an embedding pass rewrites after the head keeps
+        reconcile pass whose heal failed no file records `reconcile` with the head's first
+        twelve characters in its detail. Each is written after the rows its repair wrote, so a
+        tombstone older than the newest such row is the repair's own and an idle branch
+        settles without a new commit. A repair still running, aborted or failed in a file, or
+        none, leaves its tombstones counted, as does a tombstone written after the record and
+        a record of another head. A chunk an embedding pass rewrites after the head keeps
         the commit it was written at, which can be an older one, so it reads as unstable until
         the next commit, and no repair record settles it.
         Row versions are the writers' clocks and the head's is past its key's newest row
