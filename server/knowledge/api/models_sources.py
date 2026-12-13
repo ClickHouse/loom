@@ -391,6 +391,8 @@ class KnowledgeSourceEntry(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -585,6 +587,13 @@ class KnowledgeSourceAddInput(BaseModel):
         "documents for decisions; false writes the documents and mines none. Default true. "
         "A connected or crawl source is mirrored and never mined.",
     )
+    repo: str = Field(
+        "",
+        max_length=256,
+        description="Shared credential only: the repository the source's documents describe "
+        "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
+        "with it, so the names it writes as code become anchors there. Default none.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -609,6 +618,8 @@ class KnowledgeSourceAddOutput(BaseModel):
     dry_run: bool = False
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
@@ -685,6 +696,13 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="Worker source only: true pauses it and false resumes it; default "
         "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
     )
+    repo: str | None = Field(
+        None,
+        max_length=256,
+        description="Shared source only: the repository its documents describe, as add takes "
+        "it; '' clears it and None keeps it. Its live documents are tagged again over the "
+        "next sync turns, their text untouched.",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -702,6 +720,8 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     added: list[dict[str, Any]] = Field(default_factory=list)
     # The items this call removed, as the source held them.
     removed: list[dict[str, Any]] = Field(default_factory=list)
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
     # What the probe of the added items found, or with none added, of the kept file items
     # a changed `include` probes; nothing checked when neither ran.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
@@ -850,6 +870,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None

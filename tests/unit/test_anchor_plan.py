@@ -4,6 +4,7 @@ the stored ones. CH-free."""
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -41,6 +42,10 @@ IDENTITY = {
     "actor": "ada",
 }
 TEXT = "# Guide\n\nIntro.\n\n## Billing\n\nCall `charge`.\n"
+
+
+def _plan(inp: PlanInput, resolved: Sequence[AnchorRowIn], *, at: datetime) -> AnchorPlan:
+    return plan(inp, to_resolve(inp), resolved, at=at)
 
 
 def _sections(text: str = TEXT, previous: Sequence[DocSection] = ()) -> list[DocSection]:
@@ -123,7 +128,7 @@ def _first_write() -> tuple[list[DocSection], Wanted, AnchorPlan]:
     w = _wanted(_key(sections, "Billing"))
     inp = _input(sections, [w])
     assert to_resolve(inp).explicit == (w,)
-    return sections, w, plan(inp, [_resolved(w, sections)], at=T0)
+    return sections, w, _plan(inp, [_resolved(w, sections)], at=T0)
 
 
 def test_a_new_declaration_is_anchored_at_the_head_it_was_found_at() -> None:
@@ -144,7 +149,7 @@ def test_a_section_that_did_not_change_keeps_its_row_whoever_writes() -> None:
     sections, w, first = _first_write()
     inp = _input(sections, [w], first.rows)
     assert to_resolve(inp).explicit == ()
-    kept = plan(inp, [], at=T1)
+    kept = _plan(inp, [], at=T1)
     assert kept.rows == () and kept.live == first.rows
 
 
@@ -153,7 +158,7 @@ def test_a_text_write_or_new_rules_resolve_again_what_never_resolved(reason: str
     """A resolved row stays as it is under new rules."""
     sections, w, first = _first_write()
     assert to_resolve(_input(sections, [w], first.rows, rules_changed=True)).explicit == ()
-    unresolved = plan(
+    unresolved = _plan(
         _input(sections, [w]),
         [_resolved(w, sections, state="unresolved", reason=reason, qualified_name="*")],
         at=T0,
@@ -165,7 +170,7 @@ def test_a_text_write_or_new_rules_resolve_again_what_never_resolved(reason: str
 
 def test_a_refused_row_and_a_changed_scope_resolve_again() -> None:
     sections, w, first = _first_write()
-    refused = plan(
+    refused = _plan(
         _input(sections, [w]),
         [_resolved(w, sections, resolvable=0, reason="repository_unknown", state="unresolved")],
         at=T0,
@@ -190,11 +195,11 @@ def test_a_row_resolved_in_a_repository_the_writer_cannot_read_is_kept() -> None
         unread=frozenset({CNS}),
     )
     assert to_resolve(inp).explicit == ()
-    (row,) = plan(inp, [], at=T1).rows
+    (row,) = _plan(inp, [], at=T1).rows
     assert {k: v for k, v in row.items() if k not in ("section_sha256", "version")} == {
         k: v for k, v in first.rows[0].items() if k not in ("section_sha256", "version")
     }
-    refused = plan(
+    refused = _plan(
         _input(sections, [w]),
         [_resolved(w, sections, resolvable=0, reason="repository_unknown", state="unresolved")],
         at=T0,
@@ -208,7 +213,7 @@ def test_a_changed_section_reanchors_its_rows_and_keeps_their_mark() -> None:
     edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` twice."), sections)
     inp = _input(edited, [w], stored, previous=sections)  # type: ignore[arg-type]
     assert to_resolve(inp).explicit == (w,)
-    out = plan(inp, [_resolved(w, edited, head=NEXT)], at=T1)
+    out = _plan(inp, [_resolved(w, edited, head=NEXT)], at=T1)
     (row,) = out.rows
     assert row["version"] == version_after(stored[0]["version"], T1)
     assert (row["checked_commit"], row["anchored_commit"], row["mark_id"]) == (NEXT, NEXT, "m1")
@@ -220,7 +225,7 @@ def test_a_definition_that_moved_tombstones_its_old_place() -> None:
     sections, w, first = _first_write()
     edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` now."), sections)
     inp = _input(edited, [w], first.rows, previous=sections)
-    out = plan(inp, [_resolved(w, edited, path="src/pay.py", head=NEXT)], at=T1)
+    out = _plan(inp, [_resolved(w, edited, path="src/pay.py", head=NEXT)], at=T1)
     old, new = out.rows
     assert (old["path"], old["tombstoned_at"]) == ("src/billing.py", T1)
     assert (new["path"], new["anchored_commit"], new["tombstoned_at"]) == ("src/pay.py", NEXT, None)
@@ -235,7 +240,7 @@ def test_a_followed_symbol_whose_definition_is_gone_keeps_its_place_and_says_so(
     gone = _resolved(
         w, edited, state="unresolved", reason="not_found", qualified_name="*", head=NEXT
     )
-    (row,) = plan(inp, [gone], at=T1).rows
+    (row,) = _plan(inp, [gone], at=T1).rows
     assert (row["path"], row["qualified_name"]) == ("src/billing.py", "charge")
     assert (row["state"], row["reason"], row["changed_since"]) == ("missing", "not_found", NEXT)
     assert (row["checked_commit"], row["anchored_commit"]) == (NEXT, HEAD)
@@ -263,7 +268,7 @@ def test_a_lost_definition_takes_the_commit_of_its_own_repository(
     w = _wanted(_key(sections, "Billing"))
     scope = ("0123456789", OTHER_ID)
     there = {"repo_id": OTHER_ID, "code_namespace": OTHER_CNS, "head": OTHER_HEAD}
-    first = plan(_input(sections, [w], scope=scope), [_resolved(w, sections, **there)], at=T0)
+    first = _plan(_input(sections, [w], scope=scope), [_resolved(w, sections, **there)], at=T0)
     edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` again."), sections)
     inp = _input(
         edited,
@@ -275,7 +280,7 @@ def test_a_lost_definition_takes_the_commit_of_its_own_repository(
         anchor_commit={CNS: NEXT, OTHER_CNS: OTHER_NEXT},
     )
     gone = _resolved(w, edited, state="unresolved", qualified_name="*", **now)
-    (row,) = plan(inp, [gone], at=T1).rows
+    (row,) = _plan(inp, [gone], at=T1).rows
     assert (row["repo_id"], row["code_namespace"]) == (OTHER_ID, OTHER_CNS)
     assert (row["state"], row["changed_since"]) == (state, changed_since)
     assert (row["checked_commit"], row["anchored_commit"]) == (OTHER_NEXT, OTHER_HEAD)
@@ -287,7 +292,7 @@ def test_a_renamed_heading_versions_only_the_section_path() -> None:
     assert _key(renamed, "Payments") == w.section_key
     inp = _input(renamed, [w], first.rows, previous=sections)
     assert to_resolve(inp).explicit == ()
-    (row,) = plan(inp, [], at=T1).rows
+    (row,) = _plan(inp, [], at=T1).rows
     assert row["section_path"] == ["Guide", "Payments"]
     assert row["anchored_commit"] == HEAD
     assert row["version"] == version_after(first.rows[0]["version"], T1)
@@ -295,13 +300,13 @@ def test_a_renamed_heading_versions_only_the_section_path() -> None:
 
 def test_removed_rows_are_tombstoned_with_their_cause() -> None:
     sections, w, first = _first_write()
-    undeclared = plan(_input(sections, [], first.rows), [], at=T1)
+    undeclared = _plan(_input(sections, [], first.rows), [], at=T1)
     assert [cause for _, cause in undeclared.removed] == ["declaration_removed"]
     assert undeclared.rows[0]["tombstoned_at"] == T1 and undeclared.live == ()
     no_section = _sections("# Guide\n\nIntro.\n", sections)
-    gone = plan(_input(no_section, [], first.rows, previous=sections), [], at=T1)
+    gone = _plan(_input(no_section, [], first.rows, previous=sections), [], at=T1)
     assert [cause for _, cause in gone.removed] == ["section_removed"]
-    rescoped = plan(_input(sections, [], first.rows, scope=()), [], at=T1)
+    rescoped = _plan(_input(sections, [], first.rows, scope=()), [], at=T1)
     assert [cause for _, cause in rescoped.removed] == ["context_changed"]
 
 
@@ -317,10 +322,10 @@ def test_every_version_a_plan_writes_carries_its_writers_actor() -> None:
     )
     moved = _resolved(w, edited, path="src/pay.py", head=NEXT)
     plans = [
-        plan(_input(sections, [], theirs), [], at=T1),
-        plan(_input(renamed, [w], theirs, previous=sections), [], at=T1),
-        plan(_input(edited, [w], theirs, previous=sections), [gone], at=T1),
-        plan(_input(edited, [w], theirs, previous=sections), [moved], at=T1),
+        _plan(_input(sections, [], theirs), [], at=T1),
+        _plan(_input(renamed, [w], theirs, previous=sections), [], at=T1),
+        _plan(_input(edited, [w], theirs, previous=sections), [gone], at=T1),
+        _plan(_input(edited, [w], theirs, previous=sections), [moved], at=T1),
     ]
     assert [len(p.rows) for p in plans] == [1, 1, 1, 2]
     assert {r["actor"] for p in plans for r in p.rows} == {"ada"}
@@ -330,7 +335,7 @@ def test_a_row_declared_again_lands_past_its_tombstone() -> None:
     sections, w, first = _first_write()
     ahead = T1 + timedelta(hours=1)  # a writer whose clock runs ahead tombstoned it
     tomb = {**first.rows[0], "tombstoned_at": ahead, "version": version_ns(ahead)}
-    out = plan(_input(sections, [w], [tomb]), [_resolved(w, sections)], at=T1)
+    out = _plan(_input(sections, [w], [tomb]), [_resolved(w, sections)], at=T1)
     (row,) = out.rows
     assert row["version"] == version_ns(ahead) + 1
     assert row["tombstoned_at"] is None
@@ -340,17 +345,17 @@ def test_a_mirror_copy_anchors_at_the_commit_it_was_taken_from() -> None:
     sections = _sections()
     w = _wanted(_key(sections, "Billing"))
     inp = _input(sections, [w], anchor_commit={CNS: NEXT})
-    (row,) = plan(inp, [_resolved(w, sections)], at=T0).rows
+    (row,) = _plan(inp, [_resolved(w, sections)], at=T0).rows
     assert (row["checked_commit"], row["anchored_commit"]) == (NEXT, NEXT)
 
 
 def test_a_document_level_container_resolves_again_when_a_section_changes() -> None:
     sections = _sections()
     w = _wanted(DOCUMENT_KEY, "src/billing.py#Billing")
-    first = plan(_input(sections, [w]), [_resolved(w, sections, def_kind="container")], at=T0)
+    first = _plan(_input(sections, [w]), [_resolved(w, sections, def_kind="container")], at=T0)
     edited = _sections(TEXT.replace("Intro.", "Intro, longer."), sections)
     assert to_resolve(_input(edited, [w], first.rows, previous=sections)).explicit == (w,)
-    leaf = plan(_input(sections, [w]), [_resolved(w, sections)], at=T0)
+    leaf = _plan(_input(sections, [w]), [_resolved(w, sections)], at=T0)
     assert to_resolve(_input(edited, [w], leaf.rows, previous=sections)).explicit == ()
 
 
@@ -423,7 +428,7 @@ def test_a_raised_mark_closes_text_changed_when_its_section_is_fixed() -> None:
     mark = _open_mark(sections, first.rows[0])
     stored = [{**first.rows[0], "mark_id": "m1"}]
     edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` with a key."), sections)
-    out = plan(
+    out = _plan(
         _input(edited, [w], stored, previous=sections),  # type: ignore[arg-type]
         [_resolved(w, edited, head=NEXT)],
         at=T1,
@@ -441,7 +446,7 @@ def test_a_heading_promotion_keeps_the_mark_open() -> None:
     stored = [{**first.rows[0], "mark_id": "m1"}]
     promoted = _sections(TEXT.replace("## Billing", "# Billing"), sections)
     assert _key(promoted, "Billing") == w.section_key  # the section keeps its key
-    out = plan(
+    out = _plan(
         _input(promoted, [w], stored, previous=sections, text_changed=True),  # type: ignore[arg-type]
         [],
         at=T1,
@@ -455,7 +460,7 @@ def test_a_relocated_sections_mark_takes_its_anchors_new_keys() -> None:
     text = "# Guide\n\nIntro.\n\n## Billing\n\nCall `charge`.\n\n## Other\n\nMore.\n"
     sections = _sections(text)
     w = _wanted(_key(sections, "Billing"))
-    first = plan(_input(sections, [w]), [_resolved(w, sections)], at=T0)
+    first = _plan(_input(sections, [w]), [_resolved(w, sections)], at=T0)
     mark = _open_mark(sections, first.rows[0])
     stored = [{**first.rows[0], "mark_id": "m1"}]
     # the section's text moves under a key no previous section carries (keyed afresh)
@@ -466,7 +471,7 @@ def test_a_relocated_sections_mark_takes_its_anchors_new_keys() -> None:
     w2 = _wanted(new_key)
     inp = _input(moved, [w2], stored, previous=sections, text_changed=True)  # type: ignore[arg-type]
     assert to_resolve(inp).explicit == (w2,)
-    out = plan(inp, [_resolved(w2, moved)], at=T1)
+    out = _plan(inp, [_resolved(w2, moved)], at=T1)
     assert out.sections_moved.get(w.section_key) == new_key and out.relocated
     ((_, after),) = _marks_of(out, moved, sections, mark).changes
     assert after.open and after.section_key == new_key
@@ -481,7 +486,7 @@ def test_two_gone_sections_of_one_text_relocate_neither() -> None:
     text = "# Guide\n\nIntro.\n\n## Billing\n\nCall `charge`.\n\n## Refunds\n\nCall `charge`.\n"
     sections = _sections(text)
     billing, refunds = _wanted(_key(sections, "Billing")), _wanted(_key(sections, "Refunds"))
-    first = plan(
+    first = _plan(
         _input(sections, [billing, refunds]),
         [_resolved(billing, sections), _resolved(refunds, sections)],
         at=T0,
@@ -498,7 +503,7 @@ def test_two_gone_sections_of_one_text_relocate_neither() -> None:
     moved = _sections("# Guide\n\nIntro.\n\n## Payments\n\nCall `charge`.\n")
     w = _wanted(_key(moved, "Payments"))
     inp = _input(moved, [w], stored, previous=sections, text_changed=True)  # type: ignore[arg-type]
-    out = plan(inp, [_resolved(w, moved)], at=T1)
+    out = _plan(inp, [_resolved(w, moved)], at=T1)
     assert out.sections_moved == {} and out.relocated == ()
     closed = [after for _, after in _marks_of(out, moved, sections, *open_marks).changes]
     assert sorted((m.mark_id, m.section_key, m.open, m.closed_how) for m in closed) == [
@@ -544,7 +549,7 @@ def test_a_part_opens_in_the_sections_code_mark_never_in_its_source_mark() -> No
     assert source is not None
     edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` once."), sections)
     gone = _resolved(w, edited, state="unresolved", reason="not_found", qualified_name="*")
-    out = plan(_input(edited, [w], first.rows, previous=sections), [gone], at=T1)
+    out = _plan(_input(edited, [w], first.rows, previous=sections), [gone], at=T1)
     changes = _marks_of(out, edited, sections, source).changes
     by_cause = {after.cause: (before, after) for before, after in changes}
     before, kept = by_cause["source"]
@@ -552,3 +557,340 @@ def test_a_part_opens_in_the_sections_code_mark_never_in_its_source_mark() -> No
     new_before, opened = by_cause["code"]
     assert new_before is None and opened.mark_id != "s1"
     assert [(p["key"], p["state"]) for p in opened.parts] == [(w.anchor_key, "missing")]
+
+
+def _automatic(sections: Sequence[DocSection], name: str = "charge") -> AnchorRowIn:
+    key = _key(sections, "Billing")
+    w = Wanted(anchor_key(key, "automatic", name), key, "automatic", "symbol", name)
+    return _resolved(w, sections, channel="automatic", qualified_name=name)
+
+
+def test_automatic_anchors_turned_off_close_their_parts_in_the_setters_name() -> None:
+    from server.knowledge.domain import marks
+    from server.knowledge.domain.anchor_plan import MarkPlanInput, plan_marks
+
+    sections = _sections()
+    first = _plan(replace(_input(sections, []), auto=True), [_automatic(sections)], at=T0)
+    (row,) = first.rows
+    mark = _open_mark(sections, row)
+    stored = [{**row, "mark_id": "m1"}]
+    off = replace(_input(sections, [], stored), auto=False, previous_auto=True)  # type: ignore[arg-type]
+    out = _plan(off, [], at=T1)
+    assert [(r["anchor_key"], cause) for r, cause in out.removed] == [
+        (row["anchor_key"], "auto_off")
+    ]
+    close = marks.Close(how="text_changed", by="human:ada", by_kind="person", channel="", at=T1)
+    setter = replace(close, how="auto_anchors_off", by="human:bea")
+    marked = plan_marks(
+        MarkPlanInput(
+            org="acme",
+            namespace="docs",
+            source_uri=URI,
+            anchor_plan=out,
+            sections_after=sections,
+            previous_tokens={s.key: s.token_sha256 for s in sections},
+            open_marks=[mark],
+            anchor_commit={},
+            close=close,
+            doc_version=99,
+            auto_close=setter,
+        ),
+        at=T1,
+    )
+    ((_, after),) = marked.changes
+    assert (after.open, after.closed_how, after.closed_by) == (
+        False,
+        "auto_anchors_off",
+        "human:bea",
+    )
+
+
+def test_a_name_that_never_resolved_keeps_the_time_it_started_waiting() -> None:
+    sections = _sections()
+    waiting = {"state": "pending", "path": "", "qualified_name": "*", "resolvable": 1}
+    first = _plan(
+        replace(_input(sections, []), auto=True), [{**_automatic(sections), **waiting}], at=T0
+    )  # type: ignore[typeddict-item]
+    (row,) = first.rows
+    assert row["pending_since"] == T0
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` now."), sections)
+    again = _plan(
+        replace(_input(edited, [], first.rows, previous=sections), auto=True, previous_auto=True),
+        [{**_automatic(edited), **waiting}],  # type: ignore[typeddict-item]
+        at=T1,
+    )
+    assert [r["pending_since"] for r in again.live] == [T0]
+
+
+def _file_anchor(sections: Sequence[DocSection]) -> tuple[Wanted, AnchorRowIn]:
+    """A Billing file anchor of src/billing.py tracking `charge`, which its section cites."""
+    w = _wanted(_key(sections, "Billing"), "src/billing.py", kind="file")
+    r = _resolved(
+        w,
+        sections,
+        qualified_name="",
+        start_line=0,
+        end_line=0,
+        def_kind="",
+        cited_names=["charge"],
+        tracks=1,
+    )
+    return w, r
+
+
+def _companion(sections: Sequence[DocSection]) -> AnchorRowIn:
+    """The Billing row of a document-level file anchor of src/refund.py."""
+    key, declared = _key(sections, "Billing"), "src/refund.py"
+    w = Wanted(anchor_key(key, "frontmatter", declared), key, "frontmatter", "file", declared)
+    return _resolved(
+        w,
+        sections,
+        path="src/refund.py",
+        qualified_name="",
+        def_kind="",
+        cited_names=["refund"],
+    )
+
+
+def _closes(out: AnchorPlan, sections: Sequence[DocSection], mark: Any, **kw: Any) -> Any:
+    from server.knowledge.domain import marks
+    from server.knowledge.domain.anchor_plan import MarkPlanInput, plan_marks
+
+    close = marks.Close(how="text_changed", by="human:ada", by_kind="person", channel="", at=T1)
+    return plan_marks(
+        MarkPlanInput(
+            org="acme",
+            namespace="docs",
+            source_uri=URI,
+            anchor_plan=out,
+            sections_after=sections,
+            previous_tokens={s.key: s.token_sha256 for s in sections},
+            open_marks=[mark],
+            anchor_commit={},
+            close=close,
+            doc_version=99,
+            **kw,
+        ),
+        at=T1,
+    )
+
+
+def test_a_switch_resolves_no_declaration_again_and_finds_every_section_again() -> None:
+    sections = _sections()
+    w, r = _file_anchor(sections)
+    first = _plan(replace(_input(sections, [w]), auto=True), [r], at=T0)
+    off = replace(_input(sections, [w], first.rows), previous_auto=True, auto=False)
+    need = to_resolve(off)
+    assert need.explicit == ()
+    assert need.sections == {s.key for s in sections}
+
+
+def test_a_file_anchor_a_switch_stops_tracking_closes_its_part_as_the_switch() -> None:
+    sections = _sections()
+    w, r = _file_anchor(sections)
+    first = _plan(replace(_input(sections, [w]), auto=True), [r], at=T0)
+    (row,) = first.rows
+    stored = [{**row, "mark_id": "m1"}]
+    off = replace(_input(sections, [w], stored), previous_auto=True, auto=False)  # type: ignore[arg-type]
+    out = _plan(off, [{**r, "tracks": 0, "cited_names": []}], at=T1)
+    ((_, new, cause),) = out.reanchored
+    assert (cause, new["tracks"], new["cited_names"]) == ("auto_off", 0, [])
+    ((_, after),) = _closes(out, sections, _open_mark(sections, row)).changes
+    assert (after.open, after.closed_how) == (False, "auto_anchors_off")
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [{"previous_auto": None, "predates_auto": True}, {"previous_auto": False}],
+    ids=["parsed_before_them", "found_none"],
+)
+def test_a_record_that_found_no_automatic_anchors_is_found_again_quietly(
+    previous: dict[str, Any],
+) -> None:
+    """D-07: what the first parse that finds automatic anchors changes where the text
+    stands (a new automatic anchor, a file anchor's narrower names, a per-section row no
+    longer cited) closes no part and raises no mark, after a record parsed before them or
+    one whose writer read no index."""
+    sections = _sections()
+    w, r = _file_anchor(sections)
+    v1 = _plan(_input(sections, [w]), [r, _companion(sections)], at=T0)
+    stored = [{**row, "mark_id": "m1"} for row in v1.rows]
+    inp = replace(_input(sections, [w], stored), auto=True, **previous)  # type: ignore[arg-type]
+    assert to_resolve(inp).sections == {s.key for s in sections}
+    out = _plan(inp, [{**r, "tracks": 0, "cited_names": []}, _automatic(sections)], at=T1)
+    assert [cause for _, _, cause in out.reanchored] == ["reparsed"]
+    assert [cause for _, cause in out.removed] == ["reparsed"]
+    assert {row["channel"] for row in out.live} == {"inline", "automatic"}
+    file_row = next(row for row in v1.rows if row["channel"] == "inline")
+    assert _closes(out, sections, _open_mark(sections, file_row)).changes == []
+
+
+def test_a_derived_row_the_writer_cannot_read_stays_when_its_section_is_found_again() -> None:
+    sections = _sections()
+    v1 = _plan(_input(sections, []), [_companion(sections)], at=T0)
+    inp = replace(_input(sections, [], v1.rows), previous_auto=None, auto=True, predates_auto=True)
+    assert [cause for _, cause in _plan(inp, [], at=T1).removed] == ["reparsed"]
+    kept = _plan(replace(inp, unread=frozenset({CNS})), [], at=T1)
+    assert (kept.rows, kept.removed, kept.live) == ((), (), v1.rows)
+
+
+def test_a_declaration_removed_over_a_record_parsed_before_automatic_anchors_closes() -> None:
+    """Neither markers nor frontmatter change a section's hash, so the first text write
+    over a version 1 record that drops a declaration still removes it as a declaration."""
+    sections = _sections()
+    w, r = _file_anchor(sections)
+    v1 = _plan(_input(sections, [w]), [r], at=T0)
+    (row,) = v1.rows
+    stored = [{**row, "mark_id": "m1"}]
+    inp = replace(
+        _input(sections, [], stored, text_changed=True),  # type: ignore[arg-type]
+        previous_auto=None,
+        auto=True,
+        predates_auto=True,
+    )
+    out = _plan(inp, [], at=T1)
+    assert [cause for _, cause in out.removed] == ["declaration_removed"]
+    ((_, after),) = _closes(out, sections, _open_mark(sections, row)).changes
+    assert (after.open, after.closed_how) == (False, "anchor_changed")
+
+
+def _stored_after(out: AnchorPlan) -> list[AnchorRow]:
+    """What the store holds after `out`'s insert: its live rows and its tombstones."""
+    return [*out.live, *(r for r in out.rows if r["tombstoned_at"] is not None)]
+
+
+def test_a_marker_added_or_removed_alone_finds_its_section_again() -> None:
+    """A marker line is not part of a section's hash: adding one still removes the
+    section's automatic anchors and stops its file anchors tracking, and removing it
+    finds them again."""
+    sections = _sections()
+    billing = _key(sections, "Billing")
+    w, r = _file_anchor(sections)
+    automatic = _automatic(sections, "refund")
+    on = replace(_input(sections, [w]), auto=True)
+    first = _plan(on, [r, automatic], at=T0)
+    marked = replace(
+        _input(sections, [w], first.rows),
+        auto=True,
+        previous_auto=True,
+        auto_off_sections=frozenset({billing}),
+    )
+    need = to_resolve(marked)
+    assert (need.explicit, need.sections) == ((), {billing})
+    off = plan(marked, need, [{**r, "tracks": 0, "cited_names": []}], at=T1)
+    assert [(row["declared"], cause) for row, cause in off.removed] == [("refund", "auto_off")]
+    assert [(new["tracks"], cause) for _, new, cause in off.reanchored] == [(0, "auto_off")]
+    unmarked = replace(
+        _input(sections, [w], _stored_after(off)),
+        auto=True,
+        previous_auto=True,
+        previous_off=frozenset({billing}),
+    )
+    need = to_resolve(unmarked)
+    assert need.sections == {billing}
+    back = plan(unmarked, need, [r, automatic], at=T1 + timedelta(minutes=1))
+    assert {(row["declared"], row["tracks"]) for row in back.live} == {
+        ("src/billing.py", 1),
+        ("refund", 1),
+    }
+
+
+def test_an_inline_anchor_added_or_removed_alone_finds_its_section_again() -> None:
+    """A section that now declares a name it anchored automatically keeps one row for
+    it, the explicit one; dropping the declaration finds the automatic one again."""
+    sections = _sections()
+    billing = _key(sections, "Billing")
+    automatic = _automatic(sections)
+    first = _plan(replace(_input(sections, []), auto=True), [automatic], at=T0)
+    w = _wanted(billing)
+    declared = replace(_input(sections, [w], first.rows), auto=True, previous_auto=True)
+    need = to_resolve(declared)
+    assert (need.explicit, need.sections) == ((w,), {billing})
+    out = plan(declared, need, [_resolved(w, sections)], at=T1)
+    assert [(row["channel"], cause) for row, cause in out.removed] == [
+        ("automatic", "declaration_removed")
+    ]
+    assert [row["channel"] for row in out.live] == ["inline"]
+    dropped = replace(_input(sections, [], _stored_after(out)), auto=True, previous_auto=True)
+    need = to_resolve(dropped)
+    assert (need.explicit, need.sections) == ((), {billing})
+    back = plan(dropped, need, [automatic], at=T1 + timedelta(minutes=1))
+    assert [row["channel"] for row in back.live] == ["automatic"]
+
+
+def test_a_record_whose_markers_are_unknown_finds_every_section_again() -> None:
+    sections = _sections()
+    first = _plan(replace(_input(sections, []), auto=True), [_automatic(sections)], at=T0)
+    trailing = replace(
+        _input(sections, [], first.rows), auto=True, previous_auto=True, previous_off=None
+    )
+    assert to_resolve(trailing).sections == {s.key for s in sections}
+
+
+def _frontmatter_file(declared: str) -> Wanted:
+    return Wanted(
+        anchor_key(DOCUMENT_KEY, "frontmatter", declared),
+        DOCUMENT_KEY,
+        "frontmatter",
+        "file",
+        declared,
+    )
+
+
+@pytest.mark.parametrize("now", [None, "src/refunds.py"], ids=["removed", "renamed"])
+def test_a_per_section_row_goes_with_its_frontmatter_declaration(now: str | None) -> None:
+    """Frontmatter is outside every section's hash, so no section is found again; the
+    per-section row of a file anchor no longer declared still goes."""
+    sections = _sections()
+    was = _frontmatter_file("src/refund.py")
+    document = _resolved(was, sections, path="src/refund.py", qualified_name="", tracks=0)
+    first = _plan(
+        replace(_input(sections, [was]), auto=True), [document, _companion(sections)], at=T0
+    )
+    wanted = [_frontmatter_file(now)] if now else []
+    inp = replace(_input(sections, wanted, first.rows), auto=True, previous_auto=True)
+    need = to_resolve(inp)
+    assert need.sections == frozenset()
+    resolved = [_resolved(w, sections, path=now, qualified_name="", tracks=0) for w in wanted]
+    out = plan(inp, need, resolved, at=T1)
+    assert sorted((row["section_key"], cause) for row, cause in out.removed) == [
+        (DOCUMENT_KEY, "declaration_removed"),
+        (_key(sections, "Billing"), "declaration_removed"),
+    ]
+    assert [row["declared"] for row in out.live] == ([now] if now else [])
+
+
+def test_past_4000_rows_per_section_rows_go_first_then_the_last_automatic_ones() -> None:
+    from server.knowledge.domain.anchor_grammar import ANCHOR_ROWS_MAX
+
+    sections = _sections()
+    guide, billing = _key(sections, "Guide"), _key(sections, "Billing")
+
+    def automatic(key: str, name: str) -> AnchorRowIn:
+        w = Wanted(anchor_key(key, "automatic", name), key, "automatic", "symbol", name)
+        return _resolved(w, sections, channel="automatic", qualified_name=name)
+
+    def companion(key: str) -> AnchorRowIn:
+        return {**_companion(sections), "anchor_key": f"c-{key}", "section_key": key}
+
+    w = _wanted(billing)
+    resolved = [
+        _resolved(w, sections),
+        companion(guide),
+        companion(billing),
+        *(automatic(guide, f"g{i}") for i in range(ANCHOR_ROWS_MAX - 2)),
+        automatic(billing, "b0"),
+        automatic(billing, "b1"),
+    ]
+    out = _plan(replace(_input(sections, [w]), auto=True), resolved, at=T0)
+    assert out.dropped == 3 and len(out.live) == ANCHOR_ROWS_MAX
+    kept = [(r["channel"], r["section_key"]) for r in out.live]
+    assert kept.count(("inline", billing)) == 1
+    assert kept.count(("frontmatter", guide)) + kept.count(("frontmatter", billing)) == 0
+    assert kept.count(("automatic", guide)) == ANCHOR_ROWS_MAX - 2
+    # a section's last names go first
+    assert [
+        r["declared"]
+        for r in out.live
+        if r["channel"] == "automatic" and r["section_key"] == billing
+    ] == ["b0"]

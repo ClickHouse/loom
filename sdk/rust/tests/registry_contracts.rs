@@ -4249,6 +4249,11 @@ fn knowledge_update_metadata() {
         "knowledge.update_metadata:tags"
     );
     assert_eq!(
+        encoded["auto_anchors"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "knowledge.update_metadata:auto_anchors"
+    );
+    assert_eq!(
         encoded["chunks_reindexed"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.update_metadata:chunks_reindexed"
@@ -4479,6 +4484,11 @@ fn knowledge_outline() {
         encoded["anchors_current"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.outline:anchors_current"
+    );
+    assert_eq!(
+        encoded["automatic"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.outline:automatic"
     );
 }
 #[test]
@@ -5151,6 +5161,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:mine_decisions"
     );
     assert_eq!(
+        encoded["repo"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:repo"
+    );
+    assert_eq!(
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"
@@ -5217,6 +5232,11 @@ fn knowledge_source_add() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.add:access_rule"
     );
+    assert_eq!(
+        encoded["repo"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.add:repo"
+    );
 }
 #[test]
 fn knowledge_source_update() {
@@ -5258,6 +5278,11 @@ fn knowledge_source_update() {
         encoded["removed"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:removed"
+    );
+    assert_eq!(
+        encoded["repo"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:repo"
     );
     assert_eq!(
         encoded["probe"],
@@ -8115,6 +8140,11 @@ fn namespace_register() {
         serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
         "namespace.register:review_policy"
     );
+    assert_eq!(
+        encoded["document_rules"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:document_rules"
+    );
 }
 #[test]
 fn namespace_list() {
@@ -8346,6 +8376,11 @@ fn namespace_get() {
         encoded["guide_summary"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:guide_summary"
+    );
+    assert_eq!(
+        encoded["document_rules"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:document_rules"
     );
     assert_eq!(
         encoded["created_at"],
@@ -14773,6 +14808,36 @@ fn code_repo_set_documents() {
         encoded["previous_link_template"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.repo.set_documents:previous_link_template"
+    );
+    assert_eq!(
+        encoded["auto_anchors"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "code.repo.set_documents:auto_anchors"
+    );
+    assert_eq!(
+        encoded["previous_auto_anchors"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "code.repo.set_documents:previous_auto_anchors"
+    );
+    assert_eq!(
+        encoded["auto_anchor_exclude"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:auto_anchor_exclude"
+    );
+    assert_eq!(
+        encoded["previous_auto_anchor_exclude"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:previous_auto_anchor_exclude"
+    );
+    assert_eq!(
+        encoded["body_marks"],
+        serde_json::from_str::<serde_json::Value>("\"demote\"").unwrap(),
+        "code.repo.set_documents:body_marks"
+    );
+    assert_eq!(
+        encoded["previous_body_marks"],
+        serde_json::from_str::<serde_json::Value>("\"demote\"").unwrap(),
+        "code.repo.set_documents:previous_body_marks"
     );
 }
 #[test]

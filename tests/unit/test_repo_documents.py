@@ -645,14 +645,9 @@ async def test_the_op_is_audited_and_needs_the_admin_role(
     out = await ask(enabled=True)
     assert (out.enabled, out.paths, out.link_template) == (True, ["**/*.md"], "")
     assert (out.previous_enabled, out.previous_paths) == (False, ["**/*.md"])
-    assert world.state == {
-        docs.STATE_KEY: {
-            "value": "on",
-            "detail": json.dumps(
-                {"enabled": True, "link_template": "", "paths": ["**/*.md"]}, sort_keys=True
-            ),
-        }
-    }
+    assert list(world.state) == [docs.STATE_KEY]
+    assert world.state[docs.STATE_KEY]["value"] == "on"
+    assert docs.parse(world.state[docs.STATE_KEY]["detail"]) == docs.Options(enabled=True)
     out = await ask(enabled=False, paths=[" docs/**/*.md "], link_template=TEMPLATE)
     assert (out.enabled, out.paths, out.link_template) == (False, ["docs/**/*.md"], TEMPLATE)
     assert out.previous_enabled is True
@@ -698,6 +693,9 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "count": 3,
         "head": world.head,
         "left_out": 0,
+        "auto_anchors": True,
+        "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
+        "body_marks": "demote",
     }
     never_set = _documents(NS, {})
     assert never_set is not None and never_set.model_dump() == {
@@ -708,6 +706,9 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "count": 0,
         "head": "",
         "left_out": 0,
+        "auto_anchors": True,
+        "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
+        "body_marks": "demote",
     }
     assert _documents(NS, None) is None
 

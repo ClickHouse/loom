@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -64,7 +65,14 @@ def _recorded(text: str = TEXT) -> DocumentAnchors:
         previous_sections=[],
     )
     rec = anchoring.record_of(
-        doc, parsed, AnchorRules(), [UNRESOLVED], writer="ada", at=T0, rec=None
+        doc,
+        parsed,
+        AnchorRules(),
+        [UNRESOLVED],
+        writer="ada",
+        at=T0,
+        rec=None,
+        auto_anchors=anchoring.automatic_allowed(parsed),
     )
     rows = [_row(d.anchor_key, d.section_key, d.kind, d.declared) for d in parsed.explicit]
     return DocumentAnchors(rec, rows)
@@ -104,8 +112,12 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     async def reach(org: str, namespace: str, role: object) -> bool:
         return namespace in readable
 
+    async def rules_now(org: str, namespace: str, repo_ids: Sequence[str]) -> AnchorRules:
+        return AnchorRules()
+
     monkeypatch.setattr(code_readers, "row_reach", reach)
     monkeypatch.setattr(anchor_views, "repositories_by_id", lambda org: {BILLING.repo_id: BILLING})
+    monkeypatch.setattr(anchor_views, "rules_now", rules_now)
     return readable
 
 
@@ -249,7 +261,9 @@ def test_warning_details_that_name_no_code_are_served_to_everyone() -> None:
 def test_tombstoned_rows_are_never_served() -> None:
     live = _row("a1", DOCUMENT_KEY, "glob", "src/**")
     dead = _row("a2", DOCUMENT_KEY, "glob", "lib/**", tombstoned_at=T0)
-    (served,) = anchor_views.served([live, dead], SectionLookup([]), readable=set())
+    (served,) = anchor_views.served(
+        [live, dead], SectionLookup([]), readable=set(), auto_seen=False
+    )
     assert (served.anchor_key, served.coverage_only) == ("a1", "glob")
 
 
@@ -259,13 +273,13 @@ def test_anchors_are_served_in_text_order_whatever_order_the_store_keeps() -> No
     found = _recorded()
     assert found.record is not None
     where = SectionLookup(from_record(found.record["sections"]))
-    served = anchor_views.served(found.rows[::-1], where, readable=set())
+    served = anchor_views.served(found.rows[::-1], where, readable=set(), auto_seen=False)
     assert [(a.section, a.declared) for a in served] == [
         ("", "src/billing.py"),
         ("Billing", "#charge"),
         ("Billing", "#gone_away"),
     ]
-    assert anchor_views.served(found.rows, where, readable=set()) == served
+    assert anchor_views.served(found.rows, where, readable=set(), auto_seen=False) == served
 
 
 async def test_an_outline_of_many_sections_is_served_in_linear_time(reads: set[str]) -> None:
@@ -340,3 +354,46 @@ async def test_a_list_row_carries_a_warning_count_whatever_fields_names(
     assert asked == [(heads, True)]
     named = await listed(["title", "anchor_warnings"])
     assert [r["anchor_warnings"] for r in named] == [2, 0]
+
+
+async def test_a_marker_above_the_first_heading_turns_the_whole_document_off(
+    reads: set[str],
+) -> None:
+    reads.add(BILLING.code_namespace)
+    text = TEXT.replace("# Guide", "<!-- loom:auto-anchors off -->\n\n# Guide")
+    found = _recorded(text)
+    assert found.record["auto_anchors"] == 0
+    out = await _outline(found, _doc(text))
+    assert out.automatic is not None
+    assert (out.automatic.allowed, out.automatic.off_by, out.automatic.off_sections) == (
+        False,
+        "",
+        [""],
+    )
+
+
+async def test_a_file_anchor_in_a_section_a_marker_turns_off_reads_auto_off(
+    reads: set[str],
+) -> None:
+    reads.add(BILLING.code_namespace)
+    text = (
+        "# Guide\n\n## Billing\n\n<!-- loom:covers src/billing.py -->\n\nIt pays.\n\n"
+        "## Refunds\n\n<!-- loom:auto-anchors off -->\n<!-- loom:covers src/refund.py -->\n\n"
+        "It refunds.\n"
+    )
+    out = await _outline(_recorded(text), _doc(text))
+    coverage = {a.declared: a.coverage_only for e in out.sections for a in e.anchors}
+    assert coverage == {"src/billing.py": "file_no_names", "src/refund.py": "auto_off"}
+    assert out.automatic is not None and out.automatic.off_sections == ["Refunds"]
+
+
+async def test_marker_sections_are_read_from_the_text_when_the_record_trails_it(
+    reads: set[str],
+) -> None:
+    """The marker sits where the record's next section started: the record's offsets
+    would place it there."""
+    reads.add(BILLING.code_namespace)
+    now = _doc(TEXT.replace("Intro.\n\n", "Intro.\n\n<!-- loom:auto-anchors off -->\n\n"))
+    out = await _outline(_recorded(), now)
+    assert out.anchors_current is False
+    assert out.automatic is not None and out.automatic.off_sections == ["Guide"]

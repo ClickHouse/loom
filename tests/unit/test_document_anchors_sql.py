@@ -24,8 +24,8 @@ from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
 from server.knowledge.app import anchor_reconcile, anchoring
 from server.knowledge.domain import anchor_grammar
-from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning
-from server.knowledge.domain.anchor_plan import plan
+from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning, RepoAnchorOptions
+from server.knowledge.domain.anchor_plan import plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.store import document_anchors, document_parses
@@ -91,7 +91,7 @@ def ch(tmp_path: Path) -> KeptCH:
         tmp_path,
         *(ddl(t) for t in ("document_parses", "document_anchors", "code_files")),
         *(ddl(t) for t in ("document_open_marks", "document_marks", "document_mark_events")),
-        ddl("code_index_state"),
+        *(ddl(t) for t in ("code_index_state", "document_rules")),
     )
 
 
@@ -125,11 +125,12 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
     return anchoring.record_of(
         doc,
         parsed,
-        AnchorRules(frozenset({"0123456789"})),
+        AnchorRules(repos={"0123456789": RepoAnchorOptions()}),
         warnings,
         writer=doc.actor,
         at=AT,
         rec=None,
+        auto_anchors=True,
     )
 
 
@@ -326,6 +327,10 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
         previous_sections=[],
     )
     target = AnchorTarget(BILLING, "", "", repo_documents.Options())
+    inp = anchoring._plan_input(
+        doc, parsed, [], None, AnchorRules(), {}, doc.actor, frozenset(), prior=None
+    )
+    need = to_resolve(inp)
     resolved = await anchoring.resolve_anchors(
         "acme",
         parsed,
@@ -333,9 +338,9 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
         heads={},
         readable={BILLING.repo_id},
         targets={BILLING.repo_id: target},
+        need=need,
     )
-    inp = anchoring._plan_input(doc, parsed, [], None, AnchorRules(), {}, doc.actor, frozenset())
-    return list(plan(inp, resolved, at=AT).rows)
+    return list(plan(inp, need, resolved.rows, at=AT).rows)
 
 
 async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
@@ -530,3 +535,86 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(
     parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
     assert parses == [{"source_uri": "doc://since.md"}]
     assert focused == [("acme", [("docs", "doc://erased.md"), ("docs", "doc://guide.md")], True)]
+
+
+async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(ch: KeptCH) -> None:
+    """Each rewritten column reads the stored row, not a column the same rewrite blanks:
+    the agent and session go with the user's id, the client with the setter's name.
+    Another user's row loses only the user's name as its setter."""
+    rows = [
+        {
+            "org": "acme",
+            "namespace": namespace,
+            "agent": "agent:bot",
+            "user_id": user,
+            "session_id": "s1",
+            "auto_anchors_set_by": "human:alice",
+            "auto_anchors_channel": "cli",
+            "updated_by": f"human:{user.lower()}",
+            "version": 1,
+        }
+        for namespace, user in (("docs", "Alice"), ("ops", "bob"))
+    ]
+    await ch.insert("loom.document_rules", rows)
+    assert await living_steps.scrub_rules("acme", ["alice"], ch=ch) == 2  # type: ignore[arg-type]
+    names = "agent, user_id, session_id, auto_anchors_set_by, auto_anchors_channel, updated_by"
+    left = await ch.query_all(
+        f"SELECT namespace, {names} FROM loom.document_rules FINAL ORDER BY namespace"
+    )
+    assert left == [
+        {
+            "namespace": "docs",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "auto_anchors_set_by": "",
+            "auto_anchors_channel": "",
+            "updated_by": "",
+        },
+        {
+            "namespace": "ops",
+            "agent": "agent:bot",
+            "user_id": "bob",
+            "session_id": "s1",
+            "auto_anchors_set_by": "",
+            "auto_anchors_channel": "",
+            "updated_by": "human:bob",
+        },
+    ]
+
+
+async def test_a_repositorys_open_marks_are_read_page_after_page(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import document_marks
+
+    monkeypatch.setattr(document_marks, "_REPO_OPEN_PAGE", 2)
+
+    def mark(namespace: str, uri: str, repo_id: str, **fields: Any) -> dict[str, Any]:
+        return {
+            "org": "acme",
+            "namespace": namespace,
+            "source_uri": uri,
+            "section_key": "s1",
+            "cause": "code",
+            "mark_id": "6f1c3a4e-1b2c-4d5e-8f90-123456789abc",
+            "repo_ids": [repo_id],
+            "worst_state": "changed",
+            "opened_at": AT,
+            "changed_at": AT,
+            "version": 1,
+            **fields,
+        }
+
+    await ch.insert(
+        document_marks.OPEN,
+        [
+            mark("docs", "doc://a.md", "r1"),
+            mark("docs", "doc://b.md", "r1"),
+            mark("ops", "doc://c.md", "r1"),
+            mark("ops", "doc://d.md", "r2"),
+            mark("ops", "doc://e.md", "r1", tombstoned_at=AT),
+        ],
+    )
+    pages = [p async for p in document_marks.open_key_pages("acme", "r1", ch=ch)]  # type: ignore[arg-type]
+    assert pages == [[("docs", "doc://a.md"), ("docs", "doc://b.md")], [("ops", "doc://c.md")]]

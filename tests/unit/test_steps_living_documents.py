@@ -1,16 +1,19 @@
 """Erasure of parse records, anchors and marks: a user's rows go by whole key, with the
 episodes of the open marks that go, a namespace's with it, a completed erasure's
 re-verification counts every table and deletes only what was written before its census,
-and the anchor worker's cursors stop naming an erased document."""
+the user's names go blank where the anchor rules and a repository's documents options
+record them, and the anchor worker's cursors stop naming an erased document."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from server.code.domain.index import repo_documents
 from server.core import ch_params
 from server.erasure.store import steps_living_documents as living_steps
 from tests.unit.ch_fake import RecordingCH
@@ -45,11 +48,18 @@ def _user_ch(
     of_open: list[tuple[str, ...]] = (),  # type: ignore[assignment]
     n: int = 1,
     cursors: list[dict[str, Any]] | None = None,
+    rules: int = 0,
+    setters: list[dict[str, Any]] | None = None,
 ) -> RecordingCH:
-    """A store whose user reads answer these keys and whose counts answer `n`."""
+    """A store whose user reads answer these keys, whose counts answer `n`, whose `rules`
+    rows naming the user stop naming them once rewritten, and whose repositories'
+    documents options name the user as a setter in `setters`."""
     return (
         RecordingCH()
+        .on("FROM loom.document_rules FINAL", [{"n": rules}], times=1)
+        .on("FROM loom.document_rules FINAL", [{"n": 0}])
         .on("SELECT count() AS n", [{"n": n}])
+        .on("JSONExtractString(detail, 'auto_anchors_set_by')", setters or [])
         .on("FROM loom.code_index_state", cursors or [])
         .on("FROM loom.document_parses WHERE", [_row(living_steps.PARSES, k) for k in parses])
         .on("FROM loom.document_anchors WHERE", [_row(living_steps.ANCHORS, k) for k in anchors])
@@ -106,6 +116,43 @@ async def test_a_users_rows_go_by_whole_key(deletes: list[Any]) -> None:
         assert "user_id" not in where
     # an event is a row of its own: the user's go, by the user's spellings
     assert "lowerUTF8(user_id) IN {uids:Array(String)}" in events_where
+
+
+async def test_a_users_names_are_blanked_in_the_rules_rows_that_hold_them(
+    deletes: list[Any],
+) -> None:
+    """A namespace's rules row outlives its setter: the user's identity tuple and the
+    setter names that are theirs go blank, and the rest of the row stays."""
+    ch = _user_ch(rules=1)
+    await living_steps.delete_by_user("acme", ["ada"], ch=ch)
+    (rewrite,) = ch.statements("INSERT INTO loom.document_rules", kind="execute")
+    assert "if(auto_anchors_set_by IN {actors:Array(String)}, ''" in rewrite.sql
+    assert "if(lowerUTF8(user_id) IN {uids:Array(String)}, '-', user_id)" in rewrite.sql
+    assert rewrite.params == {
+        "org": "acme",
+        "uids": ["ada"],
+        "actors": ["human:ada", "human:user:ada", "process:ada"],
+    }
+
+
+async def test_a_users_name_is_blanked_where_a_repository_records_them_as_a_setter(
+    deletes: list[Any],
+) -> None:
+    """A repository's documents options outlive the setter of their switches: the
+    setter's name and client go blank, and the rest of the options stays."""
+    options = repo_documents.Options(
+        auto_anchors=False, auto_anchors_set_by="human:ada", auto_anchors_channel="cli"
+    )
+    held = {"org": "acme", "namespace": "acme-billing", "state_key": "repo_documents"}
+    stored = {**held, "state_value": "on", "detail": options.detail(), "version": 7}
+    ch = _user_ch(setters=[stored])
+    await living_steps.delete_by_user("acme", ["ada"], ch=ch)
+    (read,) = ch.statements("JSONExtractString(detail, 'auto_anchors_set_by')")
+    assert read.params["actors"] == ["human:ada", "human:user:ada", "process:ada"]
+    (row,) = ch.inserted("loom.code_index_state")
+    assert (row["version"], row["state_value"]) == (8, "on")
+    scrubbed = repo_documents.parse(row["detail"])
+    assert scrubbed == dataclasses.replace(options, auto_anchors_set_by="", auto_anchors_channel="")
 
 
 async def test_a_repair_deletes_only_what_was_written_before_the_census(

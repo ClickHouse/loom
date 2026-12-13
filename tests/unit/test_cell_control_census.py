@@ -269,9 +269,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1
     },
     "server/erasure/store/steps_living_documents.py": {
-        ("scrub_anchor_cursors", "DELETE FROM", "{_CURSORS}"): 1
+        ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1
     },
-    "server/erasure/store/steps_principals.py": {("_rewrite", "INSERT INTO", "{table}"): 1},
+    "server/erasure/store/steps_principals.py": {
+        ("rewrite_live_rows", "INSERT INTO", "{table}"): 1
+    },
     # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
     "server/identity/store/instance_transfers.py": {
         ("drop_parts", "DELETE FROM", "{PARTS}"): 1,

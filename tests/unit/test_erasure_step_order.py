@@ -85,16 +85,17 @@ _CODE_LINKS = (
 )
 
 # The parse records, anchors and marks, lightweight deletes: a user's by whole key.
-_LIVING_DOCUMENTS = (
-    "living_documents.delete",
-    (
-        (L, "loom.document_parses"),
-        (L, "loom.document_anchors"),
-        (L, "loom.document_open_marks"),
-        (L, "loom.document_marks"),
-        (L, "loom.document_mark_events"),
-    ),
+# A namespace's anchor rules go with it; a user erasure rewrites the rules rows that
+# name the user.
+_LIVING_TABLES = (
+    (L, "loom.document_parses"),
+    (L, "loom.document_anchors"),
+    (L, "loom.document_open_marks"),
+    (L, "loom.document_marks"),
+    (L, "loom.document_mark_events"),
 )
+_LIVING_DOCUMENTS_USER = ("living_documents.delete", (*_LIVING_TABLES, ("OTHER", "INSERT")))
+_LIVING_DOCUMENTS_NS = ("living_documents.delete", (*_LIVING_TABLES, (L, "loom.document_rules")))
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).
@@ -200,7 +201,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.documents"),
         ),
     ),
-    _LIVING_DOCUMENTS,
+    _LIVING_DOCUMENTS_NS,
     (
         "conversations.tombstone",
         (
@@ -453,7 +454,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.documents"),
         ),
     ),
-    _LIVING_DOCUMENTS,
+    _LIVING_DOCUMENTS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (

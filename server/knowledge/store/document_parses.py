@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
+from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
@@ -249,6 +250,28 @@ async def currency(
         "keys",
     )
     return {(str(r["namespace"]), str(r["source_uri"])): cast(Currency, r) for r in rows}
+
+
+async def scoped_page(
+    org: str,
+    repo_id: str,
+    after: tuple[str, str] | None,
+    *,
+    batch: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """Up to `batch` (namespace, source_uri) keys after `after` whose live record has
+    `repo_id` in its scope, in key order."""
+    since = (
+        f" AND {after_key_sql(('namespace', 'source_uri'), ('String', 'String'))}" if after else ""
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}}{since}"
+        " AND has(repo_ids, {rid:String}) AND tombstoned_at IS NULL"
+        " ORDER BY namespace, source_uri LIMIT {batch:UInt32}",
+        {"org": org, "rid": repo_id, "batch": int(batch), **after_key_params(after or ())},
+    )
+    return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
 
 
 def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:

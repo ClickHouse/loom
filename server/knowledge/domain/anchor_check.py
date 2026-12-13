@@ -95,6 +95,7 @@ class PassDetail:
     scanned_until_ns: int = 0  # the dirty probe's watermark
     backlog: bool = False  # baselines or catch-up the repository's slice did not finish
     fingerprint_version: str = ""  # the fingerprint rules the baselines used
+    body_marks: str = ""  # the option the open marks' stored flags follow; '' the default
     pending_swept_at: str = ""  # last expiry of automatic pending names
 
     EMPTY: ClassVar[PassDetail]

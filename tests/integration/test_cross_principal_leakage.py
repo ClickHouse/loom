@@ -5258,6 +5258,64 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
     assert body["repositories"] == []
 
 
+def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_unknown_one(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """`namespace.register` with `document_repo` and `knowledge.source.add` and `update`
+    with `repo` refuse a repository the caller cannot read in the words an unknown one
+    draws, and change nothing; `namespace.get` serves its name only to a reader."""
+    from tests.integration._sources import CONFIG, NAME, seed_source
+
+    r, base = anchored_repo, control_plane_url
+    ns = f"docs-{uuid.uuid4().hex[:6]}"
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["admin"], subject="reader"
+    )
+    admin = mint_test_token(org=r.org, namespaces=[ns], roles=["admin"], subject="admin")
+    at = {"org": r.org, "namespace": ns}
+
+    def refused(op: str, body: dict[str, Any], field: str) -> None:
+        details = []
+        for ref in (r.name, "acme/nothing"):
+            out = _post(base, admin, op, {**body, field: ref})
+            assert out.status_code == 422, out.text[:300]
+            details.append(json.loads(json.dumps(out.json()["detail"]).replace(ref, "<ref>")))
+        assert details[0] == details[1], details
+        assert "is unknown to this server, or you cannot read it" in details[0]["message"]
+
+    # namespace.register: the reader sets the rules; the admin's call names it in vain.
+    register = {**at, "owner_email": "reader@example.com"}
+    out = _post(base, reader, "namespace.register", {**register, "document_repo": r.name})
+    assert out.status_code == 200, out.text[:300]
+    assert out.json()["document_rules"]["document_repo_name"] == r.name
+    refused("namespace.register", {**register, "document_auto_anchors": False}, "document_repo")
+    rules = {
+        who: _post(base, token, "namespace.get", at).json()["document_rules"]
+        for who, token in (("reader", reader), ("admin", admin))
+    }
+    assert (rules["reader"]["document_repo"], rules["reader"]["document_repo_name"]) == (
+        r.rid,
+        r.name,
+    )
+    assert rules["admin"]["document_repo_name"] == ""
+    assert rules["admin"]["document_auto_anchors"] is True  # the refused call set nothing
+
+    # knowledge.source.add: past the repository, the reader's add reaches the probe.
+    add = {**at, "name": "decks", "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    probed = _post(base, reader, "knowledge.source.add", {**add, "repo": r.name})
+    assert probed.json()["detail"]["code"] == "CREDENTIAL_REFUSED", probed.text[:300]
+    refused("knowledge.source.add", add, "repo")
+
+    # knowledge.source.update: the reader's update stores the id; the admin's keeps it.
+    seed_source(ch_client, r.org, ns)
+    named = {**at, "name": NAME}
+    moved = _post(base, reader, "knowledge.source.update", {**named, "repo": r.name})
+    assert moved.status_code == 200 and moved.json()["repo"] == r.rid, moved.text[:300]
+    refused("knowledge.source.update", named, "repo")
+    listed = _post(base, admin, "knowledge.source.list", at).json()["sources"]
+    assert [s["repo"] for s in listed if s["name"] == NAME] == [r.rid]
+
+
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
 
 _SCOPE_SETTING = "memory_search_default_namespace_scope"

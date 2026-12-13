@@ -23,7 +23,7 @@ from pydantic import (
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
-from server.knowledge.api.models_anchors import AnchorOut, AnchorWarningOut
+from server.knowledge.api.models_anchors import AnchorOut, AnchorWarningOut, AutomaticOut
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
@@ -805,15 +805,18 @@ class KnowledgeOutlineOutput(BaseModel):
     document_anchors: list[AnchorOut] = Field(default_factory=list)
     # What is wrong with the anchors the document's last write declared.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
-    # Where the repository scope comes from: the namespace's repository (`trunk`), a
-    # `repo:` tag (`tag`), the `loom-repo:` frontmatter (`frontmatter`) or none (`none`);
-    # `default` (a namespace's default repository) is reserved, not served yet.
+    # Where the document's repository scope comes from: its namespace's repository
+    # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
+    # namespace's default repository (`default`), or none (`none`).
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)
     # True when the anchors were recorded from the document's current text; False while
     # its parse is behind, or for a document read from a source.
     anchors_current: bool = False
+    # Whether the names the document writes as code become anchors and what turned them
+    # off, for a caller who reads every repository of its scope; None otherwise.
+    automatic: AutomaticOut | None = None
 
 
 class KnowledgeSynthesizeInput(BaseModel):
@@ -1228,7 +1231,7 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags). Leaves chunk
+    """Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk
     embeddings and stored context alone unless reindex=True. To change content, use
     knowledge.upsert; to rename the URI, delete + re-add — source_uri is
     the stable identifier the agent cites and isn't editable.
@@ -1245,6 +1248,10 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     description: str | None = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
     tags: list[str] | None = None
+    # Whether names this document writes as code become anchors where its repository and
+    # namespace allow them; false turns them off for this document until set true again,
+    # through every later write and sync. None leaves it unchanged.
+    auto_anchors: bool | None = None
     # When True, rewrite every chunk with the new title + description in its
     # context (re-embedded, re-scored by the lexical leg), routed through the upsert
     # flow for identical supersession semantics (same content, fresh chunks). It runs
@@ -1259,8 +1266,8 @@ class KnowledgeUpdateMetadataInput(BaseModel):
 
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
-    # True when the title, description or tags changed; a reindex's rewrite shows in
-    # chunks_reindexed.
+    # True when the title, description, tags or automatic-anchor switch changed; a
+    # reindex's rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1268,6 +1275,8 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     description: str = ""
     # The document's tags after the call.
     tags: list[str] = Field(default_factory=list)
+    # The document's automatic-anchor switch after the call.
+    auto_anchors: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
 

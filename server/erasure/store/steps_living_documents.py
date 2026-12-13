@@ -11,7 +11,9 @@ deleted open mark go with it. The documents a user's rows belonged to are return
 the caller to have them parsed again. A repair after a completed erasure (`before`)
 deletes only the versions written before its census, of every writer, so FINAL serves a
 key's version written since and never an older one. Both steps rewrite the anchor
-worker's cursors that name an erased document.
+worker's cursors that name an erased document. A namespace's anchor rules
+(`loom.document_rules`) go with it; a user's name is blanked where a rules row or a
+repository's documents options record them as a setter.
 """
 
 from __future__ import annotations
@@ -21,13 +23,15 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.code.domain.index import repo_documents
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import delete_scoped, ns_list_predicate, run_lightweight_delete
-from server.erasure.store.predicates import NS_EQ
+from server.erasure.store.predicates import NS_EQ, label_actors
+from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
 from server.knowledge.domain.anchor_check import CURSOR_NS
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
@@ -37,6 +41,8 @@ OPEN_MARKS, MARKS, MARK_EVENTS = (
     "loom.document_mark_events",
 )
 LIVING_TABLES = (PARSES, ANCHORS, OPEN_MARKS, MARKS, MARK_EVENTS)
+# a namespace's anchor rules: configuration with its setters' names, no document text
+RULES = "loom.document_rules"
 # each keyed table's ORDER BY after `org`; the events are rows of their own, not versions
 SORT_KEYS: dict[str, tuple[str, ...]] = {
     PARSES: ("namespace", "source_uri"),
@@ -51,7 +57,7 @@ SORT_KEYS: dict[str, tuple[str, ...]] = {
     OPEN_MARKS: ("namespace", "source_uri", "section_key", "cause"),
     MARKS: ("namespace", "source_uri", "cause", "mark_id"),
 }
-_CURSORS = "loom.code_index_state"
+_INDEX_STATE = "loom.code_index_state"
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
 # the token gave it
 _USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
@@ -79,7 +85,7 @@ async def delete_by_namespace(
     if before is not None:
         params["cut"] = before
     n = 0
-    for table in LIVING_TABLES:
+    for table in (*LIVING_TABLES, RULES):
         where = NS_EQ if before is None else f"{NS_EQ} AND {_before(table)}"
         n += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
     namespaces = {namespace} if isinstance(namespace, str) else set(namespace)
@@ -112,7 +118,8 @@ async def delete_by_user(
     user id, lower-cased), whole, with the episodes of the open marks deleted and the
     user's mark events; with `before`, only the versions (and events) written before that
     time. The rows deleted and the (namespace, source_uri) of every document whose rows
-    went. The anchor worker's cursors naming those documents are rewritten."""
+    went. The anchor worker's cursors naming those documents are rewritten, and the
+    rules and repository options that name the user as a setter."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uids": list(spellings)}
     keyed: dict[str, Any] = {"org": org}
@@ -138,7 +145,57 @@ async def delete_by_user(
     touched |= {_document(OPEN_MARKS, k) for k in open_keys}
     touched |= {_document(MARKS, k) for k in episodes}
     await scrub_anchor_cursors(org, set(), touched, ch=ch)
+    await scrub_rules(org, spellings, ch=ch)
+    await scrub_repository_setters(org, spellings, ch=ch)
     return n, touched
+
+
+async def scrub_rules(org: str, spellings: Sequence[str], *, ch: _CHClient | None = None) -> int:
+    """Rewrite the anchor rules rows that name the user, as the last setter's identity or
+    as the setter of a switch, with those names blank. The rows rewritten."""
+    params = {"org": org, "uids": list(spellings), "actors": label_actors(spellings)}
+    user = _USER_IN
+    set_by = "auto_anchors_set_by IN {actors:Array(String)}"
+    updated_by = "updated_by IN {actors:Array(String)}"
+    return await rewrite_live_rows(
+        RULES,
+        f"org = {{org:String}} AND ({user} OR {set_by} OR {updated_by})",
+        f"if({user}, '-', agent) AS agent, if({user}, '-', user_id) AS user_id,"
+        f" if({user}, '-', session_id) AS session_id,"
+        f" if({set_by}, '', auto_anchors_set_by) AS auto_anchors_set_by,"
+        f" if({set_by}, '', auto_anchors_channel) AS auto_anchors_channel,"
+        f" if({updated_by}, '', updated_by) AS updated_by, {NEW_VERSION} AS version",
+        params,
+        ch or _default_client(),
+    )
+
+
+async def scrub_repository_setters(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Rewrite the documents options of the org's repositories (`repo_documents` rows in
+    `loom.code_index_state`) whose automatic-anchor switches the user set last, with the
+    setter's name and client blank and the rest of the options kept. The rows
+    rewritten."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT * FROM {_INDEX_STATE} FINAL"
+        " WHERE org = {org:String} AND state_key = {key:String}"
+        " AND JSONExtractString(detail, 'auto_anchors_set_by') IN {actors:Array(String)}",
+        {"org": org, "key": repo_documents.STATE_KEY, "actors": label_actors(spellings)},
+    )
+    unset = {"auto_anchors_set_by": "", "auto_anchors_channel": ""}
+    scrubbed = [
+        {
+            **r,
+            "detail": json.dumps(json.loads(str(r["detail"])) | unset, sort_keys=True),
+            "version": int(r["version"]) + 1,
+        }
+        for r in rows
+    ]
+    if scrubbed:
+        await ch.insert(_INDEX_STATE, scrubbed)
+    return len(scrubbed)
 
 
 def _document(table: str, key: tuple[str, ...]) -> tuple[str, str]:
@@ -202,7 +259,7 @@ async def scrub_anchor_cursors(
     document, and a tombstone purge cursor that names one, go whole."""
     ch = ch or _default_client()
     rows = await ch.query_all(
-        f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL"
+        f"SELECT state_key, state_value, version FROM {_INDEX_STATE} FINAL"
         " WHERE org = '' AND namespace = {ns:String} AND state_value != ''"
         " AND (state_key = {rec:String} OR startsWith(state_key, {seen:String})"
         " OR startsWith(state_key, {retry:String}) OR startsWith(state_key, {focus:String})"
@@ -228,7 +285,7 @@ async def scrub_anchor_cursors(
         version += 1  # past the current one; a cursor scrubbed to '' goes whole
         if value:
             await ch.insert(
-                _CURSORS,
+                _INDEX_STATE,
                 [
                     {
                         "org": "",
@@ -241,7 +298,7 @@ async def scrub_anchor_cursors(
                 ],
             )
         await ch.execute(
-            f"DELETE FROM {_CURSORS} WHERE org = '' AND namespace = {{ns:String}}"
+            f"DELETE FROM {_INDEX_STATE} WHERE org = '' AND namespace = {{ns:String}}"
             " AND state_key = {key:String} AND version < {v:UInt64}"
             " SETTINGS lightweight_deletes_sync = 2",
             params={"ns": CURSOR_NS, "key": key, "v": version},
@@ -249,10 +306,13 @@ async def scrub_anchor_cursors(
 
 
 def _cursor_scrubbed(key: str, data: Any, erased: Callable[[str, str], bool]) -> str | None:
-    """The cursor's value without the erased documents, '' for a focus item left empty
-    or a purge cursor that names one, None when it names none of them."""
+    """The cursor's value without the erased documents, '' for a focus item left empty,
+    the focus item of an erased namespace or a purge cursor that names one, None when it
+    names none of them."""
     if not isinstance(data, dict):
         return None
+    if key.startswith("focus/") and erased(str(data.get("namespace") or ""), ""):
+        return ""
     if key.startswith("purge/"):
         named = SORT_KEYS[key.split("/", 2)[1]]
         at = data.get("after")
@@ -272,7 +332,7 @@ def _cursor_scrubbed(key: str, data: Any, erased: Callable[[str, str], bool]) ->
         return None
     if key.startswith("seen/") and len(after) == 5 and erased(after[2], after[3]):
         return json.dumps({**data, "after": [after[0], after[1], after[2], "", ""]})
-    if key.startswith("reconcile/") and len(after) == 2 and erased(after[0], after[1]):
+    if key.startswith(("reconcile/", "focus/")) and len(after) == 2 and erased(*after):
         return json.dumps({**data, "after": [after[0], ""]})
     return None
 

@@ -541,6 +541,7 @@ def _version_rows(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     text: _Embedded,
     *,
+    prior: DocumentRow | None,
     plan: _Plan,
     version: int,
     original: _Original,
@@ -548,14 +549,15 @@ def _version_rows(
     now: datetime,
     access_json: str = "",
 ) -> tuple[DocumentInsertRow, list[ChunkInsertRow]]:
-    """One document version's row and its chunk rows, which all record the version, the
-    plan's revision and its author."""
+    """One document version's row over `prior` (None for a new address) and its chunk
+    rows, which all record the version, the plan's revision and its author."""
     metadata = json.dumps(body.metadata, sort_keys=True)
     blob_path, blob_size, blob_content_type, original_filename = original
     # The builder sets every loom.documents column, content_sha256 included so
     # cross-URI dedup can match.
     doc_row = documents_repo.build_document_row(
         **plan.author,
+        prior=prior,
         org=org,
         namespace=namespace,
         source_uri=body.source_uri,
@@ -722,6 +724,7 @@ async def commit_text(
         ns,
         body,
         p.text,
+        prior=head,
         plan=plan,
         # Stamped under the claim, once embedded: a version is the clock when its chunks
         # are written, which a delete's orphan age measures (`_retire_orphans`).
@@ -1134,16 +1137,23 @@ def _not_found(input: KnowledgeUpdateMetadataInput) -> Exception:
 
 
 def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[str, Any], bool]:
-    """The title, description and tags the edit leaves on `row` (None keeps the stored
-    one), and whether any changed. A change of a sync-written document's `source:*` tags
-    is refused (`_require_source_tags_kept`)."""
+    """The title, description, tags and automatic-anchor switch the edit leaves on `row`
+    (None keeps the stored one), and whether any changed. A change of a sync-written
+    document's `source:*` tags is refused (`_require_source_tags_kept`)."""
+    off = row.auto_anchors_off if input.auto_anchors is None else int(not input.auto_anchors)
     edited: dict[str, Any] = {
         "title": row.title if input.title is None else input.title,
         "description": row.description if input.description is None else input.description,
         "tags": list(row.tags if input.tags is None else input.tags),
+        "auto_anchors_off": off,
     }
     _require_source_tags_kept(row, writer_actor(), row.actor, edited["tags"])
-    stored = {"title": row.title, "description": row.description, "tags": list(row.tags)}
+    stored = {
+        "title": row.title,
+        "description": row.description,
+        "tags": list(row.tags),
+        "auto_anchors_off": row.auto_anchors_off,
+    }
     return edited, edited != stored
 
 
@@ -1270,6 +1280,7 @@ def _metadata_settled(
         title=live.title,
         description=live.description,
         tags=list(live.tags),
+        auto_anchors=not live.auto_anchors_off,
         chunks_reindexed=0,
         outcome=settled.outcome,
         revision=settled.live.revision,
@@ -1313,6 +1324,7 @@ async def handle_knowledge_update_metadata(
         title=edit.edited["title"],
         description=edit.edited["description"],
         tags=edit.edited["tags"],
+        auto_anchors=not edit.edited["auto_anchors_off"],
         chunks_reindexed=0 if reindexed is None else reindexed.chunks_superseded,
         outcome="updated",
         revision=edit.live.revision if reindexed is None else reindexed.revision,
@@ -1601,6 +1613,7 @@ def _bulk_version(
         b.input.namespace,
         entry,
         text,
+        prior=head,
         plan=plan,
         # Stamped under the claims, once embedded, as a single write's.
         version=documents_repo.version_past(over),

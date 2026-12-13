@@ -283,6 +283,28 @@ the Markdown files of the same fetch, so a commit that changes code and the docu
 describing it marks nothing. A pass that has not caught up within ten minutes no longer
 holds it back. With the option off the worker follows at once.
 
+#### Automatic anchors, exclusions and body-only changes
+
+The same call holds three switches for every document the repository scopes, in its own
+documents and in any namespace's (each one left out of the call keeps its value):
+
+- `auto_anchors`: whether names the documents write as code become anchors (default
+  on).
+- `auto_anchor_exclude`: up to 20 globs of documents whose names never become anchors,
+  matched against the file's path in the repository, else the document's address. The
+  default leaves out changelogs, release notes and decision records: `CHANGELOG*`,
+  `HISTORY*`, `RELEASE*`, `**/release-notes/**`, `**/adr/**`, `**/adrs/**`,
+  `**/decisions/**`. An excluded document keeps its explicit anchors, and its file
+  anchors mark only when the file moves or goes.
+- `body_marks`: how a change to a definition's body alone marks a section. `demote`
+  (the default) ranks the section below fresh ones; `label` lists and labels it and sorts
+  it last without demoting it.
+
+A changed switch or exclusion list records who changed it; the anchors it turns off are
+removed within a pass or two of the worker, and their open marks close in that person's
+name. `code.repos` serves the three in `documents`, and the answer echoes the stored
+values beside the `previous_*` ones.
+
 `loom workers status` lists each repository under the worker with its last pass: the
 commit checked, how far it trails the indexed head, the marks raised and cleared, how
 many anchors were measured from the head because a history rewrite removed the commit

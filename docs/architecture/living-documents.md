@@ -86,10 +86,83 @@ a memory's marker): the repository documents mirror reads `AGENTS.md` and `CLAUD
 and the writer cannot drop those markers without breaking the instruction sync.
 
 The repository scope is the first level that applies: the trunk the document's
-namespace is, then its `repo:` tags, then its `loom-repo:` value. A well-formed
-`loom-repo:` value keeps the frontmatter level even when no repository resolves from it,
-so its anchors are stored refused (`resolvable = 0`, `repository_unknown`) and the
-writer's warning is the one an unreadable repository draws.
+namespace is, then its `repo:` tags, then its `loom-repo:` value, then its namespace's
+default repository (`document_repo` in `loom.document_rules`, level `default`). A
+well-formed `loom-repo:` value keeps the frontmatter level even when no repository
+resolves from it, so its anchors are stored refused (`resolvable = 0`,
+`repository_unknown`) and the writer's warning is the one an unreadable repository draws.
+A default the namespace's administrator set resolves for a write without a principal as
+well (`anchoring.worker_reads`), since the administrator chose it for every document
+there. A document source's `repo` setting tags its copies `repo:<id>`; a changed setting
+retags the live copies over the next sync turns (`source_retag`), their text untouched,
+and a retag left unfinished is taken up by the next turn whatever the setting says by
+then.
+
+### Automatic anchors and where they are turned off
+
+In a document with a repository scope, each name a section writes as code is an
+automatic anchor candidate (`channel = automatic`): the first 64 per section go to
+resolution and the first 16 that resolve to one definition are kept, a file anchor of the
+section or the document naming the file breaking a tie. A name no definition names, while
+the index trails the fetched tip or when the name is qualified, is stored `pending` in a
+slot left of the 16 and resolved by the follow leg once the index has it; a name several
+definitions match gets no row. An automatic pending name expires after
+`memory_code_links_pending_days`. A writer who
+cannot read a repository gets no automatic row in it. A file anchor's `cited_names` leaves
+out the names its section anchors as symbols, explicitly or automatically, and it tracks
+them only while automatic anchors are on. A document keeps at most 4,000 rows; past that,
+per-section rows of document-level files go first, then automatic rows of the last
+sections, and the record says `limit_exceeded` until a parse that finds every section
+again leaves none out.
+
+Automatic anchors are on only when every level allows them, checked from the widest
+(`anchor_grammar.auto_policy`): a scope repository's `auto_anchors` switch and its
+`auto_anchor_exclude` globs (matched against a repository file's path, else the
+document's address; the default list holds changelogs, release notes and decision
+records), the namespace's `document_auto_anchors`, the document's own switch
+(`update_metadata.auto_anchors`, stored as `documents.auto_anchors_off`, carried by every
+later text write and sync as a sticky column), its `loom-auto-anchors:` frontmatter, and
+a `<!-- loom:auto-anchors off -->` marker, which turns off the section it sits in (the
+whole document above the first heading). Explicit anchors hold at every level.
+
+What decides a parse beside the text is the record's `rules_digest`
+(`AnchorRules.digest()`: the default repository, the namespace switch and the indexed
+scope repositories' switches and exclusions) and its `inputs_sha256` (the `repo:` tags and
+the document's switch). A setter stores the switch with who set it and asks the reconcile
+leg to re-parse the documents it covers first (a focus item for the namespace or the
+repository's scope). The re-parse removes automatic rows and closes their parts with
+`auto_anchors_off` in the name of that setter; a file anchor that stops tracking is
+re-anchored with the same cause. A switch is not a new declaration: the names a section's
+file anchor tracks are found again in its own repository where the writer reads it, and
+where they do not (the reconcile leg reads only what a worker's write may), the anchor
+stops tracking if the switch turned automatic anchors off and is otherwise kept as it is,
+as are the automatic rows in that repository. A record parsed before automatic anchors
+(parse version 1) is parsed again in every section. A repository's `body_marks` option is
+not in the digest: it decides only the stored `demotes` and `sorts_last` flags of open
+marks, which every mark write reads (`mark_writes.body_marks_of`, reused for 60 s) and the
+follow leg rewrites under the documents' claims (`body_marks_refresh`, a page of 10,000
+documents at a time) once a changed option is three minutes old, so no write still
+serving the old one from its cache comes after the rewrite.
+
+The record's `auto_anchors` says the automatic anchors were found: they are on and the
+writer read an index of the scope, or the previous record found them in the same scope (a
+writer who reads none cannot tell). Until a record says so, the next parse whose writer
+reads an index finds every section again, and what that changes in the derived rows and
+the file anchors' tracking where the text and the scope stand closes no part and raises no
+mark; a declaration the write removed or resolved again keeps its cause. The same holds
+after a record of parse version 1 or one written with automatic anchors off. Before a
+repository's first index no automatic anchor of the documents it scopes exists; the index
+changes their rules digest, and the reconcile leg finds them, or, where it reads no scope
+repository (a `loom-repo:` key, a person's `repo:` tag), the next text write of a reader
+does. A scope repository indexed after another one is searched for automatic anchors only
+in the sections that change from then on.
+
+The outline serves `automatic` (whether automatic anchors are on under the rules now,
+the first level that turned them off and the sections a marker in the current text turns
+off) only to a caller who reads every repository of the scope; anyone else is answered
+as for a scope with no repository. A file anchor that follows no names reads
+`coverage_only = auto_off` for that caller, and for a reader where `automatic` says they
+are off or a marker turns off its section; elsewhere a reader sees `file_no_names`.
 
 ### Resolution
 
@@ -128,11 +201,19 @@ text hash did not change keeps its row untouched, whoever writes, unless resolut
 decides something else about it; a renamed heading versions only the row's section path.
 A changed section's rows are anchored again at the head, a definition that moved
 tombstones its old place, and a removed declaration or section tombstones its rows with
-the cause. A followed symbol the changed section still cites whose definition is gone,
-or now ambiguous, keeps its place and its follow state and is checked at its own
-repository's commit: `missing`, or `unresolved` when ambiguous. Every new version lands
-past the one read, tombstones included, and carries the actor of the write or delete
-that wrote it.
+the cause; a per-section row of a document-level file anchor goes with that anchor's
+declaration. A section whose explicit declarations or `auto-anchors off` marker changed
+is found again too, since its text hash reads neither: the previous markers are read
+from the text the record was parsed from (the new text when it is the same, else the
+revision the write replaced), and a write that has neither finds every section again.
+A followed symbol the changed section still cites whose definition is gone, or now
+ambiguous, keeps its place and its follow state and is checked at its own repository's
+commit: `missing`, or `unresolved` when ambiguous. An automatic anchor followed once
+whose changed section still names it, while no one definition matches any more, is
+judged in its own repository the same way (`ambiguous` when several definitions there
+match); a writer who cannot read that repository tombstones it, as any derived row of
+theirs in a changed section. Every new version lands past the one read, tombstones
+included, and carries the actor of the write or delete that wrote it.
 
 A metadata-only write in an unchanged scope plans nothing: when the record is current
 for the title and text (`content_sha256` hashes both) and holds the same parse version,
@@ -359,7 +440,10 @@ reconcile backlog never delays the follow:
   org's trunk code namespaces first. This is the upgrade backfill, the catch-up of writes
   no effects followed (a previous build's, or one a crash cut), and the effect of a rules
   change. An erasure and the Postgres delivery worker ask for documents to be parsed early
-  through focus items (`anchor_reconcile.focus`).
+  through focus items (`anchor_reconcile.focus`). A setter asks for its namespace's or
+  repository's documents, a page per turn read with sequential consistency, since a
+  replica that has the item may not yet have the rules stored before it. An item of a
+  kind the build does not know is left for the build that wrote it.
 
 One worker process runs both legs for the whole deployment: raise
 `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` when `loom workers status` shows repositories
