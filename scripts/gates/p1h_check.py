@@ -391,8 +391,9 @@ def check_cache(
     its start: a replica that holds its graphs misses once on each part whose graph it
     loads, so its misses stay within the graph parts it holds now plus `churn`, the parts
     with a graph the window's part events name (CHURN); one that drops graphs misses again
-    on each read. The bytes a cache holds are recorded, not judged: a loaded graph weighs
-    more than its bytes on disk, and the graph of an outdated part stays held until
+    on each read. A replica that holds graph parts and has no read since its start leaves
+    the check not measured. The bytes a cache holds are recorded, not judged: a loaded graph
+    weighs more than its bytes on disk, and the graph of an outdated part stays held until
     ClickHouse removes the part."""
     lines = []
     ready = 0
@@ -405,6 +406,7 @@ def check_cache(
         )
     memory = MEMORY_INDEX in states
     over = []
+    unread = []
     for r in replicas:
         loads = r.graph_parts + churn
         misses = r.search_misses + r.build_misses
@@ -419,6 +421,8 @@ def check_cache(
         )
         if misses > loads:
             over.append(f"{r.name} (misses {misses:,} > {loads:,} loads)")
+        if r.graph_parts and not r.searches + r.build_reads:
+            unread.append(f"{r.name} (no read {'since its start' if since else 'in the window'})")
     too_small = [
         (spec, s)
         for spec, rows in states.items()
@@ -439,10 +443,12 @@ def check_cache(
     )
     if over:
         lines.append(f"over: {', '.join(over)}")
+    if unread:
+        lines.append(f"not measured: {', '.join(unread)}")
     if over or too_small:
         return Check(CACHE, FAIL, lines)
     reads = sum(r.searches + r.build_reads for r in replicas)
-    return Check(CACHE, PASS if ready and reads else UNMEASURED, lines)
+    return Check(CACHE, PASS if ready and reads and not unread else UNMEASURED, lines)
 
 
 # (d)

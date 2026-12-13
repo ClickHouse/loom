@@ -759,7 +759,8 @@ uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job 
 misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
 it holds plus the parts with a graph that the window's part events name; one whose cache
 drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
-each replica's reads from its start, and says so for one that started within the window. The
+each replica's reads from its start, and says so for one that started within the window; a
+replica that holds graph parts and has no read since its start leaves (c) not measured. The
 bytes each cache holds are printed, not judged: a loaded graph weighs more than its bytes on
 disk, and an outdated part's graph stays held until ClickHouse removes the part. The build's
 `cache_too_small` check counts the bytes on disk, so it can call ready a graph the cache
@@ -772,10 +773,10 @@ than that, the window's end is reported as unknown.
 
 The logs are read over the last 24 hours (`--hours`). The tool exits 0 when every check
 passed or was recorded, 1 when one failed, and 2 when one could not be measured: nothing to
-judge in the window (no ready index, no merge into 51,100 rows, no read of a graph), no
-`--prometheus` for (d) or a Prometheus that did not answer, or a read that failed. A failed
-(b) means the cell's merges cost other than the measured law: size the cell's ClickHouse
-from the figures it printed before turning the memory index on.
+judge in the window (no ready index, no merge into 51,100 rows, no read on a replica that
+holds graphs), no `--prometheus` for (d) or a Prometheus that did not answer, or a read that
+failed. A failed (b) means the cell's merges cost other than the measured law: size the
+cell's ClickHouse from the figures it printed before turning the memory index on.
 
 ### Log retention
 

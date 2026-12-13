@@ -233,10 +233,10 @@ def test_the_memory_build_reads_count_in_the_whole_check() -> None:
 
 def test_the_bytes_a_cache_holds_are_recorded_not_judged() -> None:
     # a loaded graph outweighs its bytes on disk: a full cache missing once a part passes
-    full = replica("r1", cache_bytes=50 << 20, held_bytes=51 << 20, graph_parts=1, search_misses=1)
+    full = replica("r1", cache_bytes=50 << 20, held_bytes=49 << 20, graph_parts=1, search_misses=1)
     check = p1h.check_cache([full], churn=0, states={DOCUMENT_INDEX: [ready()]}, hours=24)
     assert check.verdict == p1h.PASS
-    assert any("cache 50.0 MiB, held 51.0 MiB" in line for line in check.lines)
+    assert any("cache 50.0 MiB, held 49.0 MiB" in line for line in check.lines)
 
 
 def test_a_replica_started_in_the_window_says_its_reads_count_from_its_start() -> None:
@@ -245,6 +245,22 @@ def test_a_replica_started_in_the_window_says_its_reads_count_from_its_start() -
     r1, r2 = (next(line for line in check.lines if line.startswith(f"{r}:")) for r in ("r1", "r2"))
     assert "since its start 2.0 h ago, document searches" in r1
     assert "since its start" not in r2
+
+
+@pytest.mark.parametrize(
+    ("up_s", "unread"),
+    [(600, "r2 (no read since its start)"), (2 * 86_400, "r2 (no read in the window)")],
+)
+def test_a_replica_with_graphs_and_no_read_leaves_cache_not_measured(
+    up_s: int, unread: str
+) -> None:
+    replicas = [replica("r1"), replica("r2", up_s=up_s, searches=0, search_misses=0)]
+    check = p1h.check_cache(replicas, churn=0, states={DOCUMENT_INDEX: [ready()]}, hours=24)
+    assert check.verdict == p1h.UNMEASURED
+    assert check.lines[-1] == f"not measured: {unread}"
+    without_graphs = [replica("r1"), replica("r2", graph_parts=0, searches=0, search_misses=0)]
+    check = p1h.check_cache(without_graphs, churn=0, states={DOCUMENT_INDEX: [ready()]}, hours=24)
+    assert check.verdict == p1h.PASS
 
 
 @pytest.mark.parametrize(
@@ -546,6 +562,20 @@ def test_the_reads_before_a_replica_started_leave_its_misses_and_keep_their_cpu(
     out = capsys.readouterr().out
     assert "held 512.0 MiB; since its start 2.0 h ago, document searches 40, misses 4;" in out
     assert "build statements 100.0 CPU-s a day" in out
+
+
+def test_a_replica_restarted_after_missing_on_every_read_is_not_measured(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeCH()
+    # r2 missed on every search, then started 10 minutes ago and has not been read since
+    fake.up_s["r2"] = 600
+    fake.reads = [r for r in fake.reads if r["replica"] != "r2"]
+    fake.reads.append(read("r2", 0, 400, 400, since_start=0))
+    assert p1h.main(["--documents"], ch=fake) == 2
+    out = capsys.readouterr().out
+    assert "(c) cache fit: NOT MEASURED" in out
+    assert "not measured: r2 (no read since its start)" in out
 
 
 def test_the_refused_orgs_that_cannot_be_read_leave_freshness_counted(
