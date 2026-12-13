@@ -959,8 +959,8 @@ in.
   reason, tool, path, lines, the answer's op and trace, and what it follows)
   in the session's spool in $TMPDIR (lib/code-events.mjs). A detached
   loom-code-events-flush posts a spool to code.hook_events at 20 lines, a
-  minute after its last post, at Stop and SessionEnd, and once it has been
-  idle ten minutes. A line leaves the spool only once the server stored or
+  minute after its last post, at Stop and SessionEnd unless the session is
+  off the record, and once it has been idle ten minutes. A line leaves the spool only once the server stored or
   refused it: after a 404 the spool waits an hour, a chunk that got no
   answer, a 408, 429 or 5xx is posted again unchanged, and a line older than
   seven days is dropped. Under Codex, Cursor and Copilot CLI, whose MCP calls

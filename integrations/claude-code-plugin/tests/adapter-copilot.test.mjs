@@ -291,10 +291,21 @@ test("in an indexed checkout Copilot's view of a file, rg and a bash read in an 
   }
 });
 
-test("a Copilot session off the record is neither judged nor recorded", async () => {
-  const session = await indexedSession({ "/v1/code.outline": outlineAt });
+test("a Copilot session off the record is neither judged nor recorded, and its end posts no event", async () => {
+  const session = await indexedSession({
+    "/v1/code.outline": outlineAt,
+    "/v1/code.hook_events": () => ({ accepted: 1 }),
+  });
   try {
     const { dir, tmp } = session;
+    const view = await session.run(["PreToolUse", "copilot"], payload("copilot", "view", dir));
+    assert.deepEqual([view.status, view.stdout], [0, `${ALLOW_OUTPUT}\n`]);
+    const before = session.spooled();
+    assert.deepEqual(
+      before.map((l) => l.ev.tool),
+      ["view"],
+      "a view before the session went off",
+    );
     const bash = payload("copilot", "bash", dir);
     // The record is keyed by the session: Copilot's preToolUse payload has no session_id.
     assert.equal(bash.session_id, undefined);
@@ -306,7 +317,12 @@ test("a Copilot session off the record is neither judged nor recorded", async ()
     });
     const r = await session.run(["PreToolUse", "copilot"], bash);
     assert.deepEqual([r.status, r.stdout, r.stderr], [0, `${ALLOW_OUTPUT}\n`, ""]);
-    assert.deepEqual([session.seen, session.spooled()], [[], []], "the index is not asked and nothing is recorded");
+    assert.deepEqual([session.seen, session.spooled()], [[], before], "the index is not asked and nothing is recorded");
+    session.takeEvents();
+    const end = await session.run(["SessionEnd", "copilot"], payload("copilot", "session-end", dir));
+    assert.deepEqual([end.status, end.stdout, end.stderr], [0, `${ALLOW_OUTPUT}\n`, ""]);
+    // A flush takes the spool before its flusher starts: the line still there was not posted.
+    assert.deepEqual([session.seen, session.spooled()], [[], before], "the spool waits for the idle sweep");
   } finally {
     session.close();
   }

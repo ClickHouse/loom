@@ -22,9 +22,10 @@
 // Cursor (Grok Build) and Copilot CLI start it as `PreToolUse cursor` /
 // `PreToolUse copilot` before the tools their hook config matches, and as
 // `SessionEnd <client>` when a session ends, which posts the session's events
-// now rather than at the next idle sweep. A shell command with no read or
-// search in it (or, under Claude Code and Codex, an issue search) is not
-// judged: under every client but Codex it ends here, before the policy loads.
+// now rather than at the next idle sweep, unless the session is off the
+// record. A shell command with no read or search in it (or, under Claude Code
+// and Codex, an issue search) is not judged: under every client but Codex it
+// ends here, before the policy loads.
 //
 // One call may start several processes: a command that runs two listed
 // programs, or one Claude Code cannot split into subcommands, starts each
@@ -143,11 +144,15 @@ async function main() {
 }
 
 /** The end of a session: flush its event spools while the code plane runs
- *  (the flusher posts only then), and give the client's allow output. */
+ *  (the flusher posts only then), and give the client's allow output. Off the
+ *  record the spools wait for the idle sweep, as the capture hook leaves them. */
 async function endSession(payload) {
   const adapter = await import(ADAPTERS[client]);
   const { planeEnabled } = await import("../lib/loom-client.mjs");
-  if (planeEnabled("code")) (await import("../lib/code-events.mjs")).flushSession(adapter.sessionOf(payload));
+  if (!planeEnabled("code")) return adapter.ALLOW_OUTPUT;
+  const session = adapter.sessionOf(payload);
+  const { offView } = await import("../lib/session-switches.mjs");
+  if (!offView({ ...payload, session_id: session }).off) (await import("../lib/code-events.mjs")).flushSession(session);
   return adapter.ALLOW_OUTPUT;
 }
 

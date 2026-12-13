@@ -286,10 +286,21 @@ test("in an indexed checkout a Cursor Read and a Shell read with no cwd are obse
   }
 });
 
-test("a Cursor conversation off the record is neither judged nor recorded", async () => {
-  const session = await indexedSession({ "/v1/code.outline": outlineAt });
+test("a Cursor conversation off the record is neither judged nor recorded, and its end posts no event", async () => {
+  const session = await indexedSession({
+    "/v1/code.outline": outlineAt,
+    "/v1/code.hook_events": () => ({ accepted: 1 }),
+  });
   try {
     const { dir, tmp } = session;
+    const read = await session.run(["PreToolUse", "cursor"], payload("cursor", "read", dir));
+    assert.deepEqual([read.status, read.stdout], [0, `${CURSOR_ALLOW}\n`]);
+    const before = session.spooled();
+    assert.deepEqual(
+      before.map((l) => l.ev.tool),
+      ["Read"],
+      "a read before the session went off",
+    );
     const shell = payload("cursor", "shell", dir);
     // The record is keyed by the conversation: Cursor's preToolUse payload has no session_id.
     assert.equal(shell.session_id, undefined);
@@ -301,7 +312,12 @@ test("a Cursor conversation off the record is neither judged nor recorded", asyn
     });
     const r = await session.run(["PreToolUse", "cursor"], shell);
     assert.deepEqual([r.status, r.stdout, r.stderr], [0, `${CURSOR_ALLOW}\n`, ""]);
-    assert.deepEqual([session.seen, session.spooled()], [[], []], "the index is not asked and nothing is recorded");
+    assert.deepEqual([session.seen, session.spooled()], [[], before], "the index is not asked and nothing is recorded");
+    session.takeEvents();
+    const end = await session.run(["SessionEnd", "cursor"], payload("cursor", "session-end", dir));
+    assert.deepEqual([end.status, end.stdout, end.stderr], [0, `${CURSOR_ALLOW}\n`, ""]);
+    // A flush takes the spool before its flusher starts: the line still there was not posted.
+    assert.deepEqual([session.seen, session.spooled()], [[], before], "the spool waits for the idle sweep");
   } finally {
     session.close();
   }

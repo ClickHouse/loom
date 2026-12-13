@@ -1749,9 +1749,9 @@ session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second e
 keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
 included, while its lines wait for a server that may not take them yet. A spool is flushed at 20 lines, a minute after its last post, at
 Stop and SessionEnd (the capture hook; under Cursor and Copilot CLI, the code hook
-started at the session's end), and once it has been idle ten minutes (any
-judged call or SessionStart, at most once per ten minutes). A flush renames the spool to
-a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
+started at the session's end) unless the session is off the record, and once it has
+been idle ten minutes (any judged call or SessionStart, at most once per ten minutes).
+A flush renames the spool to a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
 detached with the hook's environment and client, so the hook waits on no request and the
 flusher posts to the server the hook resolved. A line leaves the spool only once the
 server stored or refused it:
