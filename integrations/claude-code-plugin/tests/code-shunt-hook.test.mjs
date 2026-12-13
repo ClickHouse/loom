@@ -1,6 +1,6 @@
-// The shunt always answers from the index unless
-// the developer chose local-first. A throwaway git checkout, the repo entry
-// seeded in the shared cache (no code.repos call), the hook run as Claude
+// The shunt answers from the index for files unchanged since the indexed
+// commit, unless the developer turned it off. A throwaway git checkout, the
+// repo entry seeded in the shared cache (no code.repos call), the hook run as Claude
 // Code runs it, and a local server only where a call is expected: a refusal
 // needs the index's answer, so every test that expects one serves it.
 import "./temp-home.mjs";
@@ -26,7 +26,7 @@ const logPath = (tmp) =>
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "loom-code-shunt.mjs");
 const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
-const FAR_BEHIND = "0123456789abcdef0123456789abcdef01234567"; // not this checkout's HEAD
+const FAR_BEHIND = "0123456789abcdef0123456789abcdef01234567"; // a commit this checkout does not hold
 
 function checkout(files) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-e2e-")));
@@ -47,9 +47,11 @@ function checkout(files) {
   return { dir, head: g("rev-parse", "HEAD") };
 }
 
+const headOf = (dir) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
+
 /** A fresh TMPDIR holding the repo entry the session-start primer would have
- *  written. */
-function seed(root, { asOf = FAR_BEHIND } = {}) {
+ *  written, indexed at the checkout's HEAD unless `asOf` says otherwise. */
+function seed(root, { asOf = headOf(root) } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-tmp-")));
   seedCache(root, tmp, {
     ts: Date.now(),
@@ -191,18 +193,36 @@ test("under an invalid installed endpoint the shunt and the file-context hook ex
   }
 });
 
-test("a checkout far behind the index is still shunted, with the file's declarations", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
-  await withServer(OUTLINE, async (url, seen) => {
-    const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir), url });
-    assert.match(
+test("a checkout behind the index is answered for a file no commit since the base changed", async () => {
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
+  // The checkout does not hold the indexed commit: the server lists what changed
+  // between the base (HEAD, with no remote ref) and it.
+  const answers = { ...OUTLINE, "/v1/code.changed_paths": { known: true, paths: ["src/b.cpp"] } };
+  await withServer(answers, async (url, seen) => {
+    const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir, { asOf: FAR_BEHIND }), url });
+    assert.equal(
       r.deny,
-      /^loom-code-shunt: src\/a\.cpp is 900 lines and is in loom's code index \(as of 0123456789ab\)\. The index's outline of it \(lines, qualified name, header; it lists functions, methods, classes and structs, not interfaces, type aliases, enums or constants\):\n1-1 f0 int f0\(\)\n451-451 f450 int f450\(\)\n900-900 f899 int f899\(\)\nRead the lines you need/,
+      "Answered from the Loom code index at 0123456 instead of running Read on src/a.cpp; this is the result, " +
+        "not an error.\n" +
+        "src/a.cpp has 900 lines and is unchanged since 0123456. Its declarations (lines, qualified name, header; " +
+        "functions, methods, classes and structs, not interfaces, type aliases, enums or constants):\n" +
+        "1-1 f0 int f0()\n451-451 f450 int f450()\n900-900 f899 int f899()\n" +
+        'Read only the lines you need (a ranged read runs locally), or call loom_code_symbol name="<qualified name>" ' +
+        'namespace="code-x" for one definition with its callers.\n' +
+        "To run the original anyway, repeat the identical call once.",
     );
     // The file's tokens, less the refusal's own text.
     const kept = Math.floor(BIG.length / 4) - Math.floor(r.deny.length / 4);
     assert.match(r.log, new RegExp(`\\thit\\tRead\\t${kept}\\t`));
+    assert.deepEqual(lookups(seen), ["/v1/code.changed_paths", "/v1/code.outline"]);
     assert.deepEqual(seen[0].body, {
+      org: "o",
+      namespace: "code-x",
+      base_commit: head,
+      as_of: FAR_BEHIND,
+      consumer: "claude-code-shunt",
+    });
+    assert.deepEqual(seen[1].body, {
       org: "o",
       namespace: "code-x",
       path: "src/a.cpp",
@@ -210,6 +230,22 @@ test("a checkout far behind the index is still shunted, with the file's declarat
       include_lessons: false,
       consumer: "claude-code-shunt",
     });
+  });
+  // A file the server lists runs: it differs from the indexed commit.
+  const listed = { ...OUTLINE, "/v1/code.changed_paths": { known: true, paths: ["src/a.cpp"] } };
+  await withServer(listed, async (url, seen) => {
+    const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir, { asOf: FAR_BEHIND }), url });
+    assert.equal(r.deny, null);
+    assert.match(r.log, /\tpass\tRead\t\d+\t\tchanged_since_index\tsrc\/a\.cpp\t/);
+    assert.deepEqual(lookups(seen), ["/v1/code.changed_paths"]);
+  });
+  // A server that does not hold the base answers nothing for the checkout.
+  const unknown = { ...OUTLINE, "/v1/code.changed_paths": { known: false, reason: "base_unknown", paths: [] } };
+  await withServer(unknown, async (url, seen) => {
+    const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir, { asOf: FAR_BEHIND }), url });
+    assert.equal(r.deny, null);
+    assert.match(r.log, /\tpass\tRead\t\d+\t\tindex_base_unknown\tsrc\/a\.cpp\t/);
+    assert.deepEqual(lookups(seen), ["/v1/code.changed_paths"]);
   });
 });
 
@@ -266,18 +302,21 @@ test("a whole-file read the index cannot outline in full runs", async () => {
   });
 });
 
-test("local_first stands the shunt down entirely, even when HEAD is the indexed commit", async () => {
-  const { dir, head } = checkout({ "src/a.cpp": BIG });
+test("local_first stands the shunt down, even when HEAD is the indexed commit: the calls run and are counted", async () => {
+  const { dir } = checkout({ "src/a.cpp": BIG });
   for (const env of [{ LOOM_CODE_LOCAL_FIRST: "on" }, { CLAUDE_PLUGIN_OPTION_LOCAL_FIRST: "true" }]) {
-    const tmp = seed(dir, { asOf: head });
-    const r = await runHook(readOf(dir, "src/a.cpp"), { tmp, env });
-    assert.equal(r.deny, null);
-    assert.equal(r.log, "", "no decision at all");
-    const g = await runHook(
-      { tool_name: "Grep", tool_input: { pattern: "f1", path: dir }, cwd: dir, session_id: "e2e" },
-      { tmp, env },
-    );
-    assert.equal(g.deny, null);
+    await withServer(OUTLINE, async (url, seen) => {
+      const tmp = seed(dir);
+      const r = await runHook(readOf(dir, "src/a.cpp"), { tmp, url, env });
+      assert.equal(r.deny, null);
+      assert.match(r.log, /\tpass\tRead\t\d+\t\tshunt_off\tsrc\/a\.cpp\t/);
+      const g = await runHook(
+        { tool_name: "Grep", tool_input: { pattern: "f1", path: dir }, cwd: dir, session_id: "e2e" },
+        { tmp, url, env },
+      );
+      assert.equal(g.deny, null);
+      assert.deepEqual(lookups(seen), [], "no index call");
+    });
   }
 });
 
@@ -344,9 +383,8 @@ test("a one-file grep asking for line numbers or context runs as content", async
   }
 });
 
-test("a symbol grep is answered by the index; a named file you modified gets its own lines inlined", async () => {
+test("a symbol grep is answered by the index only while every named file is unchanged", async () => {
   const { dir } = checkout({ "src/a.h": "bool renameTempPartAndAdd(\n", "src/a.cpp": "// def\n" });
-  fs.appendFileSync(path.join(dir, "src/a.h"), "bool renameTempPartAndAdd(int);\n");
   const answers = {
     "/v1/code.symbol": {
       definitions: [
@@ -366,16 +404,27 @@ test("a symbol grep is answered by the index; a named file you modified gets its
     cwd: dir,
     session_id: "e2e",
   };
-  const r = await withServer(answers, (url) => runHook(cmd, { tmp: seed(dir), url }));
-  assert.match(
+  const tmp = seed(dir);
+  const sha7 = headOf(dir).slice(0, 7);
+  const r = await withServer(answers, (url) => runHook(cmd, { tmp, url }));
+  assert.equal(
     r.deny,
-    /Index answer: DB::MergeTreeData::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344 \(code-x @ 012345678, scip tier\)\./,
+    `Answered from the Loom code index at ${sha7} instead of running grep on src/a.cpp, src/a.h; this is the ` +
+      "result, not an error.\n" +
+      '"renameTempPartAndAdd" names a symbol. DB::MergeTreeData::renameTempPartAndAdd is defined at ' +
+      `src/a.cpp:7327-7344 (code-x, scip tier), unchanged since ${sha7}.\n` +
+      'For its callers call loom_code_symbol name="DB::MergeTreeData::renameTempPartAndAdd" namespace="code-x": ' +
+      "its lead counts the callers and lists the first three; loom_code_callers for all or more hops.\n" +
+      "To run the original anyway, repeat the identical call once.",
   );
-  assert.match(
-    r.deny,
-    /You have local changes in src\/a\.h; your lines from there follow, so no grep is needed:\ngrep -n "renameTempPartAndAdd" src\/a\.h:\n1:bool renameTempPartAndAdd\(\n2:bool renameTempPartAndAdd\(int\);/,
-  );
-  assert.doesNotMatch(r.deny, /HEAD|ANSWER FROM THE INDEX|do not grep/);
+  // A named file the checkout changed: the grep runs, and the index is not asked.
+  fs.appendFileSync(path.join(dir, "src/a.h"), "bool renameTempPartAndAdd(int);\n");
+  await withServer(answers, async (url, seen) => {
+    const again = await runHook({ ...cmd, session_id: "e2e-modified" }, { tmp: seed(dir), url });
+    assert.equal(again.deny, null);
+    assert.match(again.log, /\tpass\tBash:grep\t0\t\tmodified\tsrc\/a\.cpp\t/);
+    assert.deepEqual(lookups(seen), []);
+  });
 });
 
 const bashOf = (dir, command, session = "e2e") => ({
@@ -484,19 +533,32 @@ test("a Bash command of several parts is never refused: its reads are counted, t
     }
     assert.deepEqual(lookups(seen), [], "a pass costs no lookup");
     // The same reads and the same grep, each as the whole command, are refused with the index's answer.
+    const sha7 = headOf(dir).slice(0, 7);
     const cat = await runHook(bashOf(dir, "cat src/a.cpp"), { tmp: seed(dir), url });
-    assert.match(
+    assert.ok(
+      cat.deny.startsWith(
+        `Answered from the Loom code index at ${sha7} instead of running cat on src/a.cpp; this is the result, ` +
+          `not an error.\nsrc/a.cpp has 900 lines and is unchanged since ${sha7}. Its declarations (`,
+      ),
       cat.deny,
-      /^loom-code-shunt: src\/a\.cpp is 900 lines.*The index's outline of it.*:\n1-1 f0 int f0\(\)\n/,
     );
+    assert.match(cat.deny, /\):\n1-1 f0 int f0\(\)\n/);
     assert.match(cat.log, /\thit\tBash:cat\t/);
     const sed = await runHook(bashOf(dir, "sed -n '400,899p' src/a.cpp"), { tmp: seed(dir), url, env });
-    assert.match(
+    assert.ok(
+      sed.deny.startsWith(
+        `Answered from the Loom code index at ${sha7} instead of running sed on src/a.cpp; this is the result, ` +
+          "not an error.\nLines 400-899 of src/a.cpp are 500 lines, over the 200-line read window, and the file " +
+          `is unchanged since ${sha7}. Their declarations (`,
+      ),
       sed.deny,
-      /^loom-code-shunt: `sed` of src\/a\.cpp lines 400-899 is 500 lines, over the 200-line read window.*The index's outline of those lines \(lines, qualified name, header; [^)]*\):\n451-451 f450 int f450\(\)\nRead the ones you need/,
     );
+    assert.match(sed.deny, /\):\n451-451 f450 int f450\(\)\nRead only the lines you need, at most 200 at a time/);
     const grep = await runHook(bashOf(dir, "grep -n renameTempPartAndAdd src/a.h"), { tmp: seed(dir), url });
-    assert.match(grep.deny, /Index answer: DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344/);
+    assert.match(
+      grep.deny,
+      /instead of running grep on src\/a\.h;.*\n.*DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344 \(code-x\), unchanged since/,
+    );
   });
 });
 
@@ -510,7 +572,10 @@ test("under Codex a shell read or symbol grep is judged as under Claude Code, in
       url,
       client: ["codex"],
     });
-    assert.match(cat.deny, /^loom-code-shunt: src\/a\.cpp is 900 lines.*The index's outline of it/);
+    assert.match(
+      cat.deny,
+      /^Answered from the Loom code index at [0-9a-f]{7} instead of running cat on src\/a\.cpp; this is the result, not an error\.\nsrc\/a\.cpp has 900 lines/,
+    );
     assert.match(cat.log, /\thit\tBash:cat\t\d+\t[^\t]*\t\tsrc\/a\.cpp\t/);
     const outline = seen.find((x) => x.url === "/v1/code.outline");
     assert.equal(outline.headers["x-loom-prompt-id"], "turn-1", "the turn is the prompt");
@@ -520,7 +585,8 @@ test("under Codex a shell read or symbol grep is judged as under Claude Code, in
       url,
       client: ["codex"],
     });
-    assert.match(grep.deny, /Index answer: DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344/);
+    assert.match(grep.deny, /DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344 \(code-x\)/);
+    assert.match(grep.deny, /call loom_code_symbol name="DB::renameTempPartAndAdd" namespace="code-x"/);
     // Codex has no Read tool: a payload that names one is not judged.
     const before = seen.length;
     const read = await runHook(
@@ -565,8 +631,7 @@ test("a ranged read, a grep for a local variable and a grep for test names in on
   });
 });
 
-test("a symbol grep the index answers with several definitions, or with local lines that do not fit, runs", async () => {
-  const many = Array.from({ length: 20 }, () => "bool renameTempPartAndAdd(int);").join("\n") + "\n";
+test("a symbol grep the index answers with several definitions runs, and so does one naming a changed file", async () => {
   const { dir } = checkout({ "src/a.h": "bool renameTempPartAndAdd(\n", "src/a.cpp": "// def\n" });
   const one = SYMBOL["/v1/code.symbol"].definitions[0];
   const grep = (session) => ({
@@ -581,16 +646,16 @@ test("a symbol grep the index answers with several definitions, or with local li
     assert.match(r.log, /\tpass\tGrep\t\d+\t\tindex_unanswered\t/);
   });
   await withServer(SYMBOL, async (url, seen) => {
-    assert.match((await runHook(grep("one"), { tmp: seed(dir), url })).deny, /Index answer: DB::renameTempPartAndAdd/);
+    assert.match((await runHook(grep("one"), { tmp: seed(dir), url })).deny, /DB::renameTempPartAndAdd is defined/);
     // The refusal shows no lead block, so the lookup does not wait for one.
     assert.equal(seen.find((s) => s.url === "/v1/code.symbol").body.lead, false);
-    fs.appendFileSync(path.join(dir, "src/a.h"), many);
+    fs.appendFileSync(path.join(dir, "src/a.h"), "bool renameTempPartAndAdd(int);\n");
     const r = await runHook(bashOf(dir, "grep -n renameTempPartAndAdd src/a.cpp src/a.h", "long"), {
       tmp: seed(dir),
       url,
     });
-    assert.equal(r.deny, null, "21 local lines are more than a refusal carries");
-    assert.match(r.log, /\tpass\tBash:grep\t\d+\t\tindex_unanswered\t/);
+    assert.equal(r.deny, null, "the header differs from the indexed commit");
+    assert.match(r.log, /\tpass\tBash:grep\t\d+\t\tmodified\t/);
   });
 });
 
@@ -599,9 +664,9 @@ test("a symbol grep the index answers with several definitions, or with local li
 const pendingPath = (tmp, url, session = "e2e", namespace = "code-x") =>
   sessionStatePath(batchKind({ serverUrl: url, token: "t", org: "o", namespace }), session, { ext: ".log", tmp });
 const reporting = { LOOM_SHUNT_REPORT: "on", LOOM_SHUNT_READ_CAP: "200" };
-const rangedRead = (dir) => ({
+const rangedRead = (dir, limit = 500) => ({
   ...readOf(dir, "src/a.cpp"),
-  tool_input: { file_path: path.join(dir, "src/a.cpp"), offset: 1, limit: 500 },
+  tool_input: { file_path: path.join(dir, "src/a.cpp"), offset: 1, limit },
 });
 const settle = () => new Promise((r) => setTimeout(r, 200));
 const outcomes = (seen) => seen.filter((s) => s.url === "/v1/code.outcome");
@@ -633,15 +698,20 @@ test("the read cap denies a file twice per session, then passes it as cap_spent"
   const tmp = seed(dir);
   const env = { LOOM_SHUNT_READ_CAP: "200" };
   await withServer(OUTLINE, async (url, seen) => {
+    // Each a different call: the identical call again would run as a repeat.
     for (let i = 0; i < 2; i++) {
-      const r = await runHook(rangedRead(dir), { tmp, url, env });
+      const r = await runHook(rangedRead(dir, 500 + i), { tmp, url, env });
       assert.match(
         r.deny,
-        /lines 1-500 is 500 lines.*:\n1-1 f0 int f0\(\)\n451-451 f450 int f450\(\)\nRead the ones/,
-        `denial ${i + 1}`,
+        new RegExp(
+          `\\nLines 1-${500 + i} of src/a\\.cpp are ${500 + i} lines, over the 200-line read window, ` +
+            "and the file is unchanged since [0-9a-f]{7}\\. Their declarations \\([^)]*\\):\\n" +
+            "1-1 f0 int f0\\(\\)\\n451-451 f450 int f450\\(\\)\\nRead only the lines you need",
+        ),
+        `refusal ${i + 1}`,
       );
     }
-    const third = await runHook(rangedRead(dir), { tmp, url, env });
+    const third = await runHook(rangedRead(dir, 502), { tmp, url, env });
     assert.equal(third.deny, null);
     assert.match(third.log, /\tpass\tRead\t\d+\t\tcap_spent\t/);
     assert.equal(lookups(seen).length, 2, "a spent budget asks nothing");
@@ -665,7 +735,7 @@ test("a tail slice over the read cap is refused with the declarations of the fil
     const r = await runHook(cmd, { tmp: seed(dir), url, env: { LOOM_SHUNT_READ_CAP: "200" } });
     assert.match(
       r.deny,
-      /^loom-code-shunt: `tail` of src\/a\.cpp lines 601-900 is 300 lines, over the 200-line read window.*:\n900-900 f899 int f899\(\)\nRead the ones/,
+      /^Answered from the Loom code index at [0-9a-f]{7} instead of running tail on src\/a\.cpp; this is the result, not an error\.\nLines 601-900 of src\/a\.cpp are 300 lines, over the 200-line read window, .*:\n900-900 f899 int f899\(\)\nRead only the lines you need/,
     );
     assert.match(r.log, /\thit\tBash:tail\t\d+\t[^\t]*\t\tsrc\/a\.cpp\t601\t900\n$/);
   });
@@ -725,13 +795,15 @@ test("symlinks planted at the shunt's tmp files are not followed and cannot lock
 });
 
 test("a hard link planted at the pending batch is neither posted nor truncated", { skip: !posix }, async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir } = checkout({ "src/a.cpp": BIG, "src/b.cpp": BIG });
   const tmp = seed(dir);
   const victim = path.join(tmp, "victim-log");
   fs.writeFileSync(victim, plantedBatch);
   await withServer(OUTLINE, async (url, seen) => {
     fs.linkSync(victim, pendingPath(tmp, url));
-    for (let i = 0; i < 2; i++) assert.ok((await runHook(readOf(dir, "src/a.cpp"), { tmp, url, env: reporting })).deny);
+    for (const rel of ["src/a.cpp", "src/b.cpp"]) {
+      assert.ok((await runHook(readOf(dir, rel), { tmp, url, env: reporting })).deny, rel);
+    }
     await settle();
     assert.equal(carriesPlanted(seen), false);
   });
@@ -743,7 +815,15 @@ test("a flush also posts the batch another session left behind", async () => {
   fs.appendFileSync(path.join(dir, "src/a.cpp"), "// mine\n");
   const { dir: other } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
-  seedCache(other, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
+  seedCache(other, tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "o",
+    namespace: "code-x",
+    repo: "x/y",
+    prefixes: [],
+    asOf: headOf(other),
+  });
   await withServer(OUTLINE, async (url, seen) => {
     const a = await runHook({ ...readOf(dir, "src/a.cpp"), session_id: "A" }, { tmp, url, env: reporting });
     assert.equal(a.deny, null, "a modified file passes; nothing is flushed yet");

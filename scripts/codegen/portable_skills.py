@@ -164,8 +164,9 @@ EDITS: dict[str, tuple[Edit, ...]] = {
     "loom-code/reference.md": (
         Edit(
             "\n\n\n> When this plugin is installed,",
-            until="`LOOM_CODE_SHUNT=off` disables it.",
+            until="`git config loom.codeShunt off` turns it off.",
         ),
+        Edit(" The code hook answers\n  only for files unchanged since `as_of`.", ""),
     ),
     "loom-status/SKILL.md": (
         Edit(

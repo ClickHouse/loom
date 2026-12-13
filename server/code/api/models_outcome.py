@@ -53,6 +53,18 @@ SHUNT_PASS_REASONS: frozenset[str] = frozenset(
         "compound_command",
         # The index did not answer the lookup in full, so there was nothing to refuse with
         "index_unanswered",
+        # A commit since the base changed the file, so it differs from the indexed commit
+        "changed_since_index",
+        # No base commit both the checkout and the server hold: nothing in the checkout
+        # is answered
+        "index_base_unknown",
+        # Too many files differ from the indexed commit to list: nothing in the checkout
+        # is answered
+        "base_diff_capped",
+        # The call repeats one the hook answered, or works around that answer
+        "repeat_allowed",
+        # LOOM_CODE_SHUNT, local-first or `git config loom.codeShunt` turned the hook off
+        "shunt_off",
     }
 )
 

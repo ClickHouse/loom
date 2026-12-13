@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, parse, reply } from "../lib/adapters/claude-code.mjs";
+import { ALLOW_OUTPUT, CLIENT, mcpTool, parse, reply } from "../lib/adapters/claude-code.mjs";
+import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, PLUGIN, STALLING_MODULE, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
 
@@ -30,8 +31,17 @@ test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any oth
     tool_use_id: "toolu_02grep",
     tool: "Grep",
     kind: "grep",
-    grep: { pattern: "f1", path: "src/a.cpp", output_mode: undefined, input: grep.tool_input, wants_lines: true },
+    grep: {
+      pattern: "f1",
+      path: "src/a.cpp",
+      glob: undefined,
+      output_mode: undefined,
+      input: grep.tool_input,
+      wants_lines: true,
+    },
   });
+  // The glob is part of the call: the same pattern over other files is another call.
+  assert.equal(parse({ ...grep, tool_input: { ...grep.tool_input, glob: "*.h" } }).grep.glob, "*.h");
   // Asking for an output mode is not asking for lines.
   const listed = { ...grep, tool_input: { ...grep.tool_input, output_mode: "files_with_matches" } };
   assert.equal(parse(listed).grep.wants_lines, false);
@@ -78,6 +88,25 @@ test("each verdict is the exact output Claude Code reads", () => {
       '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"pattern":"x","output_mode":"content"}}}',
     exitCode: 0,
   });
+});
+
+test("a refusal of the maximum size reaches the model whole", () => {
+  const declarations = Array.from({ length: 400 }, (_, i) => ({
+    qualified_name: `DB::Namespace::Class::method_${i}`,
+    signature: `void method_${i}(const Context & context, size_t limit)`,
+    start_line: i * 10 + 1,
+    end_line: i * 10 + 9,
+  }));
+  const args = { path: 'src/a b/"x".cpp', sha: "0123456789ab", namespace: "code-x" };
+  const answer = readAnswer({ ...args, lineCount: 4000, declarations, mcpTool });
+  const text = refusalText({ sha: args.sha, tool: "Read", path: args.path, answer });
+  assert.ok(text.length <= MAX_REFUSAL_CHARS && text.length > MAX_REFUSAL_CHARS - 200, String(text.length));
+  assert.match(
+    text,
+    /\n\d+ more declarations omitted; call loom_code_outline path="src\/a b\/\\"x\\".cpp" namespace="code-x" for all\n/,
+  );
+  const { stdout } = reply({ action: "deny", text, events: [] });
+  assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason, text);
 });
 
 test("no adapter writes an allow literal of its own", () => {

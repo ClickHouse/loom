@@ -9,6 +9,9 @@ import { promptIdOf } from "../prompt-context.mjs";
 import { commandText, normalizeToolName } from "../shell-command.mjs";
 import { field, hookOutput, toolInput } from "./claude-code.mjs";
 
+// Its model sees the Loom tools by the names Claude Code's does.
+export { mcpTool } from "./claude-code.mjs";
+
 export const CLIENT = "codex";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
 

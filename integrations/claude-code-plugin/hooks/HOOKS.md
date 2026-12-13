@@ -866,8 +866,8 @@ in.
   A second handler of the same group starts **loom-test-limit** before a
   Bash call whose command names `pytest` (its `if`, `Bash(*pytest*)`): a
   command that names both starts both scripts.
-  In a loom-indexed repo, a whole-file Read or `cat` of
-  a file longer than LOOM_SHUNT_MAX_LINES (default 800) is denied with the
+  In a loom-indexed repo, a whole-file Read or `cat` of a file unchanged
+  since the indexed commit and longer than LOOM_SHUNT_MAX_LINES (default 800) is denied with the
   file's declarations (lines, qualified name, header) from one code.outline
   call (its default kinds: functions, methods, classes, structs and the like,
   not interfaces, type aliases, enums or constants, which the denial says),
@@ -884,10 +884,24 @@ in.
   no search of files and no issue search in it is not judged: it costs no
   git call while the checkout's repository lookup is current, and renews one
   that is ten minutes old (the file context then finds it current).
-  Fail-open; targeted reads (offset/limit, single file) and modified files
+  Only a file unchanged since the indexed commit is answered: one in neither
+  `git diff` from a base commit both sides hold to HEAD nor the server's
+  code.changed_paths from that base to the indexed commit, and clean in
+  `git status` (asked on every call). Any other file runs, as
+  changed_since_index, modified or untracked; with no such base, or over
+  20,000 changed files, nothing in the checkout is answered
+  (index_base_unknown, base_diff_capped). The committed part is cached in
+  $TMPDIR per checkout, HEAD and indexed commit. A refusal opens with
+  "Answered from the Loom code index at <sha7> instead of running <tool> on
+  <path>; this is the result, not an error." and ends with "To run the
+  original anyway, repeat the identical call once."; the identical call
+  within 10 minutes runs (repeat_allowed), as does a whole read or a symbol
+  grep that works around an answer just given. A refusal stays under 9,000
+  characters, and every call it names carries namespace="<ns>".
+  Fail-open; targeted reads (offset/limit, single file) and changed files
   pass. With LOOM_SHUNT_READ_CAP=<lines> (default 0 = off) a ranged Read
-  whose span is longer than the cap on an indexed, unmodified file is denied
-  too, with the declarations in those lines, at most twice
+  whose span is longer than the cap on an indexed file unchanged since the
+  indexed commit is denied too, with the declarations in those lines, at most twice
   per file per session ($TMPDIR/loom-shunt-cap-<hash of session_id>.json),
   then it passes as cap_spent. The deny text never names
   LOOM_CODE_SHUNT=off. The once-per-10-min repository lookup names
@@ -901,7 +915,8 @@ in.
   adapter per client (lib/adapters/) reads its payload and writes its
   output: whatever fails or hangs, the hook prints the client's allow output
   and exits 0. An issue search writes no decision line.
-  LOOM_CODE_SHUNT=off disables.
+  LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
+  repository) stand it down; the calls then run and are counted as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
   (and `hint_code`) out of the result and hands it back as
   additionalContext. The server limits hints to one per call and each code

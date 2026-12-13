@@ -8,8 +8,8 @@
 //
 // Entry shape: {ts, indexed:false} | {ts, indexed:false, unreadable} |
 // {ts, indexed:false, unresolved:true, by} | {ts, indexed:true, org, namespace,
-// repo, branch, prefixes, asOf, fetchedAt, matchedVia, own, keyed, source,
-// stage, searchable, coverage, status}. `unreadable` is the row of an index
+// repo, branch, defaultBranch, remoteName, prefixes, asOf, fetchedAt,
+// matchedVia, own, keyed, source, stage, searchable, coverage, status}. `unreadable` is the row of an index
 // that holds a candidate and that this caller may not read (`refusedRow`);
 // `own` says the hit is the repository at the checkout's `origin`
 // (`ownRepository`).
@@ -156,12 +156,16 @@ function onAnotherHost(repo, at) {
 /** What a `code.repos` answer says about `slug` (lowercase owner/name):
  *  `{ unresolved: true }` when the call did not answer (null, no `repos`
  *  array) — the caller must not treat that as "not indexed";
- *  `{ hit }` for the first readable entry whose repo is the slug, as the
- *  server matches it (`nameSlug`), and is not on another host than the
- *  candidate's remote (`at`, when it has one); where an entry names that
- *  remote's own repository, only such entries are picked among;
+ *  `{ hit }` for a readable entry whose repo is the slug, as the server
+ *  matches it (`nameSlug`), and is not on another host than the candidate's
+ *  remote (`at`, when it has one); where an entry names that remote's own
+ *  repository, only such entries are picked among. Of those, the checkout's
+ *  `branch` picks its own index; a branch with none reads the repository's
+ *  default branch, as the server names it (`default_branch`, its mirror's
+ *  HEAD) or else as the checkout's remote does (`localDefault`), then main,
+ *  then master, then the first readable row.
  *  `{ indexed: false }` when the listing answered and holds no such entry. */
-export function repoLookupOutcome(repos, slug, branch = "", at = "") {
+export function repoLookupOutcome(repos, slug, branch = "", at = "", localDefault = "") {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   const readable = repos.repos.filter((r) => r && r.readable !== false);
   const want = slug.includes("/") ? nameSlug(slug) : slug;
@@ -182,11 +186,19 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
     if (new Set(mine.map((r) => String(r.repo).toLowerCase())).size !== 1) mine = [];
   }
   if (mine.length === 0) return { indexed: false };
-  // The checkout's branch picks the branch's own index; else
-  // the base branch, else the first readable row.
   const b = String(branch || "").toLowerCase();
+  const def = String(mine.find((r) => r.default_branch)?.default_branch || localDefault || "").toLowerCase();
   const byBranch = (name) => mine.find((r) => String(r.branch || "").toLowerCase() === name);
-  return { hit: (b && byBranch(b)) || byBranch("master") || byBranch("main") || mine[0] };
+  return { hit: (b && byBranch(b)) || (def && byBranch(def)) || byBranch("main") || byBranch("master") || mine[0] };
+}
+
+/** The git remote a candidate's `via` names: `origin`, `upstream` or the
+ *  `<name>` of `remote:<name>`; "" for a fork's parent and a configured
+ *  repository, which no one remote names. */
+export function remoteNameOf(via) {
+  const v = String(via || "");
+  if (v === "origin" || v === "upstream") return v;
+  return v.startsWith("remote:") ? v.slice("remote:".length) : "";
 }
 
 /** What a `code.repos` answer to the checkout's candidate
@@ -194,24 +206,27 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
  *  candidate with a readable entry wins (`via` = its remote: origin |
  *  upstream | remote:<name> | override); else a row the server matched as
  *  `fork_of` a candidate names the upstream (`via: "fork_of"`). The hit's
- *  branch is picked exactly as `repoLookupOutcome` does, so
- *  a fork's feature branch reads the upstream's default-branch index.
+ *  branch is picked exactly as `repoLookupOutcome` does, with the default
+ *  branch of the candidate's remote (`localDefaults`, {remote: branch}; the
+ *  upstream's, else origin's, for a fork's parent), so a fork's feature
+ *  branch reads the upstream's default-branch index.
  *  Returns `{ unresolved }`, `{ indexed: false }`, or
  *  `{ hit, via, checkoutSlug, matchedSlug }`. A miss carries `unreadable`
  *  when the answer lists a candidate's index that the caller may not read;
  *  `delegated` says the caller's token acts by the grants of the account that
  *  created it. */
-export function candidateLookupOutcome(repos, remotes, branch = "", delegated = false) {
+export function candidateLookupOutcome(repos, remotes, branch = "", delegated = false, localDefaults = {}) {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   for (const r of remotes || []) {
-    const o = repoLookupOutcome(repos, r.slug, branch, r.at);
+    const o = repoLookupOutcome(repos, r.slug, branch, r.at, localDefaults[remoteNameOf(r.via)]);
     if (o.hit) return { hit: o.hit, via: r.via, checkoutSlug: r.slug, matchedSlug: r.slug };
   }
   const fork = repos.repos.find((r) => r && r.matched_via === "fork_of" && r.readable !== false);
   const up = fork ? String(fork.repo || "").toLowerCase() : "";
   // The parent is the row the server marked, on its own host: GitHub for a name without one.
   const upAt = up.split("/").length > 2 ? plainName(up) : `github.com/${up}`;
-  const o = up ? repoLookupOutcome(repos, up, branch, upAt) : { indexed: false };
+  const upDefault = localDefaults.upstream || localDefaults.origin;
+  const o = up ? repoLookupOutcome(repos, up, branch, upAt, upDefault) : { indexed: false };
   if (o.hit) return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
   // A bare configured name is the last segment of an entry's name.
   const named = (r, c) => (c.slug.includes("/") ? nameSlug(r.repo) : plainName(r.repo).split("/").pop()) === c.slug;
@@ -460,6 +475,17 @@ export function checkoutRepoSlugs(root, env = process.env) {
   return checkoutRemotes(root, env).map((r) => r.slug);
 }
 
+/** Each remote's default branch as the checkout knows it
+ *  (`refs/remotes/<remote>/HEAD`), {remote: branch}: one git call. */
+function remoteDefaults(root) {
+  const out = {};
+  for (const line of git(["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/*/HEAD"], root).split("\n")) {
+    const m = line.match(/^refs\/remotes\/([^/]+)\/HEAD refs\/remotes\/\1\/(.+)$/);
+    if (m) out[m[1]] = m[2];
+  }
+  return out;
+}
+
 /** The cache entry for a resolved hit, with how it matched. `originAt` is
  *  the `origin` remote's `host/path`. */
 function hitEntry(ts, match, st, originAt) {
@@ -471,6 +497,11 @@ function hitEntry(ts, match, st, originAt) {
     namespace: hit.namespace,
     repo: hit.repo || "",
     branch: hit.branch || "",
+    // The repository's default branch as the server names it, and the remote
+    // the hit was matched through: the code hook's unchanged check takes its
+    // base commit from that remote's copy of `branch`.
+    defaultBranch: String(hit.default_branch || ""),
+    remoteName: remoteNameOf(match.via),
     prefixes: st?.path_prefixes || [],
     asOf: st?.git_head || hit.git_head || "",
     fetchedAt: st?.clone_fetched_at || "",
@@ -650,6 +681,7 @@ async function askIndexedRepo(
 ) {
   const slugs = remotes.map((r) => r.slug);
   const branch = root ? git(["rev-parse", "--abbrev-ref", "HEAD"], root) : "";
+  const localDefaults = root ? remoteDefaults(root) : {};
   const started = now();
   let entry = { ts: started, indexed: false };
   if (slugs.length && bearer) {
@@ -667,12 +699,12 @@ async function askIndexedRepo(
     const { sub, creator } = decodeTokenClaims(bearer);
     const delegated = Boolean(creator) && creator !== sub;
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, serverUrl, timeoutMs: budget });
-    let match = candidateLookupOutcome(repos, remotes, branch, delegated);
+    let match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
       // A bare configured name needs the whole readable listing to match on.
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       repos = await post("code.repos", { consumer, repos: [] }, { token: bearer, serverUrl, timeoutMs: left });
-      match = candidateLookupOutcome(repos, remotes, branch, delegated);
+      match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     }
     if (match.unresolved) {
       // `by` names the hook whose lookup went unanswered: the prompt hook asks

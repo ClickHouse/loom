@@ -2810,17 +2810,17 @@ hook before it and is never denied, whatever it reads or searches: the one excep
 command that runs `gh`, which the shunt reads for an issue search. The shell rows of the
 table apply under [Codex](codex.md), whose shell is its only way to read a file.
 
-| Tool call                                                                     | Denied when                                                                                                  |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `Read` of a whole file                                                        | the file is indexed, unmodified, longer than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full by the index |
-| `Read` with `offset` / `limit`, or a `sed -n` / `head` / `tail` / `awk` slice | the span exceeds `LOOM_SHUNT_READ_CAP` (0 = off); at most twice per file per session                         |
-| `cat`, `bat`, `nl` or `tac` of a whole file in Bash                           | the whole-file rule, when the read is the whole command                                                      |
-| a grep for one symbol name in one file                                        | once per symbol per session, when the index holds exactly one definition                                     |
-| `gh issue list --search`, `gh search issues`                                  | once per query, answered by `tracker.duplicate_check` with the closest reported items                        |
+| Tool call                                                                     | Denied when                                                                                                                          |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `Read` of a whole file                                                        | the file is indexed, unchanged since the indexed commit, longer than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full by the index |
+| `Read` with `offset` / `limit`, or a `sed -n` / `head` / `tail` / `awk` slice | the span exceeds `LOOM_SHUNT_READ_CAP` (0 = off); at most twice per file per session                                                 |
+| `cat`, `bat`, `nl` or `tac` of a whole file in Bash                           | the whole-file rule, when the read is the whole command                                                                              |
+| a grep for one symbol name in one file                                        | once per symbol per session, when the index holds exactly one definition, in a file unchanged since the indexed commit               |
+| `gh issue list --search`, `gh search issues`                                  | once per query, answered by `tracker.duplicate_check` with the closest reported items                                                |
 
 Everything else passes: targeted reads, greps over a directory, single-file greps, files
-you modified or have not committed, unindexed repositories, and any call the index does
-not answer in full within 2.5 s. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is
+the checkout changed, unindexed repositories, and any call the index does not answer in
+full within 2.5 s. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is
 never denied, because a denial withholds every part; its reads and greps are still
 counted. A shell command the shunt is started for with no read, no search of files and
 no issue search in it is not judged, and costs no git call while the checkout's
@@ -2828,10 +2828,45 @@ repository lookup is current; once it is ten minutes old, the command renews it.
 same command passes on
 the next try after a symbol or tracker-shunt denial.
 
-Staleness does not turn the shunt off: an unmodified file is answered as of its indexed
-commit, and the deny text names the commit. To search your working tree instead, set
-`local_first` / `LOOM_CODE_LOCAL_FIRST=on`; the shunt stands down and the primer skips the
-code map.
+### Only files unchanged since the indexed commit
+
+The shunt answers a call only from a file whose content in the working tree is its
+content at the indexed commit. It takes a base commit that the checkout and the server's
+mirror both hold: the indexed commit when the checkout has it, else the merge base of
+`HEAD` with the remote's copy of the indexed branch, or `HEAD`, and then
+`code.changed_paths` lists the files that differ from the base to the indexed commit. A
+file in that list or in `git diff` from the base to `HEAD` runs as `changed_since_index`;
+an edit runs as `modified`, and a new or ignored file as `untracked` (`git status`, asked on
+every call). With no base both hold, a server that cannot tell, or one older than the
+plugin, nothing in the checkout is answered (`index_base_unknown`), nor when more than
+20,000 files differ (`base_diff_capped`). A symbol answer also needs its definition's file
+unchanged. Staleness alone does not turn the shunt off: however far the checkout is from
+the indexed commit, a file unchanged since that commit is answered, and the refusal names
+it.
+
+A checkout on a branch the server does not index reads the index of the repository's
+default branch (the server's `default_branch`, else the remote's `HEAD`), then `main`,
+then `master`, then the first index listed.
+
+### The refusal
+
+Every refusal has three parts: the line "Answered from the Loom code index at `<sha7>`
+instead of running `<tool>` on `<path>`; this is the result, not an error.", the answer,
+and "To run the original anyway, repeat the identical call once." The identical call
+within ten minutes runs (`repeat_allowed`), and so does a whole read of a file, or a grep
+for a symbol, that another call was just answered for. Every call the answer names
+carries `namespace="<ns>"` with each value quoted as in JSON, and the text stays under
+9,000 characters: a long declaration list ends with the `code.outline` call for the rest.
+
+### Turning it off
+
+`LOOM_CODE_SHUNT=off` stands the shunt down everywhere, `git config loom.codeShunt off` (or
+`local_first`) in one repository. Either way every read and search runs, the server is not
+asked, and the calls are counted as `shunt_off`. To search your working tree for
+everything, set `local_first` / `LOOM_CODE_LOCAL_FIRST=on`: the shunt stands down the same
+way and the primer skips the code map.
+
+### Lookups and logs
 
 Repository detection is cached ten minutes. A lookup that does not answer within
 `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` (8 s) is retried after a minute rather than cached as
@@ -2899,7 +2934,7 @@ set.
 | Conversations page empty                                     | conversation logging is off for the namespace      | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging`                                                                                                           |
 | a hook added in a new release never fires                    | the installed plugin is older than the server      | `claude plugin update clickhouse-loom@loom`                                                                                                                                                                        |
 | every tool listed twice                                      | a user-scope `loom` MCP entry beside the plugin    | `claude mcp remove loom`                                                                                                                                                                                           |
-| reads denied in a repo you work on locally                   | the checkout is indexed and the file is unmodified | `--config local_first=true` or `LOOM_CODE_LOCAL_FIRST=on`                                                                                                                                                          |
+| reads denied in a repo you work on locally                   | the file is indexed and unchanged since its commit | repeat the call once, or `git config loom.codeShunt off` in that repository, or `--config local_first=true` / `LOOM_CODE_LOCAL_FIRST=on`                                                                           |
 | `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget      | update the plugin (its entry hands the event off); with `LOOM_SESSION_END_WAIT` set, raise `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`                                                                               |
 
 ## Other clients

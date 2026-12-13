@@ -45,8 +45,10 @@ export const LISTED = {
 };
 
 /** The stub server. Its code.repos lists `listed`, a row or null for none;
- *  its token endpoint gives an agent the session's token. */
+ *  its code.index_status names `indexed.head` as the indexed commit; its
+ *  token endpoint gives an agent the session's token. */
 async function stub(listed) {
+  const indexed = { head: "" };
   const ops = [];
   const requests = [];
   const server = http.createServer((req, res) => {
@@ -66,7 +68,7 @@ async function stub(listed) {
       if (op === "code.repos") {
         answer = { repos: listed ? [listed] : [] };
       } else if (op === "code.index_status") {
-        answer = { repo: "example/app", git_head: "abc", branch: "main", path_prefixes: [], indexed_files: 2 };
+        answer = { repo: "example/app", git_head: indexed.head, branch: "main", path_prefixes: [], indexed_files: 2 };
       } else if (op === "run.begin") answer = { run_id: body.run_id };
       else if (op === "/oauth/token") answer = { access_token: AGENT_TOKEN, token_type: "Bearer", expires_in: 3600 };
       res.writeHead(200, { "content-type": "application/json" });
@@ -76,6 +78,7 @@ async function stub(listed) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return {
     url: `http://127.0.0.1:${server.address().port}`,
+    indexed,
     ops,
     requests,
     close: () => {
@@ -237,6 +240,8 @@ export async function runSession({
   // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
   const box = sandbox(promptsGetPointers(setting, { indexed, own }), origin, offerState);
+  // The index holds the checkout's commit, so the code hook answers its files.
+  server.indexed.head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: box.cwd }).toString().trim();
   const sid = `mode-${process.pid}-${Date.now()}`;
   seed({ home: box.home, tmp: box.tmp, sid });
   const endpoint = new URL(`${server.url}/mcp?toolset=coding&schema_profile=plugin`);

@@ -21,6 +21,11 @@ export function toolInput(payload) {
   return input && typeof input === "object" && !Array.isArray(input) ? input : {};
 }
 
+/** How the model sees a Loom op's MCP tool: `code.symbol` is `loom_code_symbol`. */
+export function mcpTool(op) {
+  return `loom_${op.replaceAll(".", "_")}`;
+}
+
 /** A Grep call with no output_mode that passes a line-only flag (`-n`, `-A`,
  *  `-B`, `-C`, `context`): the caller wants matching lines. */
 function wantsLines(input) {
@@ -51,6 +56,7 @@ export function parse(payload) {
       grep: {
         pattern: input.pattern,
         path: input.path,
+        glob: input.glob,
         output_mode: input.output_mode,
         input,
         wants_lines: wantsLines(input),
