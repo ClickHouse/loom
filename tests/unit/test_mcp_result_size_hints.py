@@ -65,8 +65,8 @@ def test_the_coding_listing_hints_every_long_reply_tool():
 
 
 # The listed code tools left at the client's default output limit. A code tool the coding
-# listing adds joins this set or LARGE_REPLY_TOOLS, so a reply paged to
-# MCP_REPLY_MAX_CHARS is never cut to that default unnoticed.
+# listing or the Codex plugin's wider one adds joins this set or LARGE_REPLY_TOOLS, so a
+# reply paged to MCP_REPLY_MAX_CHARS is never cut to that default unnoticed.
 DEFAULT_LIMIT_CODE_TOOLS = {
     "loom_code_ask",
     "loom_code_bisect_candidates",
@@ -84,7 +84,8 @@ DEFAULT_LIMIT_CODE_TOOLS = {
 
 
 def test_each_listed_code_tool_is_a_long_reply_tool_or_left_at_the_default_limit():
-    code = {t["name"] for t in _listing("coding") if t["name"].startswith("loom_code_")}
+    listed = _listing("coding") + _listing("core,coding,tracker,tasks")
+    code = {t["name"] for t in listed if t["name"].startswith("loom_code_")}
     assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS
 
 
