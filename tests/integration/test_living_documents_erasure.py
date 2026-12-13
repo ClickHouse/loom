@@ -7,8 +7,8 @@ A defect these fail on: an erasure that deletes only the user's versions, so an 
 version of another writer comes back (a closed mark open again, a tombstoned anchor
 live); an open key deleted while its current episode stays, so history serves an open
 episode no open mark backs; a reconcile that never rebuilds the other writer's document;
-and, under a purge, a worker cursor that still names an address of the user's own
-documents.
+and, once the user's documents are deleted, a worker cursor that still names an address
+of one.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -117,15 +117,14 @@ async def _open_episodes(env: Anchored) -> list[str]:
     return sorted(m.section_path[-1] for m in await episodes(ORG, env.ns, env.uri) if m.open)
 
 
-async def _erase(user: str, *, purge: bool = False) -> None:
-    """The saga's documents and living-documents steps for `user`, in its order."""
+async def _erase(user: str, *, documents: bool = False) -> None:
+    """The saga's living-documents step for `user`, after its documents step when
+    `documents`, in the saga's order."""
     from server.erasure.app import saga_steps
-    from server.erasure.store import mutations
 
-    with mutations.purge_scope(purge):
-        if purge:
-            await saga_steps._step_tombstone_documents_by_user(ORG, user)
-        await saga_steps._step_delete_living_documents_by_user(ORG, user)
+    if documents:
+        await saga_steps._step_delete_documents_by_user(ORG, user)
+    await saga_steps._step_delete_living_documents_by_user(ORG, user)
 
 
 async def _focused() -> list[list[list[str]]]:
@@ -222,8 +221,8 @@ async def test_a_purged_writers_documents_leave_no_cursor_naming_them(
     indexed: Anchored, ch_client: Any
 ) -> None:
     """Bob's own document waits on the follow's retry cursor (another writer held it
-    during the pass). After a purge of Bob, and after the next reconcile pass, no
-    version of any worker cursor names its address."""
+    during the pass). Once Bob's documents and what they derive are erased, and after the
+    next reconcile pass, no version of any worker cursor names its address."""
     from server.knowledge.app import anchor_subject, source_claims
 
     env = indexed
@@ -257,7 +256,7 @@ async def test_a_purged_writers_documents_leave_no_cursor_naming_them(
         )
         return int(result.result_rows[0][0])
 
-    await _erase(BOB, purge=True)
+    await _erase(BOB, documents=True)
     assert naming() == 0
     await _reconciled()
     assert naming() == 0
