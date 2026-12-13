@@ -49,7 +49,15 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeBulkEntryResult,
     _KnowledgeEntryRefusal,
 )
-from server.knowledge.app import chunk_writes, datasets, document_gate, source_claims
+from server.knowledge.app import (
+    chunk_writes,
+    datasets,
+    document_effects,
+    document_gate,
+    source_claims,
+)
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain import access_list, mark_notes, source_fields, write_outcome
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
@@ -64,6 +72,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.memory.app.provenance import writer_actor
 from server.observability.otel import traced
 from server.settings import settings
 
@@ -100,7 +109,6 @@ def authorship_of(*, agent: str, session_id: str, source_class: str | None) -> d
     the operation's `asserted` unless the body declares a downgrade
     (`derived`, `external`, `imported`), as `memory.set` takes it."""
     from server.auth.context import current_auth
-    from server.memory.app.provenance import writer_actor
     from server.memory.domain.provenance import source_class_for
 
     auth = current_auth()
@@ -613,12 +621,14 @@ class PreparedText:
 @dataclass(frozen=True)
 class CommitResult:
     """What `commit_text` stored: the revision, the version and the `doc_id` of the
-    document's new row, and the content hash of each of its chunks."""
+    document's new row, the content hash of each of its chunks, and what its anchoring
+    answers."""
 
     revision: int
     version: int
     doc_id: str
     chunk_hashes: list[str]
+    anchors: AnchorOutcome
 
 
 async def prepare_text(
@@ -728,12 +738,15 @@ async def commit_text(
         if body.expected_revision is None:
             raise
         return await _settled_after_head_moved(org, ns, uri)
-    # (L1) the write's effects, inside the claim, once its row is in
+    anchors = await document_effects.after_publish(
+        WriteContext.stored(doc_row, route=p.route, actor=p.stamp["actor"], prior=head)
+    )
     return CommitResult(
         revision=plan.revision,
         version=int(doc_row["version"]),
         doc_id=str(doc_row["doc_id"]),
         chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
+        anchors=anchors,
     )
 
 
@@ -904,6 +917,7 @@ async def handle_knowledge_upsert(
         outcome="published",
         revision=r.revision,
         written=True,
+        anchor_warnings=document_effects.warnings_out(r.anchors),
     )
 
 
@@ -932,6 +946,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         outcome="published",
         revision=r.revision,
         written=True,
+        anchor_warnings=document_effects.warnings_out(r.anchors),
     )
 
 
@@ -1051,6 +1066,9 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
                 raise
             moved = await _settled_after_head_moved(input.org, input.namespace, input.source_uri)
             return _delete_conflict(moved.live.current())
+        await document_effects.after_delete(
+            WriteContext.deleted(doc, route="knowledge.delete", actor=writer_actor())
+        )
         late = await _retire_late_chunks(input.org, input.namespace, {input.source_uri: tombstone})
         active += late.get(input.source_uri, 0)
     elif active > 0:
@@ -1076,14 +1094,14 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
 
 
 async def _carry_and_edit(
-    live: DocumentRow, edited: dict[str, Any], admission: DocumentAdmission, version: int
+    live: DocumentRow, row: DocumentInsertRow, admission: DocumentAdmission
 ) -> None:
     """A metadata edit of an ingested document, under the source's claim (which an
     ingest's publish and a dataset approval take too): its datasets are carried to the
     new version first, so the edit keeps serving them and no approval lands between the
     carry and the row."""
     org, ns, uri = live.org, live.namespace, live.source_uri
-    row = documents_repo.build_document_row(live, version=version, **edited)
+    version = int(row["version"])
     documents_repo.check_storable([row])  # refused before the datasets are carried
     await datasets.carry(org, ns, uri, live.version, version)
     try:
@@ -1114,8 +1132,6 @@ def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[
     """The title, description and tags the edit leaves on `row` (None keeps the stored
     one), and whether any changed. A change of a sync-written document's `source:*` tags
     is refused (`_require_source_tags_kept`)."""
-    from server.memory.app.provenance import writer_actor
-
     edited: dict[str, Any] = {
         "title": row.title if input.title is None else input.title,
         "description": row.description if input.description is None else input.description,
@@ -1189,15 +1205,12 @@ async def _edit_under_claim(
     if admission is None or uri in heads.moved:
         admission = await _title_admission(edited, live)
     version = documents_repo.version_past(live.version)
+    row = documents_repo.build_document_row(live, version=version, **edited)
     try:
         if live.ingestion_id:
-            await _carry_and_edit(live, edited, admission, version)
+            await _carry_and_edit(live, row, admission)
         else:
-            await documents_repo.insert_one(
-                documents_repo.build_document_row(live, version=version, **edited),
-                admission=admission,
-                over=live.version,
-            )
+            await documents_repo.insert_one(row, admission=admission, over=live.version)
     except PublicationPending as e:  # committed: a reindex still runs
         return _Edit(live, edited, changed, version, e)
     except HeadMoved:
@@ -1205,6 +1218,11 @@ async def _edit_under_claim(
             raise
         settled = await _settled_after_head_moved(org, ns, uri)
         return _Edit(live, edited, changed, live.version, settled=settled)
+    await document_effects.after_publish(
+        WriteContext.stored(
+            row, route="knowledge.update_metadata", actor=writer_actor(), prior=live
+        )
+    )
     return _Edit(live, edited, changed, version)
 
 
@@ -1451,6 +1469,7 @@ def _entry_outcome(
     outcome: write_outcome.BulkOutcome,
     revision: int,
     refused: _KnowledgeEntryRefusal | None = None,
+    anchors: AnchorOutcome | None = None,
 ) -> _KnowledgeBulkEntryOutcome:
     return _KnowledgeBulkEntryOutcome(
         source_uri=uri,
@@ -1458,6 +1477,7 @@ def _entry_outcome(
         revision=revision,
         written=write_outcome.written(outcome),
         refused=refused,
+        anchor_warnings=document_effects.warnings_out(anchors) if anchors is not None else [],
     )
 
 
@@ -1590,8 +1610,9 @@ async def _store_bulk_under_claim(
     """The entries of `writing` stored inside their sources' claims, which the caller
     holds: each source's head read again; the plan of one that moved made again over it,
     and the entry settled again over it (`_settle_entry`); then one insert of every chunk
-    and one of every document row, each over its head (`_insert_bulk`). Answers the
-    entries committed."""
+    and one of every document row, each over its head (`_insert_bulk`), and the committed
+    entries' effects, which their `published` outcomes answer. Answers the entries
+    committed."""
     org, ns = b.input.org, b.input.namespace
     heads = await source_claims.heads_under_claim(
         org, ns, {e.source_uri: b.priors.get(e.source_uri) for e, _ in writing}
@@ -1614,7 +1635,20 @@ async def _store_bulk_under_claim(
         if entry.source_uri not in b.outcomes
     ]
     committed = await _insert_bulk(b, stored)
-    # (L1) the writes' effects, inside the claims, once their rows are in
+    anchors = await document_effects.after_publish_many(
+        [
+            WriteContext.stored(
+                s.doc_row,
+                route="knowledge.bulk_add",
+                actor=b.stamp["actor"],
+                prior=heads.rows[s.entry.source_uri],
+            )
+            for s in committed
+        ]
+    )
+    for s, a in zip(committed, anchors, strict=True):
+        uri = s.entry.source_uri
+        b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]), anchors=a)
     return committed
 
 
@@ -1713,9 +1747,6 @@ async def handle_knowledge_bulk_add(
     if writing:
         async with source_claims.holding_sources(org, ns, [e.source_uri for e in writing]):
             stored = await _store_bulk_under_claim(b, embedded)
-    for s in stored:
-        uri = s.entry.source_uri
-        b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
     own = {s.entry.source_uri: int(s.doc_row["version"]) for s in stored}
     await _retire_overtaken(org, ns, own, now, embedder.model_name, replacing=input.replace)
     return KnowledgeBulkAddOutput(
@@ -1814,6 +1845,13 @@ async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOu
         except PublicationPending:  # committed: their datasets go now, as on success
             await datasets_repo.forget_published(input.org, input.namespace, retired)
             raise
+        actor = writer_actor()
+        await document_effects.after_delete_many(
+            [
+                WriteContext.deleted(d, route="knowledge.bulk_delete", actor=actor)
+                for d in existing_docs
+            ]
+        )
         late = await _retire_late_chunks(input.org, input.namespace, tombstones)
         for u, n in late.items():
             counts[u] = counts.get(u, 0) + n

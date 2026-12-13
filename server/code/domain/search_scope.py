@@ -68,6 +68,10 @@ LANG_EXTENSIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+# not a setting: a glob longer than this is refused before it is compiled to RE2
+GLOB_CHARS_MAX = 200
+
+
 def glob_to_re2(glob: str) -> str:
     """rg-style glob → anchored RE2 for `multiMatchAny(path, ...)`.
 
@@ -79,8 +83,8 @@ def glob_to_re2(glob: str) -> str:
     g = glob.strip()
     if not g:
         raise ValidationError("empty glob")
-    if len(g) > 200:
-        raise ValidationError("glob longer than 200 chars")
+    if len(g) > GLOB_CHARS_MAX:
+        raise ValidationError(f"glob longer than {GLOB_CHARS_MAX} chars")
     anchored_root = g.startswith("/")
     g = g.lstrip("/")
     leading_any_dir = g.startswith("**/")

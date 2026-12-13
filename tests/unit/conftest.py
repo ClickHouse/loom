@@ -1010,6 +1010,45 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A document write records its sections and anchors once its row is in
+    (`document_effects.after_publish_many`), and `knowledge.outline` and `knowledge.list`
+    read them back (`anchor_views.read`, `document_parses.warning_counts`). Unit fakes of
+    the document store hold none of them, so writes record nothing and reads find none
+    unless a test is marked `document_anchors`."""
+    if request.node.get_closest_marker("document_anchors"):
+        yield
+        return
+    from server.knowledge.app import anchor_views, document_effects
+    from server.knowledge.app.anchoring import AnchorOutcome
+    from server.knowledge.store import document_parses
+
+    async def _recorded(ctxs: Any) -> list[AnchorOutcome]:
+        return [AnchorOutcome() for _ in ctxs]
+
+    async def _none(*_a: object, **_k: object) -> anchor_views.DocumentAnchors:
+        return anchor_views.DocumentAnchors()
+
+    async def _counted(*_a: object, **_k: object) -> dict[tuple[str, str], int]:
+        return {}
+
+    original = (
+        document_effects.after_publish_many,
+        anchor_views.read,
+        document_parses.warning_counts,
+    )
+    document_effects.after_publish_many = _recorded  # type: ignore[assignment]
+    anchor_views.read = _none  # type: ignore[assignment]
+    document_parses.warning_counts = _counted  # type: ignore[assignment]
+    yield
+    (
+        document_effects.after_publish_many,
+        anchor_views.read,
+        document_parses.warning_counts,
+    ) = original  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
     """A graph read (`facts.list`, `facts.related`, a walk, a path over pairs) reads the
     relink worker's cursor to learn whether a sweep that keys links has gone past its

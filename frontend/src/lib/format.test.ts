@@ -5,6 +5,7 @@ import {
   clockTime,
   dayLabel,
   daysLeftToRestore,
+  hoursSince,
   formatBytesShort,
   relativeTime,
   restoreText,
@@ -224,5 +225,20 @@ describe("utcDay", () => {
     expect(utcDay("2026-01-01")).toBe("Jan 1");
     expect(utcDay("2026-12-31")).toBe("Dec 31");
     expect(utcDay("not a day")).toBe("not a day");
+  });
+});
+
+describe("hoursSince", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  it("spans the whole hours since a time and the hour under way", () => {
+    expect(hoursSince("2026-12-10T11:30:00Z", now)).toBe(2);
+    expect(hoursSince("2026-12-10 09:00:00", now)).toBe(4);
+    expect(hoursSince(new Date(now - 200 * 86_400_000).toISOString(), now)).toBe(4801);
+  });
+
+  it("is 1 for a time to come or none", () => {
+    expect(hoursSince("2026-12-10T15:00:00Z", now)).toBe(1);
+    expect(hoursSince("", now)).toBe(1);
+    expect(hoursSince("soon", now)).toBe(1);
   });
 });

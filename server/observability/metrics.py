@@ -68,6 +68,9 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _instruction_plans: Any = None
+_anchoring: Any = None
+_anchoring_ms: Any = None
+_anchoring_rows: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -136,6 +139,7 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_anchor_instruments(meter)
         _init_procedure_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
@@ -322,6 +326,29 @@ def _init_memory_instruments(meter: Any) -> None:
             "memory.instructions_plan answers by outcome: added, changed, counted, or "
             "the reason nothing was added"
         ),
+        unit="1",
+    )
+
+
+def _init_anchor_instruments(meter: Any) -> None:
+    """The instruments of documents' anchors."""
+    global _anchoring, _anchoring_ms, _anchoring_rows
+    # A document write whose anchors could not be recorded is stored anyway (`deferred`);
+    # the outcomes tell a parse's cost from a delete's tombstones and a write the record
+    # already described, and the time is what anchoring adds inside the write's claim.
+    _anchoring = meter.create_counter(
+        name="loom.knowledge.anchoring",
+        description="Document writes by anchoring outcome: parsed, restamped, deleted, deferred",
+        unit="1",
+    )
+    _anchoring_ms = meter.create_histogram(
+        name="loom.knowledge.anchoring_ms",
+        description="Wall time of a document write's anchoring wave, by outcome",
+        unit="ms",
+    )
+    _anchoring_rows = meter.create_counter(
+        name="loom.knowledge.anchoring_rows",
+        description="Parse records and anchor rows document writes inserted, by outcome",
         unit="1",
     )
 
@@ -1016,6 +1043,23 @@ def record_instruction_plan(*, outcome: str) -> None:
         return
     try:
         _instruction_plans.add(1, attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_document_anchoring(*, outcome: str, ms: float, rows_written: int) -> None:
+    """One published document's anchoring: "parsed" (its text parsed and recorded),
+    "restamped" (its record already described the text: nothing inserted), "deleted"
+    (its rows tombstoned) or "deferred" (it failed and the document was stored anyway);
+    `ms` the wall time of the wave it was anchored in, `rows_written` its rows."""
+    if _anchoring is None:
+        return
+    attrs = {"outcome": str(outcome)[:16]}
+    try:
+        _anchoring.add(1, attributes=attrs)
+        _anchoring_ms.record(float(ms), attributes=attrs)
+        _anchoring_rows.add(int(rows_written), attributes=attrs)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

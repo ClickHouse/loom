@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import re
 
-from server.knowledge.domain.chunking import closes_fence, fence_marker
+from server.knowledge.domain.section_split import closes_fence, fence_marker
 
 # A choice a team states for itself: "we'll go with", "we're switching to", "we picked",
 # "let's use". A bare "we keep" is left out: "suggested we keep X" proposes, not decides.

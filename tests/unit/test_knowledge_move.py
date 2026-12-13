@@ -128,7 +128,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if failure is not None:
             raise failure
         state["copied"].append(doc.source_uri)
-        return move._Copy(doc, dst, 99, [], ["m"])
+        row = documents_repo.build_document_row(doc, namespace=dst, version=99)
+        return move._Copy(doc, dst, 99, [], ["m"], row, there)
 
     async def delete(doc: DocumentRow) -> None:
         state["deleted"].append(doc.source_uri)
@@ -819,7 +820,8 @@ async def test_a_cancel_after_one_source_moved_still_audits_it(
     ) -> move._Copy:
         if doc.source_uri == "doc://2":
             await gate.wait()  # still copying when the request is cancelled
-        return move._Copy(doc, dst, 99, [], ["m"])
+        row = documents_repo.build_document_row(doc, namespace=dst, version=99)
+        return move._Copy(doc, dst, 99, [], ["m"], row, there)
 
     monkeypatch.setattr(move, "_copy", copy)
     task = asyncio.create_task(_run(uris=uris))

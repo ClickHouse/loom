@@ -25,7 +25,6 @@ calls are attributed to the mirror."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import functools
 import time
@@ -37,9 +36,16 @@ from server.clients._checked_access import Credential
 from server.code.app.index.pass_budget import PassBudget
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import document_gate, mirrors, private_sync, source_claims
+from server.knowledge.app import (
+    document_effects,
+    document_gate,
+    mirrors,
+    private_sync,
+    source_claims,
+)
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain import access_list
 from server.knowledge.domain.sources import (
     KnowledgeSource,
@@ -64,6 +70,7 @@ _HELD_BACK = {
 }
 # List rewrites read and written in one round trip each.
 _REWRITE_BATCH = 100  # not a setting: a bound on one statement's size
+_ROUTE = "knowledge.source.sync"
 # Why a changed list was left as it was for the next turn to write.
 _Unwritten = Literal["not_ours", "busy"]
 _UNWRITTEN: dict[_Unwritten, str] = {
@@ -372,7 +379,8 @@ async def _rewrite_lists(
     docs: list[documents.DocumentRow],
     lists: dict[str, access_list.AccessList],
 ) -> None:
-    """Each of `docs` again with its new list, over itself, in one commit."""
+    """Each of `docs` again with its new list, over itself, in one commit, and their
+    effects once the rows are in."""
     await sync.require_current(src)
     rows = [
         documents.build_document_row(
@@ -387,10 +395,18 @@ async def _rewrite_lists(
         src.org, src.mirror, [(str(r["source_uri"]), str(r["content_sha256"])) for r in rows]
     )
     async with sync.publication_guard(src):
-        with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
+        try:
             await documents.insert_many(
                 rows, admission=admission, over={d.source_uri: d.version for d in docs}
             )
+        except PublicationPending:  # committed; the worker publishes it
+            return
+    await document_effects.after_publish_many(
+        [
+            WriteContext.stored(r, route=_ROUTE, actor=str(r["actor"]), prior=d)
+            for r, d in zip(rows, docs, strict=True)
+        ]
+    )
 
 
 __all__ = ["PERMISSIONS_PACE_S", "turn", "unwritten_note"]

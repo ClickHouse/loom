@@ -1317,6 +1317,27 @@ def test_a_failure_after_the_document_row_ends_the_job_published(
     assert world.superseded[-1] == ("repo://retention.sql", world.documents[-1]["version"])
 
 
+def test_a_publish_whose_retirement_failed_records_its_anchors(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is in and the job ends published, so its sections and anchors are
+    recorded then: no later write may come to record them for an ingested file."""
+    from server.knowledge.app import document_effects
+    from server.knowledge.app.anchoring import AnchorOutcome
+
+    recorded: list[tuple[str, int]] = []
+
+    async def after_publish_many(ctxs: Any) -> list[AnchorOutcome]:
+        recorded.extend((c.route, c.row.version) for c in ctxs)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", after_publish_many)
+    _run(world, _ingest(world, _upload(world)))
+    world.fail_retire_older = RuntimeError("a defect")
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    assert recorded == [("knowledge.ingest", d["version"]) for d in world.documents]
+
+
 def test_a_failed_retirement_is_reported_with_its_own_cause_chain(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
