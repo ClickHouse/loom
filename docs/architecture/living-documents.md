@@ -9,14 +9,16 @@ followed by the same rules.
 
 A knowledge document is written by people, agents, document sources, ingests and Loom's
 own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
-writes are kept in order and how each one says what it did.
+writes are kept in order, how a write stores only over the revision its writer read, and
+how each one says what it did.
 
-| Term     | Meaning                                                                                                                      |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Document | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                    |
-| Head     | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                         |
-| Claim    | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert. |
-| Outcome  | What one write did: `published`, `unchanged`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`.    |
+| Term     | Meaning                                                                                                                               |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Document | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                             |
+| Head     | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                  |
+| Claim    | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.          |
+| Guard    | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                      |
+| Outcome  | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`. |
 
 ## Following code
 
@@ -109,10 +111,12 @@ A text write runs in two parts (`server/knowledge/app/writes.py`):
 
 1. **Before the claim** (`prepare_text`): it reads the head, plans the write over it (the
    revision it numbers, the author its rows record, whether the source's locks on a
-   sync's tags and metadata let it), checks the row is storable and admitted by the
-   required regression suites, refuses a source past the org's documents limit, stores
-   the original's new bytes, and chunks and embeds the text. Nothing here is decided for
-   good: it refuses early, and spends the slow steps outside the claim.
+   sync's tags and metadata let it), answers a guarded write this read settles
+   (`unchanged` or `conflict`, [the guard](#the-guard)), checks the row is storable and
+   admitted by the required regression suites, refuses a source past the org's documents
+   limit, stores the original's new bytes, and chunks and embeds the text. Nothing it
+   plans here is final: it refuses and settles early, and spends the slow steps outside
+   the claim.
 2. **Under the claim** (`commit_text`): it reads the head again with sequential
    consistency (`heads_under_claim`: one read of every source's version, without its
    text, and the whole row only for a source whose version moved), plans again over a
@@ -121,9 +125,10 @@ A text write runs in two parts (`server/knowledge/app/writes.py`):
 
 `knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
 claim hold over every source it writes, one insert of every chunk and one of every row.
-Entries it does not write (unchanged, held by a suite) take no claim. A delete and a
-duplicate resolution read and write under the claim; a metadata edit reads the document
-before it, to ask the suites about a changed title, and again under it.
+Entries settled before the claim (unchanged, conflicting) and entries a suite holds take
+no claim. A delete and a duplicate resolution read and write under the claim; a metadata
+edit reads the document before it, to ask the suites about a changed title, and again
+under it.
 
 The claims of several sources are one hold (`leases.holding_all`): the names are taken
 in sorted order, in waves of up to 100 keys, each wave in one strict insert. A wave
@@ -168,6 +173,56 @@ A claim for some writes only would not do: one writer that takes none can land b
 another's read and its insert. A lock per namespace would serialize documents that have
 nothing to do with each other.
 
+### The guard
+
+A write with `expected_revision` stores only over the live revision it names
+(`server/knowledge/domain/write_outcome.py`). Every write checks in one order, under the
+claim, on the head read there:
+
+1. **The source's locks**: a writer that may not change a sync-written document's
+   `source:*` tags or `source_*` metadata is refused (422), before anything about the live
+   document is answered.
+2. **Unchanged**: a guarded write whose title, text, description, tags, metadata and
+   original equal the live document's, compared as strings and never by the content hash
+   (which folds whitespace and compatibility characters), stores nothing and answers
+   `unchanged` with the live revision, whatever revision it names. So the repeat of a
+   guarded write whose answer was lost gets the revision it stored. An unguarded write
+   that sends the same text is stored again: a reindex, a rechunk and a new embedding send
+   it on purpose. For `knowledge.update_metadata`, an edit that changes nothing and asks
+   no `reindex`; with `replace`, a `knowledge.bulk_add` entry the live document holds,
+   whose live chunks are that version's alone; an unguarded entry compares only the
+   fields an entry can send, whatever original the document keeps.
+3. **Conflict**: a guarded write whose revision is not live (or, for `0`, that finds a
+   live document) stores nothing and answers `conflict` with `current`, the live
+   revision's number, content hash, writer and write time, and for `knowledge.add` and
+   `knowledge.upsert` a `note` for the agent (`server/knowledge/domain/mark_notes.py`
+   words every such sentence). `knowledge.delete` checks only the conflict, and only on a
+   live document: with nothing live it does what an unguarded delete does. No guard
+   names a live document no write numbered (revision 0, a row older than revision
+   numbers), since `0` means create only: its note says to write it once without the
+   field, and that text write numbers it.
+4. **Store**.
+
+A text write runs the same checks once before it embeds, on a read with sequential
+consistency, and answers from there when they settle it, without an embedding call or a
+claim; under the claim it runs them again only when the head moved since. An unguarded
+write reads before the claim without sequential consistency: that read decides nothing.
+
+Of any number of guarded text writes that name revision `N`, the first to hold the claim
+reads `N`, stores `N + 1` and releases; every later one reads `N + 1` under the claim and
+answers `conflict`. A metadata edit keeps the revision (only its `reindex` moves it), so
+guarded `knowledge.update_metadata` calls that name `N` all pass the guard, which does not
+see a title, description or tag edit made since the caller's read. Once every replica runs
+this build, no other write lands between a guarded write's read and its insert, whoever
+wrote it, so a guarded write replaces exactly the revision it read. Under the Postgres
+authority the commit's compare-and-set gives the same, and a head that moves under a claim
+holder (`HeadMoved`) can only be a writer without the claim: a guarded write answers that
+as a `conflict` naming the head read again, after dropping its own chunks, and an
+unguarded one is refused (409). In `knowledge.bulk_add` each entry is checked alone: a
+conflicting entry answers `conflict` in `outcomes`, and the others are written; under the
+Postgres authority a refused commit is sent again without the guarded entry whose head
+moved.
+
 ### What a write answers
 
 Every answer carries `outcome`, `revision` (the live revision after the call, 0 when none
@@ -175,12 +230,12 @@ is live), `written` and `conflict`; a `knowledge.bulk_add` answer carries `outco
 per entry in input order (`server/knowledge/domain/write_outcome.py`). The fields default
 to null on the wire, so an SDK decodes the answer of a build that predates them:
 
-| Op                                  | `outcome`                                                                                                               |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.add`, `knowledge.upsert` | `published`                                                                                                             |
-| `knowledge.delete`                  | `deleted`; `unchanged` when there was nothing to delete                                                                 |
-| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`                 |
-| each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped; `refused` (with `refused.code`) for one a required suite holds |
+| Op                                  | `outcome`                                                                                                                                                               |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`, `knowledge.upsert` | `published`; with a guard, `unchanged` or `conflict`                                                                                                                    |
+| `knowledge.delete`                  | `deleted`; `unchanged` when there was nothing to delete; with a guard, `conflict`                                                                                       |
+| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
+| each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
 
 ### During a rolling upgrade
 
@@ -192,9 +247,10 @@ authority two writes can number one revision. A write therefore keeps its checks
 that case: once its row is in it looks for a newer delete at its address and retires its
 own chunks there, and a delete reads its address's live chunks again and retires those
 a write stored after its first retirement. Under the Postgres authority such a write is
-refused with 409 `PRECONDITION_FAILED`. A build a release behind answers without
-`outcome` or `outcomes`, which every SDK reads as null
-([rolling upgrades](rolling-upgrades.md)).
+refused with 409 `PRECONDITION_FAILED`, or answered as a `conflict` when it is guarded. A
+build a release behind answers without `outcome` or `outcomes`, which every SDK reads as
+null, and ignores `expected_revision`: it names the field in `ignored_args`, except in a
+`knowledge.bulk_add` entry, which it drops ([rolling upgrades](rolling-upgrades.md)).
 
 ### Cost
 

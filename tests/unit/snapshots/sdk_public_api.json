@@ -307,6 +307,10 @@
         "code": {
           "class": "CodeOps",
           "methods": {
+            "agent_use": [
+              "body",
+              "options"
+            ],
             "ask": [
               "body",
               "options"
