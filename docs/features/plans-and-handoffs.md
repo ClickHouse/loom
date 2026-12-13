@@ -27,8 +27,8 @@ agent.
 
 A knowledge document has no kind and no lifecycle. It stays live and searchable until someone deletes it
 (`knowledge.delete`). The only age-based removal is a table retention window that applies to every document
-alike: the operator's `LOOM_RETENTION_CHUNKS_DAYS` for the searched chunks and, under the ClickHouse
-authority, `LOOM_RETENTION_DOCUMENTS_DAYS` or a namespace admin's `retention_days`
+of a namespace alike, whatever it holds: the operator's `LOOM_RETENTION_CHUNKS_DAYS` for the searched chunks
+and, under the ClickHouse authority, `LOOM_RETENTION_DOCUMENTS_DAYS` or a namespace admin's `retention_days`
 ([retention](../reference/configuration.md#retention)). A plan stored as a document keeps answering
 `loom_search` after its branch merges, and a later agent follows steps that were finished or dropped. The
 note and the briefs are never embedded or searched, so a finished plan never ranks beside facts, and
@@ -45,25 +45,30 @@ A session brief is the plan of one line of work. Its sections are the plan's par
 `verification` (the last check and its result), `next_steps`, `open_questions`, `decisions` (each with why),
 `dead_ends` (each with why not), `done`, `files`, `constraints` and `pointers`. A save of `sections` replaces
 `goal`, `status`, `verification`, `open_questions`, `next_steps` and `files` when it fills them and keeps the
-ones it leaves empty. It merges `constraints` and `pointers` into the stored lists, newest first, keeping up to
-8 constraints and 10 pointers, so a shorter list removes none. It appends to `decisions`, `dead_ends` and
-`done`. Every revision is kept.
+ones it leaves empty. It keeps the first 8 next steps, 8 open questions and 15 files and drops the rest. It
+merges `constraints` and `pointers` into the stored lists, newest first, keeping up to 8 constraints and 10
+pointers, so a shorter list removes none. It appends to `decisions`, `dead_ends` and `done`. Every revision is
+kept.
 
-- **In a coding session.** The plugins revise the branch's brief from the session's events at each
-  compaction and at session end, when the namespace records conversations
+Keep a plan under a key of its own, such as `plan/ledger-move`, and pass that key to the `loom-session`
+skill, which otherwise saves to the branch's brief, `auto/<project>/<branch>`. The plugins' compaction and
+session-end saves revise the branch's brief from the session's events and can replace its `goal`, `status`,
+`verification`, `next_steps` and `open_questions`. Outside an operator's extraction policy, such a save with
+no model to revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM` off, or a failed model call) empties
+`next_steps` and keeps only the session's unresolved errors in `open_questions`
+([revising a brief](conversations-and-sessions.md#session-briefs)).
+
+- **In a coding session.** The plugins save the branch's brief at each compaction and at session end, when
+  the namespace records conversations
   ([recording is the owner's choice](conversations-and-sessions.md#recording-is-the-owners-choice)). The
   `loom-session` skill saves a brief the agent writes from its own context, and stores it whether or not the
   namespace records.
 - **Shared by several worktrees or agents.** The default key holds the checkout's directory name and branch,
-  so two worktrees get two briefs. Save the plan under a key you name, such as `plan/ledger-move` (the
-  `loom-session` skill takes it as its argument), and every session in the namespace can read and revise the
-  same brief. The plugins' automatic saves keep revising the branch's own brief unless
-  `LOOM_SESSION_BRIEF_KEY` names another key. Leave it unset for a plan kept through `sections`: an automatic
-  save revises `status`, `next_steps` and `open_questions` from one session's events, and with no model to
-  revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM` off, or a failed model call) it empties
-  `next_steps` and keeps only the session's unresolved errors in `open_questions`. A `session.brief_save`
-  call from the SDK or over HTTP that passes `if_revision` with the revision you read is refused with 409
-  when another save has landed since; the skill's saves carry none ([a brief is not a lock](#limits)).
+  so two worktrees get two briefs, while a key you name is one brief that every session in the namespace can
+  read and revise. `LOOM_SESSION_BRIEF_KEY` sends the plugins' automatic saves to another key; leave it unset
+  so they stay off the plan's key. A `session.brief_save` call from the SDK or over HTTP that passes
+  `if_revision` with the revision you read is refused with 409 when another save has landed since; the
+  skill's saves carry none ([a brief is not a lock](#limits)).
 
 ```python
 from loom import Agent
