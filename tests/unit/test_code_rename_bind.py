@@ -185,6 +185,21 @@ def _use(source: str) -> dict[int, str]:
             {1: "name_in_string", 2: "name_in_string"},
         ),
         ('Foo = namedtuple("Foo", "x")\n', {}),  # the module's own Foo
+        # a class body reads the module's Foo in an annotation evaluated eagerly, and
+        # when its own binding of Foo does not run
+        (
+            "from pkg.models import Foo\nclass C:\n    x: Foo\n    Foo = 1\n",
+            {1: "file_not_edited", 3: "rebound_name"},
+        ),
+        (
+            "from pkg.models import Foo\nclass C:\n    if flag:\n        Foo = 1\n    x = Foo()\n",
+            {1: "file_not_edited", 5: "rebound_name"},
+        ),
+        (
+            "import pkg.models as pm\nclass C:\n    try:\n        import compat as pm\n"
+            "    except ImportError:\n        pass\n    x = pm.Foo()\n",
+            {7: "rebound_name"},
+        ),
     ],
 )
 def test_a_module_targets_occurrences(source: str, expected: dict[int, str]) -> None:
@@ -224,7 +239,7 @@ def test_a_class_attribute_made_by_a_call_is_renamed_in_the_call_too() -> None:
     source = 'class Owner:\n    Point = namedtuple("Point", "x y")\n'
     labels, found = _run(
         {"pkg/models.py": source},
-        _ix(field, family=Family(OWNER, (), (), (), (), ())),
+        _ix(field, family=Family(OWNER, (), (), (), (), (), True)),
         owner="Owner",
     )
     assert labels == {("pkg/models.py", 2): "edit"}
@@ -910,6 +925,7 @@ def _member(
         (),
         (),
         (),
+        True,
     )
     ix = _ix(SAVE, **{"family": family, "includes": USES_MODELS, **kw})
     sources = {"pkg/models.py": MEMBER_MODELS, "app/use.py": use, **(files or {})}
@@ -1086,7 +1102,7 @@ def test_a_family_subclass_named_like_another_class_that_defines_the_name_is_not
     }
     labels = _member(
         "from pkg.sub import Sub\nx = Sub()\nx.save()\n",
-        family=Family(OWNER, (sub,), (), (), (), ()),
+        family=Family(OWNER, (sub,), (), (), (), (), True),
         files=files,
         same_name=(SAVE, other),
         includes=includes,
@@ -1130,12 +1146,12 @@ def test_an_edge_into_another_definition_binds_no_member_beside_another_on_its_l
 
 def test_an_override_family_and_an_external_base_are_reported() -> None:
     elsewhere = Def("lib::Base::save", "save", "function", "lib.py", 4, 4, ("b",))
-    family = Family(OWNER, (), (), ("Remote", "object"), (), (elsewhere,))
+    family = Family(OWNER, (), (), ("Remote", "object"), (), (elsewhere,), True)
     labels = _member("", family=family)
     assert labels[("pkg/models.py", 3)] == "override_family"  # self.save in the owner
     assert labels[("lib.py", 4)] == "override_family"
     assert labels[("pkg/models.py", 2)] == "edit+external_base"
-    allowed = _member("", family=Family(OWNER, (), (), ("object", "abc.ABC"), (), ()))
+    allowed = _member("", family=Family(OWNER, (), (), ("object", "abc.ABC"), (), (), True))
     assert "external_base" not in allowed.values()
 
 
@@ -1161,7 +1177,7 @@ def test_a_subclass_with_another_base_leaves_the_familys_receivers_to_check(
         f"{body if calls else '    pass\n'}"
     )
     sub = replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=7)
-    family = Family(OWNER, (sub,), (), (), (), ())
+    family = Family(OWNER, (sub,), (), (), (), (), True)
     labels = _member("", family=family, files={"pkg/models.py": models})
     expected = {
         ("pkg/models.py", 2): "edit",
@@ -1201,7 +1217,7 @@ def test_a_subclass_with_another_base_beyond_the_parse_leaves_the_familys_receiv
     # Leaf's base `Mid` names no searched name, and SqlRepo's file is not parsed: the
     # mixin's `save` comes first in their method order, and Owner's `self.save()` on
     # one of them calls it
-    family = Family(OWNER, subclasses, (), (), (), ())
+    family = Family(OWNER, subclasses, (), (), (), (), True)
     labels = _member("", family=family, files={"pkg/models.py": MIXED_MODELS})
     assert labels == {
         ("pkg/models.py", 2): "edit",
@@ -1211,9 +1227,10 @@ def test_a_subclass_with_another_base_beyond_the_parse_leaves_the_familys_receiv
 
 
 def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> None:
-    ix = _ix(SAVE, family=Family(OWNER, (MID, LEAF, SQL_REPO), (), (), (), ()))
+    ix = _ix(SAVE, family=Family(OWNER, (MID, LEAF, SQL_REPO), (), (), (), (), True))
+    resolve = resolver({}, {}, frozenset())
     searched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner", "Mid", "Leaf"))
-    assert foreign_bases(ix, searched) == {
+    assert foreign_bases(ix, searched, resolve) == {
         ("pkg/models.py", 9): ("Mixin",),
         ("pkg/sql.py", 1): ("",),  # not parsed
     }
@@ -1221,15 +1238,96 @@ def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> Non
     unsearched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner"))
     broken = _parse({"pkg/models.py": f"{MIXED_MODELS}def (:\n"}, searched["pkg/models.py"].names)
     for facts in (unsearched, broken):
-        assert foreign_bases(ix, facts)[("pkg/models.py", 9)] == ("",)
+        assert foreign_bases(ix, facts, resolve)[("pkg/models.py", 9)] == ("",)
     # a base the parse cannot name
-    facts = _parse({"pkg/m.py": "class Sub(Owner, make_base()):\n    pass\n"}, ("Owner", "Sub"))
-    sub = replace(OWNER, qualified_name="pkg.m::Sub", name="Sub", path="pkg/m.py", start_line=1)
-    family = Family(OWNER, (sub,), (), (), (), ())
-    assert foreign_bases(_ix(SAVE, family=family), facts) == {("pkg/m.py", 1): ("",)}
+    source = "class Owner:\n    pass\nclass Sub(Owner, make_base()):\n    pass\n"
+    facts = _parse({"pkg/models.py": source}, ("Owner", "Sub"))
+    sub = replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=3)
+    family = Family(OWNER, (sub,), (), (), (), (), True)
+    assert foreign_bases(_ix(SAVE, family=family), facts, resolve) == {("pkg/models.py", 3): ("",)}
 
 
-@pytest.mark.parametrize("bases", ["Owner", "Owner, Generic[T]", "models.Owner", "Mid"])
+@pytest.mark.parametrize(
+    ("imports", "base", "rebind", "foreign"),
+    [
+        ("from pkg.models import Owner\n", "Owner", "", ()),
+        ("import pkg.models as pm\n", "pm.Owner", "", ()),
+        ("import pkg.models\n", "pkg.models.Owner", "", ()),
+        # another module's class of the name, a free name, and one a star import may bind
+        ("from ext.orm import models\n", "models.Owner", "", ("Owner",)),
+        ("", "Owner", "", ("Owner",)),
+        ("from pkg.models import *\n", "Owner", "", ("Owner",)),
+        ("from pkg.models import Owner\nfrom pkg.helpers import *\n", "Owner", "", ("Owner",)),
+        # an import bound again, here or in the owner's file
+        ("from pkg.models import Owner\nOwner = wrap(Owner)\n", "Owner", "", ("Owner",)),
+        ("from pkg.models import Owner\n", "Owner", "Owner = wrap(Owner)\n", ("Owner",)),
+    ],
+)
+def test_a_base_is_a_family_class_only_through_a_binding_of_it(
+    imports: str, base: str, rebind: str, foreign: tuple[str, ...]
+) -> None:
+    source = f"{imports}class User({base}):\n    pass\n"
+    line = source.count("\n") - 1
+    user = replace(OWNER, qualified_name="pkg.user::User", name="User", path="pkg/user.py")
+    family = Family(OWNER, (replace(user, start_line=line),), (), (), (), (), True)
+    files = {"pkg/models.py": f"class Owner:\n    pass\n{rebind}", "pkg/user.py": source}
+    facts = _parse(files, ("save", "Bar", "Owner", "User"))
+    resolve = resolver({"pkg/user.py": frozenset({"pkg/models.py"})}, {}, frozenset(files))
+    expected = {("pkg/user.py", line): foreign} if foreign else {}
+    assert foreign_bases(_ix(SAVE, family=family), facts, resolve) == expected
+
+
+def test_a_base_named_like_a_family_class_in_another_module_is_another_base() -> None:
+    # User's method order is User, models.Model, ..., Owner: both calls reach ext.orm's
+    # `Model.save` before the rename, and Owner's renamed method after it
+    models = (
+        "class Owner:\n"
+        "    def save(self): pass\n"
+        "    def run(self):\n"
+        "        return self.save()\n"
+        "class Model(Owner):\n"
+        "    pass\n"
+    )
+    user = (
+        "from ext.orm import models\n"
+        "from pkg.models import Owner\n"
+        "class User(models.Model, Owner):\n"
+        "    def go(self):\n"
+        "        return super().save()\n"
+    )
+    subclasses = (
+        replace(OWNER, qualified_name="pkg.models::Model", name="Model", start_line=5),
+        replace(
+            OWNER, qualified_name="pkg.user::User", name="User", path="pkg/user.py", start_line=3
+        ),
+    )
+    labels = _member(
+        "",
+        family=Family(OWNER, subclasses, (), (), (), (), True),
+        files={"pkg/models.py": models, "pkg/user.py": user},
+        includes={"pkg/user.py": frozenset({"pkg/models.py"})},
+    )
+    assert labels == {
+        ("pkg/models.py", 2): "edit",
+        ("pkg/models.py", 4): "dynamic_dispatch",
+        ("pkg/user.py", 3): "override_family",
+        ("pkg/user.py", 5): "dynamic_dispatch",
+    }
+
+
+def test_an_incomplete_family_leaves_the_familys_receivers_to_check() -> None:
+    # a subclass past the family read may have a mixin whose `save` comes first, or
+    # override `save` itself
+    sub = replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=7)
+    labels = _member("", family=Family(OWNER, (sub,), (), (), (), (), False))
+    assert labels == {
+        ("pkg/models.py", 2): "edit+override_family",
+        ("pkg/models.py", 6): "edit",
+        **{("pkg/models.py", n): "dynamic_dispatch" for n in (3, 9, 11, 13)},
+    }
+
+
+@pytest.mark.parametrize("bases", ["Owner", "Owner, Generic[T]", "Mid", "Sub, Mid"])
 def test_a_subclass_of_family_and_allowlisted_bases_reaches_the_owner(bases: str) -> None:
     models = (
         "class Owner:\n"
@@ -1252,6 +1350,7 @@ def test_a_subclass_of_family_and_allowlisted_bases_reaches_the_owner(bases: str
         (),
         (),
         (),
+        True,
     )
     labels = _member("", family=family, files={"pkg/models.py": models})
     # `super().save()` is renamed in a direct subclass of the owner only
@@ -1273,7 +1372,7 @@ def test_a_fields_name_in_a_class_bodys_attribute_list_is_left_to_check() -> Non
     )
     labels, _ = _run(
         {"pkg/models.py": source},
-        _ix(field, family=Family(OWNER, (), (), (), (), ())),
+        _ix(field, family=Family(OWNER, (), (), (), (), (), True)),
         owner="Owner",
     )
     assert labels == {
@@ -1288,7 +1387,9 @@ def test_a_fields_name_in_a_class_bodys_attribute_list_is_left_to_check() -> Non
 def test_a_field_set_by_keyword_is_left_to_check() -> None:
     field = Def("pkg.models::Owner::size", "size", "field", "pkg/models.py", 2, 2, ("t",))
     files = {"pkg/models.py": "class Owner:\n    size = 0\n", "app/use.py": "Owner(size=1)\n"}
-    labels, _ = _run(files, _ix(field, family=Family(OWNER, (), (), (), (), ())), owner="Owner")
+    labels, _ = _run(
+        files, _ix(field, family=Family(OWNER, (), (), (), (), (), True)), owner="Owner"
+    )
     assert labels == {("pkg/models.py", 2): "edit", ("app/use.py", 1): "keyword_argument"}
 
 
@@ -1301,7 +1402,7 @@ def test_an_instance_attribute_is_placed_at_its_self_assignment(generic: str) ->
     )
     labels, found = _run(
         {"pkg/models.py": source},
-        _ix(field, family=Family(OWNER, (), (), (), (), ())),
+        _ix(field, family=Family(OWNER, (), (), (), (), (), True)),
         owner="Owner",
     )
     assert found.variables == frozenset()
@@ -1325,6 +1426,17 @@ def test_a_nested_target_is_renamed_in_its_own_file_only() -> None:
     facts = _parse(files, ("Foo", "Bar"))
     facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
     assert _bind(_ix(inner), facts).unresolved == []
+    # `typing.get_type_hints(make)` reads the module's `Node`, a type checker the class
+    node = Def("pkg.b::build::Node", "Node", "class", "pkg/b.py", 2, 2, ("t",))
+    source = (
+        'def build():\n    class Node: pass\n    def make() -> "Node":\n        return Node()\n'
+    )
+    labels, _ = _run({"pkg/b.py": source}, _ix(node))
+    assert labels == {
+        ("pkg/b.py", 2): "edit",
+        ("pkg/b.py", 3): "annotation_string",
+        ("pkg/b.py", 4): "edit",
+    }
 
 
 def test_a_nested_type_made_by_a_call_is_renamed_in_the_call_too() -> None:
@@ -1436,7 +1548,13 @@ def test_a_module_receiver_beside_any_star_import_is_left_to_check() -> None:
 
 
 @pytest.mark.parametrize(
-    "rebinds", ["globals().update(PLUGINS)\n", "exec(SOURCE)\n", 'globals()["x"] = 1\n']
+    "rebinds",
+    [
+        "globals().update(PLUGINS)\n",
+        "exec(SOURCE)\n",
+        'globals()["x"] = 1\n',
+        "install_plugins(globals())\n",
+    ],
 )
 def test_a_module_that_rebinds_its_globals_by_a_computed_name_proves_no_binding(
     rebinds: str,
@@ -1483,13 +1601,15 @@ def test_a_star_import_beside_the_definition_leaves_the_target_to_the_agent() ->
 
 def test_a_star_import_beside_the_owner_leaves_its_class_to_the_agent() -> None:
     # `Owner` may be compat's after the star import, here and for importers; its methods'
-    # `self` is the class statement's. The index's edges, which bind `Owner.save` to the
+    # `self` is the class statement's (with no subclass in the family, whose base `Owner`
+    # the star import may bind too). The index's edges, which bind `Owner.save` to the
     # target, do not overrule the module set
     models = f"{MEMBER_MODELS}from pkg.compat import *\nOwner.save(x)\n"
     use = "from pkg.models import Owner\nOwner.save(x)\n"
     edges = {(path, line): (CALL,) for path, line in (("pkg/models.py", 15), ("app/use.py", 2))}
     files = {"pkg/models.py": models, "pkg/compat.py": "class Owner: pass\n"}
-    labels = _member(use, files=files, edges_at=edges)
+    family = Family(OWNER, (), (), (), (), (), True)
+    labels = _member(use, family=family, files=files, edges_at=edges)
     assert labels[("pkg/models.py", 3)] == "edit"
     assert labels[("pkg/models.py", 15)] == "star_import"
     assert labels[("app/use.py", 2)] == "unbound_import"
@@ -1548,8 +1668,11 @@ def test_an_edge_never_overrules_a_receiver_the_parse_cannot_prove(
 def test_an_edge_never_overrules_an_owner_its_definition_file_binds_again() -> None:
     models = f"{MEMBER_MODELS}Owner = wrap(Owner)\nOwner.save(x)\n"
     labels = _member("", files={"pkg/models.py": models}, edges_at={("pkg/models.py", 15): (CALL,)})
-    assert labels[("pkg/models.py", 3)] == "edit"
+    assert labels[("pkg/models.py", 2)] == "edit"
     assert labels[("pkg/models.py", 15)] == "dynamic_dispatch"
+    # Sub's base `Owner` is that variable too: it may be what `wrap` made of the class
+    assert labels[("pkg/models.py", 3)] == "dynamic_dispatch"
+    assert labels[("pkg/models.py", 7)] == "override_family"
 
 
 STUB_FOO = Def("pkg.models.__stub__::Foo", "Foo", "class", "pkg/models.pyi", 1, 1, ("s",))
@@ -1709,7 +1832,7 @@ def test_an_instance_receiver_in_a_family_with_another_base_is_left_to_check() -
         "from pkg.models import Owner\ndef f(x: Owner):\n    x.save()\nOwner.save(x)\n"
         "Owner().save()\n"
     )
-    family = Family(OWNER, (MID, LEAF), (), (), (), ())
+    family = Family(OWNER, (MID, LEAF), (), (), (), (), True)
     labels = _member(use, family=family, files={"pkg/models.py": MIXED_MODELS})
     assert {k[1]: v for k, v in labels.items() if k[0] == "app/use.py"} == {
         3: "dynamic_dispatch",
@@ -1795,7 +1918,7 @@ def test_an_object_key_may_implement_an_interfaces_member(
     labels = _js(
         [decl, key],
         target=AREA,
-        family=Family(owner, (), (), (), (), ()),
+        family=Family(owner, (), (), (), (), (), True),
         scopes=(_SCOPE, SHAPE),
         variables=(replace(_VAR, name="area", scope=1, kinds=("member",)),),
     )
@@ -1815,7 +1938,7 @@ def test_this_reaches_the_method_through_arrow_functions_only() -> None:
             replace(this, line=4, scope=4),
         ],
         target=Def("src.m::Owner::save", "save", "method", "src/m.ts", 2, 4, ("t",)),
-        family=Family(owner, (), (), (), (), ()),
+        family=Family(owner, (), (), (), (), (), True),
         scopes=(_SCOPE, replace(SHAPE, owner="Owner"), method, arrow, function),
         variables=(replace(_VAR, name="save", scope=1, kinds=("member",)),),
     )

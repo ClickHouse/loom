@@ -125,6 +125,12 @@ class Occ:
     # fixture_mark: the line of the function it decorates; 0 on a class or in a module's
     # `pytestmark`
     mark_line: int
+    # the other values `var`, or a member's `receiver_var`, may take: in an annotation, its
+    # answer by position, which an eager evaluation reads, when its late one differs; and
+    # past a class or module binding that may leave the name unbound
+    # (`Language.conditional`), what the read finds beyond it. Free (-1, ROOT_FREE for a
+    # root) only where a star import or a builtin may answer.
+    also: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +192,8 @@ class Language(Protocol):
 
     @property
     def IDENT_TYPES(self) -> frozenset[str]: ...
+    @property
+    def BUILTINS(self) -> frozenset[str]: ...
     def enclosing(self, node: Any) -> Any: ...
     def scope_info(self, node: Any, source: bytes) -> ScopeInfo: ...
     def role(self, node: Any) -> tuple[Role, VarKind | None]: ...
@@ -197,6 +205,7 @@ class Language(Protocol):
     def import_spec(self, node: Any, source: bytes) -> str: ...
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
     def bound_at(self, node: Any, kind: VarKind) -> int: ...
+    def conditional(self, node: Any, kind: VarKind) -> bool: ...
     def literal(self, node: Any, name: str, source: bytes, start: int) -> TextMatch: ...
     def star_imports(self, root: Any, source: bytes) -> tuple[str, ...]: ...
     def resolve(
@@ -237,6 +246,7 @@ class _Raw:
     binding: Binding = Binding()
     # a binding token: the byte from which a read in its class or module body sees it
     bound_at: int = 0
+    conditional: bool = False  # a binding token that may leave its name unbound
     annotation: bool = False  # read in an annotation: it may name a later binding
 
 
@@ -252,9 +262,10 @@ def file_facts(
 ) -> FileFacts:
     """Every occurrence of `names` in `source`, which `tree` is the parse of. `names`
     holds the old and new names, a member target's owner, whose bindings type receivers,
-    and in the file of a subclass in the owner's family, that subclass's name. A class
-    whose name or bases read one of them has its scope, so the family's subclasses show
-    their bases. A file followed for a module target's re-exports holds the old and new
+    and in the file of a subclass in the owner's family, the names of the family's
+    classes. A class whose name or bases read one of them has its scope, so the family's
+    subclasses show their bases, and a base that names a family class has its root's
+    bindings. A file followed for a module target's re-exports holds the old and new
     names too, since shadowing reads a barrel's binding of the new name; one followed for
     a member target's owner holds the owner alone.
 
@@ -345,6 +356,7 @@ class _Walk:
         if kind is not None:
             raw.binding = lang.binding(node, kind, self.source)
             raw.bound_at = lang.bound_at(node, kind)
+            raw.conditional = lang.conditional(node, kind)
         elif role == "import_spec":
             raw.spec = lang.import_spec(node, self.source)
         else:
@@ -373,6 +385,15 @@ class _Walk:
             for (key, idx), v in zip(binds.items(), variables, strict=True)
         }
         var_at = {i: v.id for v in variables for i in v.decls}
+        star_specs = self.lang.star_imports(self.root, self.source)
+        # the class and module variables a binding may leave unbound, or that a binding in
+        # another scope (`global`, a walrus in a comprehension) binds only when it runs
+        partial = frozenset(
+            v.id
+            for v in variables
+            if scopes[v.scope].kind in ("class", "module")
+            and any(raws[j].conditional or raws[j].scope != v.scope for j in v.decls)
+        )
 
         def find(scope: int, name: str, before: int) -> int:
             found = var_of.get((scope, name))
@@ -383,11 +404,29 @@ class _Walk:
         def redirected(scope: int, name: str) -> str:
             return self.redirects.get((scope, name), "")
 
-        def resolve(name: str, scope: int, at: int) -> int:
-            return self.lang.resolve(name, lookup_chain(scopes, scope), find, redirected, at)
+        def resolve(name: str, scope: int, at: int, skip: frozenset[int]) -> int:
+            def past(s: int, n: str, before: int) -> int:
+                return -1 if (got := find(s, n, before)) in skip else got
+
+            look = past if skip else find
+            return self.lang.resolve(name, lookup_chain(scopes, scope), look, redirected, at)
+
+        def read(name: str, scope: int, at: int, late: bool) -> tuple[int, tuple[int, ...]]:
+            """The variable a read of `name` at byte `at` resolves to, late in an
+            annotation, and the others it may (`Occ.also`)."""
+            found = []
+            for when in (-1, at) if late else (at,):
+                skip: frozenset[int] = frozenset()
+                while (got := resolve(name, scope, when, skip)) in partial:
+                    found.append(got)
+                    skip |= {got}
+                found.append(got)
+            free = bool(star_specs) or name in self.lang.BUILTINS
+            also = (v for v in found[1:] if v != found[0] and (v >= 0 or free))
+            return found[0], tuple(dict.fromkeys(also))
 
         newlines = [m.start() for m in re.finditer(b"\n", self.source)]
-        occs = tuple(_occ(r, i, var_at, resolve, newlines, unread) for i, r in enumerate(raws))
+        occs = tuple(_occ(r, i, var_at, read, newlines, unread) for i, r in enumerate(raws))
         return FileFacts(
             path=path,
             blob=blob,
@@ -398,7 +437,7 @@ class _Walk:
             scopes=scopes,
             variables=variables,
             occs=occs,
-            star_specs=self.lang.star_imports(self.root, self.source),
+            star_specs=star_specs,
             line_text=_line_text(self.source, newlines, sorted({o.line for o in occs})),
         )
 
@@ -482,24 +521,27 @@ def _occ(
     r: _Raw,
     i: int,
     var_at: Mapping[int, int],
-    resolve: Callable[[str, int, int], int],
+    read: Callable[[str, int, int, bool], tuple[int, tuple[int, ...]]],
     newlines: list[int],
     unread: frozenset[str],
 ) -> Occ:
     line = bisect.bisect_right(newlines, r.b0) + 1
     col = r.b0 - (newlines[line - 2] + 1 if line > 1 else 0)
-    at = -1 if r.annotation else r.b0
+    var, receiver_var = -1, -1
+    also: tuple[int, ...] = ()
     if r.kind is not None:
         var = var_at[i]
-    else:
-        var = resolve(r.name, r.scope, at) if r.role in RESOLVED else -1
+    elif r.role in RESOLVED:
+        var, also = read(r.name, r.scope, r.b0, r.annotation)
     root = r.root if r.role == "member" else ""
     if root in unread:
         receiver_var = ROOT_UNREAD
     elif root:
-        receiver_var = v if (v := resolve(root, r.scope, at)) >= 0 else ROOT_FREE
-    else:
-        receiver_var = -1
+        got, others = read(root, r.scope, r.b0, r.annotation)
+        receiver_var, also = (
+            got if got >= 0 else ROOT_FREE,
+            tuple(v if v >= 0 else ROOT_FREE for v in others),
+        )
     return Occ(
         line=line,
         col=col,
@@ -514,6 +556,7 @@ def _occ(
         call_name=r.call_name,
         spec=r.spec,
         mark_line=r.mark_line,
+        also=also,
     )
 
 

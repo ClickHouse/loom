@@ -4,12 +4,14 @@ definition of the name). Placement finds the target's declaration tokens first. 
 parse decides; the index's edges cross-check a module target's bindings and decide a
 member's only where the parse cannot type its receiver. A classifier finds the binding
 an occurrence reads; every edit then passes `certain`, which proves that binding is the
-target's or leaves the occurrence to the agent. Pure.
+target's or leaves the occurrence to the agent, and an occurrence that may read another
+binding too is the agent's when that one gives another verdict (`_verdict`). Pure.
 
 A member target's facts must hold its owner's name among their names, so `Owner.old`
 and `x = Owner()` resolve to the owner's class, and the file of each subclass in its
-family, searched for that subclass's name, so the subclass's bases are read; a subclass
-whose class they do not read counts as having another base (`foreign_bases`).
+family, searched for the names of the family's classes, so the subclass's bases are
+read and resolved; a base they do not resolve to a family class counts as another base,
+and so do the bases of a subclass whose class they do not read (`foreign_bases`).
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from __future__ import annotations
 import bisect
 import re
 from collections.abc import Callable, Iterable, Mapping, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from operator import attrgetter
 from typing import Literal, NamedTuple
 
@@ -158,6 +160,10 @@ class Sites:
     # path -> the variables a file that keeps its edits renames: the target's, and the
     # parameters that request a fixture target
     targets: dict[str, frozenset[int]] = field(default_factory=dict)
+    # a member target: the last names of the bases besides the family's classes that a
+    # family subclass may reach the member through, '' for one that may be any class
+    # (`foreign_bases`, an incomplete family)
+    mixins: frozenset[str] = frozenset()
 
 
 def _owners(ff: FileFacts, scope: int) -> list[str]:
@@ -239,7 +245,8 @@ class _Plan:
     def_paths: frozenset[str]  # the files of the target's declaration tokens
     family: frozenset[tuple[str, int, str]]  # (path, line, name) of the owner and subclasses
     # a family subclass has a base that is no family class, or bases the facts do not
-    # read: another definition of the member may come first in an instance's method order
+    # read, or the family read is incomplete: another definition of the member may come
+    # first in an instance's method order
     mixed: bool
     # the family defines the member elsewhere too: an override or an overridden member
     overridden: bool
@@ -288,7 +295,8 @@ def bind(
     target and of the owner for a member target, and `resolve` the resolver it was
     built with."""
     classes = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
-    mixed = foreign_bases(ix, facts)
+    mixed = foreign_bases(ix, facts, resolve)
+    incomplete = ix.family is not None and not ix.family.complete
     plan = _Plan(
         place=place,
         ix=ix,
@@ -300,7 +308,7 @@ def bind(
         other_ids=ix.other_ids(),
         def_paths=frozenset(p for p, _ in place.decls),
         family=frozenset((d.path, d.start_line, d.name) for d in classes),
-        mixed=bool(mixed),
+        mixed=bool(mixed) or incomplete,
         overridden=ix.family is not None and bool(ix.family.overriders or ix.family.overridden),
         other_owners=_other_owners(ix, facts, classes),
     )
@@ -339,6 +347,8 @@ def bind(
     sites.unresolved.extend(_family_sites(ix, mixed))
     sites.unresolved = sorted(set(sites.unresolved))
     sites.mentions = sorted(set(sites.mentions))
+    mixins = {b for bases in mixed.values() for b in bases}
+    sites.mixins = frozenset(mixins | {""} if incomplete else mixins)
     return sites
 
 
@@ -386,19 +396,23 @@ def _owner_vars(
 
 
 def foreign_bases(
-    ix: IndexFacts, facts: Mapping[str, FileFacts]
+    ix: IndexFacts, facts: Mapping[str, FileFacts], resolve: Resolver
 ) -> dict[tuple[str, int], tuple[str, ...]]:
-    """(path, line) of each subclass in a member target's family with a base that names
-    no class of the family and is not allowlisted, with the last names of those bases
-    (`Mixin` of `pkg.Mixin`). Such a base may come before the owner in the method order
-    of the subclass and of its instances, and may define the old or the new name. A base
-    the parse cannot name (`*bases`, a call) is '', which may be any class; so are the
-    bases of a subclass whose class the facts do not read cleanly: its file was not
-    parsed, was not searched for its name, or holds syntax errors."""
+    """(path, line) of each subclass in a member target's family with a base that is not
+    allowlisted and not proven one of the family's classes (`_family_base`), with the
+    last names of those bases (`Mixin` of `pkg.Mixin`). Such a base may come before the
+    owner in the method order of the subclass and of its instances, and may define the
+    old or the new name. A base the parse cannot name (`*bases`, a call) is '', which may
+    be any class; so are the bases of a subclass whose class the facts do not read
+    cleanly: its file was not parsed, was not searched for its name, or holds syntax
+    errors. `resolve` is the plan's resolver."""
     if ix.family is None:
         return {}
-    names = {ix.family.owner.name, *(d.name for d in ix.family.subclasses)}
-    out = {}
+    family: dict[str, list[Def]] = {}  # the family's classes by name
+    for c in (ix.family.owner, *ix.family.subclasses):
+        family.setdefault(c.name, []).append(c)
+    bound: dict[str, dict[tuple[int, str], tuple[Variable, ...]]] = {}
+    out: dict[tuple[str, int], tuple[str, ...]] = {}
     for d in ix.family.subclasses:
         ff = facts.get(d.path)
         scopes = ff.scopes if ff is not None and not ff.has_error else ()
@@ -406,16 +420,87 @@ def foreign_bases(
             (s for s in scopes if (s.kind, s.line, s.owner) == ("class", d.start_line, d.name)),
             None,
         )
-        bases = [_base_name(b) for b in cls.bases] if cls is not None else [""]
+        if ff is None or cls is None:
+            out[d.path, d.start_line] = ("",)
+            continue
+        if d.path not in bound:
+            bound[d.path] = variables_by_scope(ff)
         foreign = tuple(
-            last
-            for n in bases
+            n.rpartition(".")[2] if DOTTED_NAME.fullmatch(n) else ""
+            for n in map(_base_name, cls.bases)
             if n not in BASE_ALLOWLIST
-            and (last := n.rpartition(".")[2] if DOTTED_NAME.fullmatch(n) else "") not in names
+            and not _family_base(ff, bound[d.path], cls, n, family, facts, resolve)
         )
         if foreign:
             out[d.path, d.start_line] = foreign
     return out
+
+
+def _family_base(
+    ff: FileFacts,
+    bound: Mapping[tuple[int, str], tuple[Variable, ...]],
+    cls: Scope,
+    written: str,
+    family: Mapping[str, list[Def]],
+    facts: Mapping[str, FileFacts],
+    resolve: Resolver,
+) -> bool:
+    """Whether the base `written` of `cls` in `ff` is one of the family's classes, by
+    name in `family`: its root, read from the scope the class statement runs in, is bound
+    by that class's statement alone, or imported alone from that class's file
+    (`_imports_class`). A module-scope root proves nothing beside a star import or a
+    write to the globals, which may bind it after the binding facts read."""
+    head, _, last = written.rpartition(".")
+    root = written.partition(".")[0]
+    v = next(
+        (
+            found[0]
+            for s in lookup_chain(ff.scopes, cls.parent)
+            if (found := bound.get((s.id, root)))
+        ),
+        None,
+    )
+    if v is None or (v.scope == 0 and (ff.star_specs or ff.scopes[0].dynamic)):
+        return False
+    if not head and any(_declares_class(ff, v, c) for c in family.get(last, ())):
+        return True
+    names = {imp.imported for imp in v.imports} if not head else {last}
+    return any(
+        _imports_class(ff, v, head, c, facts, resolve) for n in names for c in family.get(n, ())
+    )
+
+
+def _imports_class(
+    ff: FileFacts, v: Variable, head: str, c: Def, facts: Mapping[str, FileFacts], resolve: Resolver
+) -> bool:
+    """Whether every binding of `v` in `ff` imports the class `c`, or for a base read
+    through `head` (`models` of `models.Owner`), `c`'s module, from `c`'s file, which
+    binds `c`'s name by its class statement alone and nothing it does not read may
+    rebind."""
+    specs = (
+        receiver_specs(v, head)
+        if head
+        else [imp.module_spec for imp in v.imports if imp.imported == c.name]
+    )
+    if not specs or len(specs) != len(v.decls):
+        return False
+    home = facts.get(c.path)
+    if home is None or home.status != "ok" or home.star_specs or home.scopes[0].dynamic:
+        return False
+    own = [w for w in home.variables if w.scope == 0 and w.name == c.name]
+    return (
+        len(own) == 1
+        and _declares_class(home, own[0], c)
+        and all(resolve(ff.path, s, ff.grammar).path == c.path for s in specs)
+    )
+
+
+def _declares_class(ff: FileFacts, v: Variable, c: Def) -> bool:
+    """Whether `c`'s class statement alone binds `v`."""
+    return ff.path == c.path and all(
+        kind == "class" and ff.occs[i].line == c.start_line
+        for i, kind in zip(v.decls, v.kinds, strict=True)
+    )
 
 
 def _base_name(written: str) -> str:
@@ -427,7 +512,9 @@ def _family_sites(
     ix: IndexFacts, mixed: Mapping[tuple[str, int], tuple[str, ...]]
 ) -> list[Unresolved]:
     """The family's other definitions of the member, and its subclasses with another
-    base, which may hold one."""
+    base, which may hold one; the target's definition when the family read stopped short,
+    since a subclass past it may override the member, or when a base outside the index
+    may define it."""
     if ix.family is None:
         return []
     out = [
@@ -435,18 +522,19 @@ def _family_sites(
         for d in (*ix.family.overriders, *ix.family.overridden)
     ]
     out += [Unresolved(path, line, cause="override_family") for path, line in mixed]
+    head = ix.target[0]
+    if not ix.family.complete:
+        out.append(Unresolved(head.path, head.start_line, cause="override_family"))
     if set(ix.family.external_bases) - BASE_ALLOWLIST:
-        head = ix.target[0]
         out.append(Unresolved(head.path, head.start_line, cause="external_base"))
     return out
 
 
 def _bind_file(f: _File, state: str, sites: Sites) -> None:
-    """One file's occurrences, each edit through `certain`, then its state and
-    atomicity: a file with an atomic site, or with any site on a target variable, keeps
-    none of its edits, since a partly renamed file neither parses nor resolves."""
+    """One file's occurrences (`_verdict`), then its state and atomicity: a file with an
+    atomic site, or with any site on a read that may be of a target variable, keeps none
+    of its edits, since a partly renamed file neither parses nor resolves."""
     p, ff = f.plan, f.ff
-    classify = _CLASSIFIERS[p.place.scope]
     edits: list[Edit] = []
     unresolved: list[Unresolved] = []
     renamed: set[int] = set()  # the variables of the edits
@@ -468,9 +556,8 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     for i, o in enumerate(ff.occs):
         if o.name != p.place.old:
             continue
-        what, text = classify(f, i, o)
-        if what == EDIT:
-            what, text = certain(f, i, o) or (what, text)
+        answers = _answers(o)
+        what, text = _verdict(f, i, o, answers)
         if what == EDIT and file_cause:
             what, text = SITE, file_cause
         elif what == OTHER and doubt and o.role in _CODE_ROLES:
@@ -481,7 +568,7 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
                 renamed.add(o.var)
         elif what == SITE:
             unresolved.append(Unresolved(f.path, o.line, text))
-            on_target = o.var in f.targets
+            on_target = any(a.var in f.targets for a in (o, *answers))
             atomic |= on_target or (text in ATOMIC_CAUSES and text != "ambiguous_binding")
         elif what == MENTION:
             sites.mentions.append((f.path, o.line))
@@ -492,6 +579,30 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     if edits:
         sites.edits[f.path] = sorted(edits)
         sites.targets[f.path] = f.targets | renamed
+
+
+def _answers(o: Occ) -> list[Occ]:
+    """`o` read through each other binding it may find (`Occ.also`)."""
+    if o.role == "member":
+        return [replace(o, receiver_var=v, also=()) for v in o.also]
+    return [replace(o, var=v, also=()) for v in o.also]
+
+
+def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
+    """What `o` becomes (`_classified`), unless one of the other bindings it may find,
+    read as `answers`, makes it something else: past a class or module binding that may
+    not run, or by position in an annotation an eager evaluation reads. Then which
+    binding it reads is the agent's (`rebound_name`)."""
+    got = _classified(f, i, o)
+    if any(_classified(f, i, a)[0] != got[0] for a in answers):
+        return SITE, "rebound_name"
+    return got
+
+
+def _classified(f: _File, i: int, o: Occ) -> Verdict:
+    """`o` by its classifier, an edit only through `certain`."""
+    got = _CLASSIFIERS[f.plan.place.scope](f, i, o)
+    return (certain(f, i, o) or got) if got[0] == EDIT else got
 
 
 # ---------------------------------------------------------------------------- the gate
@@ -715,7 +826,7 @@ def _bound(f: _File, i: int, o: Occ) -> Verdict:
     may supply: under one it may be the target, which `certain` leaves to the agent."""
     p = f.plan
     if o.var < 0:
-        return (EDIT, p.new) if f.ff.star_specs and o.role in RESOLVED else _OTHER
+        return (EDIT, p.new) if f.ff.star_specs else _OTHER
     v = f.ff.variables[o.var]
     if p.place.kind == "fixture" and v.id not in f.targets and "param" in v.kinds:
         return _fixture_request(f, v)
@@ -1124,12 +1235,20 @@ _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
 
 
 def _nested(f: _File, i: int, o: Occ) -> Verdict:
-    """A definition inside a function: only its own file can name it."""
+    """A definition inside a function: only its own file can name it, where a string
+    annotation never stands at module scope (`certain`)."""
     if o.var in f.targets:
         return EDIT, f.plan.new
-    if o.role == "type_name" and f.path in f.plan.def_paths:
-        return _type_name(f, i, o)
+    rule = _NESTED_ROLES.get(o.role) if f.path in f.plan.def_paths else None
+    if rule is not None:
+        return rule(f, i, o)
     return _MENTION if o.role in _TEXT_ROLES else _OTHER
+
+
+_NESTED_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
+    "type_name": _type_name,
+    "string_annotation": _annotation,
+}
 
 
 _CLASSIFIERS: dict[TargetScope, Callable[[_File, int, Occ], Verdict]] = {

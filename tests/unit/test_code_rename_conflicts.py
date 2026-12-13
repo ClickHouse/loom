@@ -62,6 +62,8 @@ def _conflicts(
         ("class Foo: pass\ndef f():\n    def Bar(): pass\n", "Bar", []),  # no read meets it
         ("class Foo: pass\nlen([])\n", "len", [2]),  # reverse capture of a builtin
         ("class Foo: pass\ndef f(len):\n    return len\n", "len", []),  # still the param
+        # a class's `len` that may not be bound: then the read would find the target
+        ("class Foo: pass\nclass C:\n    if a:\n        len = 1\n    x = len\n", "len", [5]),
         (
             "class Foo: pass\nclass C:\n    Bar = 1\n    def f(self):\n        return Foo()\n",
             "Bar",
@@ -135,6 +137,42 @@ def test_a_renamed_fixture_parameter_is_checked_in_its_function(
     assert found == [("tests/test_a.py", n) for n in lines]
 
 
+CONFTEST_DB = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2, 3, ("t",))
+
+
+@pytest.mark.parametrize(
+    ("database", "expected"),
+    [
+        # the edited request in tests/sub/test_a.py would get the sub fixture
+        ("tests/sub/conftest.py", [("tests/sub/conftest.py", 2)]),
+        # the tests below tests/ that request the root fixture would get the target, and
+        # so would the edited request
+        ("conftest.py", [("conftest.py", 2), ("tests/conftest.py", 2)]),
+        # a fixture pytest never finds from either file
+        ("tests/other/conftest.py", []),
+    ],
+)
+def test_a_fixture_of_the_new_name_pytest_may_find_instead_is_a_conflict(
+    database: str, expected: list[tuple[str, int]]
+) -> None:
+    fixture = "@pytest.fixture\ndef db():\n    return 1\n"
+    hit = EdgeHit("t", "t", "fixture_use", "treesitter", 1.0)
+    others = {
+        "tests/conftest.py": fixture,
+        "tests/sub/test_a.py": "def test_a(db):\n    assert db\n",
+    }
+    defs = (Def("x::database", "database", "fixture", database, 2, 3, ("d",)),)
+    found = _conflicts(
+        "",
+        "database",
+        CONFTEST_DB,
+        others=others,
+        edges_at={("tests/sub/test_a.py", 1): (hit,)},
+        new_name_defs=defs,
+    )
+    assert found == expected
+
+
 def test_conflicts_are_capped() -> None:
     source = "class Foo: pass\n" + "".join(
         f"def f{i}():\n    Bar = 1\n    Foo()\n" for i in range(30)
@@ -160,7 +198,7 @@ MEMBERS = (
 
 @pytest.mark.parametrize("generic", ["", "[T]"])  # a method's type parameters lie between
 def test_a_member_targets_conflicts_in_its_class_family(generic: str) -> None:
-    family = Family(OWNER, (SUB,), (), (), (), ())
+    family = Family(OWNER, (SUB,), (), (), (), (), True)
     defs = (
         Def("m::Sub::store", "store", "function", "m.py", 9, 9, ("s",)),
         Def("x::Apart::store", "store", "function", "x.py", 3, 3, ("x",)),
@@ -187,7 +225,7 @@ def test_a_member_of_the_new_name_on_a_subclasss_other_base_is_a_conflict() -> N
     )
     sub = replace(SUB, start_line=6)
     defs = (Def("m::Mixin::store", "store", "function", "m.py", 5, 5, ("x",)),)
-    family = Family(OWNER, (sub,), (), (), (), ())
+    family = Family(OWNER, (sub,), (), (), (), (), True)
     found = _conflicts(source, "store", SAVE, "Owner", family=family, new_name_defs=defs)
     assert found == [("m.py", 5)]
 
@@ -205,22 +243,58 @@ LEAF_SOURCE = (
 )
 
 
+MID = replace(SUB, qualified_name="m::Mid", name="Mid", start_line=4)
+
+
 @pytest.mark.parametrize(
-    "subclasses",
+    ("subclasses", "complete"),
     [
-        (
-            replace(SUB, qualified_name="m::Mid", name="Mid", start_line=4),
-            replace(SUB, qualified_name="m::Leaf", name="Leaf", start_line=8),
-        ),
+        ((MID, replace(SUB, qualified_name="m::Leaf", name="Leaf", start_line=8)), True),
         # `class SqlRepo(Mixin, Owner): pass` in a file no plan parses: its bases may be
         # any class
-        (replace(SUB, qualified_name="sql::SqlRepo", name="SqlRepo", path="sql.py", start_line=1),),
+        (
+            (
+                replace(
+                    SUB, qualified_name="sql::SqlRepo", name="SqlRepo", path="sql.py", start_line=1
+                ),
+            ),
+            True,
+        ),
+        # a family read that stopped before Leaf: a subclass past it may have any base
+        ((MID,), False),
     ],
 )
 def test_a_member_of_the_new_name_on_a_mixin_beyond_the_parse_is_a_conflict(
-    subclasses: tuple[Def, ...],
+    subclasses: tuple[Def, ...], complete: bool
 ) -> None:
     defs = (Def("m::Mixin::store", "store", "function", "m.py", 7, 7, ("x",)),)
-    family = Family(OWNER, subclasses, (), (), (), ())
+    family = Family(OWNER, subclasses, (), (), (), (), complete)
     found = _conflicts(LEAF_SOURCE, "store", SAVE, "Owner", family=family, new_name_defs=defs)
     assert found == [("m.py", 7)]
+
+
+def test_a_member_of_the_new_name_on_a_base_named_like_a_family_class_is_a_conflict() -> None:
+    # User's `store` would be ext.orm's `Model.store`, which comes first in its method order
+    source = "class Owner:\n    def save(self):\n        return 1\nclass Model(Owner):\n    pass\n"
+    user = (
+        "from ext.orm import models\nfrom m import Owner\n"
+        "class User(models.Model, Owner):\n    pass\n"
+    )
+    subclasses = (
+        replace(SUB, qualified_name="m::Model", name="Model", start_line=4),
+        replace(SUB, qualified_name="user::User", name="User", path="user.py", start_line=3),
+    )
+    defs = (
+        Def("ext.orm.models::Model::store", "store", "function", "ext/orm/models.py", 2, 2, ("x",)),
+    )
+    found = _conflicts(
+        source,
+        "store",
+        SAVE,
+        "Owner",
+        others={"user.py": user},
+        family=Family(OWNER, subclasses, (), (), (), (), True),
+        new_name_defs=defs,
+        includes={"user.py": frozenset({"m.py"})},
+    )
+    assert found == [("ext/orm/models.py", 2)]

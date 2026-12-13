@@ -77,6 +77,7 @@ other == "no"
 def test_every_listed_node_type_and_field_exists_in_the_python_grammar() -> None:
     missing = sorted(t for t in py_scopes.NODE_TYPES if LANGUAGE.id_for_node_kind(t, True) is None)
     assert missing == []
+    assert sorted(t for t in py_scopes.TOKENS if LANGUAGE.id_for_node_kind(t, False) is None) == []
     assert sorted(f for f in py_scopes.FIELDS if LANGUAGE.field_id_for_name(f) is None) == []
 
 

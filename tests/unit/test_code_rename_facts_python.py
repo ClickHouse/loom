@@ -507,6 +507,56 @@ def test_a_receiver_word_resolves_to_the_scope_that_binds_it() -> None:
     assert found == ["function:cb", "function:run", "function:", "comprehension:"]
 
 
+@pytest.mark.parametrize(
+    ("source", "name", "expected"),
+    [
+        # an annotation an eager evaluation reads by position, before the class binds Foo
+        ("Foo = 1\nclass C:\n    x: Foo\n    Foo = 2\n", "Foo", ("class:C", ("module:",))),
+        # a class binding a branch, a loop, a `with`, a `try`, a `del`, a bare annotation
+        # or a short-circuit may leave unbound: the read then finds the module's
+        *(
+            (f"Foo = 1\nclass C:\n{binds}    x = Foo\n", "Foo", ("class:C", ("module:",)))
+            for binds in (
+                "    if a:\n        Foo = 2\n",
+                "    for Foo in xs:\n        pass\n",
+                "    with make() as Foo:\n        pass\n",
+                "    try:\n        from m import Foo\n    except ImportError:\n        pass\n",
+                "    Foo = 2\n    del Foo\n",
+                "    Foo: int\n",
+                "    a and (Foo := 2)\n",
+            )
+        ),
+        # bound unconditionally: one answer
+        ("Foo = 1\nclass C:\n    Foo = 2\n    x = Foo\n", "Foo", ("class:C", ())),
+        # past it, nothing but a builtin or a star import answers
+        ("class C:\n    if a:\n        Foo = 2\n    x = Foo\n", "Foo", ("class:C", ())),
+        ("from m import *\nif a:\n    Foo = 2\nFoo\n", "Foo", ("module:", ("free",))),
+        ("if a:\n    id = 2\ndef f():\n    return id\n", "id", ("module:", ("free",))),
+        # a binding a function makes by `global` only when it runs
+        ("def f():\n    global id\n    id = 2\nid\n", "id", ("module:", ("free",))),
+    ],
+)
+def test_a_read_that_may_find_another_binding_holds_it(
+    source: str, name: str, expected: tuple[str, tuple[str, ...]]
+) -> None:
+    ff = _facts(source, name)
+    o = [o for o in ff.occs if o.role == "ref"][-1]
+    assert (_where(ff, o.var), tuple(_where(ff, v) for v in o.also)) == expected
+
+
+@pytest.mark.parametrize(
+    ("outside", "expected"),
+    [("import pkg as m\n", ("module:",)), ("", ()), ("from x import *\n", ("free",))],
+)
+def test_a_receiver_root_that_may_find_another_binding_holds_it(
+    outside: str, expected: tuple[str, ...]
+) -> None:
+    ff = _facts(f"{outside}class C:\n    if a:\n        m = 2\n    x = m.Foo\n", "Foo")
+    o = next(o for o in ff.occs if o.role == "member")
+    assert _where(ff, o.receiver_var) == "class:C"
+    assert tuple("free" if v == ROOT_FREE else _where(ff, v) for v in o.also) == expected
+
+
 def test_methods_record_their_receiver_unless_static() -> None:
     ff = _facts(
         "class C(Base, *mixins, metaclass=M):\n    def a(self): pass\n    @classmethod\n"
@@ -552,10 +602,24 @@ def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:
         ("globals().update(plugins)\n", True),
         ("def load():\n    globals().setdefault('Foo', impl)\n", True),
         ("globals()[name] = impl\n", True),
+        ("del globals()['Foo']\n", True),
         ("vars().update(plugins)\n", True),
+        # code the dict is handed to may write it
+        ("install_plugins(globals())\n", True),
+        ('g = globals()\ng["Foo"] = 1\n', True),
+        ("eval(source)\n", True),  # a walrus binds
+        ("setattr(sys.modules[__name__], name, impl)\n", True),
         ("def load():\n    vars().update(plugins)\n", False),  # the function's own names
-        ("x = globals()['Foo']\nvars(obj).update(plugins)\n", False),
-        ("job.exec(code)\n# exec(code)\ns = 'globals().update(x)'\n", False),
+        (
+            "x = globals()['Foo']\nvars(obj).update(plugins)\n'Foo' in globals()\n"
+            "globals().get('Foo')\nlist(globals().items())\nfor k in globals():\n    pass\n"
+            "__all__ = [k for k in globals() if k[0] != '_']\n",
+            False,
+        ),
+        (
+            "job.exec(code)\n# exec(code)\ns = 'globals().update(x)'\n# sys.modules[__name__]\n",
+            False,
+        ),
     ],
 )
 def test_a_module_that_binds_names_by_computed_ones_is_dynamic(source: str, dynamic: bool) -> None:

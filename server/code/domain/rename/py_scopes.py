@@ -10,6 +10,7 @@ grammar upgrade that renames a node fails that test instead of dropping sites.
 
 from __future__ import annotations
 
+import builtins
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -29,6 +30,7 @@ from server.code.domain.rename.facts import (
 )
 
 IDENT_TYPES = frozenset({"identifier"})
+BUILTINS = frozenset(dir(builtins))  # what a read no binding reaches may find
 # The nodes that always open a scope. A def's or class's `type_parameters` opens one too,
 # the annotation scope of its type parameters (PEP 695); a type alias statement is the
 # annotation scope of its own.
@@ -80,6 +82,20 @@ _LITERAL_TYPES = {
 _STRING_PARTS = frozenset({"string_content", "escape_sequence", "interpolation", "string"})
 # The child a receiver's root name is read from, by the receiver's node type.
 _RECEIVER_PARTS = {"attribute": "object", "call": "function", "subscript": "value"}
+# What a module-level `__all__` statement may nest an exported name in, and the methods
+# that add to it.
+_ALL_PARTS = frozenset(
+    "list tuple set expression_list parenthesized_expression binary_operator"
+    " conditional_expression".split()
+)
+_ALL_METHODS = frozenset({"__all__.extend", "__all__.append", "__all__.insert"})
+# Statements and expressions that may run a part of themselves or none: a binding
+# in one may leave its name unbound.
+_BRANCHES = frozenset(
+    "if_statement elif_clause else_clause try_statement except_clause finally_clause"
+    " for_statement while_statement with_statement match_statement case_clause"
+    " boolean_operator conditional_expression".split()
+)
 _OTHER_TYPES = frozenset(
     "call argument_list keyword_argument attribute subscript dotted_name relative_import"
     " wildcard_import decorated_definition decorator named_expression assignment"
@@ -87,16 +103,20 @@ _OTHER_TYPES = frozenset(
     " delete_statement global_statement nonlocal_statement type generic_type"
     " type_parameter constrained_type splat_type binary_operator none splat_pattern"
     " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
-    " keyword_pattern future_import_statement pair conditional_expression".split()
+    " keyword_pattern future_import_statement pair conditional_expression"
+    " comparison_operator".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     SCOPE_KINDS,
+    _GENERIC,
     _PATTERNS,
     _PARAMETER_LISTS,
     _DEFAULTED,
     _IMPORTS,
     _COMPOUND,
     _LITERAL_TYPES,
+    _ALL_PARTS,
+    _BRANCHES,
     _STRING_PARTS,
     _RECEIVER_PARTS,
     _OTHER_TYPES,
@@ -114,18 +134,13 @@ _TYPE_MAKERS = frozenset(
     "namedtuple NamedTuple NewType TypedDict Enum IntEnum StrEnum Flag IntFlag TypeVar"
     " ParamSpec TypeVarTuple TypeAliasType make_dataclass make_class create_model".split()
 )
-# What a module-level `__all__` statement may nest an exported name in, and the methods
-# that add to it.
-_ALL_PARTS = frozenset(
-    "list tuple set expression_list parenthesized_expression binary_operator"
-    " conditional_expression".split()
-)
-_ALL_METHODS = frozenset({"__all__.extend", "__all__.append", "__all__.insert"})
 _STAR = re.compile(rb"\bimport\s*\*")
-# Calls that may bind a module's names by computed ones (`_rebinds_globals`): `exec`, and
-# those that return the dict of its globals, when the code writes it.
-_REBINDERS = re.compile(rb"\b(exec|globals|vars|locals)\s*\(")
-_DICT_WRITES = frozenset({"update", "setdefault", "__setitem__"})  # methods that set keys
+# What may bind a module's names by computed ones (`_rebinds_globals`): a call of `exec`
+# or `eval` (a walrus binds), or of what returns the dict of its globals, and the module
+# looked up by its own name (`sys.modules[__name__]`).
+_REBINDERS = re.compile(rb"\b(exec|eval|globals|vars|locals)\s*\(|\bmodules\s*\[\s*(__name__)\s*\]")
+_DICT_READS = frozenset({"get", "keys", "items", "values", "copy"})  # methods that only read
+TOKENS = frozenset({"in", "not in"})  # the anonymous nodes the rules read
 
 
 def _is(parent: Any, field: str, node: Any) -> bool:
@@ -230,35 +245,43 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
 
 def _rebinds_globals(module: Any, source: bytes) -> bool:
     """Whether the module's code may bind any of its names by a computed name: it calls
-    `exec`, or writes the dict of its globals (`_written`), which `globals()` returns,
-    and `vars()` and `locals()` too in the module's own body."""
+    `exec` or `eval`, looks itself up by name (`sys.modules[__name__]`), or uses the dict
+    of its globals other than to read it (`_read_only`), which `globals()` returns, and
+    `vars()` and `locals()` too in the module's own body. Code the dict is handed to may
+    write it."""
     for m in _REBINDERS.finditer(source):
-        name = module.descendant_for_byte_range(m.start(1), m.end(1))
-        call = name.parent if name is not None and name.type == "identifier" else None
-        if call is None or call.type != "call" or not _is(call, "function", name):
+        group = 1 if m[1] else 2
+        name = module.descendant_for_byte_range(m.start(group), m.end(group))
+        use = name.parent if name is not None and name.type == "identifier" else None
+        if group == 2:
+            if use is not None and use.type == "subscript" and _is(use, "subscript", name):
+                return True
+            continue  # in a string or a comment
+        if use is None or use.type != "call" or not _is(use, "function", name):
             continue  # in a string or a comment, or an attribute (`job.exec(...)`)
-        if m[1] == b"exec":
+        if m[1] in (b"exec", b"eval"):
             return True
-        args = call.child_by_field_name("arguments")
-        at_module = m[1] == b"globals" or enclosing(call) is None
-        if not args.named_child_count and at_module and _written(call, source):
+        args = use.child_by_field_name("arguments")
+        at_module = m[1] == b"globals" or enclosing(use) is None
+        if not args.named_child_count and at_module and not _read_only(use, source):
             return True
     return False
 
 
-def _written(value: Any, source: bytes) -> bool:
-    """Whether the dict `value` evaluates to is written in place: a call of a method that
-    sets keys (`.update(...)`), or an assignment to a subscript of it."""
+def _read_only(value: Any, source: bytes) -> bool:
+    """Whether the dict `value` evaluates to is only read: a call of a method that only
+    reads (`.get(...)`), a subscript of it as a load, or what `in` tests or a loop
+    iterates."""
     use, holder = value.parent, value.parent.parent
     if use.type == "attribute" and _is(use, "object", value):
         method = node_text(use.child_by_field_name("attribute"), source)
-        return method in _DICT_WRITES and holder.type == "call" and _is(holder, "function", use)
-    return (
-        use.type == "subscript"
-        and _is(use, "value", value)
-        and holder.type in ("assignment", "augmented_assignment")
-        and _is(holder, "left", use)
-    )
+        return method in _DICT_READS and holder.type == "call" and _is(holder, "function", use)
+    if use.type == "subscript" and _is(use, "value", value):
+        return _target_role(use)[0] == "ref"  # not assigned, deleted or a loop's target
+    if use.type in ("for_statement", "for_in_clause"):
+        return _is(use, "right", value)
+    op = value.prev_sibling
+    return use.type == "comparison_operator" and op is not None and op.type in TOKENS
 
 
 def _decorators(fn: Any) -> list[Any]:
@@ -525,6 +548,26 @@ def bound_at(node: Any, kind: VarKind) -> int:
         return int(parent.child_by_field_name("right").end_byte)
     # an assignment, or the target of a `with` item's or an `except` clause's `as`
     return int((parent.parent if parent.type == "as_pattern_target" else parent).end_byte)
+
+
+def conditional(node: Any, kind: VarKind) -> bool:
+    """Whether a binding token may leave its name unbound when the code of its scope runs:
+    a `del`, an annotation without a value (`x: int`), or a binding in a branch, a loop,
+    a `try`, a `with`, a `match` or a short-circuit expression of that code."""
+    parent = node.parent
+    if kind == "del" or (
+        kind == "assign"
+        and parent.type == "assignment"
+        and _is(parent, "left", node)
+        and parent.child_by_field_name("right") is None
+    ):
+        return True
+    scope = enclosing(node)
+    while parent is not None and parent != scope:
+        if parent.type in _BRANCHES:
+            return True
+        parent = parent.parent
+    return False
 
 
 def _import_names(node: Any, kind: VarKind, source: bytes) -> tuple[str, str]:

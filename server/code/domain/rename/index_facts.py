@@ -47,6 +47,9 @@ class Family:
     external_bases: tuple[str, ...]  # the owner's bases as written that no inherits edge reaches
     overriders: tuple[Def, ...]  # members named old in subclasses, and `overrides` into the target
     overridden: tuple[Def, ...]  # members named old in bases, and `overrides` out of the target
+    # `subclasses` are all of them: no level read stopped at MAX_FAMILY, and no inherits
+    # edge leads into the deepest level read
+    complete: bool
 
 
 @dataclass(frozen=True, slots=True)
