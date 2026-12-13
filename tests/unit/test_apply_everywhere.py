@@ -202,8 +202,8 @@ async def test_a_tags_only_change_since_the_decision_answers_409(
 async def test_the_409_of_a_change_since_the_decision_carries_no_hash_of_a_high_memory(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, sensitivity: str
 ) -> None:
-    """A refusal leaves no audit row, so the 409 of a memory that changed since the
-    decision carries the head's content hash, and none for a memory graded `high`."""
+    """The 409 of a memory that changed since the decision carries the head's content
+    hash, and none for a memory graded `high`: a refusal leaves no audit row."""
     memory_id = await _seed(SCOPED, sensitivity=sensitivity)
     revise = ae.revise_fetched_row
 

@@ -606,7 +606,6 @@ async def test_a_conditional_revision_audits_the_head_it_wrote_from(
     describes that head's version, not the row read before the lock."""
     import json
 
-    from server.core.hashing import served_content_sha256
     from server.memory.api.models_crud import MemoryUpdateByIdInput
 
     stale, head = _row(source_class="observed"), _row(source_class="derived")
