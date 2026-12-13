@@ -704,7 +704,7 @@ function ClientCell({
       )}
       {badges.map((n) => (
         <TipTarget key={n.code} tip={n.text}>
-          <Badge text={CLIENT_BADGE_WORDS[n.code] ?? n.code} state="neutral" size="sm" />
+          <Badge text={CLIENT_BADGE_WORDS[n.code]} state="neutral" size="sm" />
         </TipTarget>
       ))}
       {row.observed > 0 && (

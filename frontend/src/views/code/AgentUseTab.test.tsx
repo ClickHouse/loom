@@ -315,7 +315,7 @@ describe("the Agent use tab", () => {
         reportNote("trace_log_off", "Code lookups and hook events are not being recorded."),
         reportNote(
           "mcp_without_hook",
-          "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin.",
+          "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events.",
           "codex",
         ),
       ],

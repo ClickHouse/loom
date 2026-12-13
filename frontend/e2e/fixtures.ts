@@ -465,8 +465,9 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
 }
 
 /** `code.agent_use` for `codeReposFixture`'s repository: Claude Code and Cursor over the last
- *  three weeks, data starting inside the window, Cursor experimental with its savings and
- *  follows not measured, and one path to improve. */
+ *  three weeks, Codex calling the index over MCP with no code hook reporting, data starting
+ *  inside the window, Cursor experimental with its savings and follows not measured, and one
+ *  path to improve. */
 export function agentUseFixture(now = Date.now()): Record<string, unknown> {
   const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   // The ISO week's Monday, UTC, `back` weeks before this one.
@@ -502,8 +503,17 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
     mcp: { calls: 5 * n, sessions: n, abstained: n, followed: n, fell_back: 0, unattributed_calls: 0 },
     new_ops: { "code.rename_plan": n, "code.diagram": 0, "code.read:prefix": n },
   });
+  // Codex: three MCP calls in one session and no hook event, what `mcp_without_hook` reports.
+  const codex = (wk: string) => ({
+    ...row("codex", wk, 0, 0),
+    ran_locally_reasons: [],
+    no_full_answer_reasons: [],
+    sessions: 1,
+    mcp: { calls: 3, sessions: 1, abstained: 0, followed: 0, fell_back: 0, unattributed_calls: 0 },
+  });
   const rows = [
     row("claude-code", week(0), 3, 12000),
+    codex(week(0)),
     row("cursor", week(0), 1, null),
     row("claude-code", week(1), 2, 8000),
     row("claude-code", week(2), 1, -400),
@@ -516,6 +526,7 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
     rows,
     totals: [
       row("claude-code", day(now - 28 * 86_400_000), 6, 19600),
+      codex(day(now - 28 * 86_400_000)),
       row("cursor", day(now - 28 * 86_400_000), 1, null),
     ],
     top_paths: [
@@ -524,6 +535,12 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
     sessions_visible: "all",
     empty_reason: "",
     notes: [
+      {
+        code: "mcp_without_hook",
+        client: "codex",
+        text: "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events.",
+        detail: { calls: "3" },
+      },
       {
         code: "data_starts",
         client: "",
@@ -547,12 +564,6 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
         client: "cursor",
         text: "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.",
         detail: {},
-      },
-      {
-        code: "mcp_without_hook",
-        client: "codex",
-        text: "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin.",
-        detail: { calls: "3" },
       },
     ],
     method: "Est. tokens saved (net): for each answer, the local result it replaced, minus the answer's size.",
