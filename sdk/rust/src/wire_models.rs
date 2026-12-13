@@ -4127,6 +4127,10 @@ pub struct KnowledgeSearchOutput {
     pub vector_methods: Vec<String>,
     #[serde(default = "default_knowledge_search_output_vector_index_skipped")]
     pub vector_index_skipped: Vec<VectorIndexSkip>,
+    #[serde(default = "default_knowledge_search_output_lexical_methods")]
+    pub lexical_methods: Vec<String>,
+    #[serde(default = "default_knowledge_search_output_tie_shortlisted_legs")]
+    pub tie_shortlisted_legs: Vec<String>,
     #[serde(default = "default_knowledge_search_output_next_cursor")]
     pub next_cursor: Option<String>,
     #[serde(default = "default_knowledge_search_output_live")]
@@ -82992,6 +82996,12 @@ fn default_knowledge_search_output_vector_methods() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_search_output_vector_index_skipped() -> Vec<VectorIndexSkip> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_search_output_lexical_methods() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_search_output_tie_shortlisted_legs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_search_output_next_cursor() -> Option<String> {

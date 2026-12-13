@@ -2794,6 +2794,25 @@ named by `uri_prefix`, the ranking still reads the namespace's counts of the que
 words and keeps the chunks the filter holds
 ([postings](../architecture/clickhouse.md#postings)).
 
+The answer says what ranked the leg:
+
+| Field                  | Holds                                                                                                                                                                                                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lexical_methods`      | What ranked the lexical leg: `postings` (stored term counts), `text` (the chunks' text) or both, when the search read namespaces in both states. Empty when no lexical leg ranked (`semantic` mode, `order: recent`). |
+| `tie_shortlisted_legs` | The legs whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds: `lexical`. Empty when there is none.             |
+
+Both fields are on every answer. `postings` says the ranking read the stored counts of
+the query's words alone, and `text` that it read the chunks' text. A leg named in
+`tie_shortlisted_legs` returned the short list's nearest chunks of that score, which
+are the nearest of all of them only when the short list holds every one.
+
+A purge or a retention deletes chunks and leaves their postings until the postings
+worker removes them, and a search skips each one it ranks. A search that reads its
+last window of ranked postings before the page is full returns the page short and
+lists `knowledge: lexical_page_short` in `degraded`
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The note
+counts against no provider on `/v1/health`: it is a state of the namespace's postings.
+
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom
 lexical-stats-rebuild --org O --namespace N` rebuilds them. A chunk with an empty

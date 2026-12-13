@@ -35,6 +35,7 @@ from server.knowledge.api.models_live_search import (
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app import (
     hit_documents,
+    lexical_leg,
     live_search,
     source_publication,
     vector_index_read,
@@ -97,6 +98,8 @@ class _SearchRenderer:
     ordinary_edge: PageEdge = _READ_TO_THE_END
     # What ranked the search's vector legs, as the passes behind every render recorded it.
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
+    # The pages the search's lexical legs returned, recorded the same way.
+    lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
 
     async def render(
         self,
@@ -160,6 +163,8 @@ class _SearchRenderer:
                 VectorIndexSkip(namespace=namespace, reason=reason)
                 for namespace, reason in self.vector.vector_index_skipped()
             ],
+            lexical_methods=self.lexical.lexical_methods(),
+            tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
@@ -474,7 +479,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
     )
     proofs: SearchProofs | None = None
-    with vector_index_read.reporting() as vector:
+    with vector_index_read.reporting() as vector, lexical_leg.reporting() as lexical:
         if checked is not None:
             results_per_ns, ordinary, ordinary_dropped = await _search_marked(
                 input, namespaces, search, checked, dropped
@@ -498,6 +503,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         request.document_fields,
         dropped.ordinary,
         vector,
+        lexical,
     )
     lost = False
     try:

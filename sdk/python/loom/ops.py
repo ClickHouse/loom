@@ -16339,6 +16339,8 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     stale_dropped: NotRequired[int]
     vector_methods: NotRequired[list[str]]
     vector_index_skipped: NotRequired[list["VectorIndexSkip"]]
+    lexical_methods: NotRequired[list[str]]
+    tie_shortlisted_legs: NotRequired[list[str]]
     next_cursor: NotRequired[Optional[str]]
     live: NotRequired[Optional["KnowledgeLiveResults"]]
     coverage: NotRequired[Optional["Coverage"]]

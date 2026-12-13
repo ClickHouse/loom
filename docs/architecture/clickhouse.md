@@ -1773,8 +1773,10 @@ Otherwise every id of the window is read and the ids without a row are skipped; 
 the rows found do not decide a full page and the last window was full, the next window
 is read after the last id of the one before, by keyset on
 `(score bits, version_id, chunk_idx)`, twice as large each time. A search reads five
-windows at most, `62 × top_k` ids. Past that the page is returned short and
-`loom.knowledge.lexical_page_short` counts it. The retired-version purge and a retention
+windows at most, `62 × top_k` ids. Past that the page is returned short,
+`loom.knowledge.lexical_page_short` counts it and the answer lists
+`knowledge: lexical_page_short` in `degraded`, outside provider health: it is a state of
+the namespace's postings. The retired-version purge and a retention
 delete chunks and leave their postings, so the ids of those versions are ranked and
 skipped until the [postings fill](#postings) removes them: at most 500 versions of a
 namespace every two minutes, and 1,000 a pass over the deployment. The text ranking is
@@ -1790,7 +1792,10 @@ cannot be read ranks from text. So does a search at a past time: the postings ra
 leaves out every version retired by now. A request over several namespaces ranks each
 by its own ranking and merges the two pages by score, then distance, then key.
 `loom.knowledge.lexical_rank` counts the namespaces ranked under `method`: `postings` or
-`text`.
+`text`. The answer names the same methods in `lexical_methods`, and in
+`tie_shortlisted_legs` the leg whose tie group at the page's cut was ordered through
+the short list (case 3); the leg records its page for the request, as the vector leg
+records its method.
 
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written

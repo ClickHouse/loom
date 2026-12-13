@@ -6643,6 +6643,8 @@ export interface KnowledgeSearchOutput {
   stale_dropped?: number;
   vector_methods?: string[];
   vector_index_skipped?: VectorIndexSkip[];
+  lexical_methods?: string[];
+  tie_shortlisted_legs?: string[];
   next_cursor?: string | null;
   live?: KnowledgeLiveResults | null;
   coverage?: Coverage | null;

@@ -23,8 +23,10 @@ that reads namespaces of both kinds merges the two pages in the leg's order."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,6 +36,7 @@ from server.knowledge.app import copy_freshness, search
 from server.knowledge.domain import ranked_page
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.store import chunk_terms, lexical, source_candidates
+from server.observability import degradations
 
 # The ranking returns this many times the page: a tie group that ends inside it is
 # ordered by exact distance, and it bounds the row read at that many keys.
@@ -57,6 +60,42 @@ class LexicalPage:
     # The tie group at the page's cut ran past the ranked rows and was ordered through
     # the compact-code read's short list: exact when the group fits in it.
     shortlisted: bool = False
+    # What ranked the page's namespaces: `postings`, `text` or both, in that order; none
+    # when no ranking statement ran.
+    methods: tuple[str, ...] = ()
+
+
+@dataclass
+class Report:
+    """The pages the lexical legs of one request returned, by the namespaces each
+    ranked. A later leg over the same namespaces replaces the earlier one: a search
+    that fetches a deeper page serves that page alone."""
+
+    pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
+
+    def lexical_methods(self) -> list[str]:
+        return sorted({method for page in self.pages.values() for method in page.methods})
+
+    def tie_shortlisted_legs(self) -> list[str]:
+        """The legs whose tie group at the page's cut was ordered through the short list."""
+        return ["lexical"] if any(page.shortlisted for page in self.pages.values()) else []
+
+
+_report: contextvars.ContextVar[Report | None] = contextvars.ContextVar(
+    "loom_lexical_leg_report", default=None
+)
+
+
+@contextmanager
+def reporting() -> Iterator[Report]:
+    """Record the page of every lexical leg run inside the block, in the report it
+    yields. Outside such a block a leg records nothing."""
+    report = Report()
+    token = _report.set(report)
+    try:
+        yield report
+    finally:
+        _report.reset(token)
 
 
 def _key(row: dict[str, Any]) -> source_candidates.VersionKey:
@@ -84,7 +123,8 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     The namespaces whose postings are complete are ranked from them and the others from
     their text; with both kinds, each gives its page and the two merge in the leg's
     order. A search at a past record time ranks from text alone: the postings name the
-    versions retired now."""
+    versions retired now. The page says what ranked it (`methods`) and, inside
+    `reporting()`, is recorded for the answer."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return LexicalPage([])
     scored = [
@@ -108,15 +148,24 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     _count_ranked("postings", len(from_postings))
     _count_ranked("text", len(from_text))
     if not from_postings:
-        return await _text_page(q, ch)
-    if not from_text:
-        return await _postings_page(q, ch)
-    pages = await asyncio.gather(
-        _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
-        _text_page(dataclasses.replace(q, namespaces=from_text), ch),
-    )
-    hits = sorted([hit for page in pages for hit in page.hits], key=_order)
-    return LexicalPage(hits[: q.top_k], shortlisted=any(page.shortlisted for page in pages))
+        page = await _text_page(q, ch)
+    elif not from_text:
+        page = await _postings_page(q, ch)
+    else:
+        parts = await asyncio.gather(
+            _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
+            _text_page(dataclasses.replace(q, namespaces=from_text), ch),
+        )
+        hits = sorted([hit for part in parts for hit in part.hits], key=_order)
+        page = LexicalPage(
+            hits[: q.top_k],
+            shortlisted=any(part.shortlisted for part in parts),
+            methods=tuple(method for part in parts for method in part.methods),
+        )
+    report = _report.get()
+    if report is not None:
+        report.pages[tuple(q.namespaces)] = page
+    return page
 
 
 async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
@@ -149,6 +198,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     return await _page(
         ch,
         plan,
+        method="text",
         head=[_key(r) for r in ranking[: plan.head]],
         tied=[_key(r) for r in ranking[plan.start : plan.end]],
         # A key the ranking returned keeps the score it has there: the best of its
@@ -252,7 +302,9 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
     since, a posting whose chunk is gone) is skipped: every id of the window is then
     read, and while the rows found do not decide a full page and the last window was
     full, the next window is read after it, `_WINDOWS` at most. Past that the page is
-    returned short and counted. The text statement is never sent for these namespaces."""
+    returned short, counted and named in the answer's `degraded`
+    (`knowledge: lexical_page_short`). The text statement is never sent for these
+    namespaces."""
     where, common = await search._where(q, ch)
     params = (
         common
@@ -296,6 +348,8 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
         plan = _plan(ranked, top_k, full=reads.full)
         if len(ranked) < top_k and reads.full:
             _count_short()
+            # A state of the namespace's postings, no provider's failure.
+            degradations.partial("knowledge", "lexical_page_short")
     _count(plan.resolution)
 
     async def tie_group() -> list[dict[str, Any]]:
@@ -305,6 +359,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
     return await _page(
         ch,
         plan,
+        method="postings",
         head=[reads.key(r) for r in ranked[: plan.head]],
         tied=[reads.key(r) for r in tied],
         scores={reads.key(r): float(r["lexical"]) for r in [*ranked[: plan.head], *tied]},
@@ -319,6 +374,7 @@ async def _page(
     ch: search._CHClient,
     plan: ranked_page.Plan,
     *,
+    method: str,
     head: list[source_candidates.VersionKey],
     tied: list[source_candidates.VersionKey],
     scores: dict[source_candidates.VersionKey, float],
@@ -327,7 +383,7 @@ async def _page(
     rows: dict[source_candidates.VersionKey, dict[str, Any]],
     scope: tuple[list[str], dict[str, Any]],
 ) -> LexicalPage:
-    """The hits of a planned page: the keys of `head`, and the tie group's places
+    """The hits of a page `method` ranked: the keys of `head`, and the tie group's places
     filled from `tied` (the group's ranked keys) by exact distance, or from the rows
     the `group` statement returns when the group ran past the ranked keys. `rows` are
     the rows already read; the others are read at their keys under `scope`."""
@@ -344,7 +400,7 @@ async def _page(
         _hit(key, rows[key], scores[key]) for key in dict.fromkeys([*head, *tied]) if key in rows
     ]
     hits.sort(key=_order)
-    return LexicalPage(hits, shortlisted=plan.resolution == "shortlist")
+    return LexicalPage(hits, shortlisted=plan.resolution == "shortlist", methods=(method,))
 
 
 async def _rows(

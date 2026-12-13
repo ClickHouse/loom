@@ -7962,6 +7962,8 @@ type KnowledgeSearchOutput struct {
 	StaleDropped       *int64                         `json:"stale_dropped,omitempty"`
 	VectorMethods      *[]string                      `json:"vector_methods,omitempty"`
 	VectorIndexSkipped *[]VectorIndexSkip             `json:"vector_index_skipped,omitempty"`
+	LexicalMethods     *[]string                      `json:"lexical_methods,omitempty"`
+	TieShortlistedLegs *[]string                      `json:"tie_shortlisted_legs,omitempty"`
 	NextCursor         Optional[string]               `json:"next_cursor,omitempty"`
 	Live               Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 	Coverage           Optional[Coverage]             `json:"coverage,omitempty"`

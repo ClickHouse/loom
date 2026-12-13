@@ -4050,6 +4050,16 @@ fn knowledge_search() {
         "knowledge.search:vector_index_skipped"
     );
     assert_eq!(
+        encoded["lexical_methods"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:lexical_methods"
+    );
+    assert_eq!(
+        encoded["tie_shortlisted_legs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:tie_shortlisted_legs"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:next_cursor"
