@@ -43,6 +43,7 @@ from server.code.api.models_repos import (
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
+from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
@@ -1134,8 +1135,6 @@ async def handle_code_repo_set_documents(
 
 def _exclusions(globs: list[str] | None) -> tuple[str, ...] | None:
     """The exclusion globs in their stored form, each once; None keeps the stored ones."""
-    from server.code.domain.anchor_globs import GlobSyntax, compile_glob
-
     if globs is None:
         return None
     stored: dict[str, None] = {}
@@ -1171,7 +1170,8 @@ def _anchor_switches(
         body_marks=body_marks or options.body_marks,
     )
     if wanted.anchor_switches() == options.anchor_switches():
-        return wanted
+        # the same exclusions in another order change nothing: the stored order stays
+        return replace(wanted, auto_anchor_exclude=options.auto_anchor_exclude)
     actor = writer_actor()
     return replace(
         wanted,

@@ -725,13 +725,68 @@ def test_a_record_that_found_no_automatic_anchors_is_found_again_quietly(
     assert _closes(out, sections, _open_mark(sections, file_row)).changes == []
 
 
+def _document_file(sections: Sequence[DocSection]) -> tuple[Wanted, AnchorRowIn]:
+    """The document-level file anchor of src/refund.py whose Billing row `_companion` is."""
+    w = Wanted(
+        anchor_key(DOCUMENT_KEY, "frontmatter", "src/refund.py"),
+        DOCUMENT_KEY,
+        "frontmatter",
+        "file",
+        "src/refund.py",
+    )
+    return w, _resolved(w, sections, path="src/refund.py", qualified_name="", def_kind="")
+
+
 def test_a_derived_row_the_writer_cannot_read_stays_when_its_section_is_found_again() -> None:
+    """While its document-level declaration stands: a per-section row whose declaration
+    went goes with it, whoever writes."""
     sections = _sections()
-    v1 = _plan(_input(sections, []), [_companion(sections)], at=T0)
-    inp = replace(_input(sections, [], v1.rows), previous_auto=None, auto=True, predates_auto=True)
+    w, parent = _document_file(sections)
+    v1 = _plan(_input(sections, [w]), [parent, _companion(sections)], at=T0)
+    inp = replace(_input(sections, [w], v1.rows), previous_auto=None, auto=True, predates_auto=True)
     assert [cause for _, cause in _plan(inp, [], at=T1).removed] == ["reparsed"]
     kept = _plan(replace(inp, unread=frozenset({CNS})), [], at=T1)
     assert (kept.rows, kept.removed, kept.live) == ((), (), v1.rows)
+    undeclared = replace(inp, wanted=[], unread=frozenset({CNS}))
+    assert {r["declared"] for r, _ in _plan(undeclared, [], at=T1).removed} == {"src/refund.py"}
+    assert _plan(undeclared, [], at=T1).live == ()
+
+
+def test_derived_rows_the_writer_cannot_read_stay_while_their_changed_section_names_them() -> None:
+    """A writer who cannot read the repository cannot tell whether a derived row of their
+    changed section still resolves there: an automatic anchor stays, its section path and
+    hash versioned, while the section still names it, and goes once it does not; a
+    per-section row stays while its declaration does."""
+    sections = _sections()
+    w, parent = _document_file(sections)
+    v1 = _plan(
+        replace(_input(sections, [w]), auto=True),
+        [parent, _companion(sections), _automatic(sections)],
+        at=T0,
+    )
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` twice."), sections)
+    billing = _key(edited, "Billing")
+    inp = replace(
+        _input(edited, [w], v1.rows, previous=sections, unread=frozenset({CNS})),
+        auto=True,
+        previous_auto=True,
+        automatic=frozenset({(billing, "charge")}),
+    )
+    assert billing in to_resolve(inp).sections
+    kept = _plan(inp, [], at=T1)
+    assert kept.removed == ()
+    assert {(r["channel"], r["section_sha256"]) for r in kept.live} == {
+        ("frontmatter", parent["section_sha256"]),
+        *(
+            (channel, next(s.text_hash for s in edited if s.key == billing))
+            for channel in ("frontmatter", "automatic")
+        ),
+    }
+    unnamed = _plan(replace(inp, automatic=frozenset()), [], at=T1)
+    assert [(r["channel"], cause) for r, cause in unnamed.removed] == [
+        ("automatic", "declaration_removed")
+    ]
+    assert len(unnamed.live) == 2
 
 
 def test_a_declaration_removed_over_a_record_parsed_before_automatic_anchors_closes() -> None:

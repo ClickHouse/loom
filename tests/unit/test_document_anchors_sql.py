@@ -117,6 +117,9 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
         tags=[],
         trunk_repo="0123456789",
         frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
     warnings = [
@@ -257,15 +260,18 @@ async def test_the_read_bound_drops_tombstones_before_live_rows(
 
 
 async def test_page_warning_counts_are_of_live_records(ch: KeptCH) -> None:
-    """Fails when a tombstoned record counts, or a page that does not read the counts
-    gets any."""
+    """Fails when a tombstoned record counts, a page that does not read the counts gets
+    any, or a bound among the warnings is not handed over with the record's scope."""
+    bound = AnchorWarning("limit_exceeded", "", "automatic", "Billing", "automatic:16/17")
     live = _record()
+    live["anchor_warnings"] = json.dumps([*json.loads(live["anchor_warnings"]), bound.as_json()])
     gone = {**_record("doc://gone.md"), "tombstoned_at": AT, "version": 10**18}
     await document_parses.insert([live, gone], ch=ch)  # type: ignore[arg-type,list-item]
     heads = {
         ("docs", uri): (live["content_sha256"], 7) for uri in ("doc://guide.md", "doc://gone.md")
     }
-    for warnings, counts in ((True, {("docs", "doc://guide.md"): 1}), (False, {})):
+    key = ("docs", "doc://guide.md")
+    for warnings, counts in ((True, {key: 2}), (False, {})):
         page = await document_parses.page_parses(
             "acme",
             heads,
@@ -273,7 +279,11 @@ async def test_page_warning_counts_are_of_live_records(ch: KeptCH) -> None:
             ch=ch,  # type: ignore[arg-type]
         )
         assert page.anchor_warnings == counts
-        assert page.properties == {("docs", "doc://guide.md"): live["properties"]}
+        assert page.properties == {key: live["properties"]}
+        held = {
+            k: ([json.loads(w) for w in b.warnings], b.repo_ids) for k, b in page.bounds.items()
+        }
+        assert held == ({key: ([bound.as_json()], live["repo_ids"])} if warnings else {})
 
 
 async def test_glob_hits_match_each_glob_against_the_paths_under_its_prefix(ch: KeptCH) -> None:
@@ -324,6 +334,9 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
         tags=[],
         trunk_repo=BILLING.repo_id,
         frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
     target = AnchorTarget(BILLING, "", "", repo_documents.Options())

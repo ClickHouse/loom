@@ -5258,6 +5258,81 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
     assert body["repositories"] == []
 
 
+def test_automatic_anchors_of_an_unreadable_repository_answer_as_an_unknown_ones(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """A reader's write of a section naming 17 definitions of the repository as code
+    leaves 16 automatic anchors and the bound they met. A member who cannot read the
+    repository is served that document's outline and list count exactly as those of the
+    same text whose tag names a repository Loom does not know."""
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    read_ns, unknown_ns = f"docs-{tag}", f"docs-unknown-{tag}"
+    names = [f"settle_{tag}_{i:02}" for i in range(17)]
+    ch_client.insert(
+        "loom.code_symbols",
+        [
+            [r.org, r.code_ns, "treesitter", n, f"id-{n}", n, "function", "src/settle.py", i, i]
+            for i, n in enumerate(names, start=1)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "tier",
+            "qualified_name",
+            "symbol_id",
+            "name",
+            "kind",
+            "path",
+            "start_line",
+            "end_line",
+        ],
+    )
+    reader = mint_test_token(
+        org=r.org, namespaces=[read_ns, r.code_ns], roles=["writer"], subject="reader"
+    )
+    member = mint_test_token(
+        org=r.org, namespaces=[read_ns, unknown_ns], roles=["writer"], subject="member"
+    )
+    text = "# Guide\n\n## Pay\n\nCall " + ", ".join(f"`{n}`" for n in names) + ".\n"
+    doc = {"source_uri": f"doc://auto-{tag}", "title": "Guide", "content": text}
+    written = _post(
+        base,
+        reader,
+        "knowledge.add",
+        {**doc, "org": r.org, "namespace": read_ns, "tags": [f"repo:{r.rid}"]},
+    )
+    assert written.status_code == 200, written.text[:300]
+    # Positive control: the reader is told the bound and served the anchors.
+    assert [w["detail"] for w in written.json()["anchor_warnings"]] == ["automatic:16/17"]
+    shown = _post(
+        base, reader, "knowledge.outline", {"org": r.org, "namespace": read_ns, **doc}
+    ).json()
+    automatic = [a for e in shown["sections"] for a in e["anchors"] if a["channel"] == "automatic"]
+    assert len(automatic) == 16, shown
+    unknown = _post(
+        base,
+        member,
+        "knowledge.add",
+        {**doc, "org": r.org, "namespace": unknown_ns, "tags": [f"repo:{_NO_REPO}"]},
+    )
+    assert unknown.status_code == 200, unknown.text[:300]
+
+    def served(ns: str) -> tuple[dict[str, Any], list[Any]]:
+        at = {"org": r.org, "namespace": ns}
+        body = _post(base, member, "knowledge.outline", {**at, "source_uri": doc["source_uri"]})
+        assert body.status_code == 200, body.text[:300]
+        fields = ("sections", "document_anchors", "anchor_warnings", "scope_via", "automatic")
+        listed = _post(base, member, "knowledge.list", {**at, "fields": ["anchor_warnings"]})
+        assert listed.status_code == 200, listed.text[:300]
+        counts = [row["anchor_warnings"] for row in listed.json()["rows"]]
+        return {k: body.json()[k] for k in (*fields, "repositories")}, counts
+
+    outline, counts = served(read_ns)
+    assert (outline, counts) == served(unknown_ns)
+    assert counts == [0] and outline["automatic"] is None
+
+
 def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_unknown_one(
     control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
 ) -> None:

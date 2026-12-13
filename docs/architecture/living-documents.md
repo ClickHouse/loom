@@ -160,7 +160,10 @@ in the sections that change from then on.
 The outline serves `automatic` (whether automatic anchors are on under the rules now,
 the first level that turned them off and the sections a marker in the current text turns
 off) only to a caller who reads every repository of the scope; anyone else is answered
-as for a scope with no repository. A file anchor that follows no names reads
+as for a scope with no repository. They are served no automatic anchor or per-section row
+of a repository they cannot read, and no `limit_exceeded` warning of the automatic bound
+or the row bound, which only those rows meet; a list row's `anchor_warnings` count leaves
+those warnings out for them too. A file anchor that follows no names reads
 `coverage_only = auto_off` for that caller, and for a reader where `automatic` says they
 are off or a marker turns off its section; elsewhere a reader sees `file_no_names`.
 
@@ -211,9 +214,11 @@ ambiguous, keeps its place and its follow state and is checked at its own reposi
 commit: `missing`, or `unresolved` when ambiguous. An automatic anchor followed once
 whose changed section still names it, while no one definition matches any more, is
 judged in its own repository the same way (`ambiguous` when several definitions there
-match); a writer who cannot read that repository tombstones it, as any derived row of
-theirs in a changed section. Every new version lands past the one read, tombstones
-included, and carries the actor of the write or delete that wrote it.
+match). A writer who cannot read that repository keeps an automatic anchor there as it is
+while its section still names it, and a per-section row of a document-level file while
+that declaration stands, as they keep a declaration there: they cannot see whether it
+still holds. Every new version lands past the one read, tombstones included, and carries
+the actor of the write or delete that wrote it.
 
 A metadata-only write in an unchanged scope plans nothing: when the record is current
 for the title and text (`content_sha256` hashes both) and holds the same parse version,

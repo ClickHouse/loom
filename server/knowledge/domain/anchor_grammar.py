@@ -179,9 +179,6 @@ class AnchorRules:
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
-NO_RULES = AnchorRules()
-
-
 @dataclass(frozen=True)
 class AutoPolicy:
     """Whether a document's names written as code become anchors: only when every level
@@ -527,9 +524,9 @@ def parse_document(
     tags: Sequence[str],
     trunk_repo: str,
     frontmatter_repo_id: str,
-    repo_path: str = "",
-    rules: AnchorRules = NO_RULES,
-    document_flag_off: bool = False,
+    repo_path: str,
+    rules: AnchorRules,
+    document_flag_off: bool,
     previous_sections: Sequence[DocSection],
     previous_text: str = "",
 ) -> ParsedDocument:

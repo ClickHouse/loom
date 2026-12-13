@@ -102,6 +102,13 @@ def test_a_changed_switch_records_its_setter_and_body_marks_alone_does_not(
     assert off.auto_anchors_set_at
     label = repo_admin._anchor_switches(stored, auto_anchors=None, exclude=None, body_marks="label")
     assert (label.body_marks, label.auto_anchors_set_by) == ("label", "")
+    reordered = repo_admin._anchor_switches(
+        stored,
+        auto_anchors=None,
+        exclude=stored.auto_anchor_exclude[::-1],
+        body_marks=None,
+    )
+    assert reordered == stored  # the same exclusions in another order change nothing
 
 
 def test_a_retag_replaces_every_repository_tag_and_keeps_the_rest() -> None:

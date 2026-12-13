@@ -93,9 +93,10 @@ class Options:
             sort_keys=True,
         )
 
-    def anchor_switches(self) -> tuple[bool, tuple[str, ...]]:
-        """What decides which of the documents it scopes take automatic anchors."""
-        return self.auto_anchors, self.auto_anchor_exclude
+    def anchor_switches(self) -> tuple[bool, frozenset[str]]:
+        """What decides which of the documents it scopes take automatic anchors: the order
+        of the exclusions decides none."""
+        return self.auto_anchors, frozenset(self.auto_anchor_exclude)
 
     def digest(self, entry_rules: str) -> str:
         """What the head row records of what a pass ran under: the files the option

@@ -753,6 +753,7 @@ def _plan_input(
         ),
         auto=automatic_allowed(parsed),
         auto_off_sections=parsed.auto_off_sections,
+        automatic=frozenset(parsed.automatic),
         previous_off=_previous_off(
             live_rec, previous, parsed, text_changed=text_changed, prior=prior
         ),
@@ -1247,8 +1248,7 @@ class _Automatic:
         """The row of a followed name the changed text still names, judged in the
         repository it was followed in: `ambiguous` when several definitions there or
         several repositories match it, else `not_found`. None when the writer does not
-        read that repository: the stored row then goes, as any derived row of theirs in
-        a changed section does."""
+        read that repository: the stored row then stays as it is (`derived_kept`)."""
         idx = next((i for i in self.r.indexes if i.code_namespace == code_namespace), None)
         if idx is None:
             return None

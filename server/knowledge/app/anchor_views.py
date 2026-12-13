@@ -2,18 +2,21 @@
 
 Everyone is served each anchor's declaration, section, state and whether it tracks code.
 Its code details (repository, path, name, lines, commits) go only to a caller who reads
-the repository's trunk code namespace; anyone else gets them empty. A warning's detail
+the repository's trunk code namespace; anyone else gets them empty. A derived row (an
+automatic anchor or a per-section row of a document-level file) goes only to a reader of
+its repository: such a row exists only where automatic anchors are on. A warning's detail
 that names code state (a commit) is likewise served only to a caller who reads every
-repository of the document's scope, as is whether automatic anchors are on and what
-turned them off: a repository's switches are its settings, so anyone else is answered
-as for a scope that names no repository.
+repository of the document's scope, as are whether automatic anchors are on, what turned
+them off and the bounds derived rows met: a repository's switches are its settings, so
+anyone else is answered as for a scope that names no repository.
 """
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import cast
 
 from server.code.app.repo_scope import Repository, repositories_by_id
@@ -35,6 +38,7 @@ from server.knowledge.domain.anchor_grammar import (
     RepoScope,
     ScopeVia,
 )
+from server.knowledge.domain.anchor_plan import derived
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.sections import (
@@ -45,11 +49,19 @@ from server.knowledge.domain.sections import (
     keyed,
 )
 from server.knowledge.store import document_anchors, document_parses
-from server.knowledge.store.document_parses import ParseRow
+from server.knowledge.store.document_parses import PageParses, ParseRow
 from server.knowledge.store.documents import DocumentRow
 
 # the warnings whose detail is a commit of the scope's repositories
 _CODE_STATE_DETAILS = frozenset({"glob_matches_nothing", "symbol_unresolved"})
+
+
+def _derived_bound(w: AnchorWarning) -> bool:
+    """A bound only derived rows meet: a section's automatic anchors, or the document's
+    rows, past which only derived rows are left out."""
+    return w.code == "limit_exceeded" and (
+        w.channel == "automatic" or w.detail.startswith("anchor_rows:")
+    )
 
 
 def _coverage_only(row: AnchorRow, auto_seen: bool) -> CoverageOnly:
@@ -106,11 +118,16 @@ def served(
     """The live `rows` as served to a caller who reads the code namespaces `readable` and
     sees automatic anchors on (`auto_seen`) outside the sections a marker turns them off
     in (`off_sections`, keys), each section named by `where`, in text order of their
-    sections, then by channel and declaration. The store's order (code namespace, path,
-    name, a key hashing the document's address) would vary from one document to the next
-    and tell a refused row's repository."""
+    sections, then by channel and declaration; no derived row of a repository they do not
+    read. The store's order (code namespace, path, name, a key hashing the document's
+    address) would vary from one document to the next and tell a refused row's
+    repository."""
     live = sorted(
-        (r for r in rows if r["tombstoned_at"] is None),
+        (
+            r
+            for r in rows
+            if r["tombstoned_at"] is None and (r["code_namespace"] in readable or not derived(r))
+        ),
         key=lambda r: (where.start(r["section_key"]), r["channel"], r["declared"]),
     )
     return [
@@ -135,8 +152,49 @@ def warnings_served(
     warnings: Sequence[AnchorWarning], *, reads_scope: bool
 ) -> list[AnchorWarningOut]:
     """`warnings` as served to a caller; `reads_scope`: one who reads every repository of
-    the document's scope, who is also served the commits they name."""
-    return [_warning_served(w, reads_scope=reads_scope) for w in warnings]
+    the document's scope, who is also served the commits they name and the bounds
+    derived rows met."""
+    return [
+        _warning_served(w, reads_scope=reads_scope)
+        for w in warnings
+        if reads_scope or not _derived_bound(w)
+    ]
+
+
+async def warning_counts(org: str, parsed: PageParses) -> PageParses:
+    """`parsed` with each document's warning count as its outline serves the warnings to
+    the caller: without the bounds derived rows met, unless they read every repository
+    of the record's scope."""
+    hidden = {
+        key: (n, b.repo_ids)
+        for key, b in parsed.bounds.items()
+        if (n := sum(_derived_bound(AnchorWarning(**json.loads(w))) for w in b.warnings))
+    }
+    if not hidden:
+        return parsed
+    scopes = {key: _scope_repositories(org, ids) for key, (_, ids) in hidden.items()}
+    readers = await CodeReaders(org).reads_many(
+        {r.code_namespace for repos in scopes.values() for r in repos}
+    )
+    readable = {cns for cns, ok in readers.items() if ok}
+    counts = dict(parsed.anchor_warnings)
+    for key, (n, ids) in hidden.items():
+        if not _reads_scope(scopes[key], ids, readable):
+            counts[key] -= n
+    return replace(parsed, anchor_warnings=counts)
+
+
+def _reads_scope(
+    repos: Sequence[Repository], repo_ids: Sequence[str], readable: Collection[str]
+) -> bool:
+    """Whether a caller who reads the code namespaces `readable` reads every repository of
+    a scope (`repo_ids`, of which `repos` are the configured ones): a repository the
+    registry lacks is one they do not read."""
+    return (
+        bool(repos)
+        and len(repos) == len(repo_ids)
+        and all(r.code_namespace in readable for r in repos)
+    )
 
 
 @dataclass(frozen=True)
@@ -202,12 +260,7 @@ async def outline(
         {r["code_namespace"] for r in found.rows} | {r.code_namespace for r in repos}
     )
     readable = {cns for cns, ok in readers.items() if ok}
-    # a scope repository the registry lacks is one the caller does not read
-    reads_scope = (
-        bool(repos)
-        and len(repos) == len(rec["repo_ids"])
-        and all(r.code_namespace in readable for r in repos)
-    )
+    reads_scope = _reads_scope(repos, rec["repo_ids"], readable)
     current = document_parses.is_current(
         rec, content_sha256=doc.content_sha256, version=doc.version
     )

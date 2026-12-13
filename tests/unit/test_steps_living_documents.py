@@ -159,7 +159,8 @@ async def test_a_repair_deletes_only_what_was_written_before_the_census(
     deletes: list[Any],
 ) -> None:
     """A re-verified user erasure (`before`): each table's keys are those the user wrote
-    before the census, and every delete keeps what anyone wrote since."""
+    before the census, every delete keeps what anyone wrote since, and the user's names
+    are blanked only in the rules rows and repository options written before it."""
     cut = datetime(2026, 1, 5, 12, 0)
     ch = _user_ch(
         parses=[("docs", "doc://a.md")],
@@ -167,6 +168,7 @@ async def test_a_repair_deletes_only_what_was_written_before_the_census(
         open_marks=[OPEN_KEY],
         of_open=[("docs", "doc://c.md", "code", EPISODE)],
         episodes=[("docs", "doc://d.md", "source", OWN_EPISODE)],
+        rules=1,
     )
     await living_steps.delete_by_user("acme", ["ada"], before=cut, ch=ch)
     version_cut = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
@@ -177,6 +179,10 @@ async def test_a_repair_deletes_only_what_was_written_before_the_census(
     for table, where, params in deletes:
         bound = "at < {cut" if table == living_steps.MARK_EVENTS else version_cut
         assert bound in where and params["cut"] == cut
+    (rewrite,) = ch.statements("INSERT INTO loom.document_rules", kind="execute")
+    (setters,) = ch.statements("JSONExtractString(detail, 'auto_anchors_set_by')")
+    for scrub in (rewrite, setters):
+        assert version_cut in scrub.sql and scrub.params["cut"] == cut
 
 
 async def test_a_users_keys_are_cut_to_what_one_form_field_carries(deletes: list[Any]) -> None:

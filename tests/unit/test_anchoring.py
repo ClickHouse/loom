@@ -961,7 +961,7 @@ async def test_a_followed_automatic_anchor_whose_definition_went_is_judged_in_it
     """A followed name the changed section still names, with no one definition left, is
     judged in the repository it was followed in, at that repository's commit: `missing`
     when nothing there defines it, `unresolved` when several definitions do. A writer who
-    cannot read that repository never writes its row there."""
+    cannot read that repository keeps its row as it is."""
     world.heads[PRIVATE.repo_id] = "e" * 40
     world.private_defs = [Definition("lib/settle.py", "settle", "settle", start_line=1, end_line=4)]
     text = "# Guide\n\n## Pay\n\nCall `settle`.\n"
@@ -982,8 +982,8 @@ async def test_a_followed_automatic_anchor_whose_definition_went_is_judged_in_it
         return [r for r in plan.anchors if r["declared"] == "settle"], plan
 
     partial, plan = await edit(_reads(BILLING.code_namespace))
-    assert [(r["code_namespace"], r["tombstoned_at"]) for r in partial] == [
-        (PRIVATE.code_namespace, at)
+    assert [(r["code_namespace"], r["state"], r["tombstoned_at"]) for r in partial] == [
+        (PRIVATE.code_namespace, "fresh", None)
     ]
     assert plan.marks.transitions == []
     world.private_defs = []
@@ -1007,6 +1007,40 @@ async def test_a_followed_automatic_anchor_whose_definition_went_is_judged_in_it
         "ambiguous",
         "",
     )
+
+
+async def test_a_writer_who_cannot_read_a_repository_keeps_its_automatic_anchors(
+    world: _World,
+) -> None:
+    """A writer who reads one scope repository changes a section that names a name followed
+    in the other: the row stays while the section names it, so it is there when a reader
+    then sends the same text (the record says it all), and goes once the section no longer
+    names it."""
+    world.private_defs = [Definition("lib/settle.py", "settle", "settle", start_line=1, end_line=4)]
+    text = "# Guide\n\n## Pay\n\nCall `settle`.\n"
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    both, billing = (
+        _reads(BILLING.code_namespace, PRIVATE.code_namespace),
+        _reads(BILLING.code_namespace),
+    )
+    first = _doc(text, namespace="docs", tags=tags)
+    world.store(await _plan(first, reads=both))
+    edited = _doc(
+        text.replace("`settle`.", "`settle` twice."), namespace="docs", tags=tags, version=2
+    )
+    world.store(await _plan(edited, reads=billing, prior=first, at=T0 + timedelta(minutes=1)))
+    live = [r for r in world.rows if r["tombstoned_at"] is None]
+    assert [(r["declared"], r["code_namespace"], r["state"]) for r in live] == [
+        ("settle", PRIVATE.code_namespace, "fresh")
+    ]
+    same = edited.model_copy(update={"version": 3})
+    again = await _plan(same, reads=both, prior=edited, at=T0 + timedelta(minutes=2))
+    assert again.anchors == [] and again.parse is None
+    dropped = _doc(text.replace("`settle`", "it"), namespace="docs", tags=tags, version=3)
+    gone = await _plan(dropped, reads=billing, prior=edited, at=T0 + timedelta(minutes=2))
+    assert [(r["declared"], r["tombstoned_at"] is not None) for r in gone.anchors] == [
+        ("settle", True)
+    ]
 
 
 async def test_a_name_waits_while_the_index_trails_the_fetched_tip(world: _World) -> None:

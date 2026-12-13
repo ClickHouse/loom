@@ -150,6 +150,7 @@ class PlanInput:
     previous_auto: bool | None = None
     auto: bool = False
     auto_off_sections: frozenset[str] = frozenset()
+    automatic: frozenset[tuple[str, str]] = frozenset()  # (section key, name) candidates
     # the sections a marker turned automatic anchors off in at the previous record; None
     # when its text is not at hand
     previous_off: frozenset[str] | None = frozenset()
@@ -489,20 +490,26 @@ class _Merge:
 
     def derived_kept(self, p: AnchorRow, need: Resolve) -> bool:
         """Whether a derived row stays as it is: its section stands, a per-section row's
-        declaration is still there, and neither it nor that declaration was found again
-        (then its row comes from this resolution or goes), or it was found again where
-        the writer cannot read its repository while its section's text stands with
-        automatic anchors on (they cannot tell)."""
+        declaration is still there and not resolved again (then its rows come from this
+        resolution), and its section is not found again, or is found again by a writer
+        who cannot read its repository while automatic anchors are on there, and an
+        automatic anchor's changed section still names it: they cannot tell whether it
+        still resolves, as for a declaration of that repository."""
         key = p["section_key"]
-        if key not in self.paths:
+        companion = is_companion(p)
+        if key not in self.paths or (companion and not self.parent_kept(p)):
             return False
-        if key in need.sections:
-            unseen = p["code_namespace"] in self.inp.unread
-            return unseen and key not in self.changed and not self.auto_off(key)
+        if key not in need.sections:
+            return True
+        if p["code_namespace"] not in self.inp.unread or self.auto_off(key):
+            return False
+        return companion or key not in self.changed or (key, p["declared"]) in self.inp.automatic
+
+    def parent_kept(self, p: AnchorRow) -> bool:
+        """Whether a per-section row's document-level declaration is still there and not
+        resolved again."""
         parent = _parent_key(p)
-        return not is_companion(p) or (
-            parent in self.declared and parent not in self.declared_again
-        )
+        return parent in self.declared and parent not in self.declared_again
 
 
 def _bounded(

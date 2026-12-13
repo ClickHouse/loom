@@ -13,7 +13,8 @@ deletes only the versions written before its census, of every writer, so FINAL s
 key's version written since and never an older one. Both steps rewrite the anchor
 worker's cursors that name an erased document. A namespace's anchor rules
 (`loom.document_rules`) go with it; a user's name is blanked where a rules row or a
-repository's documents options record them as a setter.
+repository's documents options record them as a setter, by a repair only in the rows
+written before its census.
 """
 
 from __future__ import annotations
@@ -119,7 +120,8 @@ async def delete_by_user(
     user's mark events; with `before`, only the versions (and events) written before that
     time. The rows deleted and the (namespace, source_uri) of every document whose rows
     went. The anchor worker's cursors naming those documents are rewritten, and the
-    rules and repository options that name the user as a setter."""
+    rules and repository options that name the user as a setter (with `before`, those
+    written before that time)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uids": list(spellings)}
     keyed: dict[str, Any] = {"org": org}
@@ -145,21 +147,41 @@ async def delete_by_user(
     touched |= {_document(OPEN_MARKS, k) for k in open_keys}
     touched |= {_document(MARKS, k) for k in episodes}
     await scrub_anchor_cursors(org, set(), touched, ch=ch)
-    await scrub_rules(org, spellings, ch=ch)
-    await scrub_repository_setters(org, spellings, ch=ch)
+    await scrub_rules(org, spellings, before=before, ch=ch)
+    await scrub_repository_setters(org, spellings, before=before, ch=ch)
     return n, touched
 
 
-async def scrub_rules(org: str, spellings: Sequence[str], *, ch: _CHClient | None = None) -> int:
+def _written_before(before: datetime | None, params: dict[str, Any]) -> str:
+    """The term of a row written before `before`, its time put in `params`; '' for none."""
+    if before is None:
+        return ""
+    params["cut"] = before
+    return f" AND {_BEFORE}"
+
+
+async def scrub_rules(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
     """Rewrite the anchor rules rows that name the user, as the last setter's identity or
-    as the setter of a switch, with those names blank. The rows rewritten."""
-    params = {"org": org, "uids": list(spellings), "actors": label_actors(spellings)}
+    as the setter of a switch, with those names blank; with `before`, only rows written
+    before that time. The rows rewritten."""
+    params: dict[str, Any] = {
+        "org": org,
+        "uids": list(spellings),
+        "actors": label_actors(spellings),
+    }
     user = _USER_IN
     set_by = "auto_anchors_set_by IN {actors:Array(String)}"
     updated_by = "updated_by IN {actors:Array(String)}"
+    cut = _written_before(before, params)
     return await rewrite_live_rows(
         RULES,
-        f"org = {{org:String}} AND ({user} OR {set_by} OR {updated_by})",
+        f"org = {{org:String}} AND ({user} OR {set_by} OR {updated_by}){cut}",
         f"if({user}, '-', agent) AS agent, if({user}, '-', user_id) AS user_id,"
         f" if({user}, '-', session_id) AS session_id,"
         f" if({set_by}, '', auto_anchors_set_by) AS auto_anchors_set_by,"
@@ -171,18 +193,29 @@ async def scrub_rules(org: str, spellings: Sequence[str], *, ch: _CHClient | Non
 
 
 async def scrub_repository_setters(
-    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
 ) -> int:
     """Rewrite the documents options of the org's repositories (`repo_documents` rows in
     `loom.code_index_state`) whose automatic-anchor switches the user set last, with the
-    setter's name and client blank and the rest of the options kept. The rows
-    rewritten."""
+    setter's name and client blank and the rest of the options kept; with `before`, only
+    rows written before that time. The rows rewritten."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "key": repo_documents.STATE_KEY,
+        "actors": label_actors(spellings),
+    }
+    cut = _written_before(before, params)
     rows = await ch.query_all(
         f"SELECT * FROM {_INDEX_STATE} FINAL"
         " WHERE org = {org:String} AND state_key = {key:String}"
-        " AND JSONExtractString(detail, 'auto_anchors_set_by') IN {actors:Array(String)}",
-        {"org": org, "key": repo_documents.STATE_KEY, "actors": label_actors(spellings)},
+        " AND JSONExtractString(detail, 'auto_anchors_set_by') IN {actors:Array(String)}"
+        f"{cut}",
+        params,
     )
     unset = {"auto_anchors_set_by": "", "auto_anchors_channel": ""}
     scrubbed = [

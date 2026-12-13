@@ -12,6 +12,7 @@ from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
     PREFIXLESS_GLOBS_MAX,
     SCOPE_REPOS_MAX,
+    AnchorRules,
     AnchorWarning,
     Declared,
     ParsedDocument,
@@ -46,6 +47,9 @@ def _parse(
         tags=tags,
         trunk_repo=trunk_repo,
         frontmatter_repo_id=frontmatter_repo_id,
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
 
@@ -354,7 +358,7 @@ def test_only_sections_that_declare_a_file_or_a_symbol_are_tokenized() -> None:
 
 def _rules(**repo: object) -> object:
     from server.code.domain.index import repo_documents
-    from server.knowledge.domain.anchor_grammar import AnchorRules, RepoAnchorOptions
+    from server.knowledge.domain.anchor_grammar import RepoAnchorOptions
 
     options = repo_documents.Options(**repo)  # type: ignore[arg-type]
     return AnchorRules(repos={REPO_A: RepoAnchorOptions.of(options)})
@@ -409,8 +413,6 @@ def test_a_marker_turns_off_its_section_and_above_the_first_heading_the_document
 
 
 def test_the_rules_digest_leaves_out_how_the_default_was_written() -> None:
-    from server.knowledge.domain.anchor_grammar import AnchorRules
-
     same = AnchorRules(document_repo=REPO_A, document_repo_ref="acme/billing")
     assert same.digest() == AnchorRules(document_repo=REPO_A).digest()
     assert AnchorRules(namespace_auto_anchors=False).digest() != AnchorRules().digest()

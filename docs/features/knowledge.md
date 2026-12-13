@@ -3262,7 +3262,10 @@ or a followed symbol whose definition is gone) or `unresolved`, with `reason`
 `file_no_names`, or `auto_off` when automatic anchors are off in its section as the
 caller sees them). The repository, path, name, lines and commits go only to a caller
 who reads the repository (`code_details`); anyone else is served them empty, and a
-warning's commit likewise.
+warning's commit likewise. Automatic anchors, and the row a frontmatter file anchor gets in
+each section that cites names its file defines, go only to a reader of their repository;
+the `automatic:` and `anchor_rows:` bounds go only to a caller who reads every repository
+of the scope, in the outline and in a `knowledge.list` count alike.
 
 ## Frontmatter properties
 

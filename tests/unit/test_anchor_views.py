@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -19,7 +20,12 @@ from server.knowledge.app import anchor_views, anchoring, code_readers, document
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
 from server.knowledge.domain import anchor_grammar
-from server.knowledge.domain.anchor_grammar import EXPLICIT_ANCHORS_MAX, AnchorRules, AnchorWarning
+from server.knowledge.domain.anchor_grammar import (
+    EXPLICIT_ANCHORS_MAX,
+    AnchorRules,
+    AnchorWarning,
+    anchor_key,
+)
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
@@ -62,6 +68,9 @@ def _recorded(text: str = TEXT) -> DocumentAnchors:
         tags=[],
         trunk_repo=BILLING.repo_id,
         frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
     rec = anchoring.record_of(
@@ -423,3 +432,75 @@ async def test_an_unknown_scope_repository_answers_as_one_the_caller_cannot_read
     unreadable = await _outline(scoped)
     assert unknown.model_dump() == unreadable.model_dump()
     assert unknown.automatic is None and unknown.repositories == ["acme/billing"]
+
+
+# what a reader's write leaves beside the explicit rows where automatic anchors are on
+BOUNDS = [
+    AnchorWarning("limit_exceeded", "", "automatic", "Billing", "automatic:16/17"),
+    AnchorWarning("limit_exceeded", detail="anchor_rows:4000"),
+]
+
+
+def _with_derived(found: DocumentAnchors) -> DocumentAnchors:
+    """`found` with an automatic anchor and a per-section row of the document-level file
+    anchor in Billing, and the bounds such rows meet."""
+    assert found.record is not None
+    billing = next(
+        s.key for s in from_record(found.record["sections"]) if s.path[-1:] == ("Billing",)
+    )
+    automatic = _row(anchor_key(billing, "automatic", "refund"), billing, "symbol", "refund")
+    companion = _row(
+        anchor_key(billing, "frontmatter", "src/billing.py"), billing, "file", "src/billing.py"
+    )
+    warnings = [UNRESOLVED, *BOUNDS]
+    rec = cast(
+        document_parses.ParseRow,
+        {**found.record, "anchor_warnings": json.dumps([w.as_json() for w in warnings])},
+    )
+    rows = [{**automatic, "channel": "automatic"}, {**companion, "channel": "frontmatter"}]
+    return DocumentAnchors(rec, [*found.rows, *cast(list[AnchorRow], rows)])
+
+
+async def test_derived_rows_and_their_bounds_go_only_to_a_reader_of_the_scope(
+    reads: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such rows exist only where automatic anchors are on: anyone else is served the
+    outline of the same record without them, which is also the outline of a scope whose
+    repository the registry lacks. A reader is served them."""
+    found = _recorded()
+    derived = _with_derived(found)
+    hidden = await _outline(derived)
+    assert hidden.model_dump() == (await _outline(found)).model_dump()
+    with monkeypatch.context() as m:
+        m.setattr(anchor_views, "repositories_by_id", lambda org: {})
+        assert (await _outline(derived)).model_dump() == hidden.model_dump()
+    reads.add(BILLING.code_namespace)
+    shown = await _outline(derived)
+    billing = next(e for e in shown.sections if e.title == "Billing")
+    assert {(a.channel, a.declared) for a in billing.anchors} >= {
+        ("automatic", "refund"),
+        ("frontmatter", "src/billing.py"),
+    }
+    assert [w.model_dump() for w in shown.anchor_warnings] == [
+        w.as_json() for w in [UNRESOLVED, *BOUNDS]
+    ]
+
+
+async def test_a_list_row_counts_the_bounds_of_derived_rows_only_for_a_reader_of_the_scope(
+    reads: set[str],
+) -> None:
+    """The count is of the warnings the document's outline serves the caller; a bound of
+    the explicit anchors is served to everyone."""
+    key = ("docs", "doc://guide.md")
+    explicit = AnchorWarning("limit_exceeded", detail="explicit_anchors:500")
+    stored = [json.dumps(w.as_json()) for w in [explicit, *BOUNDS]]
+
+    async def counted(repo_ids: list[str]) -> int:
+        bounds = document_parses.Bounds(stored, repo_ids)
+        parsed = document_parses.PageParses(anchor_warnings={key: 4}, bounds={key: bounds})
+        return (await anchor_views.warning_counts("acme", parsed)).anchor_warnings[key]
+
+    assert await counted([BILLING.repo_id]) == 2
+    reads.add(BILLING.code_namespace)
+    assert await counted([BILLING.repo_id]) == 4
+    assert await counted([BILLING.repo_id, "0a1b2c3d4e"]) == 2  # one the registry lacks
