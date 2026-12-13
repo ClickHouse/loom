@@ -190,7 +190,7 @@ async def test_loom_search_uses_grant_namespace_and_fans_profile_across_membersh
         captured["knowledge_input"] = input_obj
         return _Dump({"results": []})
 
-    async def _conversation_search(input_obj: Any) -> _Dump:
+    async def _conversation_search(input_obj: Any, **_: Any) -> _Dump:
         captured["conversation_input"] = input_obj
         return _Dump({"results": []})
 

@@ -3275,6 +3275,9 @@ type OpsIncidentsInput = wire.OpsIncidentsInput
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput = wire.OpsIncidentsOutput
 
+// OpsObjective is a model used by Loom operations.
+type OpsObjective = wire.OpsObjective
+
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
 type OpsProjectionFailuresListInput = wire.OpsProjectionFailuresListInput
 
@@ -6170,7 +6173,10 @@ func (s ConversationService) Create(ctx context.Context, threadID string, opts .
 }
 
 // Delete calls conversation.delete.
-func (s ConversationService) Delete(ctx context.Context, in ConversationDeleteInput) (*ConversationDeleteOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s ConversationService) Delete(ctx context.Context, confirmThreadID string, opts ...Option[ConversationDeleteInput]) (*ConversationDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.ConfirmThreadID = confirmThreadID
 	if in.Agent == "" {
 		in.Agent = s.client.identity.Agent
 	}

@@ -62,7 +62,9 @@ test_corpus.py       the tests CI runs
    `server/core/ch.py` does at run time.
 4. `shapes.txt` is the review surface: `test_shapes_file_matches_builders`
    fails when the rendered set differs from the file, so a PR that changes a
-   statement's shape shows the new head in its diff.
+   statement's shape shows the new head in its diff. `render_all` pins
+   `auth_required` off, the value of the CI step, so the file is the same
+   whatever `LOOM_AUTH_REQUIRED` the environment sets.
 
 Three more tests keep the case set honest, and none of them needs ClickHouse:
 

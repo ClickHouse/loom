@@ -2129,6 +2129,46 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
+    control_plane_url, seed, tokens
+) -> None:
+    """conversation.delete names a session by its id. A writer of namespace B, in A's
+    namespace or its own, and a principal of another org get the answer an unknown id
+    gets, a 404 in the caller's own namespace, and A's session stays."""
+    unknown = f"thread-{uuid.uuid4().hex[:6]}"
+
+    def delete(who: str, org: str, namespace: str, session: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "agent": "a"}
+        body |= {"thread_id": session, "confirm_thread_id": session}
+        return _post(control_plane_url, tokens[who], "conversation.delete", body)
+
+    other = f"{seed.org}-other"
+    asks = [
+        ("b_writer", seed.org, seed.ns_a),
+        ("b_writer", seed.org, seed.ns_b),
+        ("other_org", seed.org, seed.ns_a),
+        ("other_org", other, seed.ns_a),
+    ]
+    for who, org, namespace in asks:
+        real = delete(who, org, namespace, seed.thread_id)
+        absent = delete(who, org, namespace, unknown)
+        assert real.status_code == absent.status_code, (who, namespace, real.text)
+        assert real.status_code in (403, 404), (who, namespace, real.text)
+        same = real.text.replace(seed.thread_id, "<id>") == absent.text.replace(unknown, "<id>")
+        assert same, (who, namespace, real.text, absent.text)
+        assert not seed.leaked(real.text)
+    assert delete("b_writer", seed.org, seed.ns_b, seed.thread_id).status_code == 404
+
+    kept = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "conversation.get",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "thread_id": seed.thread_id},
+    )
+    assert kept.status_code == 200 and kept.json()["found"] is True, kept.text
+    assert kept.json()["msg_count"] >= 1
+
+
 def test_apply_everywhere_other_org_reads_not_found(control_plane_url, seed, tokens) -> None:
     """memory.apply_everywhere names a row by id, or by namespace and key. A writer of
     namespace B or of another org answers as for a missing row, with nothing of the row in

@@ -162,7 +162,8 @@ index org-readable.
 ## Group the repositories that call each other
 
 A repository group names the indexed repositories of the org that belong together, such
-as the services that call each other. A maintainer of every member creates it:
+as the services that call each other. A maintainer of every member creates it on the
+Repositories page (**New group** under the repositories), or from a terminal:
 
 ```bash
 loom repo-group set checkout --member code-orders --member code-billing

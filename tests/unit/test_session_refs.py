@@ -174,7 +174,7 @@ def test_a_wire_hit_prints_the_line_its_hit_prints() -> None:
         _hit("a", 3, said="assistant", by="bob", namespace="team", title='The "retry" ]x'),
     ]
     for hit in hits:
-        wire = _wire_hit(hit, home="ns").model_dump()
+        wire = _wire_hit(hit, home="ns", deletable=False).model_dump()
         assert turn_line_from_wire(wire, home="ns") == turn_line(hit, home="ns")
 
 

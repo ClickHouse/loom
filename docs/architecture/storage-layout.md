@@ -446,8 +446,7 @@ as a memory write does, and their replay answers the same until they land:
   revoke), on its mirror rows, so no row of it is written before the views can leave it
   out;
 - a write that is a synchronous mutation today, so that the next read sees it (a
-  conversation thread delete, a compaction tombstone, a save and an unsave), on its
-  projection rows.
+  compaction tombstone, a save and an unsave), on its projection rows.
 
 A rebuild swaps in a complete table and never empties the live one. Every projection of
 a Postgres head that is not journaled (the mirrors, `agent_runs`, `operator_edges`,
@@ -466,8 +465,8 @@ would owe if an admin made it.
 
 ### Conversation state
 
-Messages are an append log read by scans, but today thread delete and compaction
-tombstone them, and a save marks them, by mutation (`is_saved`, `saved_at`, and the
+Messages are an append log read by scans, but today compaction tombstones them, and a
+save marks them, by mutation (`is_saved`, `saved_at`, and the
 saver as `user_id`, `server/knowledge/store/conversations.py`). Wave 3 moves both, a
 message's tombstone and its saved state, to Postgres
 `conversation_states (org, namespace, agent, thread_id, msg_id)`. Requirements:
@@ -509,9 +508,8 @@ message's tombstone and its saved state, to Postgres
   `user_id` (`ReplacingMergeTree(ts)`, the later insert winning a `ts` tie, with today's
   agent-less hand-off rule). The saver's erasure, the census and `conversation_search`
   keep matching the row's own `user_id`.
-- **Threads.** `conversation_threads` does not move: its tombstones stay mutations, a
-  thread delete's and an erasure's, which set `tombstoned_at` on every version of the
-  row. A write that reads the row before a tombstone and inserts after it
+- **Threads.** `conversation_threads` does not move: its tombstones stay mutations, an
+  erasure's, which set `tombstoned_at` on every version of the row. A write that reads the row before a tombstone and inserts after it
   (`conversation.update`, the titler) undoes it; that race is today's code, and no wave
   changes it.
 - **No mutations.** Wave 3 rewrites `conversations.tombstone`
@@ -519,10 +517,9 @@ message's tombstone and its saved state, to Postgres
   `conversation_embeddings` is an `ALTER … UPDATE` before the flip's revoke: it deletes
   the messages with their state rows, and tombstones `conversation_embeddings` by
   version-row inserts (`ReplacingMergeTree`). The `conversations` `UPDATE` entry of
-  `_EXPECTED_MUTATIONS` (`tests/unit/test_clickhouse_mutation_inventory.py`; the message
-  tombstones of `tombstone_thread` and `tombstone_messages`) retires, and its
-  `conversation_threads` entry stays; `tombstone_scoped` (whose `conversation_threads`
-  statement stays), `mark_message_saved` and `unsave_message` name their table through a
+  `_EXPECTED_MUTATIONS` (`tests/unit/test_clickhouse_mutation_inventory.py`; compaction's
+  message tombstones, `tombstone_messages`) retires; `tombstone_scoped` (whose
+  `conversation_threads` statement stays), `mark_message_saved` and `unsave_message` name their table through a
   variable the inventory does not match, so the wave finds them by grep.
 
 ### Write marks
@@ -1093,7 +1090,7 @@ it holds no provider identity or credential.
 | `corrections`               | RMT(version) `(org, namespace, correction_id)`                                                                     | Postgres `corrections`                                    | SoR                                                                                                                                      | census, `corrections.delete`, user scope too                   | 3    | the record of one investigation of doubtful shared knowledge, its state, stages and plan changed in place under a claim on its id and read with `FINAL`; it holds references to reports, memories, documents, gaps, runs and reflections with the revision and content hash read, never copied text, and the persons the row rests on; a user erasure deletes the corrections that rest on the user and clears the user's name and words from those they only decided ([corrections](corrections.md#erasure)); named in `server/knowledge/store/corrections.py`, `server/erasure/store/steps_ledgers.py`                                                                                                       |
 | `knowledge_schema_checks`   | MT `(org, namespace, target_kind, target_key, agent, at)`                                                          | Postgres `knowledge_schema_checks`                        | SoR                                                                                                                                      | census, `schema_checks.delete`, user `schema_checks.scrub`     | 3    | which databases, tables, columns and types of a registered source a shared memory or a document depends on: one appended row per definition and per removal, bound to the content hash its admin read, naming the registration and holding no credential; a write reads the target's newest row and the namespace's count against its ceiling, then inserts, ordered today by a lease that is in no transaction with the rows, where Postgres gives the compare-and-set that places `skills` ([schema checks](schema-checks.md)); named in `server/knowledge/store/schema_checks.py`, `server/erasure/store/steps_ledgers.py`                                                                                  |
 | `conversations`             | MT `(org, namespace, thread_id, ts, msg_id)`, by `toYYYYMM(ts)`                                                    | stays + Postgres `conversation_states`                    | SoR                                                                                                                                      | census, `conversations.tombstone`, user and session scopes too | 3    | messages, an append log read by scans; `writer` names whom the turn belongs to, which session reach compares (`''` is nobody's); their tombstones and saved state move to Postgres `conversation_states` in wave 3 ([conversation state](#conversation-state)); named in `server/knowledge/store/conversations.py`, `server/erasure/store/exports.py`                                                                                                                                                                                                                                                                                                                                                          |
-| `conversation_threads`      | RMT(updated_at) `(org, namespace, thread_id)`, by `toYYYYMM(created_at)`                                           | stays                                                     | SoR                                                                                                                                      | census, `conversations.tombstone`, user and session scopes too | —    | threads: the title, metadata and `run_id` a caller sets with `conversation.create` and `conversation.update`, and a model title for an untitled thread, with no TTL; it stays because its tombstones must reach every version of the row, as today's mutations do, and no reader needs a Postgres commit of it; an update merges onto the row it reads, so a write racing another write can lose a field, and one racing a thread delete or an erasure brings the thread back, a race of today's code that no wave changes ([conversation state](#conversation-state)); named in `server/knowledge/store/conversations.py`, `server/erasure/store/exports.py`                                                  |
+| `conversation_threads`      | RMT(updated_at) `(org, namespace, thread_id)`, by `toYYYYMM(created_at)`                                           | stays                                                     | SoR                                                                                                                                      | census, `conversations.tombstone`, user and session scopes too | —    | threads: the title, metadata and `run_id` a caller sets with `conversation.create` and `conversation.update`, and a model title for an untitled thread, with no TTL; it stays because its tombstones must reach every version of the row, as today's mutations do, and no reader needs a Postgres commit of it; an update merges onto the row it reads, so a write racing another write can lose a field, and one racing an erasure brings the thread back, a race of today's code that no wave changes ([conversation state](#conversation-state)); named in `server/knowledge/store/conversations.py`, `server/erasure/store/exports.py`                                                                     |
 | `conversation_embeddings`   | RMT(ts) `(org, namespace, embedding_model, thread_id, msg_id)`, by `toYYYYMM(ts)`                                  | stays                                                     | Derived, SoR past its source's retention                                                                                                 | census, `conversations.tombstone`, user and session scopes too | —    | message vectors, rebuildable at embedding cost while their messages are retained; `writer` is copied from the message; it has no TTL, so past `conversations` retention its excerpt, vector and saved state are the only copy; its saved state and saver stay on its own rows as version-row inserts from wave 3 ([conversation state](#conversation-state)); named in `server/knowledge/store/conversations.py`, `server/erasure/store/mutations.py`                                                                                                                                                                                                                                                          |
 | `session_term_freq`         | AMT `(org, namespace, corpus, term_hash, month)`                                                                   | stays                                                     | Derived                                                                                                                                  | step `term_aggregates.delete`                                  | —    | per namespace, corpus and month, the document frequency of each hashed term of the user and assistant turns, and on term 0 the turn count and summed length, fed by `conversation_term_freq_mv` and `evidence_term_freq_mv`; it holds hashes and counts, no words; named in `server/knowledge/app/bm25.py`, `server/memory/store/term_freq.py`                                                                                                                                                                                                                                                                                                                                                                 |
 

@@ -308,7 +308,7 @@ Fields for every `conversation` op: [operations/conversation.md](operations/conv
 | [`conversation.append`](operations/conversation.md#conversationappend) | Log one chat turn (role + content) to a thread. | writer | idempotent | yes |  |
 | [`conversation.compact`](operations/conversation.md#conversationcompact) | Summarize old turns into one embedded system turn and tombstone the originals. | writer | idempotent | no | yes |
 | [`conversation.create`](operations/conversation.md#conversationcreate) | Open a thread container. | writer | idempotent | no |  |
-| [`conversation.delete`](operations/conversation.md#conversationdelete) | Soft-delete one thread: its messages, thread row and embeddings no other agent holds. | admin | idempotent | no | yes |
+| [`conversation.delete`](operations/conversation.md#conversationdelete) | Delete one session for good: its recorded turns, thread row and embeddings, and the turns kept for memory extraction, every agent's. | writer | idempotent | no | yes |
 | [`conversation.get`](operations/conversation.md#conversationget) | Fetch one thread by id, or the turns around a search hit's `ref`. | viewer | read | no |  |
 | [`conversation.import`](operations/conversation.md#conversationimport) | Historical turn import payload (keeps `conversation.append` wire-unchanged). | writer | idempotent | no |  |
 | [`conversation.list`](operations/conversation.md#conversationlist) | Enumerate stored conversation threads for an agent / namespace. | viewer | read | no |  |
@@ -646,8 +646,8 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.touch`](operations/memory.md#memorytouch) | Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`), without rewriting its value, entities, conflict state or… | writer | write | hidden |  |
 | [`memory.unlock`](operations/memory.md#memoryunlock) | Unlock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED` without writing a memory version; read the current row before retrying. | admin | idempotent | hidden | yes |
 | [`memory.unpin`](operations/memory.md#memoryunpin) | Remove the write-time pin from one live memory. | admin | idempotent | no | yes |
-| [`memory.update`](operations/memory.md#memoryupdate) | Key-addressed update: the fact changed or got more specific. | writer | write | yes |  |
-| [`memory.update_by_id`](operations/memory.md#memoryupdate_by_id) | Update a memory by UUID with an optimistic concurrency check. | writer | idempotent | yes |  |
+| [`memory.update`](operations/memory.md#memoryupdate) | Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call. | writer | write | yes |  |
+| [`memory.update_by_id`](operations/memory.md#memoryupdate_by_id) | Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call. | writer | idempotent | yes |  |
 | [`memory.verify`](operations/memory.md#memoryverify) | Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECONDITION_FAILED` and a source that changes during the call with retryable 503 `ADMISSION_CONTENDED`. | writer | idempotent | yes | yes |
 
 ### memory_schema
