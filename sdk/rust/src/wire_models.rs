@@ -3515,6 +3515,76 @@ pub struct DocumentCurrent {
     pub written_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorWarningOutCode {
+    #[serde(rename = "bad_syntax")]
+    BadSyntax,
+    #[serde(rename = "no_repository_scope")]
+    NoRepositoryScope,
+    #[serde(rename = "limit_exceeded")]
+    LimitExceeded,
+    #[serde(rename = "glob_matches_nothing")]
+    GlobMatchesNothing,
+    #[serde(rename = "repository_unknown")]
+    RepositoryUnknown,
+    #[serde(rename = "symbol_unresolved")]
+    SymbolUnresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorWarningOutChannel0 {
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "automatic")]
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorWarningOutChannel1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AnchorWarningOutChannel {
+    Variant0(AnchorWarningOutChannel0),
+    Variant1(AnchorWarningOutChannel1),
+}
+impl<'de> Deserialize<'de> for AnchorWarningOutChannel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<AnchorWarningOutChannel0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<AnchorWarningOutChannel1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for AnchorWarningOutChannel",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchorWarningOut {
+    pub code: AnchorWarningOutCode,
+    #[serde(default = "default_anchor_warning_out_declared")]
+    pub declared: String,
+    #[serde(default = "default_anchor_warning_out_channel")]
+    pub channel: AnchorWarningOutChannel,
+    #[serde(default = "default_anchor_warning_out_section")]
+    pub section: String,
+    #[serde(default = "default_anchor_warning_out_detail")]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeAddOutput {
@@ -3538,6 +3608,8 @@ pub struct KnowledgeAddOutput {
     pub namespace: String,
     #[serde(default = "default_knowledge_add_output_source_uri")]
     pub source_uri: String,
+    #[serde(default = "default_knowledge_add_output_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30428,6 +30500,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub current: Option<DocumentCurrent>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34130,6 +34204,12 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_nullable"
     )]
     pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub anchor_warnings: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34458,6 +34538,91 @@ impl KnowledgeMoveInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutChannel {
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "automatic")]
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutKind {
+    #[serde(rename = "symbol")]
+    Symbol,
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "glob")]
+    Glob,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutState {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutCoverageOnly {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "glob")]
+    Glob,
+    #[serde(rename = "file_no_names")]
+    FileNoNames,
+    #[serde(rename = "auto_off")]
+    AutoOff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchorOut {
+    pub anchor_key: String,
+    pub section: String,
+    pub section_key: String,
+    pub channel: AnchorOutChannel,
+    pub kind: AnchorOutKind,
+    pub declared: String,
+    pub state: AnchorOutState,
+    #[serde(default = "default_anchor_out_reason")]
+    pub reason: String,
+    pub tracks: bool,
+    #[serde(default = "default_anchor_out_coverage_only")]
+    pub coverage_only: AnchorOutCoverageOnly,
+    #[serde(default = "default_anchor_out_code_details")]
+    pub code_details: bool,
+    #[serde(default = "default_anchor_out_repo_id")]
+    pub repo_id: String,
+    #[serde(default = "default_anchor_out_path")]
+    pub path: String,
+    #[serde(default = "default_anchor_out_name")]
+    pub name: String,
+    #[serde(default = "default_anchor_out_start_line")]
+    pub start_line: Integer,
+    #[serde(default = "default_anchor_out_end_line")]
+    pub end_line: Integer,
+    #[serde(default = "default_anchor_out_anchored_commit")]
+    pub anchored_commit: String,
+    #[serde(default = "default_anchor_out_checked_commit")]
+    pub checked_commit: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OutlineEntry {
@@ -34466,6 +34631,29 @@ pub struct OutlineEntry {
     pub depth: Integer,
     pub chunk_idxs: Vec<Integer>,
     pub chars: Integer,
+    #[serde(default = "default_outline_entry_section_key")]
+    pub section_key: String,
+    #[serde(default = "default_outline_entry_address")]
+    pub address: String,
+    #[serde(default = "default_outline_entry_section_sha256")]
+    pub section_sha256: String,
+    #[serde(default = "default_outline_entry_anchors")]
+    pub anchors: Vec<AnchorOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeOutlineOutputScopeVia {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "trunk")]
+    Trunk,
+    #[serde(rename = "tag")]
+    Tag,
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "default")]
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34485,6 +34673,16 @@ pub struct KnowledgeOutlineOutput {
     pub section_content: Option<String>,
     #[serde(default = "default_knowledge_outline_output_section_chunk_idxs")]
     pub section_chunk_idxs: Vec<Integer>,
+    #[serde(default = "default_knowledge_outline_output_document_anchors")]
+    pub document_anchors: Vec<AnchorOut>,
+    #[serde(default = "default_knowledge_outline_output_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_outline_output_scope_via")]
+    pub scope_via: KnowledgeOutlineOutputScopeVia,
+    #[serde(default = "default_knowledge_outline_output_repositories")]
+    pub repositories: Vec<String>,
+    #[serde(default = "default_knowledge_outline_output_anchors_current")]
+    pub anchors_current: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42480,6 +42678,8 @@ pub struct KnowledgeUpsertOutput {
     pub namespace: String,
     #[serde(default = "default_knowledge_upsert_output_source_uri")]
     pub source_uri: String,
+    #[serde(default = "default_knowledge_upsert_output_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84255,6 +84455,21 @@ fn default_knowledge_add_output_namespace() -> String {
 fn default_knowledge_add_output_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_anchor_warning_out_declared() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_warning_out_channel() -> AnchorWarningOutChannel {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_warning_out_section() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_warning_out_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_add_output_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -88612,6 +88827,9 @@ fn default_knowledge_entry_refusal_reason() -> String {
 fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusal> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_bulk_add_output_outcomes() -> Option<Vec<KnowledgeBulkEntryOutcome>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -89405,6 +89623,48 @@ fn default_knowledge_outline_output_structured() -> bool {
 fn default_knowledge_outline_output_chunk_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_outline_entry_section_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_outline_entry_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_outline_entry_section_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_coverage_only() -> AnchorOutCoverageOnly {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_code_details() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_anchor_out_repo_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_start_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_anchor_out_end_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_anchor_out_anchored_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_checked_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_outline_entry_anchors() -> Vec<AnchorOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_outline_output_sections() -> Vec<OutlineEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -89413,6 +89673,21 @@ fn default_knowledge_outline_output_section_content() -> Option<String> {
 }
 fn default_knowledge_outline_output_section_chunk_idxs() -> Vec<Integer> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_document_anchors() -> Vec<AnchorOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_scope_via() -> KnowledgeOutlineOutputScopeVia {
+    serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_knowledge_outline_output_repositories() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_anchors_current() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_query_output_row_ids() -> Vec<Vec<Integer>> {
     serde_json::from_str("[]").expect("schema default")
@@ -90537,6 +90812,9 @@ fn default_knowledge_upsert_output_namespace() -> String {
 }
 fn default_knowledge_upsert_output_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
     serde_json::from_str("\"\"").expect("schema default")

@@ -39,6 +39,13 @@ from typing import Any, Literal
 
 import yaml
 
+from server.core.yaml_shape import (
+    FRONTMATTER_BYTES_MAX,
+    FRONTMATTER_DEPTH_MAX,
+    YamlLoadError,
+    YamlShapeError,
+    load_mapping,
+)
 from server.memory.domain.context_layout import escape_data
 from server.memory.domain.okf_bundle import split_frontmatter
 from server.memory.domain.sensitivity import HIGH, detect_sensitivity
@@ -46,12 +53,6 @@ from server.memory.domain.sensitivity import HIGH, detect_sensitivity
 FILE_BYTES_MAX = 100_000  # not a setting: a package accepted by one build loads on every other
 SKILL_BYTES_MAX = 400_000  # not a setting: a package accepted by one build loads on every other
 FILES_MAX = 64  # not a setting: a package accepted by one build loads on every other
-# not a setting: checked before any parse, so it bounds what the YAML parser is given
-FRONTMATTER_BYTES_MAX = 8_192
-# No allowed key nests deeper than two, and the parser's cost grows with the square of
-# the depth.
-# not a setting: a deeper frontmatter is refused either way; the bound only stops the parse
-FRONTMATTER_DEPTH_MAX = 8
 NAME_CHARS_MAX = 64  # not a setting: the open skill format's bound
 DESCRIPTION_CHARS_MAX = 1_024  # not a setting: the open skill format's bound
 COMPATIBILITY_CHARS_MAX = 500  # not a setting: the open skill format's bound
@@ -105,7 +106,6 @@ _FLAG_KEYS = ("disable-model-invocation", "user-invocable")
 # hosts that load a skill also read a number and a boolean, so refusing those refuses
 # packages they accept. A null, a date, a list and a map are none of these.
 _METADATA_VALUES = (str, bool, int, float)
-_STR_TAG = "tag:yaml.org,2002:str"
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PRINTABLE_KEY = re.compile(r"[\x21-\x7e]{1,64}")
 
@@ -468,71 +468,6 @@ _HIDDEN_RULE = (
 )
 
 
-class _Shape(Exception):
-    """A frontmatter the shape rule refuses; carries the refusal's sentence and the YAML
-    line. Only this module raises it, so the sentence holds no text from a parser."""
-
-    def __init__(self, holds: str, line: int) -> None:
-        self.rule = f"the frontmatter holds {holds}"
-        super().__init__(self.rule)
-        self.line = line
-
-
-def _check_events(text: str) -> None:
-    """Refuse an anchor, an alias, a merge key, an explicit tag, a second document and deep
-    nesting on the parser's events, before a node or a value is built from them."""
-    documents = depth = 0
-    # A generator: it reads the stream as the loop asks, and a refusal stops the read.
-    for event in yaml.parse(text, Loader=yaml.SafeLoader):
-        line = event.start_mark.line if event.start_mark is not None else 0
-        if isinstance(event, yaml.AliasEvent):
-            raise _Shape("an alias", line)
-        if getattr(event, "anchor", None) is not None:
-            raise _Shape("an anchor", line)
-        if getattr(event, "tag", None) is not None:
-            raise _Shape("an explicit tag", line)
-        if isinstance(event, yaml.ScalarEvent) and event.value == "<<" and event.implicit[0]:
-            raise _Shape("a merge key", line)
-        if isinstance(event, yaml.DocumentStartEvent):
-            documents += 1
-            if documents > 1:
-                raise _Shape("more than one document", line)
-        elif isinstance(event, yaml.CollectionStartEvent):
-            depth += 1
-            if depth > FRONTMATTER_DEPTH_MAX:
-                raise _Shape(f"nesting deeper than {FRONTMATTER_DEPTH_MAX} levels", line)
-        elif isinstance(event, yaml.CollectionEndEvent):
-            depth -= 1
-
-
-def _check_nodes(root: yaml.Node | None) -> yaml.MappingNode:
-    """Refuse a root that is no mapping, a key that is no string and a repeated key at any
-    depth, on the composed nodes: the built mapping has already merged such keys."""
-    if not isinstance(root, yaml.MappingNode):
-        raise _Shape("no mapping at its root", 0)
-    faults: list[tuple[int, str]] = []
-    stack: list[yaml.Node] = [root]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, yaml.SequenceNode):
-            stack.extend(node.value)
-        if not isinstance(node, yaml.MappingNode):
-            continue
-        seen: set[str] = set()
-        for key, value in node.value:
-            if not (isinstance(key, yaml.ScalarNode) and key.tag == _STR_TAG):
-                faults.append((key.start_mark.line, "a key that is not a string"))
-            elif key.value in seen:
-                faults.append((key.start_mark.line, "a key written twice in one mapping"))
-            else:
-                seen.add(key.value)
-            stack.append(value)
-    if faults:
-        line, rule = min(faults)
-        raise _Shape(rule, line)
-    return root
-
-
 def _scalars(root: yaml.Node) -> Iterator[yaml.ScalarNode]:
     stack: list[yaml.Node] = [root]
     while stack:
@@ -625,25 +560,16 @@ def _check_keys(root: yaml.MappingNode, data: dict[str, Any], notes: _Notes) -> 
 def _load_frontmatter(text: str, notes: _Notes) -> tuple[yaml.MappingNode, dict[str, Any]] | None:
     """The frontmatter's root node and its built mapping, or None after a refusal."""
     try:
-        _check_events(text)
-        loader = yaml.SafeLoader(text)
-        try:
-            root = _check_nodes(loader.get_single_node())
-            data = loader.construct_document(root)
-        finally:
-            loader.dispose()
-    except _Shape as e:
+        root, data = load_mapping(text, max_depth=FRONTMATTER_DEPTH_MAX)
+    except YamlShapeError as e:
         notes.refuse("frontmatter_shape", SKILL_FILE, e.line + 2, e.rule)
         return None
-    except Exception as e:  # noqa: BLE001 — a frontmatter that does not load is a refusal, whatever the parser raises
-        mark = getattr(e, "problem_mark", None)
-        line = mark.line + 2 if mark is not None else 1
-        if getattr(e, "problem", "") == "mapping values are not allowed here":
-            rule = "a colon inside a value that is not quoted; quote the value"
-        else:
-            rule = f"the YAML parser raised {type(e).__name__}"
+    except YamlLoadError as e:
         notes.refuse(
-            "frontmatter_unloadable", SKILL_FILE, line, f"the frontmatter does not load: {rule}"
+            "frontmatter_unloadable",
+            SKILL_FILE,
+            e.line + 2 if e.line is not None else 1,
+            e.refusal,
         )
         return None
     return root, data

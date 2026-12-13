@@ -23,12 +23,14 @@ from pydantic import (
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
+from server.knowledge.api.models_anchors import AnchorOut, AnchorWarningOut
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
     QueryDataset,
 )
+from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
@@ -150,6 +152,8 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     namespace: str = ""
     # Echo of the input `source_uri`.
     source_uri: str = ""
+    # Anchors the write could not track; the document is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -180,6 +184,8 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     namespace: str = ""
     # Echo of the input `source_uri`.
     source_uri: str = ""
+    # Anchors the write could not track; the document is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -623,6 +629,8 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     current: DocumentCurrent | None = None
     # With `refused`: why.
     refused: _KnowledgeEntryRefusal | None = None
+    # Anchors the written entry could not track; the entry is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
 
 
 class DocumentChecksHeld(BaseModel):
@@ -748,6 +756,16 @@ class _OutlineEntry(BaseModel):
     depth: int
     chunk_idxs: list[int]
     chars: int
+    # The section's stable key, which survives a rename of its heading; '' when the
+    # document has no current parse record.
+    section_key: str = ""
+    # How to name the section to Loom: its title when no other heading has it, else its
+    # heading path, with ` [n]` for the n-th of same-named siblings.
+    address: str = ""
+    # The hash of the section's text as the parse record holds it.
+    section_sha256: str = ""
+    # The anchors this section declares.
+    anchors: list[AnchorOut] = Field(default_factory=list)
 
 
 class KnowledgeOutlineOutput(BaseModel):
@@ -768,6 +786,20 @@ class KnowledgeOutlineOutput(BaseModel):
     section_content: str | None = None
     # Chunk indices `section_content` was assembled from; empty when none matched.
     section_chunk_idxs: list[int] = Field(default_factory=list)
+    # The anchors of the whole document, of its preamble and of sections no entry of
+    # `sections` lists, each naming its `section`.
+    document_anchors: list[AnchorOut] = Field(default_factory=list)
+    # What is wrong with the anchors the document's last write declared.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Where the repository scope comes from: the namespace's repository (`trunk`), a
+    # `repo:` tag (`tag`), the `loom-repo:` frontmatter (`frontmatter`) or none (`none`);
+    # `default` (a namespace's default repository) is reserved, not served yet.
+    scope_via: ScopeVia = "none"
+    # The names of the scope's repositories the caller reads.
+    repositories: list[str] = Field(default_factory=list)
+    # True when the anchors were recorded from the document's current text; False while
+    # its parse is behind, or for a document read from a source.
+    anchors_current: bool = False
 
 
 class KnowledgeSynthesizeInput(BaseModel):
@@ -1024,6 +1056,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # When the document's source last changed, ISO 8601 in UTC; None when it has no
     # source date.
     source_modified_at: str | None = None
+    # How many anchor warnings the document's latest parse record holds, 0 without one;
+    # the record can be of an older text (knowledge.outline's `anchors_current`).
+    anchor_warnings: int = 0
 
 
 class DirectoryPrefix(BaseModel):

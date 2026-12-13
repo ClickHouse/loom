@@ -1133,6 +1133,11 @@ class DocumentInsertRow(TypedDict):
     access_json: str
 
 
+def row_of(row: DocumentInsertRow) -> DocumentRow:
+    """The document row an insert stores, as a read returns it."""
+    return _hydrate(dict(row))
+
+
 def new_source(prior: DocumentRow | None) -> int:
     """1 when a live version written over `prior`, the source's newest row a writer read
     (superseded ones included), adds a live source to its org: none, or a deleted one."""

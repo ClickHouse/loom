@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import served_content_sha256
@@ -758,24 +759,48 @@ async def test_accept_team_under_review_rule(
     )
 
 
+@pytest.mark.parametrize(
+    "refusal, reason",
+    [
+        (PreconditionFailedError("held by m-1"), "PRECONDITION_FAILED"),
+        (
+            HTTPException(409, detail={"code": "PINNED_CONFLICT", "message": "pinned by m-1"}),
+            "PINNED_CONFLICT",
+        ),
+        (HTTPException(409, detail="held by m-1"), "CONFLICT"),
+    ],
+    ids=["loom_error", "coded_detail", "no_code"],
+)
 async def test_accept_stated_key_holds_fact(
-    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+    monkeypatch: pytest.MonkeyPatch,
+    table: _Store,
+    writes: _Writes,
+    refusal: Exception,
+    reason: str,
 ) -> None:
+    """A refused write is answered with the code the wire names the refusal by, and with
+    none of its message."""
     _caller(monkeypatch)
     _stated(table, writes, _row("package manager", []))
-    writes.refusal = PreconditionFailedError("held")
+    writes.refusal = refusal
     out = await _accept("team")
-    assert (out.reason, out.memory_key) == ("PRECONDITION_FAILED", "")
+    assert (out.reason, out.memory_key) == (reason, "")
+    assert "m-1" not in out.model_dump_json()
     assert table.inserted == [], "a refused write records no accept: the offer stays open"
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("store away"), HTTPException(503, detail={"code": "BACKEND_UNAVAILABLE"})],
+    ids=["unexpected", "not_now"],
+)
 async def test_accept_raises_a_server_failure(
-    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes, failure: Exception
 ) -> None:
     _caller(monkeypatch)
     table.groups[DANA] = [_group()]
-    writes.refusal = RuntimeError("store away")
-    with pytest.raises(RuntimeError):
+    writes.refusal = failure
+    with pytest.raises(type(failure)):
         await _accept()
     assert table.inserted == []
 
