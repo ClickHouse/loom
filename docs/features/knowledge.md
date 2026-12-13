@@ -3592,11 +3592,13 @@ default 20) bounds the listed documents and every finding's samples.
   one, so the state means a write in flight, a write of a build one release behind, or
   an insert whose outcome was not confirmed: a `knowledge.ingest` publish passes through
   it briefly, or until the job's next run when it could not confirm its insert. Search
-  serves one of the two versions: the newest among the passages it ranked under the
-  ClickHouse authority, and the current version under the Postgres authority (a document
-  written before its namespace had heads excepted), where the finding counts an older
-  one whose retirement is still owed. Each finding names the documents
-  `knowledge.ingest` published apart (`ingested`, `ingested_samples`). A text document
+  serves one of the two versions: the newest among the passages it ranked (the one dated
+  latest in a search [ordered by date](#ordering-by-date)) under the ClickHouse
+  authority, and the current version under the Postgres authority (a document written
+  before its namespace had heads excepted), where the finding counts an older one whose
+  retirement is still owed. A search with `known_as_of` serves both under the ClickHouse
+  authority. Each finding names the documents `knowledge.ingest` published apart
+  (`ingested`, `ingested_samples`). A text document
   is repaired with `knowledge.upsert` or `loom rechunk --source-uri <uri>`; an ingested
   one with `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it),
   since a text write re-cuts its rendered text and clears its format, parser, coverage
