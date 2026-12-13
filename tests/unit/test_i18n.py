@@ -16,6 +16,7 @@ from collections import Counter
 from typing import NamedTuple
 
 import pytest
+from markdown_it.token import Token
 
 from scripts.i18n import chunks
 from scripts.i18n import translate as t
@@ -32,9 +33,9 @@ def test_page_requests_reconstruct_the_anchored_source(source: str) -> None:
 
 class _Span(NamedTuple):
     """A span the pipeline's pairing must match: a code span Markdown reads, or a pair the
-    pipeline makes inside a code or HTML block, where Markdown reads none. It holds the lines
-    the pipeline's span must start on, the block-quote depth whose markers Markdown dropped,
-    and the code."""
+    pipeline makes inside code, an HTML block or inline HTML, where Markdown reads none. It
+    holds the lines the pipeline's span must start on, the block-quote depth whose markers
+    Markdown dropped, and the code."""
 
     first: int
     last: int
@@ -50,14 +51,39 @@ def _code(span: str, depth: int = 0) -> str:
     return " ".join(re.sub(r"\\+\|", "|", span).split())
 
 
+def _markdown_spans(tokens: list[Token], lines: list[str]) -> list[_Span]:
+    """The spans a page's pairing must match, in order, for the page's masked `lines`."""
+    spans, depth = [], 0
+    for token in tokens:
+        depth += {"blockquote_open": 1, "blockquote_close": -1}.get(token.type, 0)
+        # Markdown pairs nothing in a code or HTML block; the pipeline pairs what is unmasked.
+        if token.type in {"fence", "code_block", "html_block"}:
+            block = "\n".join(lines[slice(*token.map)])
+            for m in chunks.CODE_SPAN.finditer(block):
+                line = token.map[0] + 1 + block.count("\n", 0, m.start())
+                spans.append(_Span(line, line, 0, m[2]))
+        children = list(token.children or [])
+        while children:
+            child = children.pop(0)
+            children[:0] = child.children or []  # an image's alt text holds its own spans
+            if child.type == "code_inline":
+                spans.append(_Span(token.map[0] + 1, token.map[1], depth, child.content))
+            elif child.type == "html_inline":
+                spans += [
+                    _Span(token.map[0] + 1, token.map[1], depth, m[2])
+                    for m in chunks.CODE_SPAN.finditer(child.content)
+                ]
+    return spans
+
+
 def _first_mispaired_line(text: str) -> int | None:
     """The first line where backticks, paired page-wide as the chunker (code blocks masked) or
     the translation check (fences masked) pairs them, differ from Markdown's code spans. A
     pipeline span matches only with the same code inside the same block; a span Markdown reads
     inline counts at its block's first line, so the line never comes after the difference.
-    Backticks Markdown reads as no span outside code and HTML (escaped, or in a link
-    destination or title, an autolink, a link reference definition or a table cell past the
-    header's column count) count as a difference."""
+    Backticks Markdown reads as no span outside code and HTML count as a difference, such as
+    escaped ones or those in a link destination or title, an autolink, a link reference
+    definition or a table cell past the header's column count."""
     _, tokens = chunks._github_parse(text)
     without_code_blocks = list(text)
     for a, b in chunks._code_blocks(text):
@@ -70,27 +96,7 @@ def _first_mispaired_line(text: str) -> int | None:
     newlines = [m.start() for m in re.finditer("\n", text)]
     reported = []
     for masked in ("".join(without_code_blocks), without_fences):
-        lines, depth = masked.split("\n"), 0
-        markdown: list[_Span] = []
-        for token in tokens:
-            depth += {"blockquote_open": 1, "blockquote_close": -1}.get(token.type, 0)
-            # Markdown pairs nothing in a code or HTML block; the pipeline pairs what is unmasked.
-            if token.type in {"fence", "code_block", "html_block"}:
-                block = "\n".join(lines[slice(*token.map)])
-                for m in chunks.CODE_SPAN.finditer(block):
-                    line = token.map[0] + 1 + block.count("\n", 0, m.start())
-                    markdown.append(_Span(line, line, 0, m[2]))
-            children = list(token.children or [])
-            while children:
-                child = children.pop(0)
-                children[:0] = child.children or []  # an image's alt text holds its own spans
-                if child.type == "code_inline":
-                    markdown.append(_Span(token.map[0] + 1, token.map[1], depth, child.content))
-                elif child.type == "html_inline":
-                    markdown += [
-                        _Span(token.map[0] + 1, token.map[1], depth, m[2])
-                        for m in chunks.CODE_SPAN.finditer(child.content)
-                    ]
+        markdown = _markdown_spans(tokens, masked.split("\n"))
         for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), markdown):
             at = bisect.bisect_left(newlines, got.start()) + 1 if got else None
             if (
@@ -148,6 +154,13 @@ def _first_mispaired_line(text: str) -> int | None:
         pytest.param("[`x`]: /url\n\nSee [`x`].\n", 1, id="reference-definition-label"),
         pytest.param("| A | B |\n| --- | --- |\n| `a` | b | `c` |\n", 3, id="cell-past-the-header"),
         pytest.param("Type \\`x\\` to quote.\n", 1, id="escaped-backticks"),
+        pytest.param(
+            '[x](a "the `y` field") and <http://a`b`c>\n', 1, id="link-title-and-autolink"
+        ),
+        pytest.param("Run `a\n- b` here.\n", 1, id="span-wrapped-onto-a-list-item"),
+        pytest.param(
+            "| A | B |\n| --- | --- |\n| `a | b` |\n", 3, id="unescaped-pipe-in-cell-code"
+        ),
         pytest.param("```\na ` b\n\nc\n```\n\nText `d`.\n", None, id="lone-backtick-in-a-fence"),
         pytest.param(
             "!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n",
@@ -177,12 +190,13 @@ def test_mispaired_backticks_are_found_at_their_first_line(text: str, line: int 
 def test_backticks_pair_as_markdown_reads_them(source: str) -> None:
     line = _first_mispaired_line((ROOT / source).read_text())
     assert line is None, (
-        f"{source}:{line}: backticks pair from here unlike Markdown. Balance or remove a stray "
-        "one; write a literal one as a code span, not escaped; keep them out of link targets, "
-        "titles, reference definitions and table cells past the header's column count; fence "
-        "an indented code block that holds one; rewrap a line Markdown reads as HTML, or one "
-        "in this line's block or above it that starts with ``` or ~~~ but opens no fence. In a "
-        "generated reference, fix the source."
+        f"{source}:{line}: in the block at this line or above it, backticks pair unlike "
+        "Markdown. Causes include a stray or escaped backtick; a code span that wraps onto a "
+        "line starting a list item, heading, block quote or HTML; an unescaped | in code in a "
+        "table cell (write \\|); an indented code block holding a backtick (fence it); a line "
+        "starting with ``` or ~~~ that opens no fence; and backticks in a link target or title, "
+        "a reference definition or a table cell past the header's column count. In a generated "
+        "reference, fix the source."
     )
 
 
