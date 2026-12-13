@@ -63,9 +63,12 @@ lists the call sites in `code-web` and `code-billing` that call the handler's ro
 ```
 
 Run the `hint` to read the site. A handler registered by name away from its definition,
-such as an Express `router.get("/v1/orders", listOrders)` or a Django `path(...)`, is
-found by the name the registration's line passes. A name inside the route's path, or one
-the line calls, such as `get` in `router.get(`, is not a handler.
+such as an Express `router.get("/v1/orders", listOrders)`, a Django `path(...)` or a
+Laravel `Route::get('/v1/orders/{id}', [OrderController::class, 'show'])`, is found by the
+name the registration's line passes. A name inside the route's path, or one the line
+calls, such as `get` in `router.get(`, is not a handler. A Laravel method is found only
+when the line names it after its own class, as above or as `'OrderController@show'`: a
+route that `Route::resource` registers, or one in a `Route::controller` group, is not.
 
 ## List the repositories a change reaches
 

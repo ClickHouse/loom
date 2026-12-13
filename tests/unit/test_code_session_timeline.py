@@ -576,9 +576,11 @@ def test_a_degraded_answer_is_not_cached(wired: Any, monkeypatch: pytest.MonkeyP
     [
         ({}, "exactly one of session_id and run_id"),
         ({"session_id": "s1", "run_id": "r1"}, "exactly one of session_id and run_id"),
+        # An SDK Agent's body when the caller names neither: '-' in both.
+        ({"session_id": "-", "run_id": "-"}, "exactly one of session_id and run_id"),
+        ({"session_id": "-"}, "exactly one of session_id and run_id"),
         ({"session_id": "s1\n"}, "session_id must be"),
         ({"session_id": "s1", "compare_with": "a b"}, "compare_with must be"),
-        ({"session_id": "-"}, "session_id '-' marks rows of no session"),
         ({"session_id": "s1", "compare_with": "-"}, "compare_with '-' marks rows of no session"),
         ({"session_id": "s1", "compare_with": "s1"}, "names the session itself"),
         ({"session_id": "s1", "client": "vim"}, "client must be one of"),
@@ -589,3 +591,20 @@ def test_a_degraded_answer_is_not_cached(wired: Any, monkeypatch: pytest.MonkeyP
 def test_the_input_refuses_what_names_no_one_session(body: dict[str, Any], names: str) -> None:
     with pytest.raises(ValidationError, match=names):
         CodeSessionTimelineInput(**body)
+
+
+@pytest.mark.parametrize(
+    ("body", "target"),
+    [
+        ({"session_id": "abc", "run_id": "-"}, ("abc", "")),
+        ({"session_id": "-", "run_id": "r1"}, ("", "r1")),
+    ],
+)
+def test_the_sdks_dash_in_the_target_left_out_names_none(
+    body: dict[str, Any], target: tuple[str, str]
+) -> None:
+    """An SDK Agent stamps '-' on session_id and run_id and merges the caller's body over
+    them, so the target the caller left out arrives as '-'. Fails when '-' counts as given:
+    every SDK and `loom call` request is then refused as naming both."""
+    got = CodeSessionTimelineInput(**body)
+    assert (got.session_id, got.run_id) == target

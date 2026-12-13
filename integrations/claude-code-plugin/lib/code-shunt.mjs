@@ -366,6 +366,12 @@ export function localFirstOn(env = process.env) {
 /** Claude Code's Read returns this many lines when `limit` is omitted. */
 export const DEFAULT_READ_LIMIT = 2000;
 
+/** The line count of a file too large to count (over 4 MiB,
+ *  lib/code-policy.mjs countLines): over every cap, so its read is bulk; a
+ *  read of it is priced by the mean length of a line in its first bytes
+ *  (lib/code-events.mjs estimateTokensRead). */
+export const UNCOUNTED_LINES = Number.MAX_SAFE_INTEGER;
+
 /** The 1-based line span a Read covers: whole file when offset/limit are
  *  absent, else offset..offset+limit-1 clipped to the file (limit defaults to
  *  Claude Code's 2000). {start:0,end:0} when the file's length is unknown. */

@@ -66,6 +66,7 @@ import { ListToolbar } from "../components/ui/ListToolbar";
 import { BusyButton } from "../components/ui/BusyButton";
 import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
+import { CopyButton } from "../components/CopyButton";
 import {
   listCodeRepos,
   codeRefresh,
@@ -101,6 +102,7 @@ import {
   type CodeId,
   type NamespaceInfo,
   type CodeCoverage,
+  type CodeTextLanguage,
   type CodeIndexErrorRow,
   type CodeRecentCommitRow,
   type CostRow,
@@ -1981,6 +1983,41 @@ function StageCard({
   );
 }
 
+/** The source languages the repository holds only as text, and for a language the server now
+ *  parses whose files are still text from before its parser, the command that re-reads them. */
+function TextOnlyLanguages({ langs }: { langs: CodeTextLanguage[] }) {
+  const line = (t: CodeTextLanguage) =>
+    `${t.name} · ${t.extensions.join(" ")} · ${fmtInt(t.files)} ${t.files === 1 ? "file" : "files"}`;
+  const textOnly = langs.filter((t) => !t.next_step);
+  return (
+    <div className="space-y-1 text-xs">
+      {textOnly.length > 0 && (
+        <div>
+          <span className="text-text-muted">Searched only as text, with no symbols or callers: </span>
+          {textOnly.map(line).join(", ")}
+        </div>
+      )}
+      {langs
+        .filter((t) => t.next_step)
+        .map((t) => (
+          <div key={t.name} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              {line(t)}
+              <span className="text-text-muted">: searched only as text until an operator re-reads them with</span>
+            </span>
+            <Mono>{t.next_step}</Mono>
+            <CopyButton
+              text={t.next_step}
+              label="Copy command"
+              ariaLabel={`Copy command for ${t.name}`}
+              className="shrink-0"
+            />
+          </div>
+        ))}
+    </div>
+  );
+}
+
 /**
  * Why the caller cannot call code.refresh (WRITER) on the repository, or null: `callReason`
  * named by the repository's label, as the Access tab names it. A repository has readers and
@@ -2237,6 +2274,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
               size="sm"
               headers={[
                 { label: "Language" },
+                { label: "Tier" },
                 { label: "Files" },
                 { label: "Last file indexed" },
                 { label: "Chunks · embedded · described" },
@@ -2256,6 +2294,9 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                         ) : (
                           <span className="text-text-muted">(outside indexed paths)</span>
                         ),
+                      },
+                      {
+                        label: l.tier ? l.tier.replaceAll("_", " ") : <span className="text-text-muted">—</span>,
                       },
                       {
                         label: (
@@ -2323,9 +2364,12 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                   };
                 })}
             />
+            {!!cov.text_languages?.length && <TextOnlyLanguages langs={cov.text_languages} />}
             <div className="text-xs text-text-muted">
-              Symbols agents can trust for exact callers/callees are the compiler (scip) column; languages with only
-              tree-sitter symbols answer search and definitions but their call graph is heuristic.
+              Compiler: callers and callees come from compiler (scip) symbols, which agents can trust as exact. Fast:
+              syntax (tree-sitter) symbols answer search and definitions, and the call graph is heuristic. Text search
+              only: search and grep find the files, and no parser reads the language; any syntax symbols on a config row
+              come from its Dockerfiles, Makefiles and CI files.
               {cov.tiers.map((t) => (
                 <span key={t.tier} className="ml-3">
                   {t.tier} edges {fmtInt(t.edges)} · {ago(t.edges_last_at)}
