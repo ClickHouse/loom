@@ -98,6 +98,8 @@ async def test_each_row_names_its_namespace_whatever_fields_are_asked(
                 "ingested_at": AT,
                 "chunk_count": 1,
                 "superseded_at": None,
+                "version": 1,
+                "content_sha256": "",
             }
         ]
 

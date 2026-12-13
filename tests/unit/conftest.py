@@ -1013,7 +1013,7 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     """A document write records its sections and anchors once its row is in
     (`document_effects.after_publish_many`), and `knowledge.outline` and `knowledge.list`
-    read them back (`anchor_views.read`, `document_parses.warning_counts`). Unit fakes of
+    read them back (`anchor_views.read`, `document_parses.page_parses`). Unit fakes of
     the document store hold none of them, so writes record nothing and reads find none
     unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
@@ -1029,22 +1029,22 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _none(*_a: object, **_k: object) -> anchor_views.DocumentAnchors:
         return anchor_views.DocumentAnchors()
 
-    async def _counted(*_a: object, **_k: object) -> dict[tuple[str, str], int]:
-        return {}
+    async def _no_parses(*_a: object, **_k: object) -> document_parses.PageParses:
+        return document_parses.PageParses()
 
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
-        document_parses.warning_counts,
+        document_parses.page_parses,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
-    document_parses.warning_counts = _counted  # type: ignore[assignment]
+    document_parses.page_parses = _no_parses  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
         anchor_views.read,
-        document_parses.warning_counts,
+        document_parses.page_parses,
     ) = original  # type: ignore[assignment]
 
 

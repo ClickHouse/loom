@@ -1,13 +1,16 @@
 """Under the Postgres authority, with Postgres refusing every connection, an op whose
-rows Postgres holds answers 503 POSTGRES_UNAVAILABLE and writes nothing to ClickHouse:
-it never falls back to a ClickHouse-only path.
+rows Postgres holds, or whose write passes a refusal check Postgres holds, answers 503
+POSTGRES_UNAVAILABLE and writes nothing to ClickHouse: it never falls back to a
+ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
 its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
-answers a live shared copy, a matching chunk, a matching document and its clock, so a
-demotion, a document search, a grep and a move reach the step that asks Postgres, and no
-other row. The only ClickHouse write allowed is a lease in `loom._migration_lock`, such
-as the per-key lease a write takes in ClickHouse, which the Postgres head replaces.
+answers a live shared copy, a matching chunk, a matching document and its clock, and the
+caller's open user-correction offers, a correction event and a decline, so a demotion, a
+document search, a grep, a move and a user-correction decision reach the step that asks
+Postgres, and no other row. The only ClickHouse write allowed is a lease in
+`loom._migration_lock`, such as the per-key lease a write takes in ClickHouse, which the
+Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from fastapi.testclient import TestClient
 
 from server.core import ch, pg
 from server.core.leases import LOCK_TABLE
+from server.memory.store import user_corrections
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, Statement
@@ -37,6 +41,11 @@ _ID = str(uuid.UUID(int=7))
 _SPAN = {"valid_from": "2020-01-05T00:00:00Z", "valid_to": "2020-01-15T00:00:00Z"}
 _QUERY = {**_IDENT, "query": "stored text"}
 _JOB = {"org": "o", "namespace": "n", "ingestion_id": _ID}
+# The caller's open user-correction offers: one whose accept writes its instruction, and
+# one that names the stated key `k`, whose accept reads that key's row first.
+_GROUP = "a" * 16
+_STATED_GROUP = "b" * 16
+_OFFER = {"org": "o", "namespace": "n", "offer_id": f"uc_{_GROUP}"}
 
 # The case, then the op it sends and its body.
 BODIES: dict[str, tuple[str, dict[str, Any]]] = {
@@ -56,6 +65,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "memory.import": ("memory.import", {**_IDENT, "entries": [{"memory_key": "k", "value": "v"}]}),
     "memory.import_curated": ("memory.import_curated", {**_DOC, "content": "a document"}),
+    # Its chunks are ClickHouse's alone, but their insert passes the refusal fence, which
+    # Postgres holds under its authority.
+    "memory.import_evidence": (
+        "memory.import_evidence",
+        {**_IDENT, "chunks": [{"session_id": "s", "content": "a chunk"}]},
+    ),
     "memory.pin": ("memory.pin", _TEXT),
     "memory.unpin": ("memory.unpin", _KEY),
     "memory.lock": ("memory.lock", {**_KEY, "reason": "held"}),
@@ -110,6 +125,29 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.ask": ("memory.ask", _QUERY),
     "memory.brief": ("memory.brief", _QUERY),
     "memory.demonstrate": ("memory.demonstrate", _QUERY),
+    "memory.user_corrections.accept.me": (
+        "memory.user_corrections.accept",
+        {**_OFFER, "agent": "a", "apply_to": "me"},
+    ),
+    "memory.user_corrections.accept.team": (
+        "memory.user_corrections.accept",
+        {**_OFFER, "agent": "a", "apply_to": "team"},
+    ),
+    "memory.user_corrections.accept.stated": (
+        "memory.user_corrections.accept",
+        {**_OFFER, "agent": "a", "offer_id": f"uc_{_STATED_GROUP}", "apply_to": "team"},
+    ),
+    # Each writes only user-correction events, through the refusal fence, which Postgres
+    # holds under its authority.
+    "memory.user_corrections.decline": ("memory.user_corrections.decline", _OFFER),
+    "memory.user_corrections.dismiss": (
+        "memory.user_corrections.dismiss",
+        {"org": "o", "namespace": "n", "memory_key": "k"},
+    ),
+    "memory.user_corrections.undecline": (
+        "memory.user_corrections.undecline",
+        {"org": "o", "namespace": "n", "subject": "package manager"},
+    ),
     "erasure.request.user_id": (
         "erasure.request",
         {"org": "o", "scope_type": "user_id", "scope_value": "u", "requester": "ops@example.com"},
@@ -218,7 +256,6 @@ EXEMPT: dict[str, str] = {
             "memory.extraction_retry_mine",
             "memory.extraction_status",
             "memory.extraction_status_mine",
-            "memory.import_evidence",
             "memory.lineage",
             "memory.link",
             "memory.recall",
@@ -270,12 +307,6 @@ EXEMPT: dict[str, str] = {
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
             "memory.sweep_expired",
-            # The caller's open offer, its corrections or its declines, in ClickHouse's
-            # events: none is held, so each answers `not_found` or zero.
-            "memory.user_corrections.accept",
-            "memory.user_corrections.decline",
-            "memory.user_corrections.dismiss",
-            "memory.user_corrections.undecline",
         ),
         _NO_ROW_FOUND,
     ),
@@ -342,6 +373,44 @@ _DOCUMENT = {
     "hit": 1,
     "content": "a document",
 }
+_OFFERS = [
+    {
+        "group_key": group,
+        "n": 2,
+        "subject": "package manager",
+        "claim": "uses npm",
+        "instruction": "Use pnpm, not npm.",
+        "stated_key": stated_key,
+        "repo_tag": "",
+        "reopened": 0,
+    }
+    for group, stated_key in ((_GROUP, ""), (_STATED_GROUP, "k"))
+]
+# A served correction of `k`, answered to the dismiss's read of the rows it rewrites. Its
+# claim stops the dismiss at the refusal probe that blanks forgotten text.
+_EVENT = user_corrections.event_row(
+    org="o",
+    namespace="n",
+    kind="correction",
+    group_key=_GROUP,
+    event_id="e",
+    observed_at=datetime(2026, 1, 1),
+    subject="package manager",
+    claim="uses npm",
+    memory_key="k",
+    served=1,
+)
+# The caller's decline of the offer, answered to the undecline's read. A decline holds a
+# subject and no text, so the undecline reaches the refusal fence of the insert.
+_DECLINE = user_corrections.event_row(
+    org="o",
+    namespace="n",
+    kind="decline",
+    group_key=_GROUP,
+    event_id="d",
+    observed_at=datetime(2026, 1, 1),
+    subject="package manager",
+)
 _CHUNK = {
     "namespace": "n",
     "source_uri": _URI,
@@ -362,7 +431,8 @@ _CHUNK = {
 @pytest.fixture
 def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A Postgres-authority server whose Postgres refuses every connection, over a
-    ClickHouse that answers a live shared copy, a chunk, a document, its clock and no other
+    ClickHouse that answers a live shared copy, a chunk, a document, its clock, the
+    caller's open user-correction offers, a correction event and a decline, and no other
     row, and records each call."""
     import asyncpg
 
@@ -386,6 +456,9 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         .on("length(content) AS text_bytes", [_DOCUMENT])
         .on(re.compile(r"revision, content\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("toUnixTimestamp64Milli(now64(3))", [{"cutoff_ms": 1_767_225_600_000}])
+        .on(user_corrections._OPEN_OFFERS_HAVING, _OFFERS)
+        .on(user_corrections._REWRITE_TAILS["key"], [_EVENT])
+        .on(user_corrections._REWRITE_TAILS["decline"], [_DECLINE])
     )
     monkeypatch.setattr(ch, "_ch", recording)
     monkeypatch.setattr(settings, "storage_authority", "postgres")

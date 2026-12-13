@@ -7009,23 +7009,24 @@ type KnowledgeAddInput struct {
 
 // KnowledgeAddOutput is the response from knowledge.add.
 type KnowledgeAddOutput struct {
-	IgnoredArgs    *[]string                 `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string        `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                     `json:"mirrored,omitempty"`
-	Degraded       *[]string                 `json:"degraded,omitempty"`
-	Outcome        Optional[string]          `json:"outcome,omitempty"`
-	Revision       Optional[int64]           `json:"revision,omitempty"`
-	Written        Optional[bool]            `json:"written,omitempty"`
-	Conflict       *bool                     `json:"conflict,omitempty"`
-	Current        Optional[DocumentCurrent] `json:"current,omitempty"`
-	Note           *string                   `json:"note,omitempty"`
-	DocID          string                    `json:"doc_id"`
-	ChunksCreated  int64                     `json:"chunks_created"`
-	EmbeddingModel string                    `json:"embedding_model"`
-	EmbeddingDim   int64                     `json:"embedding_dim"`
-	Namespace      *string                   `json:"namespace,omitempty"`
-	SourceURI      *string                   `json:"source_uri,omitempty"`
-	AnchorWarnings *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	IgnoredArgs       *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                     `json:"mirrored,omitempty"`
+	Degraded          *[]string                 `json:"degraded,omitempty"`
+	Outcome           Optional[string]          `json:"outcome,omitempty"`
+	Revision          Optional[int64]           `json:"revision,omitempty"`
+	Written           Optional[bool]            `json:"written,omitempty"`
+	Conflict          *bool                     `json:"conflict,omitempty"`
+	Current           Optional[DocumentCurrent] `json:"current,omitempty"`
+	Note              *string                   `json:"note,omitempty"`
+	DocID             string                    `json:"doc_id"`
+	ChunksCreated     int64                     `json:"chunks_created"`
+	EmbeddingModel    string                    `json:"embedding_model"`
+	EmbeddingDim      int64                     `json:"embedding_dim"`
+	Namespace         *string                   `json:"namespace,omitempty"`
+	SourceURI         *string                   `json:"source_uri,omitempty"`
+	AnchorWarnings    *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped *[]string                 `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeBulkAddInput is the request to knowledge.bulk_add.
@@ -7091,14 +7092,15 @@ type KnowledgeBulkEntry struct {
 
 // KnowledgeBulkEntryOutcome is a model used by Loom operations.
 type KnowledgeBulkEntryOutcome struct {
-	SourceURI      string                          `json:"source_uri"`
-	Outcome        string                          `json:"outcome"`
-	Revision       int64                           `json:"revision"`
-	Written        bool                            `json:"written"`
-	Conflict       *bool                           `json:"conflict,omitempty"`
-	Current        Optional[DocumentCurrent]       `json:"current,omitempty"`
-	Refused        Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
-	AnchorWarnings *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
+	SourceURI         string                          `json:"source_uri"`
+	Outcome           string                          `json:"outcome"`
+	Revision          int64                           `json:"revision"`
+	Written           bool                            `json:"written"`
+	Conflict          *bool                           `json:"conflict,omitempty"`
+	Current           Optional[DocumentCurrent]       `json:"current,omitempty"`
+	Refused           Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
+	AnchorWarnings    *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped *[]string                       `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeBulkEntryResult is a model used by Loom operations.
@@ -7496,6 +7498,7 @@ type KnowledgeGetOutput struct {
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
+	Properties       Optional[map[string]string]          `json:"properties,omitempty"`
 	AsRecorded       *string                              `json:"as_recorded,omitempty"`
 	Passages         Optional[[]DocumentPassage]          `json:"passages,omitempty"`
 	DocVersion       Optional[int64]                      `json:"doc_version,omitempty"`
@@ -7657,22 +7660,23 @@ type KnowledgeInspectOutput struct {
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry struct {
-	Namespace        *string          `json:"namespace,omitempty"`
-	SourceURI        *string          `json:"source_uri,omitempty"`
-	Title            *string          `json:"title,omitempty"`
-	Description      *string          `json:"description,omitempty"`
-	Tags             *[]string        `json:"tags,omitempty"`
-	IngestedAt       *string          `json:"ingested_at,omitempty"`
-	ChunkCount       *int64           `json:"chunk_count,omitempty"`
-	Superseded       *bool            `json:"superseded,omitempty"`
-	HasBlob          *bool            `json:"has_blob,omitempty"`
-	BlobSize         *int64           `json:"blob_size,omitempty"`
-	BlobContentType  *string          `json:"blob_content_type,omitempty"`
-	OriginalFilename *string          `json:"original_filename,omitempty"`
-	ContentPreview   *string          `json:"content_preview,omitempty"`
-	SourceLink       Optional[string] `json:"source_link,omitempty"`
-	SourceModifiedAt Optional[string] `json:"source_modified_at,omitempty"`
-	AnchorWarnings   *int64           `json:"anchor_warnings,omitempty"`
+	Namespace        *string                     `json:"namespace,omitempty"`
+	SourceURI        *string                     `json:"source_uri,omitempty"`
+	Title            *string                     `json:"title,omitempty"`
+	Description      *string                     `json:"description,omitempty"`
+	Tags             *[]string                   `json:"tags,omitempty"`
+	IngestedAt       *string                     `json:"ingested_at,omitempty"`
+	ChunkCount       *int64                      `json:"chunk_count,omitempty"`
+	Superseded       *bool                       `json:"superseded,omitempty"`
+	HasBlob          *bool                       `json:"has_blob,omitempty"`
+	BlobSize         *int64                      `json:"blob_size,omitempty"`
+	BlobContentType  *string                     `json:"blob_content_type,omitempty"`
+	OriginalFilename *string                     `json:"original_filename,omitempty"`
+	ContentPreview   *string                     `json:"content_preview,omitempty"`
+	SourceLink       Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
+	AnchorWarnings   *int64                      `json:"anchor_warnings,omitempty"`
+	Properties       Optional[map[string]string] `json:"properties,omitempty"`
 }
 
 // KnowledgeListInput is the request to knowledge.list.
@@ -7687,6 +7691,7 @@ type KnowledgeListInput struct {
 	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
+	PropertyEquals    *map[string]string `json:"property_equals,omitempty"`
 	Order             *string            `json:"order,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
@@ -9178,6 +9183,7 @@ type KnowledgeUpsertOutput struct {
 	Namespace           *string                   `json:"namespace,omitempty"`
 	SourceURI           *string                   `json:"source_uri,omitempty"`
 	AnchorWarnings      *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped   *[]string                 `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
