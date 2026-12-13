@@ -287,6 +287,8 @@ def _hints(seed: _Seed) -> dict[str, Any]:
         "name": seed.symbol,
         "symbol_id": "",
         "path": seed.path,
+        # A commit is 40 lower-case hex characters.
+        "base_commit": "a" * 40,
         "paths": [seed.path],
         "files": [seed.path],
         "numbers": [],

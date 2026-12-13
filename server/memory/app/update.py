@@ -59,6 +59,7 @@ from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
@@ -556,16 +557,7 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
         return
     current_sha = served_content_sha256(existing.value)
     if current_sha != input.if_match_sha256:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PRECONDITION_FAILED",
-                "message": (
-                    f"if_match_sha256 does not match current row (current_sha256={current_sha!r})"
-                ),
-                "current_sha256": current_sha,
-            },
-        )
+        raise stale_hash_refusal(existing, current_sha)
 
 
 def _revision_entities(
@@ -906,7 +898,10 @@ async def _update_live_row(
         if same_head and head.version != existing.version:
             raise PreconditionFailedError(
                 "the memory changed since it was read",
-                current_sha256=served_content_sha256(head.value),
+                # A refusal leaves no audit row, so it carries no hash of a `high` row.
+                current_sha256=""
+                if head.sensitivity == "high"
+                else served_content_sha256(head.value),
             )
         if pipeline:
             _refuse_stood_behind(head)

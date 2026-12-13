@@ -4408,16 +4408,19 @@ full stop covers it.
      unknown-op error, so a group edit routed to N-1 fails until the rollout ends. N-1's
      `code.repos` and `code.index_status` rows carry no `groups` field, which a client
      reads as `[]`; N returns `groups` on a `code.repos` row whatever `fields` names, so
-     a client never names it, which N-1 would refuse with a 422. A group N writes is read
-     by N alone: `code.repo_group.list` from the table, the other readers from a
-     30-second cache per org, so another N replica shows an edit there within 30 s. N
-     files an edit's audit row under namespace `-`, which only a caller that reads the
-     org whole reads; N answers it with only the members `code.repos` lists to the
-     caller named, and N-1, which has no such rule, answers it as stored, so on N-1 such
-     a caller also reads the name of a restricted member it holds no grant on. The table
-     holds no memory content and no user identifier, so an erasure N-1 runs misses
-     nothing (rule 14). A rollback leaves the table and the audit rows in place; N reads
-     the table again once it serves.
+     a client never names it, which N-1 would refuse with a 422. N-1 takes `repo_group`
+     on `code.search`, `code.grep` and `code.symbol` as a field it does not know (rule
+     12): it names it in `ignored_args` and answers for the request's `namespace` alone,
+     the default one when unset. A group N writes is read by N alone:
+     `code.repo_group.list` from the table, the other readers from a 30-second cache per
+     org, so another N replica shows an edit there within 30 s. N files an edit's audit
+     row under namespace `-`, which only a caller that reads the org whole reads; N
+     answers it with only the members `code.repos` lists to the caller named, and N-1,
+     which has no such rule, answers it as stored, so on N-1 such a caller also reads the
+     name of a restricted member it holds no grant on. The table holds no memory content
+     and no user identifier, so an erasure N-1 runs misses nothing (rule 14). A rollback
+     leaves the table and the audit rows in place; N reads the table again once it
+     serves.
      `tests/unit/test_repo_groups_table.py` checks that the table has no namespace column,
      that `code_tables_keyed_by_namespace` leaves it out and that it holds no memory
      content, and the mixed-version gate does not check this rule.
@@ -4450,7 +4453,34 @@ full stop covers it.
      dashboard draws no badge. A rollback changes no data. `tests/unit/test_run_ledger.py`
      checks the cut and the fold, and the mixed-version gate does not check this rule.
 
-229. **A rewritten draft and the count of them** (no migration; a `rejected` row of
+229. **Code trace identity** (migration `209_code_trace_identity.sql`): nothing is gated.
+     N-1 names the columns it inserts into `loom.code_search_trace` and
+     `loom.code_search_outcome`, so its trace rows take `session_id = '-'`, `client = ''`,
+     `actor = ''` and `origin = ''`, and its outcome rows `agent = '-'` and
+     `user_id = '-'` besides: N reads them as unattributed calls with no client and no
+     actor. N-1's user erasure deletes trace rows by `user_id` alone and leaves
+     `code_search_outcome`, so the trace rows N stamped with the user's `actor` and the
+     user's outcome rows survive it, and N-1's census does not count them, so the saga
+     still records `completed`. File every user erasure completed since the rollout
+     began again once N serves alone; it finds only these rows
+     ([agent-use telemetry](agent-use-telemetry.md#erasure)). A namespace erasure needs
+     no second run: both builds delete both tables by namespace. A rollback leaves the
+     columns and indexes in place, and N-1 ignores them.
+     `tests/unit/test_code_agent_use_migration.py` checks that rows N-1 inserts read with
+     the defaults, and the mixed-version gate does not check this rule.
+
+230. **An import batch is undone by N only** (no migration): N serves
+     `conversation.undo_import`; an N-1 replica answers 404, and
+     `loom ingest-transcript --undo` checks `ops.capabilities` first and asks the person
+     to run it again when a call reaches N-1. Turns imported through any build carry
+     `metadata.import_batch` as given, so N undoes batches written through N-1. An undo
+     that empties a thread writes a version of its `loom.conversation_threads` row with
+     the title and the titler's refusal mark removed, which N-1 reads as an untitled
+     thread too. A rollback leaves tombstoned turns tombstoned and blanked titles blank.
+     `tests/unit/test_conversation_undo_import.py` checks it; the mixed-version gate does
+     not check this rule.
+
+231. **A rewritten draft and the count of them** (no migration; a `rejected` row of
      `loom.learnings_queue` whose `decision_reason` is `rewritten:` and the id of the
      reviewer's fact): nothing is gated. A build without the rewrite refuses the
      decision `rewrite` at validation, with 422 `VALIDATION_FAILED`, and writes nothing.

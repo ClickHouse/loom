@@ -61,7 +61,7 @@ loom.conversationSetLogging(true);                  // admin; off by default
 loom.conversationAppend("order-1234", "user", "Where is my order?");
 ConversationGetResult t = loom.conversationGet("order-1234", 100, 0); // a page of messages
 t.messages().forEach(m -> System.out.println(m.role() + ": " + m.content()));
-loom.conversationDelete("order-1234");             // admin; sends confirm_thread_id
+loom.conversationDelete("order-1234");             // its writer or an admin; for good
 ```
 
 An append the server did not keep (recording is off, or the turn was deleted meanwhile) is

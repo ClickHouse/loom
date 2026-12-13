@@ -54,12 +54,22 @@ sample, so no erasure removes it: the rows of a deleted or erased namespace stay
 they are 400 days old.
 
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
-query a code read op was sent, the ids and paths it returned and the `user_id` the request
-named (`-` when it named none), under the repository's code namespace. A coding-agent
-plugin with its prompt pointers on sends a prompt's text as that query. A restricted
-namespace's row holds a digest of the query and no path. A `namespace` erasure deletes the
-namespace's rows and a `user_id` erasure the rows that carry the user id;
-`LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
+query a code read op was sent, the ids and paths it returned, the session, client and
+caller that made the call, and the `user_id` the request named (`-` when it named none),
+under the repository's code namespace. A coding-agent plugin with its prompt pointers on
+sends a prompt's text as that query. A restricted namespace's row holds a digest of the
+query and no path. A code search outcome row (`loom.code_search_outcome`) records what an
+agent did after an answer, or a code hook's decision on a local read or search, with the
+same session, client and caller, and the agent and `user_id` the request named. A
+`namespace` erasure deletes the namespace's rows in both tables; a `user_id` erasure
+deletes the rows that carry the user id or were made with that user's token
+([agent-use telemetry](../../architecture/agent-use-telemetry.md#erasure)).
+`LOOM_CODE_TRACE_LOG_ENABLED=false` writes neither.
+
+A user who keeps making code calls after asking to be erased writes new trace and outcome
+rows. The erasure deletes the rows it finds, and its census counts those stamped up to the
+second the erasure was requested in, so calls after that second do not fail it; their rows
+expire after 180 days or leave with the user's next erasure.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
@@ -411,6 +421,11 @@ ledger rows expire after 7: its `erasure.completed` audit row is the lasting rec
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
+
+[`conversation.delete`](../conversations-and-sessions.md#compacting-and-deleting) runs a
+session erasure for a writer who wrote the whole session, with that writer as its
+requester. A person may have three such deletes unfinished at a time, so one person cannot
+fill the queue that memory intake reads.
 
 ### The saga
 

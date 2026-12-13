@@ -1478,7 +1478,8 @@ describe("ReviewQueue", () => {
     expect(listProposals).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("tab", { name: /Conflicts/ }));
     await user.click(screen.getByRole("tab", { name: /Proposals/ }));
-    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    // A writer opens on the session memories waiting for its review.
+    expect(await screen.findByText("No memories from your sessions are waiting for review")).toBeInTheDocument();
     expect(listProposals).toHaveBeenCalledTimes(2);
   });
 

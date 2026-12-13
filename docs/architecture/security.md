@@ -645,6 +645,17 @@ session reach (`server/knowledge/app/session_reach.py`):
   (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
   fails links nothing instead of refusing the read.
 
+`conversation.delete` (writer role) applies the same writer list to whole sessions
+(`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
+the session, its recorded, embedded and kept turns, live or deleted, in one statement
+(`session_lexical.session_writers`): retention expires a turn's row but not its embedding,
+which keeps part of the turn's text. An admin of the namespace may delete any session. Any
+other caller may delete only a session whose writers are all in its list. A caller who
+wrote none of it is answered 404, as for a missing session, so the answer never confirms
+that someone else's session exists. One who wrote part of it gets 403, whose message names
+no other writer, since a row with no writer or another writer's row needs an admin. Search
+hits and `conversation.get` answer `deletable` by the same rule.
+
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
 read through the person's grants (`inherit_creator_grants`), read from
@@ -1992,6 +2003,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
   `expires_at` until the expiry sweep.
+  A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
+  `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
+  `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`
+  carries no hash of a `high` row: `detail.current_sha256` is empty, and the hash comes
+  from a read by key.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any

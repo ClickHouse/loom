@@ -321,29 +321,36 @@ match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
   turns are live, so a retry pays for the same summarizer call and most likely gets the
   same summary. A window that holds only saved turns or turns that read as high
   answers `reason: "nothing-to-compact"`.
-- **`conversation.delete`** (admin) tombstones one thread's turns, thread row and
-  embeddings; `confirm_thread_id` must equal `thread_id`. A turn another agent also
-  logged in the thread keeps its embedding while that agent holds a live copy with the
-  same text that search indexes (a user or assistant turn, or a summary), since the
-  two copies share one embedding row; the row takes that copy's agent, role, run and
-  user, so the deleting agent's own search drops it (compaction does the same). A row
-  of exactly 240 characters (an earlier build's cut, or a turn of that length) is kept
-  only for a copy whose first 2,048 characters match its agent's turn, and is
-  tombstoned when no message row is left to check that against. A
-  delete also finishes rows of the thread whose own agent no longer holds a live message
-  for the turn: one it deleted or compacted (earlier builds left some), or one the
-  retention TTL expired. For a
-  person's, a namespace's or one session's data everywhere, use
+- **`conversation.delete`** deletes one session for good: every agent's recorded turns,
+  its thread row, their embeddings and the turns kept for memory extraction. Memories
+  learned from it stay. Name the session by `thread_id` or by a search hit's `ref`;
+  `confirm_thread_id` must equal the session id.
+  - **Who.** An admin of the namespace may delete any session. Any other writer may delete
+    a session every row of which they wrote, as themselves or through a token they made
+    that acts as them (the writer list of [session reach](../architecture/security.md)).
+    A caller who wrote none of it gets 404, as for a missing session. One who wrote part
+    of it gets 403: a session that holds another writer's turns, or turns from before
+    Loom recorded writers, needs an admin.
+  - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)
+    before it answers, and names it (`erasure_id`, `status`). One that has not finished
+    (`in_progress`, `failed`) is retried by the recovery worker, and `erasure.status`
+    follows it. A second delete of the same session while its erasure runs answers that
+    erasure. A person may have three session deletes unfinished; a fourth answers 503 with
+    `retry_after_s` 60.
+  - **Dashboard.** The Conversations page offers **Delete my session** on a search hit and
+    in the thread view when the server says the caller may delete that session (the hit's
+    or `conversation.get`'s `deletable`).
+
+  For a person's or a namespace's data everywhere, use
   [`erasure.request`](./memory/retention-and-erasure.md).
 
 Tombstoned turns are filtered from every read but `erasure.export`, which returns them
 unless asked with `include_tombstoned: false`. They are removed from disk only if the
 operator set a table TTL (`LOOM_RETENTION_CONVERSATIONS_DAYS`, 0 = keep forever). That
 TTL covers `loom.conversations` only: a turn's embedding row, which keeps up to 2,048
-characters of its text, has no TTL. Once its message has expired, a whole-thread
-delete in its thread passes it to a live copy of the turn or tombstones it; an erasure
-request tombstones it, and removes it on a `session` erasure or a `namespace_list`
-erasure with `purge`.
+characters of its text, has no TTL. Once its message has expired, an erasure request
+tombstones it, and a `session` erasure (what `conversation.delete` runs) or a
+`namespace_list` erasure with `purge` removes it.
 `erasure.export` does not return embedding rows, so the excerpt of a turn the TTL
 expired is erased with the subject but is not in their export.
 
@@ -371,9 +378,12 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 `loom ingest-transcript --namespace NS --file session.md` reads a Markdown file with
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,
 and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id). The
-same command imports a Claude or ChatGPT `.zip` export and the session files Claude
-Code and Codex already wrote. Logging has to be on or the turns are not stored. The
-steps, the re-run that skips stored turns, and the 30-day thread list are in
+same command imports a Claude or ChatGPT `.zip` export, and the sessions Claude Code,
+Codex, Gemini CLI and opencode keep on this machine with the times they recorded,
+leaving out the turns a person kept off the record. A session import lists what it
+would send unless given `--apply`, and `--undo <batch>` removes what one run wrote.
+Logging has to be on or the turns are not stored. The steps, the re-run that skips
+stored turns, and the 30-day thread list are in
 [import chat history](../guides/import-chat-history.md).
 
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in

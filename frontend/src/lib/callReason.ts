@@ -121,9 +121,8 @@ export const PAGE_OP_MIN_ROLE = {
   "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.
   "webhook.list": "admin",
-  // A Conversations thread row's Rename and Delete.
+  // A Conversations thread row's Rename.
   "conversation.update": "writer",
-  "conversation.delete": "admin",
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",

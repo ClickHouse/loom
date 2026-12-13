@@ -559,3 +559,18 @@ def test_startup_resolves_toolset_like_the_listing(
     monkeypatch.setattr(settings, "mcp_toolset", configured)
     expected = asyncio.run(mcp_primer._initialize_instructions(object(), configured))
     assert asyncio.run(mcp_primer._initialize_instructions(object(), requested)) == expected
+
+
+@pytest.mark.parametrize(("toolset", "save"), [("core", True), ("readonly", False)])
+def test_primer_names_loom_for_durable_facts(toolset: str, save: bool) -> None:
+    """Rule 6 names Loom as the home of durable facts, offers saving only where
+    memory.set is reachable, and an empty search is answered from the
+    conversation rather than from another memory."""
+    rules = mcp_primer._loom_rules(toolset, None)
+    assert (
+        "**6. Durable facts.** Loom holds the durable facts that teammates "
+        "and the user's other tools share"
+    ) in rules
+    assert ("share; save them here." in rules) is save
+    assert "say so and answer from this conversation" in rules
+    assert "native memory" not in rules.lower()
