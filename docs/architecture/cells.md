@@ -1519,6 +1519,13 @@ default, the deployment keeps a directory of its own ([with no router](#with-no-
 Postgres deployment with no router has none, and its org ops answer 503
 `ORG_REGISTRY_UNAVAILABLE`.
 
+A platform admin runs the org ops from the API, an SDK, `loom call` or the dashboard's
+**Orgs** page (`/admin/orgs`), which lists the directory, creates orgs, changes one at its
+row's version (its display name, a new owner claim, a suspension or a reactivation) and
+deletes a suspended one. The page and its entry show only to a token that wields
+`platform_admin` on a deployment that requires sign-in, since with auth off no org op runs
+([the admin drawer](../features/dashboard.md#the-admin-drawer)).
+
 - **The feed.** `loom_router.org_feed` holds one row per org, its `seq` the last change's.
   Deferred constraint triggers on `placements` and `org_directory` write it at commit, under
   one advisory lock held to the end, so seq order is commit order: a reader that has seen
