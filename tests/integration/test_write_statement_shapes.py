@@ -593,8 +593,8 @@ Targets = dict[str, set[str]]
 @pytest.fixture(scope="module")
 def run_targets() -> Iterator[dict[str, Targets]]:
     """What each Postgres-authority case sent, by op, filled as the cases end. Once every
-    case has, `mode_shapes.unmatched` judges the entries not held to every request; a
-    run of some cases judges none."""
+    case has, `mode_shapes.unmatched` judges the entries held to some request of the run;
+    a run of some cases judges none."""
     by_case: dict[str, Targets] = {}
     yield by_case
     if set(by_case) != {*WRITES, *READS}:

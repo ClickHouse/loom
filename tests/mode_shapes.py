@@ -24,13 +24,13 @@ op (`problems`):
 
 - *unlisted*: a target no entry of the op names fails;
 - *stale*: an entry whose target the op sent in no request fails, so the change that
-  takes a statement off the path deletes its entry; an entry marked
-  `in_every_request=False` is never stale: a read a process caches, sent only by the
-  request that finds the cache cold, or a step only some writes reach;
+  takes a statement off the path deletes its entry; an entry with `sent="some_request"`
+  or `sent="raced"` is never stale: a read a process caches, sent only by the request
+  that finds the cache cold, or a step only some writes reach;
 - *expired*: a `P_ALLOWED` entry whose release the build has reached fails;
-- *unmatched*: once every case has run, an entry marked `in_every_request=False` that no
-  request of any case matched fails (`unmatched`), unless it is also marked
-  `in_every_run=False`: a step a race between two writes decides.
+- *unmatched*: once every case has run, an entry with `sent="some_request"` that no
+  request of any case matched fails (`unmatched`); one with `sent="raced"`, a step a
+  race between two writes decides, never does.
 
 Releases are offsets from release N, the first after v1.4.2.
 """
@@ -40,7 +40,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
@@ -48,6 +48,11 @@ from server.core.leases import LOCK_TABLE
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
 CUT: tuple[tuple[int, int, int], ...] = ((1, 4, 2),)
+
+
+# Which requests send an entry's target: every request of its ops, at least one request
+# of the run, or whichever a race between two writes decides.
+Sent = Literal["every_request", "some_request", "raced"]
 
 
 @dataclass(frozen=True)
@@ -58,8 +63,7 @@ class Allowed:
     target: str
     item: str
     release: str
-    in_every_request: bool = True
-    in_every_run: bool = True
+    sent: Sent = "every_request"
 
 
 @dataclass(frozen=True)
@@ -69,8 +73,7 @@ class Kept:
     ops: tuple[str, ...]
     target: str
     reason: str
-    in_every_request: bool = True
-    in_every_run: bool = True
+    sent: Sent = "every_request"
 
 
 def _seq(site: str, *tables: str) -> list[str]:
@@ -78,20 +81,15 @@ def _seq(site: str, *tables: str) -> list[str]:
 
 
 def _allowed(
-    ops: tuple[str, ...],
-    targets: list[str],
-    item: tuple[str, str],
-    *,
-    every: bool = True,
-    run: bool = True,
+    ops: tuple[str, ...], targets: list[str], item: tuple[str, str], *, sent: Sent = "every_request"
 ) -> list[Allowed]:
-    return [Allowed(ops, t, *item, in_every_request=every, in_every_run=run) for t in targets]
+    return [Allowed(ops, t, *item, sent=sent) for t in targets]
 
 
 def _kept(
-    ops: tuple[str, ...], targets: list[str], reason: str, *, every: bool = True, run: bool = True
+    ops: tuple[str, ...], targets: list[str], reason: str, *, sent: Sent = "every_request"
 ) -> list[Kept]:
-    return [Kept(ops, t, reason, in_every_request=every, in_every_run=run) for t in targets]
+    return [Kept(ops, t, reason, sent=sent) for t in targets]
 
 
 # The ops of an entry for a read a process caches for an org, a namespace or an agent:
@@ -279,7 +277,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
             "final:sso_links",
         ],
         _SETTINGS,
-        every=False,
+        sent="some_request",
     ),
 )
 
@@ -292,7 +290,7 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # A set of a stored key reads its peer candidates as an update does: the setups of
     # other cases send it, the new keys of `memory.set`'s own never.
-    *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, every=False),
+    *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
     *_kept(("memory.delete", "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
     *_kept(_REDACT, ["final:memory", "final:memory_chunks"], _REWRITE),
@@ -345,7 +343,7 @@ P_KEPT: tuple[Kept, ...] = (
             ),
         ],
         _CH_ROWS,
-        every=False,
+        sent="some_request",
     ),
     # A set whose edges land after a later write of its key moved the key on.
     *_kept(
@@ -364,8 +362,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.edge_repair._end_edges_of", "entity_edge_rows"),
         ],
         _CH_ROWS,
-        every=False,
-        run=False,
+        sent="raced",
     ),
     *_kept(
         ("memory.bulk_set",),
@@ -536,8 +533,8 @@ P_KEPT: tuple[Kept, ...] = (
     ),
 )
 
-# A search's read of how the rows spell each of its words (one branch a word, at most
-# `memory_search_query_spelling_max_words`, 6), as the shape test's search filters them.
+# A search's read of how the rows spell its words, one UNION ALL branch a word, as the
+# shape test's search filters them: that search has four words.
 _SPELLING_WORD = (
     "SELECT 0 AS tok, e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,"
     " e.scope AS scope, e.embedding_model AS embedding_model, e.memory_key AS memory_key,"
@@ -607,10 +604,7 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
         "SELECT namespace, slot, value, detail, written_at FROM loom.chunk_vector_state FINAL"
         " WHERE org = 'o'",
-        *(
-            f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * words)}){_SPELLING_SETTINGS}"
-            for words in range(1, 7)
-        ),
+        f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
     )
 )
 
@@ -714,7 +708,7 @@ def problems(
     out += [
         f"stale: {op} sent {e.target} in no request; delete its entry"
         for e in _entries(allowed, kept)
-        if _for(e, op) and e.in_every_request and e.target not in sent
+        if _for(e, op) and e.sent == "every_request" and e.target not in sent
     ]
     out += [
         f"expired: the entry for {op} and {e.target} was due off the path in {e.release} "
@@ -736,14 +730,13 @@ def unmatched(
     allowed: Sequence[Allowed] = P_ALLOWED,
     kept: Sequence[Kept] = P_KEPT,
 ) -> list[str]:
-    """The entries marked `in_every_request=False`, and not `in_every_run=False`, that no
-    op they name sent, over `sent`, the targets each op sent in a whole run. Such an entry
-    is never stale, so this fails one whose statement has left every path."""
+    """The entries with `sent="some_request"` that no op they name sent in a whole run;
+    `sent` maps each op to the targets it sent over the run. Such an entry is never stale,
+    so this fails one whose statement has left every path."""
     return [
         f"unmatched: no request sent {e.target} as "
         f"{'any op' if e.ops == ANY else ' or '.join(e.ops)}; delete its entry"
         for e in _entries(allowed, kept)
-        if not e.in_every_request
-        and e.in_every_run
+        if e.sent == "some_request"
         and not any(e.target in targets for op, targets in sent.items() if _for(e, op))
     ]
