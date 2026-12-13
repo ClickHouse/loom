@@ -316,7 +316,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Env:
     loom = Loom()
     monkeypatch.setattr(urllib.request, "urlopen", loom.urlopen)
     project = project.resolve()
-    return Env(home, project, tmp_path / "tmp", loom, slept, inm.project_scope(project)[0])
+    return Env(home, project, tmp_path / "tmp", loom, slept, inm.project_scope(project, ME)[0])
 
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -471,7 +471,7 @@ def test_unknown_format_lists_no_removed(env: Env, capsys: pytest.CaptureFixture
     env.codex.mkdir(parents=True)
     (env.codex / "memory_summary.md").write_text("v1\n## General Tips\nrun make lint\n")
     assert imp(env, "--apply", client="codex") == 0
-    key = "native/codex/global/memory_summary#general-tips"
+    key = f"native/codex/{inm.summary_scope(ME)}/memory_summary#general-tips"
     assert env.loom.live() == {key: "run make lint"}
     assert "native-type:tips" in env.loom.head(key)["tags"]
     assert not any(t.startswith("project:") for t in env.loom.head(key)["tags"])
@@ -620,7 +620,7 @@ def test_apply_writes_imported_rows_with_tags(
     assert imp(env, "--apply") == 0
     out = out_of(capsys)
     batch = batch_of(out)
-    scope, tag = inm.project_scope(env.project)
+    scope, tag = inm.project_scope(env.project, ME)
     # The remote names the tag; the key scope is the checkout's, whatever its remote.
     assert scope == env.scope and re.fullmatch(r"repo:[0-9a-f]{10}", tag)
     writes = {b["memory_key"]: b for b in env.loom.writes()}
@@ -826,17 +826,26 @@ def test_every_checkout_keys_notes_as_its_main_checkout(
 ) -> None:
     """Fails when two checkouts of one project key its notes apart (each import would then
     write them again and list the other's as removed), or when a second clone of the same
-    repository, or another project of the same name, keys its own notes as this one's (each
-    import would then rewrite the other's notes)."""
+    repository, another project of the same name, or another person's checkout at the same
+    path keys its own notes as this one's (each import would then rewrite the other's
+    notes), or when the tag stops being the checkout's own name or `LOOM_PROJECT_NAME`
+    without a remote."""
     monkeypatch.delenv("LOOM_PROJECT_NAME", raising=False)
     monkeypatch.setenv("LOOM_REPO_REMOTE", "git@github.com:acme/server.git")
     main, tree = tmp_path / "work" / "acme", tmp_path / "work" / "feature-x"
     clone = tmp_path / "other" / "acme"
     _git_repo(main, tree)
     _git_repo(clone)
-    scope = f"acme-{sha256_text(os.path.realpath(main))[:8]}"
-    assert inm.project_scope(main)[0] == inm.project_scope(tree)[0] == scope
-    assert inm.project_scope(clone)[0] not in (scope, "")
+    digest = sha256_text(f"{ME}\0{os.path.realpath(main)}")[:8]
+    scope = f"acme-{digest}"
+    assert inm.project_scope(main, ME)[0] == inm.project_scope(tree, ME)[0] == scope
+    assert inm.project_scope(clone, ME)[0] not in (scope, "")
+    assert inm.project_scope(main, "bob@example.com")[0] not in (scope, "")
+    monkeypatch.delenv("LOOM_REPO_REMOTE")
+    assert inm.project_scope(tree, ME) == (scope, "project:feature-x")
+    # The override names the tag only; the key scope stays the main checkout's.
+    monkeypatch.setenv("LOOM_PROJECT_NAME", "Acme Server")
+    assert inm.project_scope(tree, ME) == (scope, "project:Acme Server")
     assert inm.checkouts(main) == inm.checkouts(tree) == (main.resolve(), tree.resolve())
     # Codex keeps one MEMORY.md for every project: each checkout reads the task groups of
     # all of them, numbered alike.
@@ -857,6 +866,35 @@ def test_every_checkout_keys_notes_as_its_main_checkout(
     capsys.readouterr()
     assert run("--client", "codex", "--project", str(tree)) == 0
     assert "Total: 2 unchanged.\n" in out_of(capsys)
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_another_person_keys_their_own_notes(
+    env: Env, capsys: pytest.CaptureFixture[str], client: str
+) -> None:
+    """Fails when two people import into one namespace under the same keys: their notes
+    folders at one path (every dev container checkout sits at /workspaces/<repo>), or
+    their Codex summaries of all projects. Each import would then rewrite the other's
+    notes as changed and list the other's as removed."""
+    if client == "codex":
+        env.codex.mkdir(parents=True)
+        (env.home / ".codex" / "config.toml").write_text("[features]\nmemories = true\n")
+
+    def write(text: str) -> None:
+        if client == "codex":
+            (env.codex / "memory_summary.md").write_text(f"v1\n## General Tips\n{text}\n")
+        else:
+            note(env.folder, "build.md", text)
+
+    write("run make lint")
+    assert imp(env, "--apply", client=client) == 0
+    write("run make test")
+    bob = _jwt({"sub": "bob@example.com", "org": "o", "namespaces": [NS]})
+    capsys.readouterr()
+    assert imp(env, "--apply", "--token", bob, client=client) == 0
+    out = out_of(capsys)
+    assert "Total: 1 new.\n" in out and "removed" not in out
+    assert sorted(env.loom.live().values()) == ["run make lint", "run make test"]
 
 
 def test_undo_removes_exactly_the_batch(env: Env, capsys: pytest.CaptureFixture[str]) -> None:

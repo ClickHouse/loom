@@ -600,19 +600,27 @@ def _remote(project: Path) -> str:
     return ""
 
 
-def project_scope(project: Path) -> tuple[str, str]:
-    """The key scope of a project's notes and the tag they carry. The scope is the main
-    checkout's name and 8 hex of its real path: Claude Code keeps one notes folder per
-    main checkout, so a linked worktree keys the notes as its main checkout does, while a
-    second clone or another project of the same name keys its own. The tag is the
-    repository's `repo:<10 hex>`, which the plugin's captures carry, else
+def project_scope(project: Path, me: str) -> tuple[str, str]:
+    """The key scope of a project's notes imported by the token subject `me`, and the tag
+    they carry. The scope is the main checkout's name and 8 hex of `me` and the checkout's
+    real path: Claude Code keeps one notes folder per main checkout, so a linked worktree
+    keys the notes as its main checkout does, while a second clone, another project of
+    the same name or another person's checkout at the same path keys its own. The tag is
+    the repository's `repo:<10 hex>`, which the plugin's captures carry, else
     `project:<name>` with the checkout's own name, as they carry it."""
     root = os.path.realpath(native_memory.main_root(project).path)
-    scope = f"{slug(Path(root).name or 'default')}-{sha256_text(root)[:8]}"
+    digest = sha256_text(f"{me}\0{root}")[:8]
+    scope = f"{slug(Path(root).name or 'default')}-{digest}"
     if tag := repo_tag(_remote(project)):
         return scope, tag
     override = os.environ.get("LOOM_PROJECT_NAME", "").strip()
     return scope, f"project:{override or project.name or 'default'}"
+
+
+def summary_scope(me: str) -> str:
+    """The key scope of Codex's summary of all projects: `global-` and 8 hex of the token
+    subject `me`, as each person's Codex keeps its own."""
+    return f"global-{sha256_text(me)[:8]}"
 
 
 def checkouts(project: Path) -> tuple[Path, ...]:
@@ -624,14 +632,17 @@ def checkouts(project: Path) -> tuple[Path, ...]:
     return tuple(found) or (project,)
 
 
-def _entries(state: NativeState, project: Path, scope: str, token: str) -> list[NativeEntry]:
-    """The folder's entries with secrets redacted; none when there is no folder."""
+def _entries(
+    state: NativeState, project: Path, scopes: tuple[str, ...], token: str
+) -> list[NativeEntry]:
+    """The folder's entries under `scopes` (the project's, then Codex's summary's) with
+    secrets redacted; none when there is no folder."""
     if state.dir is None:
         return []
     if state.client == "claude-code":
-        raw = claude_entries(state.dir, scope)
+        raw = claude_entries(state.dir, *scopes)
     else:
-        raw = codex_entries(state.dir, checkouts(project), scope)
+        raw = codex_entries(state.dir, checkouts(project), *scopes)
     return [e if e.skip else replace(e, value=redact_secrets(e.value, token)) for e in raw]
 
 
@@ -693,15 +704,15 @@ def _import(args: argparse.Namespace, t: _Target, call: OpCaller, status: Status
     home, project = _home(), _project(args)
     reader = claude_memory_state if t.client == "claude-code" else codex_memory_state
     state = reader(home, os.environ, project)
-    scope, project_tag = project_scope(project)
-    entries = _entries(state, project, scope, t.token)
+    scope, project_tag = project_scope(project, t.me)
+    scopes = (scope, summary_scope(t.me)) if t.client == "codex" else (scope,)
+    entries = _entries(state, project, scopes, t.token)
     if not entries:
         line = native_memory_line(state, home, mark=native_mark(state, home))
         why = f" ({line})" if line else ""
         print(f"ERROR: no {_NAMES[t.client]} found for {project}{why}", file=sys.stderr)
         return 3
     live: dict[str, dict[str, Any]] = {}
-    scopes = ("global", scope) if t.client == "codex" else (scope,)
     for prefix in (f"native/{t.client}/{s}/" for s in scopes):
         got = _pages(
             call, _list_body(t, prefix, [*_ROW_FIELDS, "tombstoned_at"], include_tombstoned=True)
@@ -965,7 +976,7 @@ def _undo_row(
         return "kept", "changed since the import"
     at = rows.index(ours[-1])
     prior = rows[at + 1] if at + 1 < len(rows) else None
-    # Restored only from a text history serves: a redacted version's value is the
+    # Only a version whose text history serves is restored: a redacted one's value is the
     # redaction marker, and a withheld one (anonymized, refused) has none.
     if (
         prior is not None

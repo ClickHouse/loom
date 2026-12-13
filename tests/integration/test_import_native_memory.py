@@ -50,8 +50,9 @@ class Machine:
         path.write_text(f"---\nname: {name}\ntype: project\n---\n{body}\n", encoding="utf-8")
         return path
 
-    def key(self, stem: str) -> str:
-        return f"native/claude-code/{inm.project_scope(self.project)[0]}/{stem}"
+    def key(self, stem: str, me: str = ALICE) -> str:
+        """The key a note imported by the token subject `me` lands under."""
+        return f"native/claude-code/{inm.project_scope(self.project, me)[0]}/{stem}"
 
     def run(self, *argv: str, token: str | None = None) -> tuple[int, str]:
         parser = argparse.ArgumentParser(prog="loom")
@@ -224,7 +225,8 @@ def test_independent_review_turns_writes_into_proposals(
     person = mint_test_token(
         org=machine.org, roles=["admin"], subject=ALICE, is_service_account=False
     )
-    bot = mint_test_token(org=machine.org, namespaces=[NS], roles=["writer"], subject="import-bot")
+    bot_sub = "import-bot"
+    bot = mint_test_token(org=machine.org, namespaces=[NS], roles=["writer"], subject=bot_sub)
     r = machine.http.post(
         f"{strict}/v1/namespace.register",
         json={
@@ -244,7 +246,8 @@ def test_independent_review_turns_writes_into_proposals(
     assert "Keep Claude Code auto memory on until they are accepted." in out
     assert "Now served: 0 of 2 entries in acme." in out
     queued = machine.call("memory.proposals", {"prefix": "native/claude-code/"}, token=person)
-    assert {p["memory_key"] for p in queued["proposals"]} == {machine.key("a"), machine.key("b")}
+    keys = {machine.key("a", bot_sub), machine.key("b", bot_sub)}
+    assert {p["memory_key"] for p in queued["proposals"]} == keys
     rc, out = machine.run("--undo", _batch(out), "--apply", token=bot)
     assert rc == 0 and "0 removed, 2 withdrawn" in out, out
     queued = machine.call("memory.proposals", {"prefix": "native/claude-code/"}, token=person)

@@ -92,12 +92,14 @@ Each Claude Code topic file becomes one memory, and each section of Codex's
 `memory_summary.md` (all projects) and of the project's task groups in Codex's
 `MEMORY.md` becomes one. A memory's key names the client, the project, the file and the
 section, never the text, so the next import finds it again. The project is the main
-checkout's folder name and a short hash of its path: an import from a linked worktree
-finds the keys an import from the main checkout wrote, while a second clone of the
-repository keeps its own. Writes are `imported` content tagged `source:native-memory`,
-`native-type:<the note's type>`, the batch (`import-batch:imp_<16 hex>`) and, for a
-project note, the repository tag the plugin's captures carry, or `project:<folder name>`
-without a git remote. Secrets are redacted before anything is sent.
+checkout's folder name and a short hash of your token's subject and the checkout's path:
+an import from a linked worktree finds the keys an import from the main checkout wrote,
+while a second clone of the repository, or another person's import, keeps its own.
+Codex's summary is keyed by the short hash of your token's subject alone. Writes are
+`imported` content tagged `source:native-memory`, `native-type:<the note's type>`, the
+batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag the
+plugin's captures carry, or `project:<folder name>` without a git remote. Secrets are
+redacted before anything is sent.
 
 Two kinds of note stay on your machine unless you name a flag:
 
@@ -255,6 +257,11 @@ counts off with the session's run.
   which part. A note that changed after an off-the-record session of the same project
   began is skipped, whichever session made the change. Codex keeps one folder for all
   projects, so any Codex off-the-record session counts.
+- Keys tell people apart by token subject, not machines. Two machines that import into
+  one namespace and agent with the same token subject share the keys of Codex's summary,
+  and of a project whose main checkouts have the same path on both, such as
+  `/workspaces/<repo>` in dev containers. Each import then rewrites the other machine's
+  notes of the same name as `changed` and lists its other notes as `removed`.
 - A note held only by a memory outside your read scope, such as another person's, is
   listed `in Loom` and not written, and your sessions do not recall it; the
   `Now served` count leaves it out.

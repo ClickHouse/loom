@@ -512,15 +512,19 @@ memories, one per Claude Code topic file and one per section of a Codex memory f
 project (`scopeFor`, `LOOM_PROJECT_SCOPE=namespace` included). A key names the client, the
 project scope, the file and the section, never the text, so a later run finds it again and
 compares the live row's `content_sha256` with the note's. The scope is the main checkout's
-folder name and 8 hex of its real path, as Claude Code keeps one notes folder per main
-checkout: every linked worktree shares it, and a second clone or a project of the same
-name does not. Codex's summary is keyed `global`, and a Codex task group is the project's
-when it applies under the main checkout or one of its linked worktrees (`git worktree
-list`), numbered among those, so every checkout produces the same keys. `memory.list`
-withholds a `high` row's hash, so the import reads that key's with `memory.get`; a key
-whose hash it cannot read is `failed`, never written without a precondition. Every op but the ledger's `run.list` (which `ledger_mark` waits out the same
-way) goes through one caller (`OpCaller`) that waits out a 429 by its `retry_after_s` and
-sends again; any other answer, a 5xx included, is the entry's.
+folder name and 8 hex of the token's subject and the checkout's real path, as Claude Code
+keeps one notes folder per main checkout: every linked worktree shares it, and a second
+clone, a project of the same name or another person's checkout at the same path does
+not. Codex's summary is keyed `global-` and 8 hex of the subject, and a Codex task group
+is the project's when it applies under the main checkout or one of its linked worktrees
+(`git worktree list`), numbered among those, so every checkout produces the same keys.
+Nothing in a key names the machine, so one subject's machines share the summary's keys
+and those of main checkouts at the same path. `memory.list` withholds a `high` row's
+hash, so the import reads that key's with `memory.get`; a key whose hash it cannot read
+is `failed`, never written without a precondition. Every op but the ledger's `run.list`
+(which `ledger_mark` waits out the same way) goes through one caller (`OpCaller`) that
+waits out a 429 by its `retry_after_s` and sends again; any other answer, a 5xx included,
+is the entry's.
 
 A note's text leaves the machine only after three local checks:
 

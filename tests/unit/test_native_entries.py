@@ -117,7 +117,7 @@ def test_codex_v2_sections(tmp_path: Path) -> None:
         "## General Tips\nRun make lint.\n## What's in Memory\n- MEMORY.md\n"
         "## Release Notes\nTag from main.\n## Empty\n\n",
     )
-    got = _by_key(ne.codex_entries(tmp_path, CHECKOUTS, "0123456789"))
+    got = _by_key(ne.codex_entries(tmp_path, CHECKOUTS, "0123456789", "global"))
     stem = "native/codex/global/memory_summary"
     assert {k: (e.native_type, e.memory_type, e.personal) for k, e in got.items()} == {
         f"{stem}#user-profile": ("profile", "preference", True),
@@ -174,7 +174,7 @@ def test_codex_v1_groups_under_project_only(tmp_path: Path) -> None:
     """Fails when another project's task group, or a group's task log, is imported, or
     when another project's group of the same name shifts this project's keys."""
     _note(tmp_path, "MEMORY.md", _V1.format(project=PROJECT))
-    got = _by_key(ne.codex_entries(tmp_path, CHECKOUTS, "0123456789"))
+    got = _by_key(ne.codex_entries(tmp_path, CHECKOUTS, "0123456789", "global"))
     stem = "native/codex/0123456789/MEMORY"
     assert {k: (e.native_type, e.personal, e.value) for k, e in got.items()} == {
         f"{stem}#acme-server/user-preferences": ("preferences", True, "Small commits."),
@@ -191,9 +191,9 @@ def test_codex_v1_groups_under_project_only(tmp_path: Path) -> None:
         ),
     }
     assert all(e.project and e.rel == "MEMORY.md" for e in got.values())
-    assert ne.codex_entries(tmp_path, (Path("/work/elsewhere"),), "p-elsewhere") == []
+    assert ne.codex_entries(tmp_path, (Path("/work/elsewhere"),), "p-elsewhere", "global") == []
     # A sibling whose name only starts with the project's is not under it.
-    assert ne.codex_entries(tmp_path, (Path("/work/acm"),), "p-acm") == []
+    assert ne.codex_entries(tmp_path, (Path("/work/acm"),), "p-acm", "global") == []
 
 
 def test_codex_v1_groups_of_every_checkout(tmp_path: Path) -> None:
@@ -206,7 +206,7 @@ def test_codex_v1_groups_of_every_checkout(tmp_path: Path) -> None:
         _V1.format(project=PROJECT)
         + f"\n# Task Group: acme server\napplies_to: cwd={tree}\n\n## General tips\nTree.\n",
     )
-    keys = sorted(e.key for e in ne.codex_entries(tmp_path, (PROJECT, tree), "s"))
+    keys = sorted(e.key for e in ne.codex_entries(tmp_path, (PROJECT, tree), "s", "global"))
     assert keys == [
         "native/codex/s/MEMORY#acme-server-2/reusable-knowledge",
         "native/codex/s/MEMORY#acme-server-3/general-tips",
@@ -226,7 +226,7 @@ def test_symlinked_codex_file_is_timed_by_its_target(tmp_path: Path) -> None:
     link.parent.mkdir()
     link.symlink_to(target)
     os.utime(link, (T0.timestamp(), T0.timestamp()), follow_symlinks=False)
-    (entry,) = ne.codex_entries(link.parent, CHECKOUTS, "s")
+    (entry,) = ne.codex_entries(link.parent, CHECKOUTS, "s", "global")
     assert (entry.value, entry.written_at) == ("x", t1)
 
 
@@ -235,12 +235,12 @@ def test_unknown_codex_format_is_skipped(tmp_path: Path) -> None:
     (which would list its imported rows as removed) instead of one named skip."""
     _note(tmp_path, "memory_summary.md", "v2\n## General Tips\nx\n")
     _note(tmp_path, "MEMORY.md", "## Reusable knowledge\nno task group\n")
-    got = _by_key(ne.codex_entries(tmp_path, CHECKOUTS, "s"))
+    got = _by_key(ne.codex_entries(tmp_path, CHECKOUTS, "s", "global"))
     assert {k: e.skip for k, e in got.items()} == {
         "native/codex/global/memory_summary": ne.UNKNOWN_FORMAT,
         "native/codex/s/MEMORY": ne.UNKNOWN_FORMAT,
     }
-    assert ne.codex_entries(tmp_path / "missing", CHECKOUTS, "s") == []
+    assert ne.codex_entries(tmp_path / "missing", CHECKOUTS, "s", "global") == []
 
 
 def test_keys_stable_and_at_most_200(tmp_path: Path) -> None:
@@ -279,7 +279,7 @@ def test_slug_collisions_get_suffixes(tmp_path: Path) -> None:
         "a_b.md": "native/claude-code/s/a-b-4",
     }
     _note(tmp_path / "codex", "memory_summary.md", "v1\n## Tips\none\n## tips\ntwo\n")
-    keys = [e.key for e in ne.codex_entries(tmp_path / "codex", CHECKOUTS, "s")]
+    keys = [e.key for e in ne.codex_entries(tmp_path / "codex", CHECKOUTS, "s", "global")]
     assert keys == [
         "native/codex/global/memory_summary#tips",
         "native/codex/global/memory_summary#tips-2",

@@ -225,7 +225,7 @@ def _section_entries(
                 origin_session="",
                 written_at=written_at,
                 skip=TOO_LONG if len(value) > MAX_VALUE_CHARS else "",
-                project=scope != "global",
+                project=bool(group),  # a task group is one project's; the summary is all
             )
         )
     return out
@@ -245,10 +245,10 @@ def _codex_file(folder: Path, rel: str, key: str) -> tuple[str, datetime] | Nati
     return _skipped(key, rel, UNREADABLE, written_at) if text is None else (text, written_at)
 
 
-def _summary_entries(folder: Path) -> list[NativeEntry]:
+def _summary_entries(folder: Path, scope: str) -> list[NativeEntry]:
     """`memory_summary.md`: one entry per `## ` section, for all projects."""
     rel = "memory_summary.md"
-    stem = entry_key("codex", "global", "memory_summary")
+    stem = entry_key("codex", scope, "memory_summary")
     got = _codex_file(folder, rel, stem)
     if not isinstance(got, tuple):
         return [] if got is None else [got]
@@ -258,7 +258,7 @@ def _summary_entries(folder: Path) -> list[NativeEntry]:
         return [_skipped(stem, rel, UNKNOWN_FORMAT, written_at)]
     return _section_entries(
         _sections(lines[1:], "## "),
-        scope="global",
+        scope=scope,
         stem="memory_summary",
         group=(),
         rel=rel,
@@ -314,8 +314,10 @@ def _memory_entries(folder: Path, roots: Sequence[Path], scope: str) -> list[Nat
     return out
 
 
-def codex_entries(folder: Path, roots: Sequence[Path], scope: str) -> list[NativeEntry]:
+def codex_entries(
+    folder: Path, roots: Sequence[Path], scope: str, summary_scope: str
+) -> list[NativeEntry]:
     """Codex's memories: `memory_summary.md` sections (all projects, keyed under
-    `global`) and the `MEMORY.md` task groups of the project whose checkouts are `roots`
-    (keyed under `scope`). The per-rollout files are not imported."""
-    return _summary_entries(folder) + _memory_entries(folder, roots, scope)
+    `summary_scope`) and the `MEMORY.md` task groups of the project whose checkouts are
+    `roots` (keyed under `scope`). The per-rollout files are not imported."""
+    return _summary_entries(folder, summary_scope) + _memory_entries(folder, roots, scope)
