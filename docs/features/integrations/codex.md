@@ -124,16 +124,17 @@ asking; `--record-sessions` or `--no-record-sessions` answers it in a script, an
 neither and no terminal nothing is written, so it stays off. With `record_sessions`
 on, the hooks turn recording on once in a namespace that is yours alone
 ([`record_sessions`](claude-code.md#needs-attention-at-session-start)); `LOOM_RECORD_SESSIONS`
-outranks the file.
+outranks the file. `user_corrections: false` in the file, or `LOOM_USER_CORRECTIONS=off`,
+stops counting [user corrections](../memory/user-corrections.md) on this machine.
 
 ### Where things live
 
-| What        | Where                                                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                              |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                           |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                              |
+| What        | Where                                                                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                 |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                              |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                 |
 
 ## What differs from Claude Code
 

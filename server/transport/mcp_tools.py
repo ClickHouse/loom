@@ -1047,6 +1047,7 @@ def _memory_section_lines(
             h.get("stage") or "",
             h.get("said_by") or "",
             event,
+            contradicted_on=h.get("contradicted_by_user") or "",
             scope=h.get("fact_scope_label") or "",
         )
         for h, event in zip(shown, events, strict=True)

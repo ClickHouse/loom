@@ -982,7 +982,7 @@ index and two for the [postings](#postings):
 | `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
 | `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                               |
 | `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                              |
-| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | no path of this build; the postings fill reads it                                                        |
+| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -1929,11 +1929,41 @@ while a mutation of the table is unfinished. This is how the postings leave of c
 that a retention dropped or a build that deletes no posting removed.
 
 A `terms_reset` row newer than the one the `terms` row names asks for the namespace's
-postings again. The pass that reads it writes `filling` and nothing else. A pass at
+postings again. `loom lexical-postings-reset --org <org> --namespace <ns>` writes that
+row and deletes nothing; it refuses a namespace that holds no chunk and no postings,
+whose row would stay after the namespace's erasure. The pass that reads it writes
+`filling` and nothing else. A pass at
 least 60 s later deletes the namespace's postings as a namespace erasure does and
 sweeps from the start. A process stopped between the delete and the sweep finds the
 same row and deletes again, and so does the pass after a delete that a chunk written
 during it kept from removing every row.
+
+**Reading the state.** One statement (`postings` in
+`server/knowledge/store/chunk_terms.py`) answers, for a namespace or for every namespace
+of an org, the `terms` row's state (`none` with no row), the time and the two counts of
+its last check, the time of a reset the worker has not deleted for yet, and the two
+counts a search compares ([which ranking](#rank-then-read-rows)): the namespace's chunk
+rows of the versions not retired, and its rankable chunks, the live chunks with text
+and a vector under the serving model. Both are built from the fragments the search's
+corpus read is built from, so the two statements count alike; this one leaves out an
+access list's namespace, which holds no postings and is never complete, and also
+answers a namespace that holds no chunk. The check's time is answered only from a row
+that holds the check's counts: the row of a sweep under way or of a reset keeps the
+time and not the counts, and reads as no check. It reads the key columns of the chunk
+rows and the filter columns of `chunks` with the length of each text, and no text.
+`knowledge.inspect` returns it as `postings` and reports `lexical_ranks_from_text` for
+a namespace of more than 100,000 rankable chunks that a search ranks from text: the
+rule is one function (`text_ranking_reason` in
+`server/knowledge/domain/chunk_terms.py`) that the search and the report both call, and
+the finding says which of its two reasons holds. The report reads the state and the
+counts at each call and the search keeps them, the state for 30 s and the counts for
+the corpus statistics' time to live, so the search can follow the report by that long.
+`loom lexical-postings-status --org <org>` prints a line a namespace, the largest
+first, under the 120 s limit of the sweep's reads. The chunk rows are fewer than the
+rankable chunks while a fill runs, and more by the postings of chunks search no longer
+ranks: those of a chunk that is gone until the fill removes them, those of another
+embedding model, those of a superseded version until it is retired, and a row a second
+fill wrote until a merge.
 
 A part of `chunks` written before `doc_len` computes the length at each read. When an
 active part stores no `doc_len` and the table has no unfinished mutation, a pass sends

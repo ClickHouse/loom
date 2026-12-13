@@ -37,7 +37,8 @@ SDK_COMMANDS = {
     "kind's rows (`loom worklist --help`).",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
-    "memory kept for one session, branch or person apply everywhere (`loom memory --help`).",
+    "memory kept for one session, branch or person apply everywhere; list, dismiss and "
+    "undecline user corrections (`loom memory --help`).",
     "namespace": "List the namespaces you reach and whether each is in your sessions "
     "(`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "

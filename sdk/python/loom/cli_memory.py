@@ -12,6 +12,9 @@ to a file, and merges the clusters named by their hash
 
 `loom memory apply-everywhere` makes a memory kept for one session, branch or person
 apply everywhere, or undoes that (`loom memory apply-everywhere --help`).
+
+`loom memory user-corrections` lists the turns where you corrected a coding agent,
+dismisses one, and has a declined offer made again (`loom memory user-corrections --help`).
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from loom import cli_apply_everywhere
+from loom import cli_apply_everywhere, cli_user_corrections
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import NETWORK_ERROR_CODE, BackendUnavailable, Overloaded
@@ -249,13 +252,14 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "memory",
         help=f"{summary}; preview merges of near-duplicates, or merge the clusters named; "
-        "make a scoped memory apply everywhere",
+        "make a scoped memory apply everywhere; list, dismiss and undecline user corrections",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = p.add_subparsers(dest="memory_command", required=True)
     _consolidate_parser(commands)
     cli_apply_everywhere.add_parser(commands)
+    cli_user_corrections.add_parser(commands)
     apply = commands.add_parser(
         "apply",
         help=summary,
@@ -619,12 +623,14 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom memory apply`, `consolidate` or `apply-everywhere`; a request that fails
-    raises, as every command's does."""
+    """Run `loom memory apply`, `consolidate`, `apply-everywhere` or `user-corrections`; a
+    request that fails raises, as every command's does."""
     if args.memory_command == "consolidate":
         return _run_consolidate(args, base_url)
     if args.memory_command == "apply-everywhere":
         return cli_apply_everywhere.run(args, base_url)
+    if args.memory_command == "user-corrections":
+        return cli_user_corrections.run(args, base_url)
     if args.plan is None:
         return _run_preview(args, base_url)
     if any(getattr(args, dest) not in (None, []) for dest in _FROM_THE_FILE):

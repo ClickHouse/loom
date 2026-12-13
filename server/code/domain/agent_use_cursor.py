@@ -9,6 +9,8 @@ could not.
 
 `code.agent_sessions` pages by keyset: `"at"`, the last listed session's last activity in
 milliseconds, and `"sid"`, its id, the two columns its statement orders by.
+`code.session_timeline` pages by offset: `"o"`, the index of the next step in the one
+order a timeline's steps are merged in each time they are read.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.code.domain.session_timeline import STEP_CAP
 from server.core.cursor_envelope import filters_digest, is_text, pack, unpack, whole_to
 from server.core.datetimes import as_aware_utc
 
@@ -68,3 +71,33 @@ def decode_keyset(cursor: str, filters: Mapping[str, Any]) -> Keyset:
         position="a time, a session id and the end of its window",
     )
     return Keyset(at=_instant(fields["at"]), sid=fields["sid"], until=_instant(fields["until"]))
+
+
+@dataclass(frozen=True, slots=True)
+class Offset:
+    """A position in a list merged in one order each time it is read: the index of the
+    next item, and the end of the window its page 1 read."""
+
+    offset: int
+    until: datetime
+
+
+# An issued offset is below the timeline's STEP_CAP steps.
+_OFFSET = {"o": whole_to(STEP_CAP), "until": whole_to(_LAST_MS)}
+
+
+def encode_offset(position: Offset, filters: Mapping[str, Any]) -> str:
+    return pack({"o": position.offset, "until": _ms(position.until)}, filters_digest(filters))
+
+
+def decode_offset(cursor: str, filters: Mapping[str, Any]) -> Offset:
+    """The position `cursor` names, for a request with `filters`. A refused cursor is
+    never read as page 1."""
+    fields = unpack(
+        cursor,
+        _OFFSET,
+        filters_digest(filters),
+        MAX_CURSOR_CHARS,
+        position="a step and the end of its window",
+    )
+    return Offset(offset=fields["o"], until=_instant(fields["until"]))

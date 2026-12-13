@@ -852,6 +852,10 @@ class ClickHouseSettings(BaseModel):
     # shape alone. Off by default: readers that split log_comment on spaces
     # gain tokens.
     ch_log_comment_statement_digest: bool = False
+    # Append `seq@<module.function>` to the `log_comment` of a sequentially consistent
+    # read: the code that asked for it, which entered its innermost sequential scope or
+    # set the setting on the statement. For CI's statement-shape test; off in production.
+    ch_log_comment_seq_site: bool = False
     # A file path: append one JSON line (`digest`, `sql`) per executed statement, to
     # collect the shapes an acceptance run executes for the analyzer corpus. '' = off;
     # never set it in production.
@@ -7158,6 +7162,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # max x ~1.6. The base covers the exact symbol route and every answer before the
     # legs; `hybrid` runs the legs without a model call, `hybrid_hyde` with one.
     "code.search": 400,
+    # The session's namespaces, its events and calls side by side, then its unattributed
+    # calls; a compare reads the other session's three as well. A later page is cut from
+    # the 30 s cache.
+    "code.session_timeline": 2000,
     # two regex greps over src/, one whole-file read (cached 10 min),
     # one excerpt read, one grep count — gathered
     "code.setting_facts": 1200,
@@ -7682,6 +7690,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.update": 170,
     "memory.update_by_id": 130,
     "memory.user_corrections.list": 300,
+    "memory.user_corrections.dismiss": 200,
+    "memory.user_corrections.accept": 400,
+    "memory.user_corrections.decline": 200,
+    "memory.user_corrections.undecline": 200,
     "memory.verify": 80,
     "memory_schema.approve": 120,
     "memory_schema.list": 120,

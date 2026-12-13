@@ -1187,7 +1187,11 @@ async def _pack_decisions_from_hits(
         stage = str(getattr(h, "stage", "") or "") or record_stage
         event = getattr(h, "event", None)
         label = served_label.line_label(
-            stage, str(getattr(h, "said_by", "") or ""), event, scope=printed_scope_label(h)
+            stage,
+            str(getattr(h, "said_by", "") or ""),
+            event,
+            contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
+            scope=printed_scope_label(h),
         )
         labels.append(label)
         served = served_label.text(
@@ -1262,7 +1266,11 @@ def _hit_evidence(
         citation=_hit_citation(h, home),
         text=_code_now(h, event) + served,
         served_label=served_label.line_label(
-            stage, str(getattr(h, "said_by", "") or ""), event, scope=printed_scope_label(h)
+            stage,
+            str(getattr(h, "said_by", "") or ""),
+            event,
+            contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
+            scope=printed_scope_label(h),
         ),
         source=getattr(h, "source", "fact") or "fact",
         group=group,

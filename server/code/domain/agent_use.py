@@ -161,7 +161,8 @@ class AgentUseNote(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class Window:
-    """The report's time range: `since` to `until` (exclusive), whole minutes, UTC."""
+    """A read's time range: `since` to `until` (exclusive), UTC; whole minutes for the
+    report and the session list, whole seconds for a session timeline."""
 
     since: datetime
     until: datetime

@@ -281,7 +281,7 @@ async def _record(
         )
         for c, text in zip(found, texts, strict=True)
     ]
-    await _blank_forgotten(corrections)
+    await blank_forgotten(corrections)
     await store.insert(turns + corrections)
 
 
@@ -307,7 +307,7 @@ async def _texts(
     return out
 
 
-async def _blank_forgotten(rows: list[dict[str, Any]]) -> None:
+async def blank_forgotten(rows: list[dict[str, Any]]) -> None:
     """Blank the text of each row that holds a value its writer deleted: the event still
     counts, and the fence does not refuse the whole block for one such value."""
     texted = [r for r in rows if any(r[c] for c in _TEXT)]

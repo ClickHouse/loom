@@ -128,6 +128,7 @@ import {
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey } from "../lib/capture-review.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
+import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
   endpointModeNotice,
@@ -304,6 +305,7 @@ async function main() {
     nsState,
     collectionsText,
     conflictTotal,
+    corrections,
     providedItems,
   ] = await Promise.all([
     health,
@@ -323,6 +325,8 @@ async function main() {
     nsRead ? nsRead.then((state) => recordOnce(scope, token, serverUrl, state)) : null,
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
+    // The person's open user-correction offers (lib/user-corrections.mjs).
+    memory ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
     Promise.all(
       attentionProviders.map((provide) =>
         provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead }).catch(() => []),
@@ -367,6 +371,7 @@ async function main() {
     healthBody,
     nsState,
     conflictTotal,
+    corrections,
     providedItems,
     sessionId: payload.session_id,
     startWriteLost: view.startWriteLost,
@@ -415,16 +420,18 @@ async function main() {
 
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
  *  the conflicts line and review notice, the server's operator gaps, the
- *  native memory beside Loom (lib/native-memory.mjs), the namespace's
- *  notices, what the providers found, the session and branch memories that
- *  ended (`ended`), a start that could not keep an off or copied session's
- *  record (`startWriteLost`), once the switches where the client's wiring
- *  applies them (`switches`), and the user's out-of-date memories with the
- *  out-of-date checks' gap (`outOfDate`, lib/out-of-date.mjs), after the other
- *  slot-6 items so their gaps print first. Only Claude Code's plugin shows the
- *  person a systemMessage; under Codex or a hand-wired client the notice is the
- *  section's first line. The rules offer gives way to the session's one
- *  question when it is taken (`offerYields`). */
+ *  person's user-correction offers and the notice that Loom counts them
+ *  (lib/user-corrections.mjs), native memory beside Loom
+ *  (lib/native-memory.mjs), the namespace's notices, what the providers
+ *  found, the session and branch memories that ended (`ended`), a start that
+ *  could not keep an off or copied session's record (`startWriteLost`), once
+ *  the switches where the client's wiring applies them (`switches`), and the
+ *  user's out-of-date memories with the out-of-date checks' gap (`outOfDate`,
+ *  lib/out-of-date.mjs), after the other slot-6 items so their gaps print
+ *  first. Only Claude Code's plugin shows the person a systemMessage; under
+ *  Codex or a hand-wired client the notice is the section's first line. The
+ *  rules offer gives way to the session's one question when it is taken
+ *  (`offerYields`). */
 function attentionFor(
   scope,
   serverUrl,
@@ -435,6 +442,7 @@ function attentionFor(
     healthBody,
     nsState,
     conflictTotal,
+    corrections,
     providedItems,
     sessionId,
     startWriteLost,
@@ -445,11 +453,13 @@ function attentionFor(
   },
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
+  const offers = userCorrectionsAttention(corrections, { serverUrl, namespace: scope.namespace });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
   const items = [
     ...conflicts.items,
     ...(memory ? serverGaps(healthBody) : []),
+    ...offers.items,
     ...native.items,
     ...providedItems,
     ...ended,
@@ -459,6 +469,7 @@ function attentionFor(
     items: offerYields(items, sessionId),
     notices: [
       ...startNotices(scope, nsState, startWriteLost),
+      ...offers.notices,
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
       ...native.notices,

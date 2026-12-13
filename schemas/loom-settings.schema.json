@@ -516,6 +516,11 @@
           "type": "number",
           "description": "Seconds an idle pooled connection is kept. Must stay BELOW the Cloud load balancer's idle cutoff (8 s) so loom closes first: a peer-closed pooled TLS connection is never reaped under uvloop (`LOOM_UVICORN_LOOP=uvloop`)."
         },
+        "ch_log_comment_seq_site": {
+          "default": false,
+          "type": "boolean",
+          "description": "Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. For CI's statement-shape test; off in production."
+        },
         "ch_log_comment_statement_digest": {
           "default": false,
           "type": "boolean",
