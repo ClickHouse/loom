@@ -6,6 +6,7 @@ option has settled, and the focus items an erasure scrubs."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -63,6 +64,22 @@ def test_the_repository_options_keep_the_anchor_switches_and_read_old_details() 
     assert old is not None
     assert (old.auto_anchors, old.body_marks) == (True, "demote")
     assert old.auto_anchor_exclude == repo_documents.DEFAULT_AUTO_ANCHOR_EXCLUDE
+
+
+def test_the_documents_digest_holds_what_the_leg_reads_and_no_switch() -> None:
+    # N-1 hashes the three-key detail: the same option must give N's digest.
+    n_minus_1_detail = {"enabled": True, "paths": ["**/*.md"], "link_template": ""}
+    selection = json.dumps(n_minus_1_detail, sort_keys=True)
+    n_minus_1 = hashlib.sha256((selection + "rules").encode()).hexdigest()[:16]
+    switched = repo_documents.Options(
+        enabled=True,
+        auto_anchors=False,
+        auto_anchor_exclude=("docs/**",),
+        body_marks="label",
+        auto_anchors_set_by="human:bea",
+    )
+    assert switched.digest("rules") == repo_documents.Options(enabled=True).digest("rules")
+    assert switched.digest("rules") == n_minus_1
 
 
 def test_an_exclusion_is_stored_in_the_form_loom_reads_and_a_bad_one_refused() -> None:

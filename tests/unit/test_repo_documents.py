@@ -280,6 +280,11 @@ async def test_an_unchanged_head_reads_nothing(world: World) -> None:
     await world.run()
     assert not world.calls and not world.written and not world.retired
 
+    # The leg reads none of the anchor switches: changing them repeats nothing.
+    world.option(auto_anchors=False, auto_anchor_exclude=("docs/**",), body_marks="label")
+    await world.run()
+    assert not world.calls and not world.written and not world.retired
+
     # A repository whose option was never set costs the one state read and no more.
     world.state.clear()
     world.docs.clear()

@@ -7,8 +7,9 @@ The option is the `repo_documents` state row of the repository's trunk code name
 the documents the repository scopes with who last changed them, and how a body-only
 change of their code marks them). `repo_documents_head` holds the commit the documents
 were brought to, and in its `detail` what that pass left: the count of documents, the
-count of paths left out over the cap, and the digest of the option and the entry's deny
-rules it ran under, so a change of either repeats the comparison at an unchanged commit.
+count of paths left out over the cap, and the digest of the files the option selects,
+their links and the entry's deny rules it ran under, so a change of any of them repeats
+the comparison at an unchanged commit.
 """
 
 from __future__ import annotations
@@ -69,13 +70,19 @@ class Options:
     auto_anchors_set_at: str = ""
     auto_anchors_channel: str = ""
 
+    def _selection(self) -> dict[str, Any]:
+        """What the documents leg reads: which files become documents, and their links."""
+        return {
+            "enabled": self.enabled,
+            "paths": list(self.paths),
+            "link_template": self.link_template,
+        }
+
     def detail(self) -> str:
         """The `detail` of the `repo_documents` row."""
         return json.dumps(
             {
-                "enabled": self.enabled,
-                "paths": list(self.paths),
-                "link_template": self.link_template,
+                **self._selection(),
                 "auto_anchors": self.auto_anchors,
                 "auto_anchor_exclude": list(self.auto_anchor_exclude),
                 "body_marks": self.body_marks,
@@ -91,9 +98,12 @@ class Options:
         return self.auto_anchors, self.auto_anchor_exclude
 
     def digest(self, entry_rules: str) -> str:
-        """What the head row records of what a pass ran under: the option and
-        `entry_rules`, the entry's path deny rules."""
-        return hashlib.sha256((self.detail() + entry_rules).encode()).hexdigest()[:16]
+        """What the head row records of what a pass ran under: the files the option
+        selects, their links and `entry_rules`, the entry's path deny rules. The anchor
+        switches are left out: the leg reads none of them, so changing one repeats no
+        comparison, and builds N-1 and N record the same digest for one option."""
+        selection = json.dumps(self._selection(), sort_keys=True)
+        return hashlib.sha256((selection + entry_rules).encode()).hexdigest()[:16]
 
 
 def parse(detail: str | None) -> Options | None:
