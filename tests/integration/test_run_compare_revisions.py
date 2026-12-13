@@ -984,20 +984,19 @@ async def test_a_comparison_over_the_ceiling_says_what_narrows_it(
     assert "fewer run namespaces or a shorter window" in str(runs_refused.value)
 
 
-class _DeletesAfter:
-    """A client that deletes the org's run rows once its read number `after` has
-    answered."""
+class _WritesAfter:
+    """A client that runs `writes`, each a statement and its parameters, once its read
+    number `after` has answered."""
 
-    def __init__(self, ch: Any, org: str, after: int) -> None:
-        self._ch, self._org, self._after, self.reads = ch, org, after, 0
+    def __init__(self, ch: Any, after: int, writes: list[tuple[str, dict[str, Any]]]) -> None:
+        self._ch, self._after, self._writes, self.reads = ch, after, writes, 0
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         out = await self._ch.query_all(sql, params=params)
         self.reads += 1
         if self.reads == self._after:
-            await self._ch.execute(
-                "DELETE FROM loom.agent_runs WHERE org = {org:String}", {"org": self._org}
-            )
+            for statement, bound in self._writes:
+                await self._ch.execute(statement, bound)
         return out
 
 
@@ -1040,7 +1039,9 @@ async def test_run_rows_deleted_between_the_reads_move_from_a_side_to_elsewhere(
     before = await revision_compare.handle_run_compare_revisions(asked)
     assert before.baseline is not None and before.compared is not None
     assert (before.baseline.runs, before.baseline.grades["fail"]) == (3, 3)
-    gone = _DeletesAfter(ch, org, after)
+    gone = _WritesAfter(
+        ch, after, [("DELETE FROM loom.agent_runs WHERE org = {org:String}", {"org": org})]
+    )
     monkeypatch.setattr(revision_compare, "get_client", lambda: gone)
 
     out = await revision_compare.handle_run_compare_revisions(asked)
@@ -1252,3 +1253,87 @@ async def test_a_turn_stored_twice_before_a_merge_costs_once(
         "runs_cost_unknown": 0,
     }
     assert out.compared.cost.runs_cost_unknown == 1
+
+
+# One receipt of the item, one run row in a session named after its label and one priced
+# turn a second into that run's window. A run row with `ended` 0 has not ended.
+_RECEIPT = """
+    INSERT INTO loom.read_receipts
+        (ts, org, namespace, kind, item_key, version, operation, run_id)
+    SELECT {at:DateTime}, {org:String}, {ns:String}, 'memory', {key:String},
+           {version:UInt64}, 'memory.get', {run:String}
+    """
+_SESSION_RUN = """
+    INSERT INTO loom.agent_runs
+        (org, namespace, agent, session_id, run_id, goal, status, started_at, completed_at)
+    SELECT {org:String}, {ns:String}, 'w', concat('session-', {run:String}), {run:String}, 'g',
+           if({ended:UInt8}, 'completed', 'active'), {at:DateTime64(3)},
+           if({ended:UInt8}, {at:DateTime64(3)} + INTERVAL 60 SECOND, NULL)
+    """
+_PRICED_TURN = """
+    INSERT INTO loom.agent_turn_usage
+        (org, namespace, agent, session_id, message_id, model, cost_usd, priced, turn_at)
+    SELECT {org:String}, {ns:String}, 'w', concat('session-', {run:String}), {run:String}, 'm',
+           toDecimal64({cost:String}, 6), true, {at:DateTime64(3)} + INTERVAL 1 SECOND
+    """
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_run_that_enters_a_side_between_the_reads_leaves_its_cost_unknown(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The baseline holds a run that has not ended and one of known cost. A receipt of
+    a third label, its ended run row and its priced turn are written after the read
+    that counts the sides and before the read of their cost. Fails when that call
+    prints a cost for the baseline, which would hold the turn of a run `runs` does not
+    count, when the compared side loses its cost, or when the next call does not count
+    the run and its cost."""
+    from server.tasks.api.models_revision import RunCompareRevisionsInput
+    from server.tasks.app import revision_compare
+
+    org, ns = unique_org("compare-run-entered"), "team-metrics"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    params = {"org": org, "ns": ns, "key": KEY, "at": now - timedelta(minutes=5)}
+
+    def run(label: str, version: int, cost: str = "") -> list[tuple[str, dict[str, Any]]]:
+        """The writes of one label served `version`: its receipt and its run row, which
+        has ended and holds one turn of `cost` when a cost is given."""
+        row = {**params, "run": label, "version": version, "ended": int(bool(cost)), "cost": cost}
+        return [(_RECEIPT, row), (_SESSION_RUN, row)] + ([(_PRICED_TURN, row)] if cost else [])
+
+    for statement, bound in (
+        run("run-open", 1) + run("run-known", 1, "0.5") + run("run-other", 2, "0.25")
+    ):
+        await ch.execute(statement, bound)
+    asked = RunCompareRevisionsInput(org=org, namespace=ns, key=KEY, baseline="1", compared="2")
+    entering = _WritesAfter(ch, 3, run("run-late", 1, "3"))
+    monkeypatch.setattr(revision_compare, "get_client", lambda: entering)
+
+    out = await revision_compare.handle_run_compare_revisions(asked)
+
+    assert entering.reads == 4 and out.found
+    assert out.baseline is not None and out.compared is not None
+    assert out.baseline.runs == 2
+    assert out.baseline.cost.model_dump() == {
+        "agent_execution_usd": None,
+        "turns": 0,
+        "runs_with_cost": 0,
+        "runs_cost_unknown": 2,
+    }
+    assert out.compared.cost.model_dump() == {
+        "agent_execution_usd": 0.25,
+        "turns": 1,
+        "runs_with_cost": 1,
+        "runs_cost_unknown": 0,
+    }
+    assert " Baseline: the agent execution cost of its 2 runs is unknown." in out.statement
+    # The next call reads both statements over the same rows.
+    monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    later = await revision_compare.handle_run_compare_revisions(asked)
+    assert later.baseline is not None and later.baseline.runs == 3
+    assert later.baseline.cost.model_dump() == {
+        "agent_execution_usd": 3.5,
+        "turns": 2,
+        "runs_with_cost": 2,
+        "runs_cost_unknown": 1,
+    }
