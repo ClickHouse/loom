@@ -90,7 +90,9 @@ so the backend (`ClickStackBackend` in `server/erasure/app/backends.py`) runs li
   the request names, the pinned user for a token pinned to one (`read_user_id`) whatever
   the request names, and the token's subject for a request that names none. A call
   refused before it is admitted, and the request span of an MCP batch, carry the token's
-  subject. Each of them also carries `loom.org`, so the org guard below applies.
+  subject; with Langfuse configured so does a span that ends before its call is admitted
+  (the read of an HTTP request's body). Each of them also carries `loom.org`, so the org
+  guard below applies.
 - **A namespace scope** matches `loom.namespace` or `service.namespace`. Loom's exporter
   sets `service.namespace` to the constant `loom` and carries the tenant in
   `loom.namespace`; `service.namespace` covers other emitters writing into the same
