@@ -49,8 +49,9 @@ const ADAPTERS = Object.freeze({
 });
 const START = Date.now();
 // The whole hook, network included, ends within this, under the 5 s timeout
-// hooks.json gives each handler: the repository lookup has at most 2 s of it
-// (lib/code-policy.mjs), an answer what is left. Past it the call runs unjudged.
+// hooks.json gives each handler: a repository lookup the cache cannot answer
+// has about 3 s of it (LOOKUP_CEILING_MS, lib/code-policy.mjs), an answer
+// what is left. Past it the call runs unjudged.
 const DEADLINE_MS = 4000;
 const named = hookClient();
 const client = Object.hasOwn(ADAPTERS, named) ? named : "claude-code";
@@ -97,16 +98,14 @@ async function main() {
   if (!call) return finish(adapter.ALLOW_OUTPUT);
   const ctx = { deadline: START + DEADLINE_MS, segments: [], mcpTool: adapter.mcpTool };
   const search = call.kind === "shell" && ghIssueSearchInCommand(call.shell.command);
-  if (call.kind === "shell") {
-    ctx.segments = parseBashBulkSegments(call.shell.command);
-    // Nothing to judge. Codex goes on: it starts this before every shell
-    // command, and the judge renews the checkout's lapsed repository entry.
-    if (!search && !ctx.segments.length && client !== "codex") return finish(adapter.ALLOW_OUTPUT);
-  }
+  if (call.kind === "shell") ctx.segments = parseBashBulkSegments(call.shell.command);
+  const judged = call.kind !== "shell" || Boolean(search) || ctx.segments.length > 0;
+  // Nothing to judge. Codex goes on: it starts this before every shell
+  // command, and the judge renews the checkout's lapsed repository entry.
+  if (!judged && client !== "codex") return finish(adapter.ALLOW_OUTPUT);
   const { noRecallNow, offView } = await import("../lib/session-switches.mjs");
   const view = offView(payload);
   if (view.off || noRecallNow(payload, view, "PreToolUse")) return finish(adapter.ALLOW_OUTPUT);
-  const judged = call.kind !== "shell" || search || ctx.segments.length;
   if (judged && !(await claimCall(call))) return finish(adapter.ALLOW_OUTPUT);
   if (search) {
     const { judgeTracker } = await import("../lib/tracker-shunt.mjs");

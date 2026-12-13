@@ -403,9 +403,10 @@ in.
   freely and is then not searched under `auto`. A session in a checkout this Loom does not index, or on a Loom used
   for memory alone, sends no prompt text to the code index.
 - **The lookup carries no prompt text**, and the hook makes it only where no
-  lookup has answered in the last ten minutes, or where the one the session
+  lookup has answered in the last ten minutes, where the one the session
   made as it started (SessionStart's, the MCP headers helper's) ran out of
-  time. It then asks itself (`code.repos`, with the remotes' owner and name),
+  time, or where one with less time than the prompt's bound (the code
+  hook's 2 s) did. It then asks itself (`code.repos`, with the remotes' owner and name),
   so the one prompt of a headless run still gets its pointers. Any other
   answer stands for ten minutes, also one the server did not give: within
   them the hook sends no request at all where the answer is not the index of
@@ -870,12 +871,15 @@ in.
   the first claims the call with an O_EXCL file in $TMPDIR named by the
   session and the tool call (loom-code-call-<hash>.claim), and the others
   print the allow output and exit. A call with no tool_use_id is judged by
-  each. `git grep` and awk slices are judged under Codex only, which starts
-  the shunt before every shell command: an `if` that names more than the
+  each. Only Codex, which starts the shunt before every shell command,
+  refuses a `git grep` or awk slice: an `if` that names more than the
   program (`Bash(git grep *)`) starts its hook for every command holding
-  `$()`, backticks or a variable. Each handler has `"timeout": 5`; the
-  script ends within 4 s (a lookup the cache cannot answer waits at most
-  2 s), and a host that stops it runs the call.
+  `$()`, backticks or a variable. Under Claude Code one starts the hook only
+  beside a listed program (`git grep -n Foo a.py | head -5`), and is then
+  counted as a part of a command of several parts, which is never refused.
+  Each handler has `"timeout": 5`; the script ends within 4 s (a lookup the
+  cache cannot answer gives code.repos 2 s and can hold the call about 3 s),
+  and a host that stops it runs the call.
   A second handler of the same group starts **loom-test-limit** before a
   Bash call whose command names `pytest` (its `if`, `Bash(*pytest*)`): a
   command that names both starts both scripts.
@@ -928,10 +932,11 @@ in.
   then it passes as cap_spent. The deny text never names
   LOOM_CODE_SHUNT=off. The once-per-10-min repository lookup names
   the checkout's repo (code.repos repo=owner/name), has its own bound
-  (LOOM_SHUNT_RESOLVE_TIMEOUT_MS, default 8000, of which the shunt waits at
-  most 2 s) and, when it does not answer,
-  is recorded as unresolved and retried within a minute, never cached as
-  not-indexed. A sed -n 'A,Bp' / head -n N / tail -n +A / awk NR-range slice
+  (LOOM_SHUNT_RESOLVE_TIMEOUT_MS, default 8000, of which the shunt gives
+  code.repos at most 2 s) and, when it does not answer,
+  is recorded as unresolved with the bound it had, never cached as
+  not-indexed: retried within a minute, and at once by a hook whose bound is
+  longer. A sed -n 'A,Bp' / head -n N / tail -n +A / awk NR-range slice
   of one indexed file in Bash is a ranged read under the same cap;
   tail -n N is judged as the file's last N lines.
   One policy judges every client's calls (lib/code-policy.mjs), and one

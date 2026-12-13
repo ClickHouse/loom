@@ -96,8 +96,8 @@ test("the code hook has one Bash handler per program it judges, each the same co
   for (const { if: _rule, ...rest } of shunts) assert.deepEqual(rest, first);
   const readGrep = manifest.hooks.PreToolUse.find((g) => g.matcher === "Read|Grep").hooks;
   assert.deepEqual(readGrep, [first]);
-  // Each program is one the shell parser reads a call of: a handler never
-  // starts a process that could judge nothing.
+  // Each program has a call the shell parser judges, so no handler is wired
+  // for a program the hook can never judge.
   const reads = {
     cat: "cat a.py",
     bat: "bat a.py",

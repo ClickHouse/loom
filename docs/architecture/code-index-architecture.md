@@ -1474,8 +1474,10 @@ one of whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail
 `grep`, `rg` or `gh`: the plugin's `hooks/hooks.json` holds one handler per program, each
 the same command under a one-word `if` (`Bash(cat *)`), and any other shell command starts
 no process. The words stay single because a rule that names more than the program, such
-as `Bash(git grep *)`, also matches every command holding `$()`, backticks or a variable;
-`git grep` and `awk` slices are therefore judged under Codex only. Two consequences follow:
+as `Bash(git grep *)`, also matches every command holding `$()`, backticks or a variable.
+So only Codex refuses a `git grep` or `awk` slice: under Claude Code one starts the hook
+only beside a listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
+part of a command of several parts, which is never refused. Two consequences follow:
 
 - One call can start several handlers: a command that runs two of the programs starts two,
   and one the host cannot split into parts (a heredoc, a `case` block) starts all twelve,
@@ -1489,9 +1491,13 @@ as `Bash(git grep *)`, also matches every command holding `$()`, backticks or a 
   the policy, which renews a repository lookup ten minutes old.
 
 Each handler has a 5 s timeout, after which the host runs the call. The entry ends within
-4 s, and a repository lookup the cache cannot answer waits at most 2 s, or
-`LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower; one that does not answer is cached as
-unresolved for a minute.
+4 s. A repository lookup the cache cannot answer gives `code.repos` 2 s, or
+`LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower; its later requests get half a second
+each at least, and a lookup another process holds is waited for first, so a lookup can hold
+the call about 3 s. One that does not answer is cached as unresolved for a minute with the
+bound it had (`boundMs`), and a hook whose bound is longer, such as the prompt hook or
+the blast radius, does not take that entry and asks itself (`standsFor` in
+`lib/repo-scope.mjs`).
 
 ### Which files the hook answers
 

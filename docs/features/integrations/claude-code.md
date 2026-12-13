@@ -2879,10 +2879,12 @@ whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed
 `if` such as `Bash(cat *)`, so any other shell command starts no process. A command that
 runs two of the programs, or one Claude Code cannot split into parts (a heredoc, a `case`
 block), starts several handlers: the first claims the call with an empty file in the OS
-temp dir, named by the session and the tool call, and the others exit at once. `git grep`
-and `awk` slices are judged only under [Codex](codex.md), which starts the shunt before
-every shell command: a rule that names more than the program, such as `Bash(git grep *)`,
-starts its hook for every command holding `$()`, backticks or a variable.
+temp dir, named by the session and the tool call, and the others exit at once. Only
+[Codex](codex.md), which starts the shunt before every shell command, refuses a `git grep`
+or `awk` slice: a rule that names more than the program, such as `Bash(git grep *)`,
+starts its hook for every command holding `$()`, backticks or a variable. Under Claude
+Code one starts the hook only beside a listed program (`git grep -n Foo a.py | head -5`),
+and is then counted as a part of a command of several parts, which is never refused.
 
 | Tool call                                                                     | Denied when                                                                                                                          |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2948,10 +2950,12 @@ way and the primer skips the code map.
 
 ### Lookups and logs
 
-Repository detection is cached ten minutes. Before a tool call the shunt waits at most
-2 s for a lookup, or `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower, and ends within
-4 s; the host stops it at 5 s and runs the call. A lookup that does not answer in time is
-retried after a minute rather than cached as "not indexed". Each read or search the shunt judges is logged to
+Repository detection is cached ten minutes. Before a tool call the shunt gives the
+lookup's `code.repos` 2 s, or `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower, so a
+lookup can hold the call about 3 s; the shunt ends within 4 s, and the host stops it at
+5 s and runs the call. A lookup that does not answer in time is retried after a minute
+rather than cached as "not indexed", and at once by a hook that would wait longer, such
+as the prompt hook. Each read or search the shunt judges is logged to
 `$TMPDIR/loom-shunt-log-<hash of the uid>.log` (`LOOM_SHUNT_LOG=off` disables) and reported
 to the server as `code.outcome` rows (`LOOM_SHUNT_REPORT=off` disables); an issue search
 is neither. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt

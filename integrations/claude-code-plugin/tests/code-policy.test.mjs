@@ -16,7 +16,7 @@ import { DECISIONS, RAN_LOCALLY_REASONS, TOOL_RE, judge } from "../lib/code-poli
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
 import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { cachePathFor, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { tmpStatePath } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -371,6 +371,40 @@ test("a repository lookup the cache cannot answer waits at most 2 s, whatever th
       assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
       assert.ok(Date.now() - again < 1000, "the unresolved entry is read from the cache");
       assert.equal(seen.length, 1);
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a lookup the 2 s ceiling cut short does not stand for a hook that would wait longer", async () => {
+  // code.repos answers in 3 s. The code hook gives up at 2 s and records the
+  // lookup unresolved with that bound; a hook at the 8 s default (the blast
+  // radius, the test gate) asks again instead of taking the entry for a minute.
+  const dir = checkout();
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: dir });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
+  const seen = [];
+  const listed = { repos: [{ repo: "x/y", org: "o", namespace: "code-x", branch: "main", readable: true }] };
+  const server = http.createServer((req, res) => {
+    seen.push(req.url);
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/v1/code.repos") setTimeout(() => res.end(JSON.stringify(listed)), 3000);
+    else res.end("{}");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await withEnv(sessionVars(tmp, url), async () => {
+      assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
+      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      assert.deepEqual([cut.unresolved, cut.boundMs], [true, 2000]);
+      const entry = await resolveIndexedRepo(dir);
+      assert.deepEqual([entry.indexed, entry.namespace], [true, "code-x"]);
+      assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.repos", "/v1/code.index_status"]);
     });
   } finally {
     server.closeAllConnections();

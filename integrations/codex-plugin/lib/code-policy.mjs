@@ -17,8 +17,9 @@
 // Fail-open: no token, no repository or an unindexed one, a lookup the index
 // did not answer in full, a file that may differ from the indexed commit, a
 // targeted read, a shell command of several parts → the call runs.
-// Bounds: the repository lookup (cached 10 min, 1 min when unanswered) has
-// 2 s, or LOOM_SHUNT_RESOLVE_TIMEOUT_MS when lower; a symbol or outline answer
+// Bounds: the repository lookup (cached 10 min, 1 min when unanswered) gives
+// code.repos 2 s, or LOOM_SHUNT_RESOLVE_TIMEOUT_MS when lower, and can hold
+// a call about 3 s (LOOKUP_CEILING_MS); a symbol or outline answer
 // 2.5 s; code.changed_paths 1.5 s and each git call 1.5 s. None runs into the
 // last moments before the caller's deadline.
 //
@@ -124,9 +125,14 @@ export function timeLeft(deadline, capMs) {
 
 // One repository lookup per call: the tracker shunt and the code rules both ask.
 const checkouts = new WeakMap();
-// A judged call waits at most this long for a repository lookup the cache
-// cannot answer: past it the call runs unjudged, and the lookup, recorded as
-// unresolved, is asked again within a minute.
+// The bound a judged call gives a repository lookup the cache cannot answer
+// (LOOM_SHUNT_RESOLVE_TIMEOUT_MS when lower): `code.repos` gets this long.
+// The lookup's later requests get half a second each at least, and a lookup
+// another process holds is waited for this long before this one asks
+// (lib/repo-scope.mjs), so a lookup can hold the call about 3 s; the hook's
+// 4 s deadline bounds it. Unanswered, the call runs unjudged, and the lookup
+// is recorded as unresolved: asked again within a minute, and at once by a
+// hook whose bound is longer (`standsFor`).
 const LOOKUP_CEILING_MS = 2000;
 
 /** The indexed repository of the call's checkout, with its `root` and `off`
