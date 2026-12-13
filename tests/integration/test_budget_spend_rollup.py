@@ -6,7 +6,6 @@ without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
-import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -17,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core.paths import MIGRATIONS_DIR
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -69,7 +69,7 @@ def _spend(ch_client: Any, db: str, ns: str, *, op: str = "", uid: str = "") -> 
     """(spent, `op`'s spend, `uid`'s spend) of `ns`, read by the cost caps' statement."""
     from server.observability.budget import spend_sql
 
-    sql = _private(spend_sql(users=True), db)
+    sql = _private(spend_sql(with_users=True), db)
     params = {"pairs": [("o", ns)], "users": True}
     spent = own = user = 0.0
     for r in ch_client.query(sql, parameters=params).named_results():
@@ -322,11 +322,11 @@ async def test_another_processs_spend_refuses_once_the_entry_is_read_again(
     _insert(ch_client, "loom.agent_events", [(now, now, org, "n", "alice", "memory.ask", 0.5)])
     assert await budget.namespace_over_cap(org, "n") is False
     _insert(ch_client, "loom.agent_events", [(now, now, org, "n", "-", "code.ask", 0.75)])
-    started = time.monotonic()
     assert await budget.namespace_over_cap(org, "n") is False  # this process's entry
-    for _ in range(50):
-        if await budget.namespace_over_cap(org, "n"):
-            break
-        await asyncio.sleep(0.2)
-    assert await budget.namespace_over_cap(org, "n") is True
-    assert time.monotonic() - started < 5
+    await eventually(
+        lambda: budget.namespace_over_cap(org, "n"),
+        # The TTL, the background read's gathering second, and a generous read allowance.
+        max_wait=settings.budget_spend_cache_seconds + budget._GATHER_S + 10,
+        interval=0.2,
+        description="the other process's spend refuses",
+    )

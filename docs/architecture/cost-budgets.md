@@ -61,30 +61,37 @@ check for `LOOM_BUDGET_SPEND_CACHE_SECONDS` (60 s). Past that, a check that goes
 uncapped when its read fails (a request's paid call, the code index) is still answered
 from it, up to `LOOM_BUDGET_SPEND_STALE_SECONDS` (600 s), while the process reads it again
 in the background: the namespaces that went stale within one second are read again in one
-statement. Every other check reads again in line, so the assistant's share and
-`cost.budget_status` still refuse when the read fails. A worker that does not spend on an
-unread cap (`fail_open=False`) flushes its own ledger rows and reads uncached. No read
-waits for Keeper: none is sequentially consistent.
+statement, and a check that must read one of them in line waits for that read. Every other
+check reads again in line, so the assistant's share and `cost.budget_status` still refuse
+when the read fails. A worker that does not spend on an unread cap (`fail_open=False`)
+flushes its own ledger rows and reads uncached, reading no user's spend unless it names
+one. No read waits for Keeper: none is sequentially consistent.
 
 A read that fails backs its namespace off for a random half to one TTL, at least a
-second, and no read of it is sent until then. Meanwhile an entry inside the stale window
-answers a fail-open check (`loom.budget.stale_served_total`); without one, the check goes
-ahead uncapped (`loom.budget.unverified_total`). A TTL of 0 reads on every check.
+second, and no background read of it is sent until then: an entry inside the stale window
+answers a fail-open check (`loom.budget.backoff_served_total`). A check that no entry can
+answer sends no read for a second after the failure: a fail-open check goes ahead
+uncapped (`loom.budget.unverified_total`), and the assistant's share and status answer
+503 `BACKEND_UNAVAILABLE`, to be asked again in a second. After that second such a check
+reads in line again, one read at a time per namespace. A TTL of 0 reads on every check.
 
 Another process's spend counts here after its ledger flush and this process's next read:
 normally within the TTL plus the read, and within the stale window while reads fail.
 Across P processes (replicas times web workers, plus the workers process), a namespace
 can pass its cap by up to P - 1 times each process's spend rate over that window, plus
 the rollup's missed spend. `namespace.register` and `collection.budget_set` drop the
-writing process's entry, so a changed cap applies there at the next check, and elsewhere
-within the TTL. Status reads the guards' entry, so its figures are as old as theirs, and
-two processes can answer with figures that differ by the spend neither has read. The
-entries hold at most 500,000 user figures per process; a process with more paid users
-reads the namespaces it dropped again.
+writing process's entry and its reads in flight, so the next check there reads the
+namespace again. A read sees a changed cap or inbox once the write has reached the
+replica it lands on: on a single ClickHouse server at once, so the writing process
+applies the change at its next check; on a replicated cluster every process, the writing
+one included, applies it within the TTL plus the replica's lag. Status reads the guards'
+entry, so its figures are as old as theirs, and two processes can answer with figures
+that differ by the spend neither has read. The entries hold at most 500,000 user figures
+per process; a process with more paid users reads the namespaces it dropped again.
 
-A user erasure drops the saga's process's entries of the org after `agent_events.scrub`.
-Another process answers an erased user's figure in status for at most the TTL, and in a
-guard's check of that user for at most the stale window.
+A user erasure drops the saga's process's entries of the org, and their reads in flight,
+after `agent_events.scrub`. Another process answers an erased user's figure in status for
+at most the TTL, and in a guard's check of that user for at most the stale window.
 
 ## Status and warnings
 

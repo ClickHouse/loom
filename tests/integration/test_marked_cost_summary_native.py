@@ -286,6 +286,6 @@ async def test_marked_only_totals_have_no_latency_or_cache_samples(
     assert out.cache_hits == 0 and out.cache_saved_usd == 0
     assert out.rows[0].latency_p50_ms == out.rows[0].latency_p99_ms == 0
     monkeypatch.setattr(ch_module, "get_client", lambda: world.reader)
-    snapshot = await budget_snapshot(world.org, "notes", read_uncapped=True)
+    snapshot = await budget_snapshot(world.org, "notes", for_status=True)
     assert snapshot.spent == 5.25
     assert await cost.org_spend_24h(world.org, "", {}, ch=world.reader) == (10.25, 2)

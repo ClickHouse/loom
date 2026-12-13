@@ -20,9 +20,9 @@ def spend_rows(
     org, namespace = pair
     base = {"org": org, "namespace": namespace, "cap": 0.0, "user_cap": 0.0, "inbox": ""}
     rows = []
-    user_cap = 0.0
+    user_cap = float((policy or {}).get("daily_user_cost_cap_usd") or 0.0)
+    users_read = "users" in params and (params["users"] or user_cap > 0)
     if policy is not None:
-        user_cap = float(policy.get("daily_user_cost_cap_usd") or 0.0)
         rows.append(
             base
             | {
@@ -33,11 +33,12 @@ def spend_rows(
                 "cap": float(policy.get("daily_cost_cap_usd") or 0.0),
                 "user_cap": user_cap,
                 "inbox": str(policy.get("budget_alert_inbox") or ""),
+                "users_read": users_read,
             }
         )
     for op, spent in (ops or {}).items():
         rows.append(base | {"scope": "n", "operation": op, "user_id": "", "spent": spent})
-    if "users" in params and (params["users"] or user_cap > 0):
+    if users_read:
         for uid, spent in (users or {}).items():
             rows.append(base | {"scope": "u", "operation": "", "user_id": uid, "spent": spent})
     return rows

@@ -1274,7 +1274,7 @@ def test_namespaces_over_cap_is_one_statement_with_the_default_cap_fallback_and_
     )
     assert out == {("o", "a"): True, ("o", "b"): False, ("o", "c"): False, ("o", "d"): False}
     assert len(ch.queries) == 1
-    assert " ".join(budget.spend_sql(users=False).split()) in ch.queries[0]
+    assert " ".join(budget.spend_sql(with_users=False).split()) in ch.queries[0]
     assert "FROM loom.namespaces FINAL" in ch.queries[0]
 
 

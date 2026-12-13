@@ -14,7 +14,8 @@ operation and, where a user cap applies, by named user, read in one statement
 `budget_spend_cache_seconds`. A fail-open check (`namespace_over_cap`,
 `namespace_budget_ratio`) is also answered from an older one, up to
 `budget_spend_stale_seconds`, while the entry is read again in the background. A read
-that fails backs its namespace off: no read of it is sent for a while.
+that fails backs its namespace off: no background read of it is sent for a while, and
+for a second no read in line either.
 
 Fail-open: any error in the budget read returns False (not over cap) so a
 transient ClickHouse blip never silently halts a worker; a caller that spends in the
@@ -33,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from server.core.background import detached_task
+from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
 from server.core.grant_cache import shared_load
 from server.core.naming import ANONYMOUS_IDS
@@ -59,33 +61,36 @@ _USERS_READ = (
 _NAMED = f"user_id NOT IN ({', '.join(repr(v) for v in ANONYMOUS_IDS)})"
 
 
-def spend_sql(*, users: bool) -> str:
+def spend_sql(*, with_users: bool) -> str:
     """Per (org, namespace) in `{pairs}`: its `loom.namespaces` row (scope 'p', with
-    `cap`, `user_cap` and `inbox`), and its spend from the rollup's hours since the start
-    of the hour a day ago, by operation (scope 'n') and by named user (scope 'u'), plus
-    the ledger's paid rows taken after the rollup's mark by both (scope 't'). With
-    `users`, the 'u' rows and the users of 't' rows are read where `_USERS_READ` holds;
-    without, never. A namespace with no row and no spend returns nothing."""
-    read_users = _USERS_READ if users else "0"
+    `cap`, `user_cap`, `inbox` and `users_read`), and its spend from the rollup's hours
+    since the start of the hour a day ago, by operation (scope 'n') and by named user
+    (scope 'u'), plus the ledger's paid rows taken after the rollup's mark by both (scope
+    't'). With `with_users`, the 'u' rows and the users of 't' rows are read where
+    `_USERS_READ` holds, and `users_read` says whether it held; without, never. A
+    namespace with no row and no spend returns nothing."""
+    read_users = _USERS_READ if with_users else "0"
     return f"""
         WITH ({SPEND_MARK_SQL}) AS mark,
              toStartOfHour(now() - INTERVAL 1 DAY) AS since
         SELECT org, namespace, scope, operation, user_id, toFloat64(sum(cost)) AS spent,
-               any(cap) AS cap, any(user_cap) AS user_cap, any(inbox) AS inbox
+               any(cap) AS cap, any(user_cap) AS user_cap, any(inbox) AS inbox,
+               any(users_read) AS users_read
         FROM (
             SELECT org, namespace, 'p' AS scope, '' AS operation, '' AS user_id,
                    toDecimal128(0, 6) AS cost, toFloat64(daily_cost_cap_usd) AS cap,
-                   daily_user_cost_cap_usd AS user_cap, budget_alert_inbox AS inbox
+                   daily_user_cost_cap_usd AS user_cap, budget_alert_inbox AS inbox,
+                   {read_users} AS users_read
             FROM loom.namespaces FINAL
             WHERE {_PAIRS}
             UNION ALL
-            SELECT org, namespace, scope, operation, user_id, cost_usd, 0, 0, ''
+            SELECT org, namespace, scope, operation, user_id, cost_usd, 0, 0, '', 0
             FROM loom.agent_spend_hourly
             WHERE {_PAIRS} AND hour >= since
               AND (scope = 'n' OR (scope = 'u' AND {read_users}))
             UNION ALL
             SELECT org, namespace, 't', operation,
-                   if({read_users} AND {_NAMED}, user_id, ''), upstream_cost_usd, 0, 0, ''
+                   if({read_users} AND {_NAMED}, user_id, ''), upstream_cost_usd, 0, 0, '', 0
             FROM {ALL_EVENTS}
             WHERE {_PAIRS} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
         )
@@ -123,29 +128,32 @@ async def _read(pairs: list[_Key], *, users: _Users, ch: Any | None = None) -> d
     params: dict[str, Any] = {"pairs": pairs}
     if users != "none":
         params["users"] = every
-    rows = await (ch or get_client()).query_all(spend_sql(users=users != "none"), params=params)
+    rows = await (ch or get_client()).query_all(
+        spend_sql(with_users=users != "none"), params=params
+    )
     found: dict[_Key, tuple[dict[str, Any], dict[str, float], dict[str, float]]] = {
         pair: ({}, {}, {}) for pair in pairs
     }
+    # A namespace's row says whether its users were read; with no row it has no user cap
+    # of its own, and `{users}` alone decided.
+    users_read = dict.fromkeys(pairs, bool(params.get("users")))
     for r in rows:
-        policy, ops, figures = found[(str(r["org"]), str(r["namespace"]))]
+        pair = (str(r["org"]), str(r["namespace"]))
+        policy, ops, figures = found[pair]
         if r["scope"] == "p":
             policy.update(daily_cost_cap_usd=r["cap"], daily_user_cost_cap_usd=r["user_cap"])
             policy["budget_alert_inbox"] = r["inbox"]
+            users_read[pair] = bool(r["users_read"])
             continue
         spent = float(r["spent"])
         if r["scope"] != "u":
             ops[r["operation"]] = ops.get(r["operation"], 0.0) + spent
         if r["scope"] != "n" and r["user_id"]:
             figures[r["user_id"]] = figures.get(r["user_id"], 0.0) + spent
-    out: dict[_Key, _Entry] = {}
-    for pair, (policy, ops, figures) in found.items():
-        # The statement's `_USERS_READ`, on the row it read.
-        read_users = users != "none" and (
-            every or float(policy.get("daily_user_cost_cap_usd") or 0.0) > 0
-        )
-        out[pair] = _Entry(started, policy, ops, figures if read_users else None)
-    return out
+    return {
+        pair: _Entry(started, policy, ops, figures if users_read[pair] else None)
+        for pair, (policy, ops, figures) in found.items()
+    }
 
 
 async def namespaces_over_cap(
@@ -269,6 +277,9 @@ _ENTRIES_MAX = 50_000
 _USER_FIGURES_MAX = 500_000
 # not a setting: the refresh's load is one statement a second per process, whatever the TTL
 _GATHER_S = 1.0
+# not a setting: how long after a failed read a check that must read in line refuses
+# without sending one; the background read waits out the whole backoff
+_INLINE_RETRY_S = 1.0
 
 # One entry per namespace, kept for the stale window; `_Entry.fresh` says whether it
 # still answers every check.
@@ -279,35 +290,43 @@ _entries: TtlCache[_Key, _Entry] = TtlCache(
     weigh=lambda entry: 1 + len(entry.users or ()),
     maxweight=_USER_FIGURES_MAX,
 )
-# The namespaces whose last read failed: none is read again until its marker expires.
+# When each namespace's last read failed, kept while it backs off.
 # not a setting: a memory bound
-_retry: TtlCache[_Key, bool] = TtlCache(1.0, name="budget.retry", maxsize=50_000)
+_retry: TtlCache[_Key, float] = TtlCache(1.0, name="budget.retry", maxsize=50_000)
+# The read in flight per (org, namespace, whether it reads every named user), the
+# background read's included.
 _loading: dict[tuple[str, str, bool], tuple[asyncio.Task[Any], int | None]] = {}
 _waiting: set[_Key] = set()  # stale keys for the next background read
-_reading: set[_Key] = set()  # keys of the background read running
 _refresher: asyncio.Task[None] | None = None
+# Counts the `forget` calls: a read that began before one keeps no entry.
+_forgets = 0
 
 
-class BudgetUnread(Exception):
-    """The namespace's last budget read failed, and it is not read again yet."""
+class BudgetUnread(BackendUnavailableError):
+    """The namespace's budget read failed less than a second ago, so this check sends
+    none: ask again in a second."""
 
 
 def _back_off(key: _Key) -> None:
-    """No read of `key` for half to one `budget_spend_cache_seconds`, at least a second,
-    drawn so that processes that failed together do not retry together."""
+    """No background read of `key` for half to one `budget_spend_cache_seconds`, at least
+    a second, drawn so that processes that failed together do not retry together."""
     ttl = float(settings.budget_spend_cache_seconds)
-    _retry.put(key, True, ttl_s=max(1.0, random.uniform(ttl / 2, ttl)))
+    _retry.put(key, time.monotonic(), ttl_s=max(1.0, random.uniform(ttl / 2, ttl)))
 
 
 async def _load(keys: list[_Key], users: _Users) -> dict[_Key, _Entry]:
-    """Read `keys` in one statement and keep their entries; a failed read backs them off."""
+    """Read `keys` in one statement and keep their entries, unless a `forget` ran
+    meanwhile; a failed read backs them off."""
+    forgets = _forgets
     try:
         read = await _read(keys, users=users)
     except Exception:
         for key in keys:
             _back_off(key)
         raise
-    if float(settings.budget_spend_cache_seconds) > 0:
+    for key in keys:
+        _retry.pop(key)
+    if float(settings.budget_spend_cache_seconds) > 0 and forgets == _forgets:
         for key, entry in read.items():
             _entries.put(key, entry, started=entry.read_at)
     return read
@@ -326,11 +345,15 @@ async def _load_one(key: _Key, users: _Users) -> _Entry:
     return entry
 
 
+def _in_flight(key: _Key) -> bool:
+    return (*key, False) in _loading or (*key, True) in _loading
+
+
 def _refresh_later(key: _Key) -> None:
     """Read `key` again in the background, with every key that goes stale within the
     same second: one statement for them all."""
     global _refresher
-    if key in _reading:
+    if _in_flight(key):
         return
     _waiting.add(key)
     if _refresher is None or _refresher.done():
@@ -342,24 +365,34 @@ async def _refresh() -> None:
 
     set_query_tag("budget.refresh")
     while _waiting:
-        try:
-            await asyncio.sleep(_GATHER_S)
-        finally:
-            keys = sorted(_waiting)
-            _waiting.clear()
-        _reading.update(keys)
-        try:
-            await _load(keys, "capped")
-        except Exception as e:  # noqa: BLE001 — the keys back off; their old entries answer
-            log.warning("budget refresh of %d namespaces failed: %s", len(keys), e)
-        finally:
-            _reading.difference_update(keys)
+        await asyncio.sleep(_GATHER_S)
+        keys = sorted(key for key in _waiting if not _in_flight(key))
+        _waiting.clear()
+        if keys:
+            await _read_again(keys)
+
+
+async def _read_again(keys: list[_Key]) -> None:
+    """One read of `keys`, entered as the read in flight of each, so that a check that
+    must read one of them in line waits for it rather than sending its own."""
+    read = asyncio.get_running_loop().create_task(_load(keys, "capped"))
+    flights = [(org, namespace, False) for org, namespace in keys]
+    for flight in flights:
+        _loading[flight] = (read, None)
+    try:
+        await read
+    except Exception as e:  # noqa: BLE001 — the keys back off; their old entries answer
+        log.warning("budget refresh of %d namespaces failed: %s", len(keys), e)
+    finally:
+        for flight in flights:
+            if _loading.get(flight, (None, None))[0] is read:
+                del _loading[flight]
 
 
 async def _entry(key: _Key, *, users: _Users, stale: bool) -> _Entry:
     """`key`'s entry: a fresh one; with `stale`, one inside the stale window too, read
-    again in the background. Else read now, unless `key` backs off from a failed read:
-    then a stale entry still answers a `stale` check, and anything else raises."""
+    again in the background unless `key` backs off. Else read now, unless the last read
+    of `key` failed less than `_INLINE_RETRY_S` ago: then this raises without a read."""
     # A TTL of 0 reads on every call.
     entry = _entries.get(key) if float(settings.budget_spend_cache_seconds) > 0 else None
     if entry is not None and (entry.users is not None or users != "all"):
@@ -367,12 +400,13 @@ async def _entry(key: _Key, *, users: _Users, stale: bool) -> _Entry:
             return entry
         if stale:
             if key in _retry:
-                metrics.record_budget_stale_served()
+                metrics.record_budget_backoff_served()
             else:
                 _refresh_later(key)
             return entry
-    if key in _retry:
-        raise BudgetUnread(f"the budget of {key[1]!r} was unreadable moments ago")
+    failed_at = _retry.get(key)
+    if failed_at is not None and time.monotonic() - failed_at < _INLINE_RETRY_S:
+        raise BudgetUnread(f"the budget of {key[1]!r} could not be read: ask again in a second")
     return await _load_one(key, users)
 
 
@@ -382,21 +416,23 @@ async def budget_snapshot(
     *,
     operation: str = "",
     user_id: str = "",
-    read_uncapped: bool = False,
+    for_status: bool = False,
     serve: Literal["fresh", "stale", "uncached"] = "fresh",
 ) -> BudgetSnapshot:
     """The namespace's caps and spend for `operation` and the named user, shared by
     status and the guards: from this process's entry read within
     `budget_spend_cache_seconds`, else read now. `stale`: an entry inside the stale window
     answers too (a fail-open check). `uncached`: always read now (a background spender).
-    `read_uncapped` reads the named user's spend with no user cap (a status call). A read
-    that fails raises."""
+    `for_status` reads the named user's spend even with no user cap. A read that fails
+    raises."""
     uid = named_user(user_id)
-    users: _Users = "all" if read_uncapped and uid else "capped"
+    users: _Users = "all" if for_status and uid else "capped"
+    key = (org, namespace)
     if serve == "uncached":
-        entry = (await _read([(org, namespace)], users=users))[(org, namespace)]
+        # Kept for no other check, so it reads users only for the one it names.
+        entry = (await _read([key], users=users if uid else "none"))[key]
     else:
-        entry = await _entry((org, namespace), users=users, stale=serve == "stale")
+        entry = await _entry(key, users=users, stale=serve == "stale")
     snapshot = _snapshot(entry, operation, uid)
     if snapshot.inbox:
         from server.observability.budget_notifications import BudgetWarning, notify
@@ -417,15 +453,24 @@ async def budget_snapshot(
 
 
 def forget(org: str, namespace: str) -> None:
-    """Drop this process's entry for the namespace, after a write of its caps or inbox.
-    Other processes read the change at their next read, within
-    `budget_spend_cache_seconds`; a read in flight here may keep the old row as long."""
+    """Drop this process's entry for the namespace and its reads in flight, after a write
+    of its caps or inbox, so the next check here reads them again. That read, like every
+    other process's, sees the write once it reached the replica the read lands on."""
+    global _forgets
+    _forgets += 1
     _entries.pop((org, namespace))
+    for every in (False, True):
+        _loading.pop((org, namespace, every), None)
 
 
 def forget_org(org: str) -> None:
-    """Drop this process's entries of the org: a user erasure scrubbed its spend rows."""
+    """Drop this process's entries of the org and their reads in flight: a user erasure
+    scrubbed its spend rows."""
+    global _forgets
+    _forgets += 1
     _entries.pop_where(lambda key, _: key[0] == org)
+    for flight in [flight for flight in _loading if flight[0] == org]:
+        del _loading[flight]
 
 
 async def namespace_over_cap(
@@ -451,18 +496,19 @@ async def namespace_over_cap(
             serve="stale" if fail_open else "uncached",
         )
         return snapshot.over(named_user(user_id), operation, share)
-    except Exception as e:  # the caller chose which way a failed read goes
-        if not isinstance(e, BudgetUnread):  # the read that failed was logged
-            log.warning(
-                "budget guard failed for %s/%s (%s)",
-                org,
-                namespace,
-                "proceeding without cap" if fail_open else "taken as over the cap",
-                exc_info=True,
-            )
-        if fail_open:
-            metrics.record_budget_unverified()
-        return not fail_open
+    except BudgetUnread:
+        pass  # its read failed a moment ago, and was logged then
+    except Exception:  # the caller chose which way a failed read goes
+        log.warning(
+            "budget guard failed for %s/%s (%s)",
+            org,
+            namespace,
+            "proceeding without cap" if fail_open else "taken as over the cap",
+            exc_info=True,
+        )
+    if fail_open:
+        metrics.record_budget_unverified()
+    return not fail_open
 
 
 async def operation_over_share(
@@ -486,13 +532,14 @@ async def namespace_budget_ratio(org: str, namespace: str, *, user_id: str = "")
     try:
         snapshot = await budget_snapshot(org, namespace, user_id=user_id, serve="stale")
         return snapshot.ratio(named_user(user_id))
-    except Exception as e:  # fail open: a budget-read blip never halts the caller
-        if not isinstance(e, BudgetUnread):  # the read that failed was logged
-            log.warning(
-                "budget: ratio check failed for %s/%s; treating as 0",
-                org,
-                namespace,
-                exc_info=True,
-            )
-        metrics.record_budget_unverified()
-        return 0.0
+    except BudgetUnread:
+        pass  # its read failed a moment ago, and was logged then
+    except Exception:  # fail open: a budget-read blip never halts the caller
+        log.warning(
+            "budget: ratio check failed for %s/%s; treating as 0",
+            org,
+            namespace,
+            exc_info=True,
+        )
+    metrics.record_budget_unverified()
+    return 0.0

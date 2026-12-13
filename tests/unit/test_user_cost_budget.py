@@ -149,7 +149,7 @@ async def test_user_spend_is_operator_only_even_when_every_event_is_ordinary(
     assert len(warnings) == (1 if marked_spent else 0)
     if warnings:
         assert warnings[0].user_id == "alice" and warnings[0].spent == real_spent
-    snapshot = await budget.budget_snapshot("o", "n", user_id="alice", read_uncapped=True)
+    snapshot = await budget.budget_snapshot("o", "n", user_id="alice", for_status=True)
     assert snapshot.user_spent == real_spent
     assert await budget.namespace_over_cap("o", "n", user_id="alice") is (real_spent >= 2)
     assert await budget.namespace_budget_ratio("o", "n", user_id="alice") == real_spent / 2

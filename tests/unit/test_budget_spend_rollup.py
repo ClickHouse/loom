@@ -37,7 +37,7 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
     (org, namespace) prefix too."""
     texts = {
         "view": _code(_MIGRATION.read_text()),
-        "spend": budget.spend_sql(users=True),
+        "spend": budget.spend_sql(with_users=True),
         "probe": otel_probes._SPEND_MISSED_SQL,
     }
     for name, sql in texts.items():
@@ -46,7 +46,7 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
         assert flat.count("scope = 'w'") == flat.count(
             "WHERE org = '' AND namespace = '' AND scope = 'w'"
         ), name
-    spend = _flat(budget.spend_sql(users=True))
+    spend = _flat(budget.spend_sql(with_users=True))
     assert (
         "FROM loom.agent_spend_hourly WHERE (org, namespace) IN "
         "{pairs:Array(Tuple(String, String))}" in spend
@@ -56,7 +56,7 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
 def test_both_sides_of_the_spend_read_start_at_the_hour_a_day_ago() -> None:
     """The rollup keeps two days of hours, so its side and the ledger's tail are each
     bounded to the day's window, from the start of the hour a day ago."""
-    spend = _flat(budget.spend_sql(users=True))
+    spend = _flat(budget.spend_sql(with_users=True))
     assert "toStartOfHour(now() - INTERVAL 1 DAY) AS since" in spend
     assert "AND hour >= since" in spend and "AND ts >= since" in spend
 
@@ -96,7 +96,7 @@ def test_budget_snapshot_reads_the_rollup(monkeypatch: pytest.MonkeyPatch) -> No
     assert len(ch.sql) == 1 and "loom.agent_spend_hourly" in ch.sql[0]
     assert ch.params[0] == {"pairs": [("o", "n")], "users": False}
     # An anonymous caller's user figure is never read.
-    snap = asyncio.run(budget.budget_snapshot("o", "n", user_id="-", read_uncapped=True))
+    snap = asyncio.run(budget.budget_snapshot("o", "n", user_id="-", for_status=True))
     assert snap.user_spent == 0.0 and len(ch.sql) == 1
 
 

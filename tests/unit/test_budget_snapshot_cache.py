@@ -23,8 +23,8 @@ Pair = tuple[str, str]
 
 class _CH:
     """Answers the spend statement from `policy` (a `loom.namespaces` row), `ops` and
-    `users` per namespace (`spend_rows`); each read is kept. `down` fails every read;
-    `gate` holds them until set."""
+    `users` per namespace (`spend_rows`) as they are when it starts; each read is kept.
+    `gate` holds the answers until set, and `down` then fails them."""
 
     def __init__(self) -> None:
         self.policy: dict[Pair, dict[str, Any]] = {}
@@ -38,10 +38,6 @@ class _CH:
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.reads.append(params)
         self.sequential.append(sequential_reads_active())
-        if self.gate is not None:
-            await self.gate.wait()
-        if self.down:
-            raise RuntimeError("ch down")
         rows: list[dict[str, Any]] = []
         for pair in params["pairs"]:
             rows += spend_rows(
@@ -51,6 +47,10 @@ class _CH:
                 ops=self.ops.get(pair),
                 users=self.users.get(pair),
             )
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.down:
+            raise RuntimeError("ch down")
         return rows
 
 
@@ -68,12 +68,12 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
 
 @pytest.fixture
 def counted(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    counts = {"stale": 0, "unverified": 0}
+    counts = {"backoff": 0, "unverified": 0}
 
     def tick(name: str) -> Any:
         return lambda: counts.__setitem__(name, counts[name] + 1)
 
-    monkeypatch.setattr(metrics, "record_budget_stale_served", tick("stale"))
+    monkeypatch.setattr(metrics, "record_budget_backoff_served", tick("backoff"))
     monkeypatch.setattr(metrics, "record_budget_unverified", tick("unverified"))
     return counts
 
@@ -93,10 +93,42 @@ def _age(pair: Pair, seconds: float) -> None:
     budget._entries.put(pair, replace(entry, read_at=entry.read_at - seconds))
 
 
+def _past_the_inline_wait(pair: Pair) -> None:
+    """Make the last failed read of `pair` older than the in-line wait; its background
+    backoff holds on."""
+    budget._retry.put(pair, time.monotonic() - budget._INLINE_RETRY_S, ttl_s=60.0)
+
+
 async def _settle() -> None:
     """Let the background reads started so far finish."""
     if budget._refresher is not None:
         await budget._refresher
+
+
+@pytest.fixture
+def status(ch: _CH, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`cost.budget_status` as a platform admin of org 'o'."""
+    from server.auth.jwt import AuthInfo
+    from server.insights.api.models_cost import BudgetStatusInput
+    from server.insights.app import cost
+    from server.operations.base import Role
+
+    auth = AuthInfo(
+        subject="operator",
+        org="o",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    monkeypatch.setattr(cost, "get_client", lambda: ch)
+
+    async def call(namespace: str, user_id: str = "") -> Any:
+        return await cost.handle_budget_status(
+            BudgetStatusInput(org="o", namespace=namespace, user_id=user_id or None)
+        )
+
+    return call
 
 
 async def test_a_namespaces_paid_calls_read_it_once_per_ttl(ch: _CH) -> None:
@@ -121,9 +153,9 @@ async def test_users_are_read_only_where_a_user_cap_applies_or_status_asks(ch: _
     await budget.namespace_over_cap("o", "n", user_id="alice")
     assert budget._entries.get(("o", "n")).users is None  # type: ignore[union-attr]
     # A status call that asks for a user reads them once, and the guards use that read.
-    status = await budget.budget_snapshot("o", "n", user_id="alice", read_uncapped=True)
+    status = await budget.budget_snapshot("o", "n", user_id="alice", for_status=True)
     assert (status.user_spent, status.user_cap) == (1.5, 0.0)
-    bob = await budget.budget_snapshot("o", "n", user_id="bob", read_uncapped=True)
+    bob = await budget.budget_snapshot("o", "n", user_id="bob", for_status=True)
     assert bob.user_spent == 0.5
     await budget.namespace_over_cap("o", "n", user_id="bob")
     assert [r["users"] for r in ch.reads] == [False, True]
@@ -154,6 +186,31 @@ async def test_a_cap_written_in_this_process_is_read_at_the_next_check(ch: _CH) 
     _forget_cached_settings("o", "n")  # what namespace.register does after its write
     assert await budget.namespace_over_cap("o", "n") is True
     assert len(ch.reads) == 2
+
+
+@pytest.mark.parametrize("background", [False, True])
+async def test_a_read_in_flight_when_a_cap_is_written_keeps_no_entry(
+    ch: _CH, background: bool
+) -> None:
+    """A read that began before the write answers the checks that were waiting on it,
+    and the next check reads again: in line or in the background, the old row is not
+    kept."""
+    ch.policy[("o", "n")] = _caps(10.0)
+    ch.ops[("o", "n")] = {"": 2.0}
+    if background:
+        await budget.namespace_over_cap("o", "n")
+        _age(("o", "n"), 61)
+    ch.gate = asyncio.Event()
+    waiting = asyncio.create_task(budget.namespace_over_cap("o", "n"))
+    await asyncio.sleep(0.01)
+    ch.policy[("o", "n")] = _caps(1.0)
+    budget.forget("o", "n")
+    ch.gate.set()
+    assert await waiting is False
+    await _settle()
+    assert ("o", "n") not in budget._entries
+    assert await budget.namespace_over_cap("o", "n") is True
+    assert len(ch.reads) == 2 + background
 
 
 async def test_concurrent_misses_share_one_read_and_a_cancelled_one_fails_none(ch: _CH) -> None:
@@ -196,7 +253,7 @@ async def test_stale_keys_of_one_second_are_read_in_one_statement(ch: _CH) -> No
     assert [len(r["pairs"]) for r in ch.reads] == [1, 1, 1, 3]
 
 
-async def test_only_a_fail_open_check_is_answered_from_a_stale_entry(ch: _CH) -> None:
+async def test_only_a_fail_open_check_is_answered_from_a_stale_entry(ch: _CH, status: Any) -> None:
     """The assistant's share and status read again in line once the entry is past its
     TTL, and a failed read raises; a background spender reads every time."""
     ch.policy[("o", "n")] = _caps(1.0)
@@ -207,7 +264,24 @@ async def test_only_a_fail_open_check_is_answered_from_a_stale_entry(ch: _CH) ->
     ch.down = True
     with pytest.raises(RuntimeError, match="ch down"):
         await budget.operation_over_share("o", "n", operation="assistant.ask", share=0.5)
+    _past_the_inline_wait(("o", "n"))
+    with pytest.raises(RuntimeError, match="ch down"):
+        await status("n")
     assert await budget.namespace_over_cap("o", "n", fail_open=False) is True
+    assert len(ch.reads) == 5
+
+
+async def test_a_check_that_names_no_user_reads_no_users_uncached(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A background spender's uncached read is kept for no other check, so with no user
+    named it reads no user's spend, even where a user cap applies."""
+    monkeypatch.setattr(settings, "default_daily_user_cost_cap_usd", 1.0)
+    ch.policy[("o", "n")] = _caps(1.0, 1.0)
+    ch.users[("o", "n")] = {"alice": 2.0}
+    assert await budget.namespace_over_cap("o", "n", fail_open=False) is False
+    assert await budget.namespace_over_cap("o", "n", fail_open=False, user_id="alice") is True
+    assert ["users" in r for r in ch.reads] == [False, True]
 
 
 async def test_a_failed_read_backs_its_namespace_off(
@@ -224,21 +298,62 @@ async def test_a_failed_read_backs_its_namespace_off(
     await _settle()
     assert draws == [(30.0, 60.0)] and ("o", "n") in budget._retry
     reads = len(ch.reads)
-    # While it backs off: no read, the stale entry answers a fail-open check and counts.
+    # Within a second of the failure: no read, the stale entry answers a fail-open check
+    # and counts, and a check that must read in line refuses.
+    monkeypatch.setattr(budget, "_INLINE_RETRY_S", 60.0)  # however slow this test runs
     assert await budget.namespace_over_cap("o", "n") is True
     assert await budget.namespace_budget_ratio("o", "n") == 2.0
     with pytest.raises(budget.BudgetUnread):
         await budget.operation_over_share("o", "n")
-    assert len(ch.reads) == reads and counted == {"stale": 2, "unverified": 0}
+    assert len(ch.reads) == reads and counted == {"backoff": 2, "unverified": 0}
     # With no entry, a fail-open check goes ahead unread and counts that.
     budget._entries.pop(("o", "n"))
     assert await budget.namespace_over_cap("o", "n") is False
     assert len(ch.reads) == reads and counted["unverified"] == 1
-    # Once the marker is gone, one read is tried.
-    budget._retry.pop(("o", "n"))
+    # Past the in-line wait, a check with no entry reads again while the background
+    # backoff still holds, and a good read ends the backoff.
+    _past_the_inline_wait(("o", "n"))
     ch.down = False
     assert await budget.namespace_over_cap("o", "n") is True
-    assert len(ch.reads) == reads + 1
+    assert len(ch.reads) == reads + 1 and ("o", "n") not in budget._retry
+
+
+async def test_status_during_a_backoff_answers_503_and_reads_again_after_a_second(
+    ch: _CH, status: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import BackendUnavailableError
+
+    ch.policy[("o", "n")] = _caps(1.0)
+    ch.ops[("o", "n")] = {"": 0.5}
+    ch.down = True
+    with pytest.raises(RuntimeError, match="ch down"):
+        await status("n")
+    monkeypatch.setattr(budget, "_INLINE_RETRY_S", 60.0)  # however slow this test runs
+    with pytest.raises(BackendUnavailableError) as refused:
+        await status("n")
+    assert refused.value.status_code == 503 and refused.value.extra["retry_after_s"] == 1
+    assert len(ch.reads) == 1
+    ch.down = False
+    _past_the_inline_wait(("o", "n"))
+    assert (await status("n")).spent_24h_usd == 0.5
+    assert len(ch.reads) == 2
+
+
+async def test_an_in_line_read_joins_the_background_read_of_its_namespace(ch: _CH) -> None:
+    ch.policy[("o", "n")] = _caps(1.0)
+    ch.ops[("o", "n")] = {"": 0.5}
+    await budget.namespace_over_cap("o", "n")
+    _age(("o", "n"), 61)
+    ch.ops[("o", "n")] = {"": 2.0}
+    ch.gate = asyncio.Event()
+    assert await budget.namespace_over_cap("o", "n") is False  # starts the background read
+    await asyncio.sleep(0.01)
+    share = asyncio.create_task(budget.operation_over_share("o", "n"))
+    await asyncio.sleep(0.01)
+    ch.gate.set()
+    assert await share is True
+    await _settle()
+    assert len(ch.reads) == 2
 
 
 async def test_a_backoff_lasts_half_to_one_ttl_and_at_least_a_second(
@@ -292,40 +407,37 @@ async def test_no_budget_read_is_sequentially_consistent(ch: _CH) -> None:
 
 
 async def test_status_reports_the_figures_the_guard_used_without_a_read(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch
+    ch: _CH, status: Any
 ) -> None:
-    from server.auth.jwt import AuthInfo
-    from server.insights.api.models_cost import BudgetStatusInput
-    from server.insights.app import cost
-    from server.operations.base import Role
-
-    auth = AuthInfo(
-        subject="operator",
-        org="o",
-        namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN,),
-        is_service_account=False,
-    )
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
-    monkeypatch.setattr(cost, "get_client", lambda: ch)
     ch.policy[("o", "n")] = _caps(10.0, 2.0)
     ch.ops[("o", "n")] = {"": 4.0}
     ch.users[("o", "n")] = {"alice": 1.5}
     assert await budget.namespace_over_cap("o", "n", user_id="alice") is False
-    out = await cost.handle_budget_status(
-        BudgetStatusInput(org="o", namespace="n", user_id="alice")
-    )
+    out = await status("n", "alice")
     assert (out.spent_24h_usd, out.cap_usd, out.namespace_over_cap) == (1.5, 2.0, False)
-    namespace = await cost.handle_budget_status(BudgetStatusInput(org="o", namespace="n"))
+    namespace = await status("n")
     assert namespace.spent_24h_usd == 4.0
     assert len(ch.reads) == 1
 
 
-async def test_the_entry_cache_is_bounded_by_its_user_figures(ch: _CH) -> None:
+async def test_the_entry_cache_is_bounded_by_its_user_figures(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each entry weighs one plus its user figures; past the bound in total the least
+    recently used entries leave, and an entry heavier than the bound stays alone."""
     assert budget._entries.maxweight == 500_000
-    entry = budget._Entry(0.0, {}, {}, {"a": 1.0, "b": 1.0})
-    assert budget._entries._weigh is not None and budget._entries._weigh(entry) == 3
-    assert budget._entries._weigh(replace(entry, users=None)) == 1
+    monkeypatch.setattr(budget._entries, "maxweight", 4)
+    two = budget._Entry(time.monotonic(), {}, {}, {"a": 1.0, "b": 1.0})
+    budget._entries.put(("o", "a"), two)
+    budget._entries.put(("o", "b"), replace(two, users=None))
+    assert budget._entries.weight == 4
+    budget._entries.put(("o", "c"), replace(two, users=None))
+    assert [p for p in (("o", "a"), ("o", "b"), ("o", "c")) if p in budget._entries] == [
+        ("o", "b"),
+        ("o", "c"),
+    ]
+    budget._entries.put(("o", "d"), replace(two, users=dict.fromkeys("abcde", 1.0)))
+    assert len(budget._entries) == 1 and ("o", "d") in budget._entries
 
 
 async def test_a_user_erasure_drops_the_orgs_entries_in_its_process(
@@ -347,8 +459,8 @@ async def test_a_user_erasure_drops_the_orgs_entries_in_its_process(
 async def test_each_check_warns_for_the_namespace_and_its_calling_user(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The warning is checked on every call, on the entry's figures; the scheduler
-    keeps a warning from starting a second delivery."""
+    """The warning is checked on every call, on the entry's figures, for the namespace
+    and the calling user."""
     from server.observability import budget_notifications
 
     seen: list[str] = []
