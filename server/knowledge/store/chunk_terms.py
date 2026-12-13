@@ -69,22 +69,25 @@ async def delete_versions(
     versions: Sequence[tuple[str, int]],
     *,
     ch: _CHClient | None = None,
-) -> None:
+) -> bool:
     """Delete the postings of these (source, version) pairs, after their chunks: the
     term rows, then every row left once a count finds no term row of the versions. A
     term row carries no writer, so the chunk row is what an erasure of the writer and its
     census find a chunk's words by, and it stays while one of them is stored. The second
     delete names both kinds of row: a chunk of the versions written after the count has
     its term rows in no earlier delete. The term rows' delete is waited for on every
-    replica, since the count reads it back; the second is not: no caller reads it back."""
+    replica, since the count reads it back; the second is not: no caller reads it back.
+    False when term rows stayed, so their chunk rows did."""
     if not versions:
-        return
+        return True
     ch = ch or _default_client()
     row = await ch.query_one(
         f"SELECT {_VERSION_IDS} AS ids",
         params={"ns": namespace, "rows": [(u, int(v)) for u, v in versions]},
     )
-    await delete_version_ids(org, namespace, [int(i) for i in row["ids"]] if row else [], ch=ch)
+    return await delete_version_ids(
+        org, namespace, [int(i) for i in row["ids"]] if row else [], ch=ch
+    )
 
 
 async def delete_version_ids(

@@ -1774,11 +1774,13 @@ the rows found do not decide a full page and the last window was full, the next 
 is read after the last id of the one before, by keyset on
 `(score bits, version_id, chunk_idx)`, twice as large each time. A search reads five
 windows at most, `62 × top_k` ids. Past that the page is returned short and
-`loom.knowledge.lexical_page_short` counts it. The retired-version purge and a retention
-delete chunks and leave their postings, so the ids of those versions are ranked and
-skipped until the [postings fill](#postings) removes them: at most 500 versions of a
-namespace every two minutes, and 1,000 a pass over the deployment. The text ranking is
-never sent for a namespace ranked from postings.
+`loom.knowledge.lexical_page_short` counts it. The retired-version purge removes the
+postings of the versions it deletes before their retirement rows
+([deletes and mutations](#deletes-and-mutations)), so a purged version is never ranked.
+A retention that drops chunks and a build that predates the table leave postings: the
+ids of those versions are ranked and skipped until the [postings fill](#postings)
+removes them, at most 500 versions of a namespace every two minutes, and 1,000 a pass
+over the deployment. The text ranking is never sent for a namespace ranked from postings.
 
 **Which ranking.** A namespace is ranked from postings when its `terms` row says
 `complete` ([state](#postings)), as the process's 30 s cache of the org's state holds
@@ -1918,7 +1920,7 @@ does not read `chunks` and `chunk_terms` at one instant, so a chunk written duri
 read can show its postings and not its chunk. The deletes are those of
 `delete_version_ids`, term rows first. A pass sends at most four of them, and none
 while a mutation of the table is unfinished. This is how the postings leave of chunks
-that the retired-version purge, a retention or a build without the table deleted.
+that a retention dropped or a build that deletes no posting removed.
 
 A `terms_reset` row newer than the one the `terms` row names asks for the namespace's
 postings again. The pass that reads it writes `filling` and nothing else. A pass at
@@ -1988,8 +1990,8 @@ instance transfer's stored bundle and older versions.
   `knowledge.restore` that lands between the two reads: it stamps the document's row
   with its clock, removes the supersession rows of the delete it undoes and then
   writes the row, so the version the walk read as retired is live under a row stamped
-  inside that time. For the rest it runs two lightweight deletes with the same
-  predicate, each waiting for every replica (`lightweight_deletes_sync = 2`):
+  inside that time. For the rest it runs a lightweight delete of their chunks, waiting
+  for every replica (`lightweight_deletes_sync = 2`):
 
   ```sql
   DELETE FROM loom.chunks
@@ -1997,17 +1999,31 @@ instance transfer's stored bundle and older versions.
     AND (embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}
   ```
 
-  then the same on `loom.chunk_supersessions`. Chunks go first: a supersession row
-  removed while its chunks are readable would make them live through
-  [the live-chunk predicate](#the-live-chunk-predicate). A pass that stops between the
-  two leaves supersession rows that name no chunk, and a later pass reads and removes
-  them. The predicate names the embedding model, so a version stored under another model
-  at the same address stays. A list of addresses or versions is cut to 64 KiB a
-  statement.
+  then deletes the postings of the same versions (Postings, below), then runs the same
+  delete on `loom.chunk_supersessions`. Chunks go first: a supersession row removed
+  while its chunks are readable would make them live through
+  [the live-chunk predicate](#the-live-chunk-predicate). The supersession rows go last:
+  the [postings ranking](#rank-then-read-rows) leaves out the versions the table lists,
+  so a version whose postings are stored is not ranked while its row is. A pass that
+  stops between two of the statements leaves the supersession rows, and a later pass
+  reads them and sends the three deletes again. When term rows of a part's versions
+  are stored after their delete, the part's supersession rows stay as well and the
+  pass record counts its versions under `postings_kept`. A namespace that holds no
+  posting, which the pass reads once a batch, is sent no delete of postings: each is a
+  mutation that visits every part of `chunk_terms`. The predicate names the
+  embedding model, so a version stored under another model at the same address stays;
+  a posting names no model, so the postings of such a version go with the first
+  model's rows, and the [postings fill](#postings) writes those of a chunk the serving
+  model still holds again at its next check. A list of addresses or versions is cut to
+  64 KiB a statement.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
-  it reads `system.mutations` and ends while a mutation of either table is unfinished.
-  It sends at most 16 delete statements to each table, across every namespace. It
+  it reads `system.mutations` and ends while a mutation of `chunks` or
+  `chunk_supersessions` is unfinished, and before its first delete while one of
+  `chunk_terms` is. After that delete the postings are left out of the read: the last
+  delete of a part's postings is not waited for, and would end the pass that sent it.
+  It sends at most 16 delete statements to `chunks` and to `chunk_supersessions`, and
+  twice as many to `chunk_terms`, across every namespace. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes
   were sent, kept on the pass's `worker_status` row, and the start of the table once the
   walk is done. After a pass that stopped at its delete statements or its deadline, the
@@ -2067,9 +2083,11 @@ instance transfer's stored bundle and older versions.
   its residue and run the step again, and the table is in `LIGHTWEIGHT_PURGE_TABLES`, so
   `erasure_reclaim` applies its deleted mask. `knowledge.delete` retires a version
   without removing its chunk rows, and the version's postings stay with them. The
-  retired-version purge and a retention that drops chunks delete no posting: the
-  [postings fill](#postings) removes the postings of such a chunk at its next check,
-  once two reads 120 s apart find the version without a chunk. The `chunk_terms.erase`
+  retired-version purge deletes the postings of its versions by the same statements,
+  after their chunks and before their supersession rows. A retention that drops chunks
+  deletes no posting: the [postings fill](#postings) removes the postings of such a
+  chunk at its next check, once two reads 120 s apart find the version without a chunk.
+  The `chunk_terms.erase`
   step waits out a fill statement that started less than 130 s before it.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The

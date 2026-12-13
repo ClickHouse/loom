@@ -4315,7 +4315,8 @@ full stop covers it.
      0 each retry of an N-1 insert stores the chunk's postings again: rows of one key,
      which a merge makes one. `version_id` is a materialized column no writer names, so
      N-1's supersession rows carry it. N-1 deletes no posting. The chunks its
-     `delete_versions` removes and the scope of an erasure it runs keep their postings,
+     `delete_versions` and its retired-version purge remove and the scope of an erasure
+     it runs keep their postings,
      the words of the text and their counts; its saga and its census do not know the
      table, so the saga still records `completed` (rule 14), and
      `loom erasure-re-verify` does not reach the table. N-1's search reads no posting.
@@ -4331,7 +4332,9 @@ full stop covers it.
      once when a process below migration 204 has sent a heartbeat since the namespace's
      last check (`instances.read_below`, which counts stopped processes too): the
      check reads the versions whose postings are stored and whose chunks are gone or
-     stamped, and deletes their postings once a second read 120 s later agrees. An
+     stamped, and deletes their postings once a second read 120 s later agrees. N's
+     retired-version purge deletes the postings of its versions after their chunks and
+     before their supersession rows, so only N-1's purge leaves postings to that check. An
      erasure N runs over their namespace or their writer removes them as well. N
      deletes a chunk row only once a count finds no term row of its chunk, in
      a delete that names every row of that chunk, and N-1 deletes neither kind, so that
@@ -4347,6 +4350,7 @@ full stop covers it.
      filling the table, N-1 deletes nothing from it, and the `terms` rows stay unread.
      `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
      `tests/unit/test_chunk_terms_writes.py` the order of N's deletes,
+     `tests/unit/test_retired_purge_postings.py` N's purge,
      `tests/integration/test_chunk_terms_worker_ch.py` the check after a delete that
      removed no posting, and the mixed-version gate does not check this rule.
 

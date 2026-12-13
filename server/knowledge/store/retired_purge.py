@@ -1,7 +1,8 @@
 """The statements of the retired-version purge (`server/knowledge/workers/retired_purge.py`):
 the keyset walk over `loom.chunk_supersessions`, which of a batch's documents may lose
-their retired versions, the two deletes, and the read that ends a pass while a mutation
-of either table is unfinished.
+their retired versions, the deletes of their chunks, their postings and their retirement
+rows, whether a namespace holds a posting, and the read that ends a pass while a mutation
+of one of those tables is unfinished.
 
 The walk names no org: it is the worker's own, over every namespace, a page at a time
 in the table's sort order. Every other statement binds the org and the namespace of
@@ -15,6 +16,7 @@ from datetime import datetime
 
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient
+from server.knowledge.store import chunk_terms
 
 # A retired version's key in the side table: (org, namespace, embedding model, address,
 # ingestion stamp). The walk's cursor is the last key it read.
@@ -58,6 +60,18 @@ _OF_VERSIONS = (
 _DELETE_SETTINGS = {"lightweight_deletes_sync": 2}
 
 PURGED_TABLES = ("loom.chunks", "loom.chunk_supersessions")
+# The postings of loom.chunks. Its last delete of a part is not waited for
+# (`chunk_terms.delete_versions`), so a pass counts its mutations before its first
+# delete alone: later, the unfinished one is its own.
+POSTINGS_TABLE = "loom.chunk_terms"
+# One row when the namespace holds a posting: a read of the first granule of its key range.
+_HOLDS_POSTINGS = """
+SELECT count() AS n FROM (
+    SELECT 1 FROM loom.chunk_terms
+    WHERE org = {org:String} AND namespace = {namespace:String}
+    LIMIT 1
+)
+"""
 _UNFINISHED = """
 SELECT count() AS n FROM system.mutations
 WHERE database = {db:String} AND table IN {tables:Array(String)} AND is_done = 0
@@ -109,11 +123,32 @@ async def delete_chunks(
     )
 
 
+async def holds_postings(ch: _CHClient, org: str, namespace: str) -> bool:
+    """Whether the namespace holds a posting. A pass sends the postings' deletes only
+    when it does: each is a mutation that visits every part of `loom.chunk_terms`."""
+    row = await ch.query_one(_HOLDS_POSTINGS, {"org": org, "namespace": namespace})
+    return bool(int((row or {}).get("n") or 0))
+
+
+async def delete_postings(
+    ch: _CHClient, org: str, namespace: str, versions: Sequence[Version]
+) -> bool:
+    """Delete the postings of these versions, whose chunks `delete_chunks` masked first.
+    A posting names no model: `chunk_terms.delete_versions` takes each version's address
+    and stamp. False when term rows stayed (a chunk of the versions was written after
+    their delete), so their chunk rows did."""
+    return await chunk_terms.delete_versions(
+        org, namespace, [(uri, version) for _model, uri, version in versions], ch=ch
+    )
+
+
 async def delete_supersessions(
     ch: _CHClient, org: str, namespace: str, versions: Sequence[Version]
 ) -> None:
     """Remove the retirement rows of these versions, whose chunks `delete_chunks` masked
-    first: a retirement row removed while its chunks are readable makes them live."""
+    and whose postings `delete_postings` removed first: a retirement row removed while
+    its chunks are readable makes them live, and one removed while its postings are
+    stored has the lexical leg rank a version that has no row."""
     await ch.execute(
         f"DELETE FROM loom.chunk_supersessions {_OF_VERSIONS}",
         params={"org": org, "namespace": namespace, "rows": [tuple(v) for v in versions]},
@@ -121,11 +156,11 @@ async def delete_supersessions(
     )
 
 
-async def unfinished_mutations(ch: _CHClient) -> int:
-    """How many mutations of `loom.chunks` and `loom.chunk_supersessions` are unfinished:
-    an erasure's, a reclaim's, or a delete of this purge that a replica has yet to apply."""
+async def unfinished_mutations(ch: _CHClient, *, postings: bool = True) -> int:
+    """How many mutations of `loom.chunks` and `loom.chunk_supersessions`, and with
+    `postings` of `loom.chunk_terms`, are unfinished: an erasure's, a reclaim's, the
+    postings fill's, or a delete of this purge that a replica has yet to apply."""
+    tables = (*PURGED_TABLES, POSTINGS_TABLE) if postings else PURGED_TABLES
     db = split_table(PURGED_TABLES[0])[0]
-    row = await ch.query_one(
-        _UNFINISHED, {"db": db, "tables": [split_table(t)[1] for t in PURGED_TABLES]}
-    )
+    row = await ch.query_one(_UNFINISHED, {"db": db, "tables": [split_table(t)[1] for t in tables]})
     return int((row or {}).get("n") or 0)
