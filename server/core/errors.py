@@ -54,10 +54,12 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — a memory.search or memory.search_trace reads the whole namespace and the
-    namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
-    read_scope (own_user with user_id, own_session with session_id), user_id, session_id
-    or session_ids, or an agent under scope private."""
+    """422 — the scope is too large: a memory.search or memory.search_trace over a
+    namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use`
+    report past its latency budget. Narrow a search with read_scope (own_user with user_id,
+    own_session with session_id), user_id, session_id or session_ids, or an agent under
+    scope private; narrow a report with fewer days (since_days), one branch or one
+    client."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -172,8 +174,9 @@ class CursorNeedsOrderRecentError(ValidationError):
 
 
 class CursorOrderChangedError(ValidationError):
-    """422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start
-    again without a cursor to change the order."""
+    """422 — the `cursor` of a `knowledge.list` was issued for another order of the list:
+    under the other `order`, or by a list by time and sent with `delimiter` to list a
+    folder in path order. Start again without a cursor."""
 
     code = "CURSOR_ORDER_CHANGED"
     status_code = 422
@@ -776,14 +779,16 @@ class OverloadedError(LoomServerError):
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
-    unfinished (`retry_after_s` 60). Safe to resend on an idempotent op, or when it came
-    before the handler ran; `retry_after_s` is the wait."""
+    unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
+    another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
+    nothing was written). Safe to resend on an idempotent op, or when it came before the
+    handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 1) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class OverrideBusyError(OverloadedError):

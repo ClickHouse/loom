@@ -3,6 +3,7 @@ server.memory.api.models_<group> modules."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
@@ -10,8 +11,9 @@ import string
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import usage_counters
+from server.core import usage_counters, write_deadline
 from server.core.datetimes import naive_utc_now
+from server.core.errors import RequestDeadlineError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_scope
@@ -321,6 +323,13 @@ async def _recheck_reindexed_heads(
 # What the identity in a reindex cursor is sealed for.
 _REINDEX_POSITION = "memory.reindex position"
 
+# The keys of a reindex page's row that are not copied into its embedding row as read: the
+# version read and the page position (`created_at_s`) are not columns, and the excerpt, hash
+# and attestation are recomputed for the text embedded.
+_REINDEX_KEYS_NOT_COPIED = frozenset(
+    {"memory_version", "created_at_s", "content_excerpt", "content_sha256", "verified"}
+)
+
 
 def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
     """The bound cursor of a reindex position, its identity sealed: a cursor names no
@@ -349,18 +358,20 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     return ReindexPosition(int(at.timestamp()), agent, user, session, key)
 
 
-def _refused_text(e: Exception) -> bool:
-    """An answer that may be about one text: too long for the model by the embedder's own
-    count, or a provider 400, 403, 413 or 422 that is not about the key (a proxy in front
-    of the provider can answer one text's content 403). Anything else (a refused key, a
-    hold, an outage, a malformed answer, missing credentials) is every row's."""
+def _refused_text(e: Exception) -> str:
+    """Why `e` may be about one text, for the log, or "" when it is every row's: too long
+    for the model by the embedder's own count (its class), or the provider's status for a
+    400, 413 or 422 whose body does not name the key, or for any 403 (a proxy in front of
+    the provider can answer one text's content 403; the probe in `_page_vectors` tells an
+    account refused everything apart). Anything else (a refused key, a hold, an outage, a
+    malformed answer, missing credentials) is every row's."""
     from server.clients._http_errors import refused_key
     from server.embedding._provider import EmbedderInputTooLarge
 
+    if isinstance(e, EmbedderInputTooLarge):
+        return type(e).__name__
     status = getattr(getattr(e, "response", None), "status_code", None)
-    return isinstance(e, EmbedderInputTooLarge) or (
-        status in (400, 403, 413, 422) and not refused_key(e)
-    )
+    return str(status) if status in (400, 403, 413, 422) and not refused_key(e) else ""
 
 
 async def _page_vectors(
@@ -377,15 +388,18 @@ async def _page_vectors(
     refuses it too refuses every request (an unknown model, a parameter it does not take,
     an account without access), and that fails the call.
     Any other failure fails the call too, so the caller runs the same cursor again
-    instead of walking past rows nothing embedded."""
+    instead of walking past rows nothing embedded.
+    The embedding stops `HANDOFF_BEFORE_DEADLINE_S` before the request's write deadline,
+    as an erasure's steps do, so the page's writes still start in time: the answer is then
+    the rows decided by that point, the first ones of the page, in order. With that much
+    left or less it does not start, and the answer is empty."""
     from server.embedding._provider import EmbedderInputTooLarge
 
+    out: list[tuple[list[float], list[float]] | None] = []
     probed = False
-    reason: int | str = ""
+    reason = ""
 
-    async def vectors(
-        part: list[tuple[str, str, str]],
-    ) -> list[tuple[list[float], list[float]] | None]:
+    async def vectors(part: list[tuple[str, str, str]]) -> None:
         nonlocal probed, reason
         keyed = [i for i, (_e, _t, key) in enumerate(part) if key]
         try:
@@ -393,22 +407,39 @@ async def _page_vectors(
                 embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed]
             )
         except Exception as e:  # only a refused text is split out; anything else fails the call
-            if not _refused_text(e):
+            if not (why := _refused_text(e)):
                 raise
-            status = getattr(getattr(e, "response", None), "status_code", None)
-            reason = reason or status or type(e).__name__
+            reason = reason or why
             if not probed and not isinstance(e, EmbedderInputTooLarge):
                 probed = True
                 word = "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
                 await document_vectors(embedder, [word])
             if len(part) == 1:
-                return [None]
+                out.append(None)
+                return
             half = len(part) // 2
-            return await vectors(part[:half]) + await vectors(part[half:])
+            await vectors(part[:half])
+            await vectors(part[half:])
+            return
         key_vecs = {i: got[len(part) + j] for j, i in enumerate(keyed)}
-        return [(got[i], key_vecs.get(i, [])) for i in range(len(part))]
+        out.extend((got[i], key_vecs.get(i, [])) for i in range(len(part)))
 
-    out = await vectors(texts)
+    left = write_deadline.left_s()
+    handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
+    if left is not None and left <= handoff:
+        return out  # not started: no embedder call, whose answer could start a late write
+    stop = asyncio.timeout(None if left is None else left - handoff)
+    try:
+        async with stop:
+            await vectors(texts)
+    except TimeoutError:
+        if not stop.expired():
+            raise  # the provider's own timeout fails the call
+        log.warning(
+            "memory.reindex: the write deadline ended the page after %d of %d rows",
+            len(out),
+            len(texts),
+        )
     if left_out := out.count(None):
         log.warning("memory.reindex: %d of %d rows left out (%s)", left_out, len(texts), reason)
     return out
@@ -448,6 +479,14 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
 
     texts = [_reindex_texts(r) for r in rows]
     paired = await _page_vectors(embedder, texts)
+    if not paired:
+        raise RequestDeadlineError(
+            "memory.reindex decided no memory before the request's write deadline; "
+            "retry it, with a smaller limit if it fails again"
+        )
+    if len(paired) < len(rows):  # the deadline ended the page: the next call goes on from here
+        rows, texts = rows[: len(paired)], texts[: len(paired)]
+        next_cursor = _reindex_cursor(ReindexPosition.of(rows[-1]), scope)
     embedded = [(r, t, v) for r, t, v in zip(rows, texts, paired, strict=True) if v is not None]
 
     # The embedding row mirrors its memory row (status, validity, provenance,
@@ -462,11 +501,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
-                **{
-                    k: v
-                    for k, v in r.items()
-                    if k not in ("memory_version", "content_excerpt", "content_sha256", "verified")
-                },
+                **{k: v for k, v in r.items() if k not in _REINDEX_KEYS_NOT_COPIED},
                 content_sha256=canonical_hash,
                 verified=int(
                     bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash

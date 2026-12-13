@@ -153,7 +153,7 @@ describe("RepairsPanel", () => {
     );
     // A run that sent a cursor and found nothing below it reached the oldest memory.
     await userEvent.click(reembed);
-    await waitFor(() => expect(api.reembedMemories).toHaveBeenCalledTimes(5));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Re-embedded 2 with m; run it again for the rest", "ok"));
     await userEvent.click(reembed);
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(

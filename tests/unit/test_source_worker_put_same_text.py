@@ -20,6 +20,7 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.store import documents as documents_repo
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 

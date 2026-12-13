@@ -696,8 +696,6 @@ async def test_coverage_lists_text_languages_by_display_name(
 async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_parses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.index import ingest_parse
-
     text_exts = [
         {"ext": ".cs", "files": 7},
         {"ext": ".kt", "files": 3},
@@ -705,9 +703,9 @@ async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_par
         {"ext": ".swift", "files": 3},
         {"ext": ".scala", "files": 2},
     ]
-    # this build reads C# and Kotlin: their text rows predate the lanes, and the step
-    # re-reads them; it has no Swift lane, so the Swift files are a text-only language like
-    # any other
+    # this build reads C#, Kotlin and Swift: their text rows predate the lanes, and the
+    # step re-reads them; it has no Scala lane, so the Scala files are a text-only language
+    # like any other
     out = await _coverage_with(monkeypatch, text_exts=text_exts)
     csharp, kotlin, swift, scala = out.text_languages
     assert (csharp.name, csharp.extensions, csharp.files) == ("C# (not re-read yet)", [".cs"], 7)
@@ -720,15 +718,9 @@ async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_par
         4,
     )
     assert kotlin.next_step.endswith("--languages kotlin --embed")
-    assert [(t.name, t.files, t.next_step) for t in (swift, scala)] == [
-        ("Swift", 3, ""),
-        ("Scala", 2, ""),
-    ]
-    # a build with the Swift lane names its rows the same way
-    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS | {"swift"})
-    out = await _coverage_with(monkeypatch, text_exts=text_exts)
-    assert out.text_languages[2].name == "Swift (not re-read yet)"
-    assert out.text_languages[2].next_step.endswith("--languages swift --embed")
+    assert (swift.name, swift.files) == ("Swift (not re-read yet)", 3)
+    assert swift.next_step.endswith("--languages swift --embed")
+    assert (scala.name, scala.files, scala.next_step) == ("Scala", 2, "")
 
 
 @pytest.mark.asyncio

@@ -2309,7 +2309,12 @@ not posted, the newest reminder with a link to its task, and a link to the Stewa
 tab), **Needs a second look**
 (facts with an open report that they are incorrect or outdated, facts reported harmful,
 and facts relied on by runs graded fail; a reported fact's count links to its report in
-the Reports tab, or to its reports there when it has several; under the facts, the
+the Reports tab, or to its reports there when it has several; under a reported fact's
+reason one line says where the newest correction on its report stands, such as
+"Correction prepared", with **Open the correction**, which opens it in the Corrections
+tab, and a fact no shared document covers says to add one and carries no link
+([where a correction shows](../architecture/curator.md#where-a-correction-shows)); when
+the corrections could not be read the card says so under the list; under the facts, the
 reported documents the namespace holds, each opening on the Knowledge page with a link
 to its reports, and one line with the open reports of each kind, when the oldest was
 filed, a link to the Reports tab and how many reported items are not listed; reports
@@ -2343,7 +2348,9 @@ namespace, each with what it is needed for (a pass, model opinions or a draftabl
 question) and who can change it: an operator of the deployment, an org admin or a
 namespace admin. It shows when the newest pass ran and how it ended and, for a pass that
 asked a model, how that ended, the calls it made, what they cost and what the curator
-spent in 24 hours against its share of the namespace's daily cost cap. **Pass history**
+spent in 24 hours against its share of the namespace's daily cost cap. For a pass that
+took up reported facts, a **Corrections:** line counts how each ended, such as "A
+correction was prepared (2)". **Pass history**
 opens the [Runs page](runs.md#curator-passes) on the curator's passes. Every role sees the tab: below admin it shows when the newest
 pass ran and how it ended, and names the role the report needs.
 On a deployment whose server does not serve the report, the tab says in one line that the

@@ -8,7 +8,6 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   acceptResolverSuggestions,
-  countReview,
   type ResolverAcceptItem,
   type ResolverAcceptResult,
   listConflicts,
@@ -73,7 +72,7 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { sharedHasAutoResolved, sharedSkillDraftCount } from "../../lib/sharedReads";
+import { sharedHasAutoResolved, sharedReviewCount, sharedSkillDraftCount } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import { PageContainer } from "../../layout/PageContainer";
 
@@ -730,7 +729,8 @@ function ConflictsPanel({
       if (rowsOnlyReload.current === reload) return;
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
-      countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true, signal })
+      // Shared with the sidebar's badge, which takes this count instead of asking again.
+      sharedReviewCount({ org: identity.org, namespace: identity.namespace }, true)
         .then((r) => {
           if (!live()) return;
           if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
@@ -779,7 +779,7 @@ function ConflictsPanel({
     const request = ++countRefresh.current;
     const countHere = { taken: 0, stale: false };
     countsOut.current.add(countHere);
-    const fresh = countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true });
+    const fresh = sharedReviewCount({ org: identity.org, namespace: identity.namespace }, true);
     // The sidebar badge counts fresh after a decision.
     useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
     fresh

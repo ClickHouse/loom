@@ -479,8 +479,11 @@ describe("Sidebar admin drawer", () => {
       act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
       await painted();
       const [minute] = intervals.mock.calls.filter(([, ms]) => ms === 60_000).pop() ?? [];
+      // A minute later: the count the decision's read shared has expired.
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
       act(() => (minute as () => void)());
       await painted();
+      now.mockRestore();
       const id = { org: "dev", namespace: "team-a" };
       expect(vi.mocked(countReview).mock.calls).toEqual([
         [id, { fresh: false }],
@@ -529,8 +532,11 @@ describe("Sidebar admin drawer", () => {
     act(() => useStore.setState((s) => ({ whoami: { ...(s.whoami as WhoAmI) } })));
     await painted();
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("1");
+    // A minute later: the count the last read shared has expired.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
     act(() => useStore.setState((s) => ({ whoami: { ...(s.whoami as WhoAmI) } })));
     await painted();
+    now.mockRestore();
     const id = { org: "dev", namespace: "team-a" };
     expect(vi.mocked(countReview).mock.calls).toEqual([
       [id, { fresh: false }],

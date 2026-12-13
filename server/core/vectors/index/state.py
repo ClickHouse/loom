@@ -47,6 +47,7 @@ import logging
 import time
 from collections.abc import Sequence
 from contextlib import nullcontext
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from server.core import instances
@@ -494,12 +495,23 @@ async def write_size(
 # --- The cached state of an org ---
 
 
-class _State(NamedTuple):
+@dataclass(frozen=True)
+class _State:
     """What one read of an org's state holds."""
 
     rows: list[dict[str, Any]]
     indexed: frozenset[str]  # the namespaces whose method is `hnsw`
     width: int  # the declared index's vector width; 0 with no such namespace or index
+
+    @functools.cached_property
+    def values(self) -> dict[tuple[str, str], str]:
+        """The value of each `(namespace, slot)`, built at the first lookup of this
+        read: a caller on a request's path asks for its own namespaces and walks no
+        row of the org."""
+        return {
+            (str(r.get("namespace") or ""), str(r.get("slot") or "")): str(r.get("value") or "")
+            for r in self.rows
+        }
 
 
 class Verified(NamedTuple):
@@ -585,6 +597,14 @@ async def state_rows(
     them now, for a caller that acts on a namespace having no index."""
     state = await _state(spec, org, fresh=fresh)
     return None if state is None else state.rows
+
+
+async def slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str] | None:
+    """The value of each `(namespace, slot)` of `org`'s state, built once for the read
+    that is kept; None when the state cannot be read, which no caller may take for a
+    state that turns anything on."""
+    state = await _state(spec, org)
+    return None if state is None else state.values
 
 
 async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:

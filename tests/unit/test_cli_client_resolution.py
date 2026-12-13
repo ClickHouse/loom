@@ -196,8 +196,15 @@ def test_every_command_that_needs_a_token_refuses_an_agent_without_one(
     ns = argparse.Namespace(
         token=None, server_url="https://loom.example", base_url="https://loom.example"
     )
-    for run in (shell._cmd_memory_search, shell._cmd_ingest_transcript, demo._cmd_demo):
-        assert run(ns) == 2
+    # ingest-transcript needs a token only to write (--apply): its default dry run reads
+    # this machine's session records alone (test_cli_ingest_sessions).
+    apply = argparse.Namespace(**vars(ns), dry_run=False)
+    for run, args in (
+        (shell._cmd_memory_search, ns),
+        (shell._cmd_ingest_transcript, apply),
+        (demo._cmd_demo, ns),
+    ):
+        assert run(args) == 2
         assert "agent mode" in capsys.readouterr().err
     with pytest.raises(SystemExit) as err:
         okf._resolve_token(ns)

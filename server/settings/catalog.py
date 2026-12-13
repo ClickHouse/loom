@@ -7030,6 +7030,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "blacklist.remove": 80,
     "blacklist.sweep": 5000,
     "calibration.get": 60,
+    # The scope's activity read, then 7 to 9 report statements at once on 4 threads each,
+    # cut at what is left of this budget (422 SCOPE_TOO_LARGE); a cache hit is ~ms.
+    "code.agent_use": 3000,
     # Cache hits are ~ms; a synthesis miss pays retrieval + one LLM call.
     "code.ask": 8000,
     # two bounded tracker reads + ≤ 9 ledger reads gathered, then ≤ 8 presence
@@ -7068,7 +7071,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # a miss: the tree read (code_files), then the edge read (code_edges) and the callee
     # path read (code_symbols) together (module), or the callers and callees walks
     # gathered (calls); a hit: all_state, then the process cache, else one keyed
-    # code_commit_cache read
+    # code_commit_cache read. A service diagram's miss: the group's authorization, one
+    # state read of every member (two when the reply is kept), then the provider read and
+    # the consumer read of the contract edges, each two statements side by side, with the
+    # fold of the provider keys between them. 300 uncached calls on a 16-member group at
+    # the reads' row bounds (3,000 routes and 3,000 IDL definitions a member, 5,000
+    # consumer counts a statement) measured p99 1,142 ms, about 600 ms of it the key fold,
+    # and each statement's p99 at most 82 ms, reading at most 96,256 rows.
     "code.diagram": 2500,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
@@ -7209,7 +7218,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # ranges of the stored opinions and the cut texts. Filing adds the namespace's
     # lease, two sequential reads, one insert and the audit row.
     "curator.opinions_request": 1000,
-    # Up to twenty-four reads, and one more for each further slice of a list of ids or
+    # Up to twenty-five reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links
     # and a tag read over the namespace's rows, beside the namespace-wide facts that cite
@@ -7220,7 +7229,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # of the ids are not pinned and the served days of the facts listed for their
     # readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
-    # the revisions and hashed values of the facts the lists show. In every mode, three
+    # the revisions and hashed values of the facts the lists show, beside the newest
+    # correction on each listed report when a reported fact is listed. In every mode, three
     # more: the namespace's last 100 pass rows and its last 100 request rows, which hold
     # the stored opinions, and one count over the namespace's decided drafts; a
     # namespace with stored opinions adds one read of the audit log for each slice of
@@ -7288,7 +7298,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "instance.transfer.delete": 200,
     "instance.bundle.put_part": 2000,
     "instance.bundle.get_part": 2000,
-    "knowledge.add": 50,
+    # The source's claim (three Keeper round trips) and the head read again under it add
+    # about 30 ms, 65 ms at p99, on a single-node ClickHouse
+    # (tests/integration/test_source_claim_cost.py); the same holds for upsert and delete.
+    "knowledge.add": 115,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
@@ -7309,7 +7322,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.dataset_approve": 30000,
     "knowledge.dedup_list": 400,
     "knowledge.dedup_resolve": 400,
-    "knowledge.delete": 100,
+    # + the source's claim, as knowledge.add's.
+    "knowledge.delete": 165,
     # At most 50 documents, four at a time, in server/knowledge/app/move.py: the clock once
     # a call, then per document about 30 statements (the erasure ledger for both namespaces
     # twice, its claim in both namespaces, not waited for, its rows by (org, namespace,
@@ -7472,11 +7486,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.update": 60000,
     # One LLM call per window plus the reduce; bounded by max_windows.
     "knowledge.synthesize": 60000,
-    # A read and an insert; an ingested document's edit also takes the source's claim
-    # (its lease statements, waiting up to 10 s for another write), reads the document
-    # again and its datasets' catalog (FINAL), and inserts their rows at the new version.
+    # A read, the source's claim (its lease statements, waiting up to 10 s for another
+    # write), the document read again under it and an insert; an ingested document's edit
+    # also reads its datasets' catalog (FINAL) and inserts their rows at the new version.
     "knowledge.update_metadata": 400,
-    "knowledge.upsert": 100,
+    # + the source's claim and the head read under it, as knowledge.add's.
+    "knowledge.upsert": 165,
     "learnings.list": 80,
     "learnings.quality": 120,
     "learnings.review": 150,
@@ -7987,6 +8002,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
+    # then up to 500 keyed rows and their chunk counts. Not measured.
+    "knowledge.list": {"directory": 300},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.

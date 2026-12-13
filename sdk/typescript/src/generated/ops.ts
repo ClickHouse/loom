@@ -218,6 +218,127 @@ export interface CalibrationGetOutput {
   distractor_p90?: number;
   similar_pairs_n?: number;
   distractor_pairs_n?: number;
+  instruction_close_threshold?: number;
+  rule_paraphrase_p10?: number;
+  rule_distractor_p90?: number;
+}
+
+export interface CodeAgentUseInput {
+  org?: string;
+  /** Any branch namespace of the repository; the report covers every indexed branch of it. */
+  namespace?: string;
+  /** One branch namespace of that repository, to report it alone. */
+  branch?: string;
+  /** A repository group to report, exclusive with namespace; with neither, every repository you can read. */
+  repo_group?: string;
+  /** Days back from now the report covers. */
+  since_days?: number;
+  /** Report one client id only. */
+  client?: string;
+}
+
+export interface AgentUseRow {
+  /** The repository's label; '' on a totals row. */
+  repo: string;
+  /** The branch namespaces the row covers. */
+  namespaces: string[];
+  client: string;
+  /** The ISO week's Monday, UTC; `since` on a totals row. */
+  week: string; // date
+  /** Local reads and searches a code hook checked. */
+  checked: number;
+  /** answered + no_full_answer. */
+  eligible: number;
+  answered: number;
+  ran_locally: number;
+  no_full_answer: number;
+  /** Calls recorded and never judged. */
+  observed: number;
+  ran_locally_reasons: ReasonCount[];
+  no_full_answer_reasons: ReasonCount[];
+  outcomes: Outcomes;
+  answered_of_eligible: Ratio;
+  answered_of_checked: Ratio;
+  re_ran_or_worked_around: Ratio;
+  /** null: not measured for this client. */
+  tokens_saved_net: number | null;
+  sessions: number;
+  mcp: McpUse;
+  /** Direct calls of code.rename_plan, code.diagram and code.read with prefix. */
+  new_ops: Record<string, number>;
+}
+
+export interface ReasonCount {
+  reason: string;
+  count: number;
+  /** Estimated tokens of the local results. */
+  tokens?: number;
+}
+
+export interface Outcomes {
+  followed?: number;
+  re_ran?: number;
+  worked_around?: number;
+  none?: number;
+}
+
+export interface Ratio {
+  num: number;
+  /** 0 when there is no rate. */
+  den: number;
+}
+
+export interface McpUse {
+  calls?: number;
+  sessions?: number;
+  abstained?: number;
+  /** Answers a local read of a returned path followed. */
+  followed?: number;
+  /** Answers a grep followed after the index abstained. */
+  fell_back?: number;
+  /** Calls that named no session. */
+  unattributed_calls?: number;
+}
+
+export interface TopPath {
+  namespace: string;
+  path: string;
+  answers: number;
+  re_ran: number;
+  worked_around: number;
+}
+
+export interface AgentUseNote {
+  /** One of NOTE_CODES. */
+  code: string;
+  client?: string;
+  text: string;
+  detail?: Record<string, string>;
+}
+
+export interface CodeAgentUseOutput {
+  /** One sentence on the report, or why it is empty. */
+  summary: string;
+  /** The form of the request's scope: one repository, a group, or all. */
+  scope: "repository" | "repo_group" | "readable";
+  /** The first day the report covers, UTC. */
+  since: string; // date
+  /** The day of the scope's first hook event in the window; null with none. */
+  first_event: string | null;
+  /** One per repository, client and week with any activity. */
+  rows: AgentUseRow[];
+  /** One per client: its rows' counts summed, and its sessions counted once across repositories and weeks. */
+  totals: AgentUseRow[];
+  /** Up to 20 answered paths agents re-ran or worked around most. */
+  top_paths: TopPath[];
+  /** Whose sessions the scope shows the caller: everyone's to a maintainer of every repository in it, else the caller's own. */
+  sessions_visible: "all" | "own";
+  /** Why rows is empty; '' when it is not. */
+  empty_reason?: string;
+  /** What the counts leave out, and the next step. */
+  notes?: AgentUseNote[];
+  /** How the token estimate is computed. */
+  method: string;
 }
 
 export interface CodeAskInput {
@@ -885,8 +1006,8 @@ export interface CodeDiagramInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** module: directories and the calls between them; calls: a symbol's callers and callees. */
-  kind: "module" | "calls";
+  /** module: directories and the calls between them; calls: a symbol's callers and callees; service: a repository group's repositories and the contract edges between */
+  kind: "module" | "calls" | "service";
   /** module: the directory prefix to draw; '' (default) is the repository root. */
   prefix?: string;
   /** module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). */
@@ -897,6 +1018,8 @@ export interface CodeDiagramInput {
   symbol_id?: string;
   /** calls: which side of the symbol to walk (default both). */
   direction?: "callers" | "callees" | "both";
+  /** service: the repository group to draw (code.repo_group.list names them); a namespace the request names must be one of its members, and is highlighted. */
+  repo_group?: string;
   /** The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. */
   max_nodes?: number;
   /** The most edges drawn (default 120). */
@@ -3446,6 +3569,7 @@ export interface CuratorFlagged {
   partial?: CuratorCode | null;
   citing_unavailable?: string;
   reports?: CuratorReports | null;
+  corrections_unavailable?: boolean;
 }
 
 export interface CuratorFinding {
@@ -3458,6 +3582,7 @@ export interface CuratorFinding {
   sessions?: number | null;
   ref?: string;
   apply?: TuneApply | null;
+  correction?: CuratorCorrectionLink | null;
 }
 
 export interface TuneApply {
@@ -3467,6 +3592,14 @@ export interface TuneApply {
   args_complete?: boolean;
   required_role: string;
   guard: string;
+}
+
+export interface CuratorCorrectionLink {
+  correction_id: string;
+  state: string;
+  result?: string;
+  plan_state?: string;
+  by_curator?: boolean;
 }
 
 export interface CuratorCode {
@@ -4614,9 +4747,23 @@ export interface KnowledgeAddInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  expected_revision?: number | null;
+}
+
+export interface DocumentCurrent {
+  revision: number;
+  content_sha256: string;
+  actor: string;
+  written_at: string | null;
 }
 
 export interface KnowledgeAddOutput {
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
+  current?: DocumentCurrent | null;
+  note?: string;
   doc_id: string;
   chunks_created: number;
   embedding_model: string;
@@ -4634,6 +4781,7 @@ export interface KnowledgeBulkEntry {
   metadata?: Record<string, unknown>;
   source_link?: string | null;
   source_modified_at?: string | null;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -4663,10 +4811,26 @@ export interface DocumentChecksHeld {
   content_sha256?: string;
 }
 
+export interface KnowledgeBulkEntryOutcome {
+  source_uri: string;
+  outcome: "published" | "unchanged" | "conflict" | "refused";
+  revision: number;
+  written: boolean;
+  conflict?: boolean;
+  current?: DocumentCurrent | null;
+  refused?: KnowledgeEntryRefusal | null;
+}
+
+export interface KnowledgeEntryRefusal {
+  code: string;
+  reason?: string;
+}
+
 export interface KnowledgeBulkAddOutput {
   written: KnowledgeBulkEntryResult[];
   unchanged?: string[];
   skipped_checks_required?: DocumentChecksHeld[];
+  outcomes?: KnowledgeBulkEntryOutcome[] | null;
   embedding_model: string;
   embedding_dim: number;
 }
@@ -5291,9 +5455,15 @@ export interface KnowledgeDeleteInput {
   org: string;
   namespace: string;
   source_uri: string;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeDeleteOutput {
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
+  current?: DocumentCurrent | null;
   deleted: boolean;
   chunks_tombstoned: number;
 }
@@ -5353,6 +5523,11 @@ export interface KnowledgeGapsListOutput {
   enabled?: boolean;
 }
 
+export interface LineRange {
+  start: number;
+  end: number;
+}
+
 export interface KnowledgeGetInput {
   org: string;
   namespace: string;
@@ -5360,6 +5535,7 @@ export interface KnowledgeGetInput {
   include_superseded?: boolean;
   known_as_of?: string | null;
   revision?: number | null;
+  lines?: LineRange | null;
 }
 
 export interface DocumentPassage {
@@ -5375,6 +5551,7 @@ export interface KnowledgeGetOutput {
   source_uri: string;
   title?: string | null;
   content?: string | null;
+  line_count?: number | null;
   tags?: string[] | null;
   metadata?: Record<string, unknown> | null;
   ingested_at?: string | null;
@@ -5740,6 +5917,7 @@ export interface KnowledgeListInput {
   order?: "ingested" | "recent";
   limit?: number;
   cursor?: string | null;
+  delimiter?: "/" | null;
   fields?: string[] | null;
 }
 
@@ -5761,8 +5939,15 @@ export interface KnowledgeListEntry {
   source_modified_at?: string | null;
 }
 
+export interface DirectoryPrefix {
+  namespace: string;
+  prefix: string;
+  documents: number;
+}
+
 export interface KnowledgeListOutput {
   rows: KnowledgeListEntry[];
+  prefixes?: DirectoryPrefix[];
   next_cursor?: string | null;
 }
 
@@ -7834,9 +8019,15 @@ export interface KnowledgeUpdateMetadataInput {
   description?: string | null;
   tags?: string[] | null;
   reindex?: boolean;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeUpdateMetadataOutput {
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
+  current?: DocumentCurrent | null;
   updated: boolean;
   title?: string;
   description?: string;
@@ -7861,9 +8052,16 @@ export interface KnowledgeUpsertInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeUpsertOutput {
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
+  current?: DocumentCurrent | null;
+  note?: string;
   doc_id: string;
   chunks_created: number;
   chunks_superseded: number;
@@ -10724,6 +10922,9 @@ export interface MemoryProposal {
   replaces_total?: number;
   flagged_total?: number;
   expiring?: boolean;
+  said_by?: "" | "user" | "assistant" | "mixed";
+  stage?: "" | "decided" | "undecided";
+  label?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -10771,6 +10972,7 @@ export interface MemoryProposalsOutput {
   expiring_3d?: number;
   corrected_7d?: number;
   capture_ttl_days?: number;
+  legend?: string;
 }
 
 export interface MemoryProvenanceInput {
@@ -15796,6 +15998,8 @@ export interface OpSpec {
   readonly timeFields?: readonly string[];
   /** The answer field that holds the coverage block of an answer for another time. */
   readonly coverageField?: string;
+  /** Request fields a client checks were applied, each with the answer field that proves it (`""`: `ignored_args` alone tells); `entries[].<name>` is a field of each entry. */
+  readonly appliedFields?: Readonly<Record<string, string>>;
 }
 
 export type OpName =
@@ -15808,6 +16012,7 @@ export type OpName =
   | "blacklist.remove"
   | "blacklist.sweep"
   | "calibration.get"
+  | "code.agent_use"
   | "code.ask"
   | "code.backport_gap"
   | "code.backport_gaps"
@@ -16297,6 +16502,7 @@ export interface OpMap {
   "blacklist.remove": { input: BlacklistRemoveInput; output: BlacklistRemoveOutput };
   "blacklist.sweep": { input: BlacklistSweepInput; output: BlacklistSweepOutput };
   "calibration.get": { input: CalibrationGetInput; output: CalibrationGetOutput };
+  "code.agent_use": { input: CodeAgentUseInput; output: CodeAgentUseOutput };
   "code.ask": { input: CodeAskInput; output: CodeAskOutput };
   "code.backport_gap": { input: CodeBackportGapInput; output: CodeBackportGapOutput };
   "code.backport_gaps": { input: CodeBackportGapsInput; output: CodeBackportGapsOutput };
@@ -16786,6 +16992,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "blacklist.remove", group: "blacklist", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "blacklist.sweep", group: "blacklist", method: "sweep", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "calibration.get", group: "calibration", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
+  { name: "code.agent_use", group: "code", method: "agentUse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.ask", group: "code", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "code.backport_gap", group: "code", method: "backportGap", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.backport_gaps", group: "code", method: "backportGaps", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
@@ -16931,8 +17138,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
-  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
+  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
+  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].expected_revision": "outcomes"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false },
@@ -16946,16 +17153,16 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.dedup_resolve", group: "knowledge", method: "dedupResolve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.delete", group: "knowledge", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "knowledge.delete", group: "knowledge", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: true, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage" },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"lines": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -17013,8 +17220,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
-  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
+  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },

@@ -37,7 +37,7 @@ import {
   ownShaped,
   readEntry,
   supports,
-  tokenHash,
+  tokenId,
   updateEntry,
   verb,
 } from "../lib/capture-review.mjs";
@@ -136,6 +136,10 @@ function replacesPart(proposal) {
   return `replaces: ${shown.join(", ")}${more > 0 ? ` +${more} more` : ""}`;
 }
 
+/** The words of the label the server serves, `(undecided, said=assistant)`,
+ *  without its own parentheses: the row's note is already one parenthetical. */
+const labelWords = (label) => String(label || "").replace(/^\((.*)\)$/s, "$1");
+
 /** T10: the row's one parenthetical, its parts joined by "; ". */
 function note(proposal, row, rows) {
   const ids = new Set(row.replaces.map((r) => r.id));
@@ -143,6 +147,7 @@ function note(proposal, row, rows) {
   return [
     replacesPart(proposal),
     twin ? `replaces the same memory as ${twin.n}` : "",
+    labelWords(proposal.label),
     proposal.seen_count >= 2 ? `seen ${proposal.seen_count} times` : "",
     proposal.expiring ? "dropped in 3 days" : "",
   ]
@@ -151,7 +156,8 @@ function note(proposal, row, rows) {
 }
 
 /** The saved row the next `apply` decides: its key, the hash a keep binds,
- *  the tags an edit writes and what it replaces. */
+ *  the tags an edit writes, whether a keep records the user's decision (the
+ *  assistant alone said it, or nobody decided it) and what it replaces. */
 function savedRow(proposal, n, ref) {
   return {
     n,
@@ -160,6 +166,7 @@ function savedRow(proposal, n, ref) {
     sha: proposal.content_sha256,
     id: proposal.memory_id,
     kept_tags: proposal.kept_tags || [],
+    records_decision: proposal.said_by === "assistant" || proposal.stage === "undecided",
     quote: String(proposal.value_preview || "").slice(0, QUOTE_LEN),
     replaces: (proposal.replaces || []).map((r) => ({
       id: r.memory_id,
@@ -195,7 +202,8 @@ export function buildList(page) {
     header: rows.length ? header(waiting, rows.length) : "", // only sensitive rows: their line speaks alone
     waiting,
     shown: rows.length,
-    legend: typeof page.legend === "string" ? page.legend : "",
+    // The server's legend covers its whole page; print it only above a shown row's label.
+    legend: shown.some((p) => p.label) && typeof page.legend === "string" ? page.legend : "",
     sensitive: sensitiveLine(sensitive, Number(page.capture_ttl_days) || 0),
   });
   return { out, saved: { rows, sensitive } };
@@ -457,11 +465,28 @@ async function decide(ctx, round, rows, decision, reason, consumer, decided = []
   return decided;
 }
 
+/** The rows' quotes, at most RELAY_QUOTES, then how many more. */
+function quotes(rows) {
+  const shown = rows.slice(0, RELAY_QUOTES).map((row) => `"${row.quote}…"`);
+  const more = rows.length - shown.length;
+  return `${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/** T15's keep part for the kept rows nobody had decided before: their text is
+ *  now recorded as the user's decision. */
+function decisionPart(kept) {
+  const decided = kept.filter((row) => row.records_decision);
+  if (!decided.length) return "";
+  const verb = plural(decided.length, "is now recorded as your decision", "are now recorded as your decisions");
+  return `${quotes(decided)} ${verb}`;
+}
+
 /** T15: the line the agent relays after a round. */
 export function relayLine(round, { replacing, leftServedKept, leftServedEdited }) {
   const parts = [];
   if (round.kept.length) {
     const said = [
+      decisionPart(round.kept),
       replacing ? `${replacing} ${plural(replacing, "replaces", "replace")} an older memory` : "",
       leftServedKept ? `${leftServedKept} ${plural(leftServedKept, "leaves", "leave")} an older memory served` : "",
     ].filter(Boolean);
@@ -473,11 +498,7 @@ export function relayLine(round, { replacing, leftServedKept, leftServedEdited }
       : "";
     parts.push(`edited ${round.edited.length}${said}`);
   }
-  if (round.dropped.length) {
-    const quotes = round.dropped.slice(0, RELAY_QUOTES).map((row) => `"${row.quote}…"`);
-    const more = round.dropped.length - quotes.length;
-    parts.push(`dropped ${round.dropped.length} (${quotes.join(", ")}${more > 0 ? `, and ${more} more` : ""})`);
-  }
+  if (round.dropped.length) parts.push(`dropped ${round.dropped.length} (${quotes(round.dropped)})`);
   const sentences = [parts.length ? `${capitalize(parts.join(", "))}.` : "Nothing was applied."];
   if (round.waiting.length) {
     const whys = [...new Set(round.waiting.map((w) => w.why))];
@@ -666,7 +687,7 @@ function context(env) {
     scope,
     key,
     entry: readEntry(key),
-    digest: tokenHash(token),
+    digest: tokenId(token),
     where: { org: scope.org, namespace: scope.namespace },
     post: (op, body, consumer = CONSUMER) =>
       postBoundedResult(op, { ...body, consumer }, { token, serverUrl, timeoutMs: TIMEOUT_MS }),

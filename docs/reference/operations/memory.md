@@ -1965,6 +1965,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `expiring_3d` | `int` | With count_only and mine: the waiting session memories `mine` counts that were last written before offered_before and are dropped by the expiry rule within 3 days. 0 otherwise. |
 | `corrected_7d` | `int` | With count_only, mine and corrected: the session memories `mine` covers that were deleted in this namespace in the last 7 days. 0 otherwise. |
 | `capture_ttl_days` | `int` | With mine: the deployment's memory_capture_proposal_ttl_days, the days an offered session memory waits before it is dropped. 0 otherwise. |
+| `legend` | `str` | One line explaining the labels the page's proposals carry; "" when none carries one. |
 
 ## `memory.provenance`
 
@@ -2164,7 +2165,7 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
-| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the memories it read; omit to start at the newest memory. |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the last memory it embedded or left out; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

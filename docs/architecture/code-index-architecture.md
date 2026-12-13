@@ -907,6 +907,17 @@ statements.
 - **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
   `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
   coverage envelope, on call edges, one walk per direction asked, run together.
+- **Service.** The handler authorizes the repository group (`groups.authorize`) and
+  picks the member to highlight as every group read picks the member it leads with
+  (`groups.lead_of`): the namespace the request named, which must be a member, and none
+  without one. `server/code/app/diagram/service.py` reads every member's index state in
+  one statement and folds `contract_edges` (the repository groups architecture) per
+  consumer, provider and contract kind, summing the sites of each key. The edge read
+  takes up to 20,000 (consumer, provider, kind, key) rows, the size of the provider key
+  cap, plus one: a read that returns the extra row notes
+  `code_index: contract_edges_capped`, and the reply is served but not kept. Every edge
+  is dotted and the reply is a lower bound, with tier `contract` when an edge is drawn
+  and `""` for a group with none.
 - **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
   (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
   text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
@@ -919,6 +930,14 @@ statements.
   cache before it builds at a stable head and stores the reply only when the build noted
   no degradation and the stamp read after it is unchanged; a stored reply this build
   cannot validate is drawn again.
+- **Service cache.** A service diagram spans namespaces, so it stays out of
+  `CommitCache`, whose rows are keyed by one namespace: a member's erasure would leave its
+  edges stored under another member's key. The process cache `code.diagram_service`
+  (300 seconds) keys it by the org, the group, the highlighted member, every member's
+  graph stamp and the caps, so a member that ingests is a miss. The group is authorized
+  on every call before the lookup, so a member that becomes unreadable refuses at once,
+  and a reply is stored only when the build noted no degradation and no member's stamp,
+  read again after it, moved. Another replica draws the diagram again.
 
 ## Query patterns
 
@@ -1467,6 +1486,38 @@ The hook is one policy and a thin adapter per client:
   A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
 - The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
   are pending, flushes the batch as `code.outcome` rows before the hook replies.
+
+The host decides which calls start the hook. Codex starts it before every read, search and
+shell command. Claude Code starts it before `Read` and `Grep`, and before a shell command
+one of whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
+`grep`, `rg` or `gh`: the plugin's `hooks/hooks.json` holds one handler per program, each
+the same command under a one-word `if` (`Bash(cat *)`), and any other shell command starts
+no process. The words stay single because a rule that names more than the program, such
+as `Bash(git grep *)`, also matches every command holding `$()` or backticks.
+So only Codex refuses a `git grep` or `awk` slice: under Claude Code one starts the hook
+only beside a listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
+part of a command of several parts, which is never refused. Two consequences follow:
+
+- One call can start several handlers: a command that runs two of the programs starts two,
+  and one the host cannot split into parts (a `case` block, a process substitution, a
+  heredoc with a redirect) starts all twelve, since the host then skips the `if`. Before it
+  judges, the entry creates
+  `tmpStatePath("code-call", session + "|" + tool_use_id, {ext: ".claim"})` with flag
+  `wx`; the process whose create fails with `EEXIST` prints the allow output and exits, so
+  each call is judged, answered and recorded once. Any other failure judges, since judging
+  twice is safe. The 24-hour state sweep removes old claims.
+- Under Claude Code a shell command with no read, search or issue search in it ends before
+  the policy loads, with no git call or request. Codex's shell commands still go through
+  the policy, which renews a repository lookup ten minutes old.
+
+Each handler has a 5 s timeout, after which the host runs the call. The entry ends within
+4 s. A repository lookup the cache cannot answer gives `code.repos` 2 s, or
+`LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower; its later requests get half a second
+each at least, and a lookup another process holds is waited for first, so a lookup can hold
+the call about 3 s. One that does not answer is cached as unresolved for a minute with the
+bound it had (`boundMs`), and a hook whose bound is longer, such as the prompt hook or
+the blast radius, does not take that entry and asks itself (`standsFor` in
+`lib/repo-scope.mjs`).
 
 ### Which files the hook answers
 

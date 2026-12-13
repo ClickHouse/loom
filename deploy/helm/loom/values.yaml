@@ -476,6 +476,8 @@ extractor:
   image:
     repository: ghcr.io/clickhouse/loom-extractor
     # Defaults to the chart's appVersion. Pin a version or digest in production.
+    # When a release adds an extractor capability (hidden-text detection), upgrade
+    # the Loom pods first: pin tag to the running version for that upgrade, then raise it.
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent

@@ -307,6 +307,10 @@
         "code": {
           "class": "CodeOps",
           "methods": {
+            "agent_use": [
+              "body",
+              "options"
+            ],
             "ask": [
               "body",
               "options"
@@ -3188,7 +3192,8 @@
           "tags",
           "metadata",
           "source_link",
-          "source_modified_at"
+          "source_modified_at",
+          "expected_revision"
         ],
         "bulk_add": [
           "entries",
@@ -3209,14 +3214,16 @@
           "confirm_duplicate_uri"
         ],
         "delete": [
-          "source_uri"
+          "source_uri",
+          "expected_revision"
         ],
         "download": [
           "source_uri"
         ],
         "get": [
           "source_uri",
-          "include_superseded"
+          "include_superseded",
+          "lines"
         ],
         "ingest": [
           "upload_id",
@@ -3253,7 +3260,8 @@
           "fields",
           "since",
           "until",
-          "order"
+          "order",
+          "delimiter"
         ],
         "outline": [
           "source_uri",
@@ -3315,7 +3323,8 @@
           "tags",
           "metadata",
           "source_link",
-          "source_modified_at"
+          "source_modified_at",
+          "expected_revision"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4546,7 +4555,9 @@
     "LOOM_TOOL_SPECS",
     "LoomError",
     "NETWORK_ERROR_CODE",
+    "NotAppliedError",
     "NotFound",
+    "OlderReplicaError",
     "OpsClient",
     "PastTimeNotAnswered",
     "PreconditionFailed",

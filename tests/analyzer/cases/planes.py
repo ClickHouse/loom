@@ -2075,6 +2075,13 @@ async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.waiting_corrections(ORG, NS, opened_by="human:alice", limit=20, ch=ch)
 
 
+async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`curator.status`'s read of the newest correction on each report it lists."""
+    from server.knowledge.store import corrections as store
+
+    await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
+
+
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
     cap reads and the list; the schedule worker's read of the rules that are due; then an
@@ -2317,6 +2324,51 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await hybrid_search(query, ch=ch)
     await lexical_search(query, ch=ch)
     await keys_search(query, ch=ch)
+
+
+async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The lexical leg's statements over a namespace's postings: the read of the
+    statistics with the counts the leg compares, the ranking and its next window, the
+    key read and the statement that orders one tie group. `filtered` adds the key set
+    of the request's filters to the ranking."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+    from server.knowledge.app.search import HybridSearchQuery, _common_where
+    from server.knowledge.store import chunk_terms
+
+    at = _DT.replace(tzinfo=None)
+    filters: dict[str, Any] = (
+        {"tags": ["team"], "tags_every": True, "since_seconds": 3600, "dated": DateRange(at, at)}
+        if c["filtered"]
+        else {}
+    )
+    tokens = ["refund", "policy"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=tokens,
+        idfs=[1.0, 2.0],
+        avgdl=10.0,
+        shared_only=c["shared_only"],
+        **filters,
+    )
+    where, common = _common_where(query)
+    params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
+    scope: dict[str, Any] = {
+        "tokens": len(tokens),
+        "shared_only": c["shared_only"],
+        "key_set": where if c["filtered"] else (),
+    }
+    knowledge_bm25.reset_cache()
+    await knowledge_bm25.corpus_stats(ch, org=ORG, namespaces=[NS], embedding_model=MODEL)
+    await chunk_terms.ranked(ch, params, window=8, **scope)
+    await chunk_terms.ranked(ch, params, window=16, after=(1, 2, 0), **scope)
+    await chunk_terms.keys(ch, ORG, [NS], [(1, 0), (2, 3)])
+    await chunk_terms.group_nearest(
+        ch, where, params, tokens=len(tokens), bits=1, places=3, shared_only=c["shared_only"]
+    )
 
 
 # A source past the withhold bound in one namespace, and a namespace whose stamps could
@@ -2610,6 +2662,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "knowledge_search.postings_leg",
+            "server.knowledge.store.chunk_terms",
+            _postings_leg,
+            {"shared_only": (False, True), "filtered": (False, True)},
+        )
+    )
+    out.append(
+        Case(
             "knowledge_search.withheld_legs",
             "server.knowledge.app.search",
             _withheld_search_legs,
@@ -2773,6 +2833,14 @@ def cases() -> list[Case]:
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "report_corrections",
+            "server.knowledge.store.corrections",
+            _report_corrections,
             {},
         )
     )

@@ -209,15 +209,15 @@ conversation hit.`), then the sections with hits, then a clause for anything wit
 A knowledge hit's line names its document, so an answer can cite it:
 
 ```text
+Knowledge hits: cite a hit by its link when it has one, else by its [source_uri].
   - [<source_uri>] <title> (<source_link>, <date>) <passage>
 ```
 
 `<title>` is the document's title, `<source_link>` its https link at its source and `<date>` the UTC day that source
 last changed; each part is left out when the document has none, and the structured hit carries the three fields whole
-(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The tool's description tells
-the agent to cite the link when a hit has one and its `source_uri` otherwise, on every toolset that lists the tool; the
-compact shapes (`schema_profile=compact` or `plugin`) keep a description's first paragraph, which leaves that sentence
-out, and their hit lines are the same.
+(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The section's header tells
+the agent to cite the link when a hit has one and its `source_uri` otherwise, and it is part of the answer, so it
+reaches every toolset and schema profile.
 
 Past-session turns print under the header `context.pack` uses, which says the turns are quotes, not current facts, and
 names the `conversation.get` call that reads around one. Each turn is one line, and the section ends with the

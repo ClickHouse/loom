@@ -287,6 +287,9 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
                     for mid, version in params["pairs"]
                 ],
             )
+            # The peers' heads (`peer_heads`) are not found: no advice reads what they fill.
+            .on("SELECT DISTINCT agent, user_id, session_id, memory_key", [])
+            # The conflicts' scope check (`ids_in_scope`).
             .on("{ids:Array(UUID)}", [{"mid": i} for i in visible])
             # No regression suite covers a key.
             .on("FROM loom.knowledge_suites ", [])

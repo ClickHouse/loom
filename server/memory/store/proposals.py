@@ -215,9 +215,10 @@ async def locate_pending(
     when a row is written again, so a row keeps its place between two reads. Each comes
     without its text: the key, the id (`mid`), the version, the stored hash, agent,
     `user_id`, `session_id`, actor, type, sensitivity, tags, `created`, `conflict_with`,
-    the namespace in its lineage (`copied_from`), `source_trace`, `source_class` and
-    `updated` (`updated_at` in epoch seconds, a capture's expiry clock). `captures_of`
-    and `visible_to` as `_pending`."""
+    the namespace in its lineage (`copied_from`), `source_trace`, `source_class`,
+    `updated` (`updated_at` in epoch seconds, a capture's expiry clock), and the pin and
+    attestation columns its stage reads (`memory_stage.row_stage`). `captures_of` and
+    `visible_to` as `_pending`."""
     where, params = _pending(
         org,
         namespace,
@@ -239,7 +240,7 @@ async def locate_pending(
                user_id, session_id, actor, memory_type, sensitivity, tags,
                toString(created_at) AS created, conflict_with,
                cross_promoted_from_namespace AS copied_from, source_trace, source_class,
-               toUnixTimestamp(updated_at) AS updated
+               toUnixTimestamp(updated_at) AS updated, pinned, verified_by, verified_sha256
         FROM loom.memory FINAL
         WHERE {where}
         ORDER BY created_at {direction}, memory_id {direction}

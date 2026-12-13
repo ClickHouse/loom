@@ -6,15 +6,16 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.code.api.models_common import _CodeIdentity
+from server.code.api.models_common import _NamedNamespace
 
 
-class CodeDiagramInput(_CodeIdentity):
+class CodeDiagramInput(_NamedNamespace):
     """One Mermaid flowchart drawn from index rows."""
 
-    kind: Literal["module", "calls"] = Field(
+    kind: Literal["module", "calls", "service"] = Field(
         description="module: directories and the calls between them; calls: a symbol's "
-        "callers and callees."
+        "callers and callees; service: a repository group's repositories and the contract "
+        "edges between them."
     )
     prefix: str = Field(
         "",
@@ -40,6 +41,12 @@ class CodeDiagramInput(_CodeIdentity):
     direction: Literal["callers", "callees", "both"] = Field(
         "both", description="calls: which side of the symbol to walk (default both)."
     )
+    repo_group: str = Field(
+        "",
+        max_length=63,
+        description="service: the repository group to draw (code.repo_group.list names them); "
+        "a namespace the request names must be one of its members, and is highlighted.",
+    )
     max_nodes: int = Field(
         60,
         ge=5,
@@ -56,29 +63,32 @@ class DiagramNode(BaseModel):
     # The label the diagram shows, unescaped.
     label: str
     # A symbol's file, a directory (ending in '/', '' for the repository root), or '' for
-    # a symbol outside the index.
+    # a symbol outside the index or a repository.
     path: str = ""
-    # A symbol's first line; 0 for a directory.
+    # A symbol's first line; 0 for a directory or a repository.
     line: int = 0
     symbol_id: str = ""
-    # The symbol the diagram is of.
+    # The symbol the diagram is of, or the member the request named in a service diagram.
     touched: bool = False
 
 
 class CodeDiagramOutput(BaseModel):
     # One line: what was drawn, what was cut and, when something was, how to narrow.
     summary: str
-    # The indexed commit the diagram was drawn at.
+    # The indexed commit the diagram was drawn at; for service, every member's, as
+    # `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no
+    # indexed commit, sorted by namespace and joined by ", ".
     as_of: str
-    # scip when every edge is compiler-resolved, treesitter when none is, mixed, or ''
-    # without edges.
+    # scip when every edge is compiler-resolved, treesitter when none is, mixed, contract
+    # for service, or '' without edges.
     tier: str
     # exact or lower_bound: whether the diagram may miss nodes or edges.
     epistemic: str
     # Why it may: calls_only, module_edges_skipped and module_edges_capped (module),
-    # truncated, treesitter_only_files and the other coverage causes of code.callers.
+    # contract_match and deployment_unknown (service), truncated, treesitter_only_files
+    # and the other coverage causes of code.callers.
     causes: list[str] = []
-    # The flowchart; paste it unchanged inside a ```mermaid code block.
+    # The flowchart; paste it unchanged into a code block whose language is mermaid.
     mermaid: str
     # The nodes drawn, the `more` node aside.
     nodes: int
@@ -92,7 +102,7 @@ class CodeDiagramOutput(BaseModel):
     omitted_edges: int = 0
     # One row per node in id order, the `more` node included.
     node_index: list[DiagramNode] = []
-    # Served from the per-commit cache.
+    # Served from the per-commit cache; for service, from this replica's own cache.
     cached: bool = False
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

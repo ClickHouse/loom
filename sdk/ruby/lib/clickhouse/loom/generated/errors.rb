@@ -350,7 +350,7 @@ module ClickHouse
       CODE = "CURSOR_NEEDS_ORDER_RECENT"
     end
 
-    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order.
+    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued for another order of the list: under the other `order`, or by a list by time and sent with `delimiter` to list a folder in path order.
     class CursorOrderChanged < Error
       CODE = "CURSOR_ORDER_CHANGED"
     end
@@ -960,7 +960,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — a memory.search or memory.search_trace reads the whole namespace and the namespace holds more vector rows than `search_scope_ceiling_rows`.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a memory.search or memory.search_trace over a namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use` report past its latency budget.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end

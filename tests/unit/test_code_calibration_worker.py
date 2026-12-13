@@ -60,7 +60,8 @@ class _CH:
                     "similar_p10 similar_p25 similar_p50 similar_p75 distractor_p50 "
                     "distractor_p90 noise_floor rerank_skip_above hyde_fallback_threshold "
                     "query_rewrite_threshold abstain_threshold conflict_threshold "
-                    "duplicate_threshold"
+                    "duplicate_threshold rule_paraphrase_p10 rule_distractor_p90 "
+                    "instruction_close_threshold"
                 ).split()
             },
             "similar_pairs_n": 20,

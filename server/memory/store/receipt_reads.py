@@ -133,11 +133,13 @@ _IN_TASK_SET = _each_field(
 # them. A side is the labels one row holds inside the task set: an empty list of a field
 # takes every value, and an empty string in one takes the rows that hold none. Each
 # field's values are counted whole, so the listed counts are exact and two sides' sets
-# of values compare as sets.
+# of values compare as sets. `runs_digest` is an XOR of a hash of each label of a side's
+# runs, fixed in size and the same in any order: `_RUNS_COST_SQL` returns the same value
+# when it held the same runs on the side.
 _RUN_COMPARISON_SQL = (
     """
-    SELECT served, labels, elsewhere, ambiguous, outside, runs, passed, failed, ungraded,
-           reported, retrieved_only, reliance_unknown, untimed, durations,
+    SELECT served, labels, elsewhere, ambiguous, outside, runs, runs_digest, passed, failed,
+           ungraded, reported, retrieved_only, reliance_unknown, untimed, durations,
            {listed_values}
     FROM (
         SELECT served,
@@ -146,6 +148,7 @@ _RUN_COMPARISON_SQL = (
                countIf(held > 1) AS ambiguous,
                countIf(held = 1 AND NOT in_task_set) AS outside,
                countIf(side) AS runs,
+               groupBitXorIf(sipHash64(run_id), side) AS runs_digest,
                countIf(side AND grade = 'pass') AS passed,
                countIf(side AND grade = 'fail') AS failed,
                countIf(side AND grade NOT IN ('pass', 'fail')) AS ungraded,
@@ -156,7 +159,7 @@ _RUN_COMPARISON_SQL = (
                quantilesExactIf(0.5, 0.9)(duration_ms, side AND duration_ms > 0) AS durations,
                {value_counts}
         FROM (
-            SELECT served, held, run_ns, grade, names_key, duration_ms, {fields},
+            SELECT served, run_id, held, run_ns, grade, names_key, duration_ms, {fields},
                    {in_task_set} AS in_task_set,
                    held = 1 AND in_task_set AS side
             FROM ({served_sets}) AS labelled
@@ -208,15 +211,20 @@ _RUN_COMPARISON_SQL = (
 # stored twice once. The read takes those sessions' turns of every month: `turn_at` is
 # not in the key, so ClickHouse applies a bound on it after `FINAL`
 # (`defer_partition_pruning_after_final`) and skips no part for it, and the span of the
-# runs costs one more read of the run rows.
+# runs costs one more read of the run rows. `side_digest` is `runs_digest` of
+# `_RUN_COMPARISON_SQL` over every run this statement holds on the side, with or without
+# a known cost. It is taken through `run`, the reference to `costed` that decides which
+# runs are costed: a named subquery is read again at each reference.
 _RUNS_COST_SQL = (
     """
     WITH costed AS (
         SELECT served, run_ns, run_id, session_id, started_at,
-               assumeNotNull(completed_at) AS ended_at
+               assumeNotNull(completed_at) AS ended_at, side_digest
         FROM (
             SELECT served, run_ns, run_id, session_id, started_at, completed_at,
                    held = 1 AND in_task_set AND served != 3 AS side,
+                   groupBitXorIf(sipHash64(run_id), side) OVER (PARTITION BY served)
+                       AS side_digest,
                    max(toNullable(open_until)) OVER earlier AS earlier_end,
                    min(toNullable(started_at)) OVER later AS later_start
             FROM (
@@ -241,9 +249,11 @@ _RUNS_COST_SQL = (
           AND NOT ifNull(earlier_end >= started_at, false)
           AND NOT ifNull(later_start <= completed_at, false)
     )
-    SELECT served, count() AS runs, sum(turns) AS turns, sum(cost) AS cost
+    SELECT served, count() AS runs, sum(turns) AS turns, sum(cost) AS cost,
+           any(side_digest) AS side_digest
     FROM (
         SELECT run.served AS served, run.run_ns AS run_ns, run.run_id AS run_id,
+               any(run.side_digest) AS side_digest,
                count() AS turns, countIf(NOT turn.priced) AS unpriced,
                sum(turn.cost_usd) AS cost
         FROM (
@@ -537,7 +547,8 @@ async def run_comparison(
     when one row holds its label and `task_set` takes the row: for each field of
     `TASK_SET_FIELDS` the values taken, an empty list taking any. `listed` is the number
     of values each field lists. A set no label was served has no row. The run rows are
-    read in `run_namespaces` alone."""
+    read in `run_namespaces` alone. Each row carries the digest of its runs' labels,
+    which `runs_cost` returns too."""
     with caller_shaped(RUNS_NARROW):
         rows = await ch.query_all(
             _RUN_COMPARISON_SQL,
@@ -566,6 +577,7 @@ async def run_comparison(
             int(r["untimed"]),
             duration_p50=int(r["durations"][0]),
             duration_p90=int(r["durations"][1]),
+            runs_digest=int(r["runs_digest"]),
             top={
                 field: tuple((str(value), int(runs)) for value, runs in r[f"{field}_top"])
                 for field in TASK_SET_FIELDS
@@ -594,9 +606,11 @@ async def runs_cost(
     """The agent execution cost of the runs `run_comparison` counts on each side, for
     the same item, window, `groups`, `run_namespaces` and `task_set`: for the runs
     served the first group alone (`served` 1) and the second alone (2), how many have a
-    known cost, their turns and what those cost. A side none of whose runs has a known
-    cost has no row. A run row that has not ended lasts until `now` where it is compared
-    with the other runs of its session."""
+    known cost, their turns and what those cost, with the digest of the labels of
+    every run this read held on the side: it equals `run_comparison`'s when both reads
+    held the same runs there. A side none of whose runs has a known cost has no row. A
+    run row that has not ended lasts until `now` where it is compared with the other
+    runs of its session."""
     with caller_shaped(COST_NARROW):
         rows = await ch.query_all(
             _RUNS_COST_SQL,
@@ -610,7 +624,14 @@ async def runs_cost(
             },
         )
     return [
-        RunsCost(int(r["served"]), int(r["runs"]), int(r["turns"]), float(r["cost"])) for r in rows
+        RunsCost(
+            int(r["served"]),
+            int(r["runs"]),
+            int(r["turns"]),
+            float(r["cost"]),
+            int(r["side_digest"]),
+        )
+        for r in rows
     ]
 
 

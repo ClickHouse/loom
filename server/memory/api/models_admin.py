@@ -394,8 +394,8 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the memories it read; omit to
-    # start at the newest memory.
+    # The previous call's next_cursor, to go on below the last memory it embedded or left
+    # out; omit to start at the newest memory.
     cursor: str | None = None
 
 

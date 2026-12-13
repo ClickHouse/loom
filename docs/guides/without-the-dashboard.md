@@ -404,7 +404,7 @@ last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 150
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
   decided: 1 accepted, 1 rejected in the last 7 days; 8 accepted, 30 rejected in the last 30 days; 1 against the model's opinion since 2027-01-02T07:59:00.000Z
 flagged: 2
-  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
+  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id  correction cor-5d0e8a41c7b29f36a1c4-01 (awaiting_review)
   Reported harmful (4): refund-window  fix with memory.update_by_id
   Reported document (1): handbook/returns.md (report 2b8e6d1f0a4c7359)
 reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days
@@ -434,6 +434,15 @@ document the namespace holds, then the namespace's open reports of each kind wit
 age of the oldest, and a line `reports: 3 reported items are not listed` when some are
 not. Reports the server could not read print `reports: not computed (unreadable)` and no
 count ([the `flagged` section](../architecture/curator.md#flagged)).
+
+A reported fact's line ends with the newest correction on its report, when one names
+it: the correction's id, the one `knowledge.corrections.get` reads, and in brackets
+where it stands, its plan's state, else how it ended, else its state
+([where a correction shows](../architecture/curator.md#where-a-correction-shows)). When
+the corrections could not be read, the line `prepared corrections: not read` follows the
+`flagged` line and no fact names one. In `assist` mode a `corrections:` line under the
+last pass counts how the pass's correction step ended each reported fact it took up,
+such as `corrections: 1 A correction was prepared`.
 
 Between the state and the newest pass the command prints one line for each thing the namespace's mode needs
 that is not met, with who can change it

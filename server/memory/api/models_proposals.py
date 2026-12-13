@@ -27,6 +27,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
 
@@ -280,6 +281,13 @@ class MemoryProposal(BaseModel):
     # With mine and offered_before: last written before it, and dropped by the expiry rule
     # within 3 days.
     expiring: bool = False
+    # Who said it, from its `source_role:` tags, as on memory.get; "" for a row with none.
+    said_by: SaidBy = ""
+    # decided | undecided | "", from its tags, type, pin and attestation, as on memory.get.
+    stage: MemoryStage = ""
+    # The one parenthetical a printed line carries before its text, `(undecided)` or
+    # `(undecided, said=assistant)`; "" for none. The answer's `legend` explains it.
+    label: str = ""
 
 
 class MemoryProposalsOutput(BaseModel):
@@ -303,6 +311,8 @@ class MemoryProposalsOutput(BaseModel):
     # With mine: the deployment's memory_capture_proposal_ttl_days, the days an offered
     # session memory waits before it is dropped. 0 otherwise.
     capture_ttl_days: int = 0
+    # One line explaining the labels the page's proposals carry; "" when none carries one.
+    legend: str = ""
 
 
 class MemoryProposalDecideInput(BaseModel):

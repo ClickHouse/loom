@@ -220,7 +220,7 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_VERSION` pick the image), and set
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
-  (`docker rm -f loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
+  (`docker rm -f -v loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
 - `tests/integration/test_assistant_history.py` asks the assistant a question, so it runs
   only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the caller's
   statement that the server answers with its offline provider, which calls no model.

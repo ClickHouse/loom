@@ -133,7 +133,8 @@ full stop covers it.
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
-   `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12).
+   `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12); so
+   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time.
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
@@ -267,6 +268,14 @@ full stop covers it.
     repository's list of attached documents answered there also shows the documents
     made from the repository's Markdown files. Nothing is stored, so a rollback leaves
     nothing behind.
+    `knowledge.list`'s `delimiter` does not hold on an N-1 replica, which answers a list by
+    time of every document under the prefix, with no `prefixes`, and names the field in
+    `ignored_args`; `knowledge.get`'s `lines` does not hold there either, which answers the
+    whole document with no `line_count`. The Python and TypeScript SDKs raise
+    `NotAppliedError` on such an answer. N-1 refuses N's folder cursor, and N refuses with
+    `CURSOR_ORDER_CHANGED` the cursor by time N-1 wrote for a call that sent `delimiter`,
+    so a client paging a folder across replicas starts again. Neither field stores
+    anything.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores
@@ -283,7 +292,10 @@ full stop covers it.
     serves no `replaces` or `flagged_total`, and its keep of such a capture flags every
     peer, as it does for any accepted proposal, where N supersedes the writer's
     replaced rows (`kept_in_review`). An N-1 replica that reads
-    the audit reason `kept_in_review` shows it as stored.
+    the audit reason `kept_in_review` shows it as stored. N derives each listed
+    proposal's `said_by`, `stage` and `label` and the page's `legend` per read; N-1's
+    listing serves none of them, so the plugin's list prints no label or legend from it
+    and its relay names no kept memory as now recorded as the user's decision.
     A row N stores in these paths is an ordinary proposal, or an `active` row with no
     attestation, so a rollback leaves nothing N-1 cannot read.
 13. **A name N spells differently is a different node.** N keeps combining marks and
@@ -4306,8 +4318,13 @@ full stop covers it.
      `delete_versions` removes and the scope of an erasure it runs keep their postings,
      the words of the text and their counts; its saga and its census do not know the
      table, so the saga still records `completed` (rule 14), and
-     `loom erasure-re-verify` does not reach the table. No search of either build reads
-     a posting, so one whose chunk is gone ranks nothing. N's check of a new namespace
+     `loom erasure-re-verify` does not reach the table. N-1's search reads no posting.
+     N's search ranks a namespace from its postings once N's worker has called it
+     complete ([rank, then read rows](clickhouse.md#rank-then-read-rows)), so a posting
+     whose chunk N-1 deleted ranks an id whose row read returns nothing: the search
+     skips it and reads the next window, five at most, then returns a short page
+     (`loom.knowledge.lexical_page_short`), until N removes the posting. N's check of a
+     new namespace
      name reads the chunk rows, so a name whose erasure N-1 ran is in use for as long as
      its postings stay. They stay until N removes them. N's worker
      `knowledge_chunk_terms` checks a namespace it called complete every hour, and at
@@ -4634,6 +4651,48 @@ full stop covers it.
      N's side, and the mixed-version gate does not check this rule
      ([scoped memories](memory-architecture.md#scoped-memories)).
 
+237. **Knowledge writes take their source's claim** (no migration): N's
+     `knowledge.add`, `upsert`, `bulk_add`, `delete`, `bulk_delete`, `update_metadata`
+     and `dedup_resolve`, a source worker's row-only rewrite of a copy and a mirror's
+     rewrite of its permission lists hold `knowledge-source:{org}:{namespace}:{source_uri}`
+     from their read of the source to their last insert. N-1's ingests, restores, moves,
+     dataset approvals, metadata edits of ingested documents and a delete's retirement
+     of a deleted source's leftover chunks take the same key, so N and N-1 exclude each
+     other there. N-1's other writes take none: while it serves, one can land between an
+     N write's read and its insert, and under the ClickHouse authority two writes can
+     number one revision; once no N-1 replica writes, neither happens. N keeps the checks
+     that cover such a write: a write's look for a newer delete once its row is in, and a
+     delete's second look at its address's chunks. N's answers of these ops carry
+     `outcome`, `revision`, `written` and `conflict` (`outcomes` on `bulk_add`), which
+     N-1's lack. Each new field has a default on the wire (null, `conflict` false), so a
+     generated SDK of N decodes an answer N-1 gave, with the fields null.
+
+238. **Knowledge writes take `expected_revision`** (no migration): N's `knowledge.add`,
+     `upsert`, `delete` and `update_metadata`, and each `knowledge.bulk_add` entry, store
+     only over the live revision the field names, and answer `conflict` with `current`
+     (and `note` on `add` and `upsert`) otherwise. N-1 ignores the field and stores the
+     write: it names the field in `ignored_args`, except in a `bulk_add` entry, which it
+     drops in silence, and answers without `outcome` or `outcomes`, which is how a client
+     tells: the Python and TypeScript SDKs raise `OlderReplicaError` on such an answer to
+     a guarded write (`server/operations/applied_fields.py`). During a rollout an N-1
+     write takes no claim (rule 237), so it can land between a guarded N write's check
+     and its insert; under the Postgres authority the commit refuses that N write
+     (`HeadMoved`), which answers `conflict` when guarded and 409 when not. After a
+     rollback the guards are ignored again; nothing is stored that N-1 cannot read.
+     `scripts/gates/mixed_version.py` checks both builds' answers.
+
+239. **Hidden-text marks from the extractor** (no migration): the reference extractor
+     declares `hidden_text` in its capabilities, lifts the text a DOCX, HTML or PDF
+     hides into blocks marked `attrs.hidden_text`, says in `attrs.hidden_checked`
+     whether it checked the file, and marks a hidden sheet's row blocks `attrs.hidden`.
+     The contract version stays 1: N-1 drops the capability key and every server build
+     reads the marked blocks as the text blocks they are, so N-1 and N store an
+     artifact of either extractor alike. An older or third-party extractor sets none of
+     them, so its artifacts are not checked. The extractor is upgraded after the
+     servers ([upgrades](../operations/upgrades.md#the-document-extractor)).
+     `tests/unit/test_hidden_reasons_contract.py` checks the capability and the reasons;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -4653,6 +4712,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
+  live are stored by neither on a build that knows `expected_revision`, which answers
+  `conflict`; a base build that does not names the field in `ignored_args` on the upsert
+  and answers neither `outcome` nor `outcomes` (`guarded_writes_across`, rule 238;
+  skipped where the base build answers `outcome` without the guard);
 - `memory.changes` on this build lists the keys both builds wrote, with a coverage
   block and no text, and a base build that has no such op answers 404;
   `memory.history` with `since` and `until` lists the period's revisions on this build,

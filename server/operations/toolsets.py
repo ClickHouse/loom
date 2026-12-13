@@ -128,6 +128,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.hook_events",
         # The code hook's check of which files changed since the indexed commit.
         "code.changed_paths",
+        # A person's adoption report, not an agent's tool.
+        "code.agent_use",
         # Ingest + admin surface: CI/operator only.
         "code.refresh",
         # Coverage watches: a consumer's bot subscribes its inbox.
@@ -550,7 +552,8 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "memory.aggregate": ("rows",),
     "facts.traverse": ("nodes",),
     "knowledge.search": ("results",),
-    "knowledge.list": ("rows",),
+    # A folder's subfolders are finds too.
+    "knowledge.list": ("rows", "prefixes"),
     "knowledge.inspect": ("listed",),
     "code.search": ("results",),
     # A fuzzy candidate is no find; a presence answer is.

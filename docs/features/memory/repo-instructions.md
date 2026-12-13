@@ -100,10 +100,14 @@ Codex, the target alone.
   few filler words ("always", "please", "in this repo"): listed in `already_stated`, and
   the line in the target gets the rule's marker. A line with any other word around the rule
   ("never", "no longer", "only") does not count: those words can change what it says.
-- **Close in meaning.** The rule's embedding is at or past the namespace's conflict gate
-  against a loaded line: listed in `close`, not added. An embedding cannot tell a reworded
-  rule from one that says the opposite, so a person decides. A rule named in `memory_ids` is
-  never checked.
+- **Close in meaning.** The rule's embedding is at or past the close cut against a loaded
+  line: listed in `close`, not added. An embedding cannot tell a reworded rule from one that
+  says the opposite, so a person decides. A rule named in `memory_ids` is never checked. The
+  cut is the `instruction_close_threshold` that `calibration.get` shows, derived from rule
+  lines against reworded memories of them
+  ([adaptive thresholds](../../architecture/llm-architecture.md#adaptive-thresholds)).
+  Without a calibration that holds one, the plan compares with the namespace's conflict
+  gate.
 
 A rule that only another file holds, such as `GEMINI.md`, is still added, and `also_in`
 names that line.
