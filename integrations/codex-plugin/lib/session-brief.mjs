@@ -16,7 +16,16 @@
 // revises the brief (session.brief_save). The hook sends only the events
 // after its cursor, so each save carries one window of the session.
 
-import { contentText, envSwitch, extractFiles, git, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
+import {
+  contentText,
+  envSwitch,
+  extractFiles,
+  git,
+  redactHead,
+  redactSecrets,
+  redactTail,
+  resolveToken,
+} from "./loom-client.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { startsRunner } from "./test-gate.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
@@ -108,11 +117,11 @@ function runnerPart(command) {
   if (command.length <= COMMAND_MAX) return command;
   const text = command.replace(/\\\n/g, " "); // a backslash at a line's end joins the next line
   const starts = [0, ...[...text.matchAll(PART_END)].map((m) => m.index + m[0].length)];
-  const part = (i) => text.slice(starts[i]).split(PART_END, 1)[0];
-  let at = starts.findIndex((_, i) => startsRunner(part(i)) || CHECKER.test(part(i)));
+  const parts = text.split(PART_END);
+  let at = parts.findIndex((part) => startsRunner(part) || CHECKER.test(part));
   if (at < 0) return command;
   // `cd pkg &&` at a line's end leaves an empty part before the run.
-  while (at > 0 && (!part(at - 1).trim() || SETS_UP.test(part(at - 1)))) at -= 1;
+  while (at > 0 && (!parts[at - 1].trim() || SETS_UP.test(parts[at - 1]))) at -= 1;
   return text.slice(starts[at]).trim();
 }
 
@@ -120,20 +129,25 @@ function recordVerification(call, text, ts, ref, out) {
   if (!call.command) return;
   // Every summary line of the output's end, unittest's results after the
   // others: a command that runs two checks must not report the second's pass
-  // over the first's failure. Redacted before the cut and the split, so a
-  // secret that spans lines or the cut is matched whole.
-  token ??= resolveToken();
-  const tail = redactTail(text, 4000, token).slice(-4000);
-  const lines = tail.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
-  const summary = [...lines.filter((line) => CHECK_SUMMARY.test(line)), ...(tail.match(UNITTEST) || [])].join("; ");
+  // over the first's failure. Read before any redaction, which can take a
+  // summary line with the secret before it.
+  const split = (tail) => tail.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
+  const end = text.slice(-4000);
+  const summary = [...split(end).filter((line) => CHECK_SUMMARY.test(line)), ...(end.match(UNITTEST) || [])].join("; ");
   if (!summary) return;
-  let note = `${VERIFICATION}${clip(runnerPart(call.command), COMMAND_MAX)} — ${clip(summary, 160)}`;
+  // The command is redacted whole, then cut: a part of a secret is no secret to the patterns.
+  token ??= resolveToken();
+  const command = runnerPart(redactSecrets(call.command, token));
+  let note = `${VERIFICATION}${clip(command, COMMAND_MAX)} — ${clip(summary, 160)}`;
   // A count of failures sends the next session to run the tests again; their
   // names and messages do not. A run that passed gets none: its output's
-  // `ERROR:` lines are another tool's.
+  // `ERROR:` lines are another tool's. The lines are those nearest the
+  // summary, where a runner prints its own, from the output redacted before
+  // its cut and its split, less the first, which the cut may have broken.
   if (/\b(?:failed|errors?)\b/i.test(summary)) {
+    const lines = split(redactTail(text, 4000, token).slice(-4000)).slice(text.length > 4000 ? 1 : 0);
     const named = lines.filter((line) => FAILING.test(line));
-    for (const line of (named.length ? named : lines.filter((line) => REASON.test(line))).slice(0, 3)) {
+    for (const line of (named.length ? named : lines.filter((line) => REASON.test(line))).slice(-3)) {
       const longer = `${note}; ${clip(line, 120)}`;
       if (longer.length > NOTE_MAX) break;
       note = longer;

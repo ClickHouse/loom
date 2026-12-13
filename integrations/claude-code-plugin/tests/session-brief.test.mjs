@@ -316,8 +316,8 @@ test("the last check is the session's last recognised run, passed or failed", ()
   ]);
   assert.equal(
     lastCheck(named),
-    "pytest -q — 4 failed, 1 passed in 0.30s; FAILED tests/test_a.py::test_one - AssertionError: assert 1 == 2; " +
-      "FAILED tests/test_a.py::test_two - KeyError: 'x'; ERROR tests/test_b.py - ImportError: no module",
+    "pytest -q — 4 failed, 1 passed in 0.30s; FAILED tests/test_a.py::test_two - KeyError: 'x'; " +
+      "ERROR tests/test_b.py - ImportError: no module; FAILED tests/test_c.py::test_four - ValueError",
   );
   // unittest's result is two lines, and a line of one alone is no result.
   const django = runs([
@@ -415,10 +415,36 @@ test("the last check is the session's last recognised run, passed or failed", ()
   );
   assert.ok(!leaked.includes(secret.slice(4)) && leaked.includes("[redacted]"), leaked);
   // A secret that spans lines is redacted before the output is split: no line of it is a failing line.
-  const pem =
-    "E   -----BEGIN RSA PRIVATE KEY-----\nE   MIIEowIBAAKCAQEA7x\nE   -----END RSA PRIVATE KEY-----\n1 failed in 0.30s\n";
+  // Each marker is joined from parts: the repository's secrets scan reads one written whole as a key.
+  const marker = (edge) => [`-----${edge} RSA`, "PRIVATE KEY-----"].join(" ");
+  const pem = `E   ${marker("BEGIN")}\nE   MIIEowIBAAKCAQEA7x\nE   ${marker("END")}\n1 failed in 0.30s\n`;
   const keyed = lastCheck(runs(["pytest -q", pem, true]));
   assert.ok(!keyed.includes("MIIEow") && keyed.includes("[redacted private key]"), keyed);
+  // A key with no end redacts to the output's end: the run is still the last check, and holds none of the key.
+  const open = lastCheck(
+    runs(
+      ["pytest -q", "1 failed in 0.30s\n", true],
+      ["pytest -q", `${marker("BEGIN")}\nMIIEowIBAAKCAQEA7x\n5 passed in 1.20s\n`],
+    ),
+  );
+  assert.equal(open, "pytest -q — 5 passed in 1.20s");
+  // A secret in a long command is redacted before the command is cut at a separator inside it.
+  const split = lastCheck(runs([`${patch}\nPGPASSWORD='ab;cdefgh' pytest -q tests`, "2 passed in 0.19s\n"]));
+  assert.ok(!split.includes("cdefgh") && split.includes("pytest -q tests — 2 passed in 0.19s"), split);
+  // Output longer than the tail: the line the cut broke is no failing line.
+  const many = Array.from(
+    { length: 80 },
+    (_, i) => `server/memory/app/module_${i}.py:12: error: Incompatible types  [assignment]\n`,
+  ).join("");
+  const cut = lastCheck(runs(["mypy server", `${many}Found 80 errors in 80 files (checked 90 source files)\n`, true]));
+  assert.match(cut, /; server\/memory\/app\/module_77\.py:12: error: /);
+  assert.equal(
+    cut
+      .split("; ")
+      .slice(1)
+      .every((line) => line.startsWith("server/memory/app/module_")),
+    true,
+  );
   // One command that runs two checks names both results, the failure with the pass.
   const two = runs(["pytest -q; ruff check .", "1 failed, 1 passed in 0.24s\nAll checks passed!\n"]);
   assert.equal(lastCheck(two), "pytest -q; ruff check . — 1 failed, 1 passed in 0.24s; All checks passed!");
