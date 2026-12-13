@@ -59,6 +59,31 @@ through a redirect. When the namespace is being used as an object store,
   never remember a class of thing, `blacklist.add` the pattern — that is the
   in-band "refuse" verb and it also filters recall.
 
+## Changing a document someone else may change
+
+A person, another agent or a sync may write the document while you edit it.
+Change it in one loop:
+
+1. Read it: `knowledge.get` answers its `revision` and its text.
+2. Make your edit on that text.
+3. Write it with `knowledge.upsert`: your text with the `title`, `tags` and
+   `metadata` `knowledge.get` answered (an upsert replaces them whole, and
+   clears a description it is not sent), `expected_revision` set to that
+   `revision` (`0` creates only: it stores only when no document is live). A
+   document read at `revision` 0 was stored before Loom numbered revisions, and
+   no `expected_revision` names it: write it once without the field, which
+   numbers it.
+4. Read `outcome`. `published` stored your revision. `unchanged` means the
+   document already held your text. `conflict` stored nothing: `current` names
+   the revision live now and who wrote it. Go back to 1 and redo your edit on
+   what the document holds now.
+
+Never resend unchanged text to force a write. `knowledge.delete` takes
+`expected_revision` too and deletes only that revision. An answer without
+`outcome` came from an older replica that skipped the check and stored the
+write anyway: read the document back and compare its `revision` and text with
+what you meant to write.
+
 ## Reading what Loom hands back
 
 - **Persisted means the response says so.** A `memory.set` reply wrote a
@@ -102,6 +127,11 @@ Ask, in order — and write only what earns a "yes":
 5. Did I discover something non-obvious that cost real effort to find?
 6. Did I write anything above as an inference that is now confirmed? (Raise
    `confidence`, drop the "Inferred" prefix.)
+7. Scoped notes: list them with
+   `loom_op memory.list {"tags": ["scope:session", "scope:branch"], "agent": "*", "user_id": "*", "session_id": "*", "limit": 20}`;
+   name the ones from this task to the user and ask whether any should apply
+   everywhere; on yes call
+   `loom_op memory.apply_everywhere {"namespace": "<namespace>", "memory_key": "<key>", "agent": "*"}`.
 
 Then, where the server offers it, call `namespace.validate` for the
 namespace you wrote to and act on findings that name your keys (a
@@ -112,6 +142,19 @@ Nothing runs that call for you here. Fix the key a finding names (same key,
 `memory.set`; a conflict between two rows is settled by the namespace's
 admin, with `conflicts.resolve` or in the dashboard's Review queue), or say
 in your report why you left it.
+
+A memory served with `(out of date: …)` names a PR or issue that has since merged or closed.
+If the reply's legend says a line with `by=` is a teammate's and this line names a writer
+(`by=`, or `by <name>` in the head of a pre-edit block line), tell the user and change
+nothing; say that its writer, or a namespace admin in the dashboard's Memory inspector, can
+update it. Otherwise ask the user once per session, for all of them together, whether to
+update, delete or keep each: before you would rely on one, or else in the same end-of-task
+message as this review, never as a separate question. Act only on the answer:
+`loom_memory_update`, `loom_memory_delete`, or, on a keep, `loom_op memory.verify` with the
+`memory_id` and the `content_sha256` from `loom_memory_get` (as `if_match_sha256`) and
+`actor: "process:you"` (a Loom with sign-in takes the actor from your token and ignores this
+one). To list every out-of-date memory in the namespace, call `loom_op memory.health` with
+`events_only: true` and read `staleness.event_flagged_rows` (`by` names each writer).
 
 ## The gate: verify before you claim, and say so when you cannot
 

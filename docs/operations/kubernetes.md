@@ -89,6 +89,12 @@ new choice of an existing setting, a widened bound). Set such a value in the upg
 after the one that changes the image. A live setting can also change without a rollout
 ([runtime settings](./runtime-settings.md)). `values.yaml` documents the chart's own values.
 
+`settingsFileWithPostgres` holds settings the file takes only with `postgres.host` set, for
+values that suit the [Postgres memory authority](postgres.md) alone, such as the cell
+overlay's entity extraction sizes ([a multi-org
+deployment](clickhouse-cloud.md#a-multi-org-deployment)). A key `settingsFile` also names
+keeps that value, and the chart refuses there what it refuses in `settingsFile`.
+
 ### Preparing a cell
 
 For [cell preparation](../architecture/cells.md#preparing-a-cell), enable the private
@@ -735,10 +741,12 @@ own ([exporting usage to a data warehouse](./analytics-export.md)).
 `alerts.prometheusRule.enabled: true` adds the PrometheusRule `<release>-alerts` (the
 Prometheus Operator's CRD, which the chart does not install) for a deployment that exports
 Loom's metrics over OTLP into Prometheus. It holds one group per file of the chart's
-`rules/` directory: request faults and one pod's own ClickHouse path (`requests`), the
-ClickHouse pool (`clickhouse`), missing telemetry and file descriptors (`process`), failing
-workers and the audit verifier (`workers`), the code-index fleet (`code-tiers`), retention
-TTLs (`retention`), the org usage measure (`org-usage`) and the usage meter (`meter`).
+`rules/` directory: one pod's own ClickHouse path (`requests`), the burn rates of the
+latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickhouse`),
+missing telemetry and file descriptors (`process`), failing workers, the audit verifier and
+the integrity census (`workers`), the code-index fleet (`code-tiers`), the vector index
+cache (`vector-index`), trust surges and sign-up floods (`auth`), retention TTLs
+(`retention`) and the usage meter (`meter`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
@@ -760,8 +768,15 @@ change them with those settings. The code-index rules' ratios and floors are the
 `codeTier*` and `codeLinksBehindRiseRatio` values; when an entry counts as failing is the
 `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
+`documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document
+searches may average, one for each part whose graph a search loads, and `signupOrgsPerHour`
+the orgs self-service sign-ups may create in an hour.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
-`make check-alerts` renders the rules and runs their promtool tests.
+`make check-alerts` renders the rules and runs their promtool tests, and
+`tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert
+on](./monitoring.md#what-to-alert-on) that links its runbook, on a
+[Watch](./monitoring.md#watch) row without its reason, and on a dashboard alert that is
+neither a rule nor a Watch row.
 
 ## Checks
 

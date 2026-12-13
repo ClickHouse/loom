@@ -159,6 +159,11 @@ code = [
   "tree-sitter-go>=0.23",
   "tree-sitter-java>=0.23",
   "tree-sitter-ruby>=0.23",
+  # C#, Kotlin, Swift and PHP (lane parsers outside the extractor stamp)
+  "tree-sitter-c-sharp>=0.24",
+  "tree-sitter-kotlin>=1.1",
+  "tree-sitter-swift>=0.7",
+  "tree-sitter-php>=0.25",
 ]
 # scripts/scip_harness only (protobuf parse of scip-clang output). Never a
 # server dep — the server ingests the normalized JSON delta.
@@ -239,6 +244,7 @@ markers = [
   "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
   "stamp_clauses: a unit test that runs the read of which retention TTL clauses read their stamps, and the record of the table defaults (off by default in unit)",
   "relink_cursor: a unit test that runs a graph read's read of the relink worker's cursor (off by default in unit)",
+  "document_anchors: a unit test that runs a document write's record of its sections and anchors, or a read of them (off by default in unit)",
 ]
 
 [tool.mypy]
@@ -356,8 +362,8 @@ src = [".", "extractor"]
 target-version = "py312"
 # The SDK supports Python 3.11 (sdk/python/pyproject.toml requires-python), so
 # its lint rules must not rewrite it to newer syntax. The wheel smoke test runs
-# on that floor too.
-per-file-target-version = { "sdk/python/**" = "py311", "scripts/gates/sdk_wheel_smoke.py" = "py311" }
+# on that floor too, and the section splitter stays on it so the SDK can copy it.
+per-file-target-version = { "sdk/python/**" = "py311", "scripts/gates/sdk_wheel_smoke.py" = "py311", "server/knowledge/domain/section_split.py" = "py311" }
 # Generated protobuf bindings keep their generated form.
 extend-exclude = ["scripts/scip_harness/vendor"]
 

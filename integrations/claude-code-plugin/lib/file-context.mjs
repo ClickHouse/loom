@@ -12,18 +12,10 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import {
-  commandText,
-  git,
-  normalizeToolName,
-  patchFiles,
-  pathUnder,
-  repoHeader,
-  repoIdentity,
-  shuntCachePath,
-} from "./loom-client.mjs";
+import { git, patchFiles, pathUnder, repoHeader, repoIdentity, shuntCachePath } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
-import { parseBashBulkSegments } from "./shell-command.mjs";
+import { sessionRunId } from "./run-hook.mjs";
+import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
 
 /** The session state the hook keeps: {seen: {[key]: ts}, held: {[key]: ts},
@@ -477,7 +469,7 @@ export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
  */
 export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, post, bound = {} }) {
   // The server leaves out what the checkout's instruction file already says.
-  const opts = { ...bound, headers: repoHeader(scope) };
+  const opts = { ...bound, headers: { ...bound.headers, ...repoHeader(scope) } };
   const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds), opts);
   if (!res) return null;
   const rendered = res.total > 0 && typeof res.rendered === "string" ? res.rendered : "";
@@ -490,6 +482,15 @@ export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoId
       binding: row.binding === true,
     }));
   return { rendered, rows };
+}
+
+/** The header that files a `memory.for_file` read's receipts under the
+ *  session's run (the ledger's run label, never a read filter); {} without a
+ *  session or a run. */
+export function runLabelHeaders(sessionId, runIdOf = sessionRunId) {
+  if (!String(sessionId || "").trim()) return {};
+  const runId = runIdOf(sessionId);
+  return runId ? { "x-loom-run-id": runId } : {};
 }
 
 /** The session primer's one line naming where team file rules live, or "". */

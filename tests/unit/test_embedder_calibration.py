@@ -15,12 +15,15 @@ import asyncio
 import json
 import math
 import random
+from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from server.memory.app import embedder_calibration as ec
+from server.memory.domain.conflicts import canonical
 
 # Synthetic probe distributions mirroring the measured shape on a real
 # embedder: paraphrase pairs cosine high, question→fact pairs cosine in
@@ -108,6 +111,84 @@ def test_question_fact_corpus_shape() -> None:
         assert not fact.strip().endswith("?")
 
 
+# ---- the instructions plan's close cut ----
+
+RULE_PARAPHRASE = [0.55, 0.60, 0.65, 0.70, 0.72, 0.74, 0.76, 0.80, 0.84, 0.88]
+RESTATEMENT_FIXTURE = Path(__file__).parent / "fixtures" / "instruction_restatement_pairs.json"
+
+
+def test_close_cut_is_the_rule_paraphrase_p10() -> None:
+    low_distractors = [0.10, 0.20, 0.30, 0.40]
+    r = ec.derive_thresholds(
+        SIMILAR,
+        QUESTION_FACT,
+        DISTRACTOR,
+        embedder_model="stub-embedder-1",
+        rule_paraphrase_cosines=RULE_PARAPHRASE,
+        rule_distractor_cosines=low_distractors,
+    )
+    assert r.rule_paraphrase_p10 == pytest.approx(ec._percentile(RULE_PARAPHRASE, 10))
+    assert r.rule_distractor_p90 == pytest.approx(ec._percentile(low_distractors, 90))
+    assert r.instruction_close_threshold == pytest.approx(r.rule_paraphrase_p10)
+
+
+def test_close_cut_is_floored_above_the_rule_distractors() -> None:
+    # An embedder that scores any two rules high must not list every rule close.
+    high_distractors = [0.50, 0.55, 0.60, 0.65]
+    r = ec.derive_thresholds(
+        SIMILAR,
+        QUESTION_FACT,
+        DISTRACTOR,
+        embedder_model="stub-embedder-1",
+        rule_paraphrase_cosines=RULE_PARAPHRASE,
+        rule_distractor_cosines=high_distractors,
+    )
+    assert r.instruction_close_threshold == pytest.approx(
+        ec._percentile(high_distractors, 90) + 0.02
+    )
+    assert r.instruction_close_threshold > r.rule_paraphrase_p10
+
+
+def test_close_cut_is_zero_without_rule_pairs() -> None:
+    r = _derive()
+    assert (r.rule_paraphrase_p10, r.rule_distractor_p90, r.instruction_close_threshold) == (
+        0.0,
+        0.0,
+        0.0,
+    )
+
+
+def test_a_calibration_without_the_rule_fields_constructs_and_hashes() -> None:
+    # A shared row an older build published holds none of the three fields.
+    payload = {
+        k: v
+        for k, v in asdict(_derive()).items()
+        if k not in {"rule_paraphrase_p10", "rule_distractor_p90", "instruction_close_threshold"}
+    }
+    c = ec.calibration_from_payload(json.dumps(payload))
+    assert c is not None and c.instruction_close_threshold == 0.0
+    assert len(ec.calibration_hash(c)) == 16
+
+
+def test_rule_corpora_shape() -> None:
+    assert len(ec.RULE_PARAPHRASE_PAIRS) >= 30
+    assert len(ec.RULE_DISTRACTOR_PAIRS) >= 20
+    for a, b in ec.RULE_PARAPHRASE_PAIRS + ec.RULE_DISTRACTOR_PAIRS:
+        assert canonical(a) != canonical(b)
+
+
+def test_rule_corpora_stay_apart_from_the_restatement_fixture() -> None:
+    # The fixture is the independent gate of the close cut: a calibration pair that is
+    # also a gate pair would grade the cut on what it was derived from.
+    rows = json.loads(RESTATEMENT_FIXTURE.read_text())
+    gate_texts = {text for row in rows for text in (row["memory"], row["line"])}
+    gate_canonical = {canonical(text) for text in gate_texts}
+    for pair in ec.RULE_PARAPHRASE_PAIRS + ec.RULE_DISTRACTOR_PAIRS:
+        for text in pair:
+            assert text not in gate_texts, text
+            assert canonical(text) not in gate_canonical, text
+
+
 # ---- probe plumbing (stub embedders; no network) ----
 
 
@@ -160,7 +241,12 @@ async def test_probe_matches_document_pairs_and_query_document_pairs(monkeypatch
         "statement two": [1.0, 0.0],
         "answer": [0.6, 0.8],
         "distractor": [0.0, 1.0],
+        "rule": [1.0, 0.0],
+        "reworded rule": [0.8, 0.6],
+        "other rule": [0.0, 1.0],
     }
+    monkeypatch.setattr(ec, "RULE_PARAPHRASE_PAIRS", [("rule", "reworded rule")])
+    monkeypatch.setattr(ec, "RULE_DISTRACTOR_PAIRS", [("rule", "other rule")])
 
     class Asymmetric:
         model_name = "asymmetric-test"
@@ -184,8 +270,21 @@ async def test_probe_matches_document_pairs_and_query_document_pairs(monkeypatch
     assert result.similar_p50 == pytest.approx(1.0)
     assert result.question_fact_p50 == pytest.approx(0.6)
     assert result.distractor_p90 == pytest.approx(0.0)
+    # Both rule corpora are embedded as documents, as the instructions plan embeds them.
+    assert result.rule_paraphrase_p10 == pytest.approx(0.8)
+    assert result.rule_distractor_p90 == pytest.approx(0.0)
+    assert result.instruction_close_threshold == pytest.approx(0.8)
     assert queries == ["question", "unrelated query"]
-    assert documents == ["statement one", "statement two", "answer", "distractor"]
+    assert documents == [
+        "statement one",
+        "statement two",
+        "answer",
+        "distractor",
+        "rule",
+        "reworded rule",
+        "rule",
+        "other rule",
+    ]
 
 
 async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch, tmp_path):
@@ -204,7 +303,13 @@ async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch
         **{f"query{i}": [0.0, 1.0, 0.0] for i in range(len(positives))},
         **{f"code{i}": _unit_vec(cosine) for i, cosine in enumerate(positives)},
         **{f"other{i}": _unit_vec(cosine) for i, cosine in enumerate(distractors)},
+        "rule": [1.0, 0.0, 0.0],
+        "reworded rule": _unit_vec(0.7),
+        "other rule": _unit_vec(0.2),
     }
+    # A namespace's probe keeps the module rule corpora: its operator corpus has none.
+    monkeypatch.setattr(ec, "RULE_PARAPHRASE_PAIRS", [("rule", "reworded rule")])
+    monkeypatch.setattr(ec, "RULE_DISTRACTOR_PAIRS", [("rule", "other rule")])
 
     class Asymmetric:
         model_name = "asymmetric-code-test"
@@ -240,6 +345,9 @@ async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch
     assert row["similar_p75"] == pytest.approx(0.65)
     assert row["noise_floor"] == pytest.approx(0.25)
     assert row["abstain_threshold"] == pytest.approx(0.30)
+    assert row["rule_paraphrase_p10"] == pytest.approx(0.7)
+    assert row["rule_distractor_p90"] == pytest.approx(0.2)
+    assert row["instruction_close_threshold"] == pytest.approx(0.7)
     assert result.noise_floor == pytest.approx(row["noise_floor"])
     assert result.abstain_threshold == pytest.approx(row["abstain_threshold"])
     # the confident-hit cosine code.search reads its confidence against
@@ -265,6 +373,8 @@ async def test_probe_end_to_end_with_stub_embedder(monkeypatch) -> None:
         table[f"d{i}"] = _unit_vec(c)
         dist.append(("q", f"d{i}"))
 
+    monkeypatch.setattr(ec, "RULE_PARAPHRASE_PAIRS", [("q", "p0")])
+    monkeypatch.setattr(ec, "RULE_DISTRACTOR_PAIRS", [("q", "d0")])
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _TableEmbedder(table))
     r = await ec.calibrate_embedder(
         paraphrase_pairs=para, distractor_pairs=dist, question_fact_pairs=qf
@@ -288,6 +398,7 @@ async def test_per_ns_probe_defaults_to_module_question_fact_corpus(monkeypatch)
     )
     assert r is not None
     assert r.question_fact_pairs_n == len(ec.QUESTION_FACT_PAIRS)
+    assert r.instruction_close_threshold > 0  # and the module rule corpora
 
 
 class _Counting(_HashEmbedder):
@@ -322,8 +433,10 @@ async def test_probe_embeds_each_pair_once_with_its_calls_bounded(monkeypatch) -
     )
     assert r is not None
     assert embedder.peak == 16
-    # two calls a pair; the positives, passed as both positive corpora, are embedded once
-    assert embedder.calls == 800
+    # two calls a pair; the positives, passed as both positive corpora, are embedded once,
+    # and the built-in rule corpora add their own pairs
+    rule_pairs = len(ec.RULE_PARAPHRASE_PAIRS) + len(ec.RULE_DISTRACTOR_PAIRS)
+    assert embedder.calls == 800 + 2 * rule_pairs
 
 
 async def test_a_failed_pair_stops_the_rest_of_its_phase(monkeypatch) -> None:

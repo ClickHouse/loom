@@ -72,6 +72,7 @@ from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
+from tests.unit.source_claims_fake import FakeLeases
 
 ORG = "acme"
 WORKER = "sa:fleet:scout"
@@ -232,6 +233,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     fake = _World()
+    FakeLeases.install(monkeypatch)  # source claims in memory, wherever the world is used
 
     class Lease:
         def __init__(self, name: str, *, ttl_s: float, holder: str, **_: Any) -> None:
@@ -682,15 +684,14 @@ def test_a_turns_last_commit_drops_the_stamps_this_process_kept_of_the_namespace
     old = copy_freshness.SourceStamp(source.source_id, START - timedelta(days=2))
     kept = [(ORG, HOME), (ORG, DOCS), ("another-org", HOME)]
     for key in kept:
-        copy_freshness._cache[key] = (0.0, (old,))
+        copy_freshness._cache.put(key, (old,))
     claim = _claim().claim
 
     assert _commit(claim, 1, checkpoint="page-1").status == "ok"
-    assert list(copy_freshness._cache) == kept
+    assert [copy_freshness._cache.get(key) for key in kept] == [(old,)] * 3
 
     assert _done(claim, 2).status == "ok"
-    assert list(copy_freshness._cache) == kept[1:]
-    assert all(stamps == (old,) for _read_at, stamps in copy_freshness._cache.values())
+    assert [copy_freshness._cache.get(key) for key in kept] == [None, (old,), (old,)]
 
 
 def test_a_busy_source_does_not_hide_another_due_source(world: _World) -> None:

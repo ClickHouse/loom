@@ -33,6 +33,8 @@ U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
 _DROP = ("DROP PARTITION", "loom.chunk_vectors")
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
+# The postings of the chunks: term rows, then chunk rows, lightweight in every mode.
+_CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
 # The same for the memory index table and its state.
 _MEMORY_DROP = ("DROP PARTITION", "loom.memory_vectors")
 _MEMORY_VECTORS_USER = (
@@ -40,6 +42,31 @@ _MEMORY_VECTORS_USER = (
     (("OTHER", "INSERT"), _MEMORY_DROP, ("OTHER", "INSERT")),
 )
 _MEMORY_VECTORS_NS = ("memory_vectors.drop", (_MEMORY_DROP, (L, "loom.memory_vector_state")))
+# The spelling counts: once a refresh pass has folded past the erased rows, deleted with
+# the other aggregates in a namespace erasure, rebuilt from the live rows of the user's
+# namespaces in a user erasure's `memory.retire`.
+_REFRESH_WAIT = ("OTHER", "SYSTEM")
+_TERM_AGGREGATES = (
+    "term_aggregates.delete",
+    (
+        _REFRESH_WAIT,
+        _REFRESH_WAIT,
+        (D, "loom.memory_term_freq"),
+        (D, "loom.memory_doc_stats"),
+        (D, "loom.chunk_term_freq"),
+        (D, "loom.session_term_freq"),
+        (D, "loom.memory_spelling_freq"),
+    ),
+)
+# each namespace's delete and fold under its rebuild claim: taken first, released last
+_SPELLINGS_REBUILD = (
+    _REFRESH_WAIT,
+    _REFRESH_WAIT,
+    ("OTHER", "INSERT"),
+    (D, "loom.memory_spelling_freq"),
+    ("OTHER", "INSERT"),
+    (D, "loom._migration_lock"),
+)
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -57,6 +84,12 @@ _CODE_LINKS = (
     (D, "loom.memory_code_link_queue"),
     (D, "loom.memory_instruction_refs"),
     (D, "loom._migration_lock"),
+)
+
+# The parse records and anchors, lightweight in every mode: a user's by whole key.
+_LIVING_DOCUMENTS = (
+    "living_documents.delete",
+    ((L, "loom.document_parses"), (L, "loom.document_anchors")),
 )
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
@@ -112,7 +145,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    ("raw_evidence.delete", ((D, "loom.memory_evidence"), (D, "loom.memory_extraction_queue"))),
+    (
+        "raw_evidence.delete",
+        (
+            (D, "loom.memory_evidence"),
+            (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
+        ),
+    ),
     ("memory_chunks.tombstone", ((U, "loom.memory_chunks"), (U, "loom.memory_chunks"))),
     (
         "source_links.tombstone",
@@ -161,6 +201,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_event_refs"),
             # a shared copy promoted since
             (U, "loom.memory_embeddings"),
+            # the spelling counts, once no search row of the user or built from theirs lives
+            *_SPELLINGS_REBUILD,
             (U, "loom.shared"),
             (D, "loom.shared_versions"),
             (U, "loom.memory"),
@@ -170,6 +212,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
@@ -186,6 +229,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (U, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),  # revoked rows of the user, deleted
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (
@@ -217,7 +261,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",
@@ -269,7 +320,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_canonical_map.tombstone", ((U, "loom.entity_canonical_map"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    ("raw_evidence.delete", ((D, "loom.memory_evidence"), (D, "loom.memory_extraction_queue"))),
+    (
+        "raw_evidence.delete",
+        (
+            (D, "loom.memory_evidence"),
+            (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
+        ),
+    ),
     ("memory_chunks.tombstone", ((U, "loom.memory_chunks"),)),
     (
         "source_links.tombstone",
@@ -314,16 +372,9 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "session_outcomes.delete",
         ((D, "loom.session_outcomes_by_user"),),
     ),
-    (
-        "term_aggregates.delete",
-        (
-            (D, "loom.memory_term_freq"),
-            (D, "loom.memory_doc_stats"),
-            (D, "loom.chunk_term_freq"),
-            (D, "loom.session_term_freq"),
-        ),
-    ),
+    _TERM_AGGREGATES,
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -340,6 +391,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (U, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     (
         "conversations.tombstone",
         (
@@ -354,7 +406,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -445,7 +504,14 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    ("raw_evidence.delete", ((L, "loom.memory_evidence"), (D, "loom.memory_extraction_queue"))),
+    (
+        "raw_evidence.delete",
+        (
+            (L, "loom.memory_evidence"),
+            (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
+        ),
+    ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"),)),
     (
         "source_links.tombstone",
@@ -490,16 +556,9 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "session_outcomes.delete",
         ((D, "loom.session_outcomes_by_user"),),
     ),
-    (
-        "term_aggregates.delete",
-        (
-            (D, "loom.memory_term_freq"),
-            (D, "loom.memory_doc_stats"),
-            (D, "loom.chunk_term_freq"),
-            (D, "loom.session_term_freq"),
-        ),
-    ),
+    _TERM_AGGREGATES,
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -516,10 +575,11 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     (
         "conversations.tombstone",
         (
-            (D, "loom.conversations"),
+            (L, "loom.conversations"),
             (D, "loom.conversation_threads"),
             (L, "loom.conversation_embeddings"),
         ),
@@ -530,7 +590,14 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -649,6 +716,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             (L, "loom.memory_evidence"),
             (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
         ),
     ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
@@ -702,17 +770,19 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "memory.retire",
         (
-            # the user's late rows stamped, the summaries retired, the answers that quoted
+            # the user's late rows stamped, the summaries and the shared copies' search
+            # rows retired and the spelling counts rebuilt, the answers that quoted
             # either, what a summary written since fed, then the rows
             (U, "loom.memory"),
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
             (D, "loom.memory_event_refs"),
+            (L, "loom.memory_embeddings"),
+            *_SPELLINGS_REBUILD,
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),
-            (L, "loom.memory_embeddings"),
             (D, "loom.shared"),
             (D, "loom.shared_versions"),
             (L, "loom.memory_chunks"),
@@ -737,6 +807,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
@@ -754,6 +825,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (
@@ -782,7 +854,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "conversations.tombstone",
         (
-            (D, "loom.conversations"),
+            (L, "loom.conversations"),
             (D, "loom.conversation_threads"),
             (L, "loom.conversation_embeddings"),
         ),
@@ -797,7 +869,14 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",

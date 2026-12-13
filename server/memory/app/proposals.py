@@ -42,15 +42,18 @@ from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, sha256_value
 from server.core.repo_base import query_all_sliced
+from server.core.ttl_cache import TtlCache
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
 from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import proposal_triage as triage
-from server.memory.domain.capture_review import is_capture
+from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
+from server.memory.domain.temporal_sql import VALUE_STATUSES
 from server.memory.domain.trust import hash_is_set
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -137,7 +140,11 @@ def _gate(decision: Decision, decider: Decider) -> None:
         raise _forbidden(_DECIDE_REFUSED)
 
 
-_POLICY_CACHE: dict[tuple[str, str], tuple[float, ProposalPolicy]] = {}
+# (org, namespace) -> (read's start, its policy); the reader checks the start against the
+# live TTL too.
+_POLICY_CACHE: TtlCache[tuple[str, str], tuple[float, ProposalPolicy]] = TtlCache(
+    lambda: settings.memory_proposals_policy_ttl_s, name="memory.proposal_policies", maxsize=50_000
+)
 
 
 async def policy_for(
@@ -167,7 +174,7 @@ async def policy_for(
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICY_CACHE[key] = (now, policy)
+    _POLICY_CACHE.put(key, (now, policy), started=now)
     return policy
 
 
@@ -380,9 +387,19 @@ async def decide(
     writer = decider.own_actor if decider.writer_only else ""
     picked = await _picked(org, namespace, wanted, sent, ch=ch, status=want, writer=writer)
     checks = await _required_checks(org, namespace, picked, decision, ch=ch)
+    # Every keep of a capture where the namespace is the decider's own is a person's
+    # adoption of it, an attesting keep included, and replaces its writer's older rows.
+    replacing = decision == "accept" and bool(decider.own_actor)
+    peers = (
+        await _accept_peers(org, namespace, picked, follow=replacing, ch=ch)
+        if decision == "accept"
+        else {}
+    )
     to_write: list[dict[str, Any]] = []
     decided: list[Any] = []
     self_reviewed: set[str] = set()
+    # Each decided row's memory id -> what its keep does to its peers (`_keep_effects`).
+    effects: dict[str, tuple[list[Any], list[str]]] = {}
     out: list[DecideResult] = []
     for key in wanted:
         row = picked[key]
@@ -394,11 +411,13 @@ async def decide(
         if code:
             out.append(_undecided(key, code, row, checks.get(key), status=want))
             continue
-        # Every keep of a capture where the namespace is the decider's own is a person's
-        # adoption of it, an attesting keep included.
-        adopt = decision == "accept" and bool(decider.own_actor) and is_capture(row)
+        adopt = replacing and is_capture(row)
+        gone, flagged = _keep_effects(row, peers, replaces=adopt)
+        effects[str(row.memory_id)] = (gone, flagged)
         to_write.append(
-            _decided_version(row, decision, actor, reason, self_review=self_review, adopt=adopt)
+            _decided_version(
+                row, decision, actor, reason, flagged=flagged, self_review=self_review, adopt=adopt
+            )
         )
         if self_review:
             self_reviewed.add(str(row.memory_id))
@@ -436,8 +455,39 @@ async def decide(
         self_reviewed=self_reviewed,
     )
     if decision == "accept":
-        await _surface_conflicts(org, decided)
+        # Only the rows that landed: a refused row neither flags nor replaces anything.
+        landed = [(row, *effects[str(row.memory_id)]) for row in decided]
+        await _surface_conflicts(org, [(row, flagged) for row, _gone, flagged in landed])
+        await _retire_replaced(org, namespace, [(row, gone) for row, gone, _ in landed if gone])
     return out
+
+
+async def _accept_peers(
+    org: str, namespace: str, picked: dict[str, Any], *, follow: bool, ch: Any
+) -> dict[str, Any]:
+    """The current versions of the peers the picked rows name, for `_keep_effects`: read
+    strongly, since an accept decides on them, and with the rows a retired peer's chain
+    leads to where a keep may replace (`follow`). No picked row with a peer reads
+    nothing."""
+    from server.memory.app import capture_review
+
+    rows = [r for r in picked.values() if not isinstance(r, DecideResult)]
+    return await capture_review.peer_heads(org, namespace, rows, strong=True, follow=follow, ch=ch)
+
+
+def _keep_effects(
+    row: Any, peers: Mapping[str, Any], *, replaces: bool
+) -> tuple[list[Any], list[str]]:
+    """What accepting `row` does to the rows its `conflict_with` names: the rows it
+    supersedes and the ids it flags as conflicting beside it. A keep that `replaces` (a
+    capture, where the namespace is the decider's own) supersedes its writer's live rows
+    under the same base key and flags the rest (`split_peers`); any other accept flags
+    every peer still live or waiting (`live_peers`), so a row whose peers all retired
+    lands `active`."""
+    if not replaces:
+        return [], live_peers(row, peers)
+    gone, _edit_only, flagged = split_peers(row, peers)
+    return gone, flagged
 
 
 def _references(row: Any, decision: Decision) -> list[dict[str, Any]]:
@@ -547,9 +597,9 @@ async def _picked(
     `ambiguous`.
 
     One strong read locates every head of the keys in `status` under every identity with
-    no value; only the picked rows are read whole. A key with no such row is answered
-    from its newest row: `not_found`, or `not_proposed` (`not_rejected` for a reopen)
-    with the status that row holds."""
+    no value; only the picked rows are read whole. A key with no such row, or whose
+    located version another write replaced before the whole read, is answered from its
+    newest row (`_not_pending`)."""
     import server.memory.store as memory_repo
 
     cap = settings.memory_proposals_scan_cap
@@ -578,9 +628,8 @@ async def _picked(
             chosen[key] = named
     whole = await memory_repo.whole_rows(org, namespace, list(chosen.values()), ch=ch)
     for key, named in chosen.items():
-        row = whole.get(str(named["memory_id"]))
-        # A row gone between the two reads was rewritten: the reviewer reads it again.
-        out[key] = row if row is not None else _undecided(key, triage.CHANGED, status=status)
+        if (row := whole.get(str(named["memory_id"]))) is not None:
+            out[key] = row
     missing = [k for k in keys if k not in out]
     if missing:
         out.update(await _not_pending(org, namespace, missing, want=status, ch=ch))
@@ -590,7 +639,10 @@ async def _picked(
 async def _not_pending(
     org: str, namespace: str, keys: list[str], *, want: str, ch: Any
 ) -> dict[str, Any]:
-    """The result for each key that holds no row in `want`, from the key's newest row."""
+    """The result for each key that held no row in `want` when the heads were located, or
+    whose located version another write replaced before the whole read, from the key's
+    newest live row: `not_found` without one, `changed` for a row in `want`, else
+    `not_proposed` (`not_rejected` for a reopen), each with that row's status and id."""
     import server.memory.store as memory_repo
 
     ident = memory_repo.Identity(
@@ -609,7 +661,8 @@ async def _not_pending(
                 key, False, "", triage.REASONS[triage.NOT_FOUND], triage.NOT_FOUND
             )
         elif status == want:
-            # In `want` since the heads were located: nobody read this text.
+            # In `want` since the heads were located, or rewritten since and still in it:
+            # nobody read this text.
             out[key] = _undecided(key, triage.CHANGED, row, status=want)
         elif want == REJECTED:
             out[key] = DecideResult(
@@ -702,13 +755,15 @@ def _decided_version(
     actor: str,
     reason: str,
     *,
+    flagged: list[str] | None = None,
     self_review: bool = False,
     adopt: bool = False,
 ) -> dict[str, Any]:
-    """The version that records `decision` on `row`. `self_review`: the writer keeps its
-    own capture, which attests nothing. `adopt`: the keep is a person's adoption of a
-    capture, so the row drops `decision:proposed` and its roles join the user's
-    (`memory_stage.adopted_tags`); a self-keep always adopts."""
+    """The version that records `decision` on `row`. `flagged`: the peers an accept
+    flags as conflicting beside it (`_keep_effects`), which land it `conflicted`.
+    `self_review`: the writer keeps its own capture, which attests nothing. `adopt`: the
+    keep is a person's adoption of a capture, so the row drops `decision:proposed` and
+    its roles join the user's (`memory_stage.adopted_tags`); a self-keep always adopts."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
 
@@ -728,10 +783,7 @@ def _decided_version(
     # An accepted proposal that met a contradiction on trial lands as a conflicted fact
     # in the same version (no re-read that a lagging replica could answer with the
     # proposal); `_surface_conflicts` flags its peers.
-    overrides.update(
-        status="conflicted" if getattr(row, "conflict_with", None) else "active",
-        requires_review=0,
-    )
+    overrides.update(status="conflicted" if flagged else "active", requires_review=0)
     if self_review:
         overrides.update(verified_by="", verified_at=None, verified_sha256="")
     else:
@@ -798,10 +850,12 @@ async def _audit_decisions(
     )
 
 
-async def _surface_conflicts(org: str, rows: list[Any]) -> None:
-    """An accepted proposal that met a contradiction on trial is now a fact
-    that contradicts others: its row landed `conflicted` (see `decide`); the
-    peers are flagged and cross-linked the way `mark_peers_conflicted` does."""
+async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> None:
+    """An accepted proposal that met a contradiction on trial is now a fact that
+    contradicts others: its row landed `conflicted` (see `decide`), and each peer it
+    flags (`landed`: the row and those peers' ids) is flagged and cross-linked the way
+    `mark_peers_conflicted` does. A peer that is neither live nor waiting is left as it
+    is: a retired row is never flagged back to `conflicted`."""
     import server.memory.store as memory_repo
 
     def _flag(new_id: str) -> Any:
@@ -816,16 +870,58 @@ async def _surface_conflicts(org: str, rows: list[Any]) -> None:
 
         return _update
 
-    for row in rows:
-        peers = [str(p) for p in (getattr(row, "conflict_with", None) or []) if p]
+    def _retired(peer: Any) -> bool:
+        return str(peer.status) not in VALUE_STATUSES
+
+    for row, peers in landed:
         if not peers:
             continue
         try:
             await memory_repo.write_versions_by_ids(
-                org, peers, _flag(str(row.memory_id)), namespace=row.namespace
+                org, peers, _flag(str(row.memory_id)), namespace=row.namespace, skip=_retired
             )
         except Exception as e:  # noqa: BLE001 — the decision already landed
             log.warning("proposals: conflict surfacing failed for %s: %s", row.memory_key, e)
+
+
+async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[Any]]]) -> None:
+    """A capture kept where the namespace is the decider's own replaces its writer's live
+    rows under the same base key (`kept`: each kept row and those rows, `split_peers`'
+    `gone`): each is superseded behind it, never deleted, so `memory.restore` brings it
+    back. It is the writer's decision on rows it was shown, so their standing is not read
+    (`apply_refines(by_decision=True)`); a pin, a lock or a definition still refuses,
+    which is why `split_peers` flags those instead. `kept` holds only rows that landed.
+
+    In key order. Two siblings of one old row kept in one call: the later replaces the
+    earlier, which already replaced the old row, so one stays served."""
+    from server.memory.app.auto_resolution import KEPT_IN_REVIEW
+    from server.memory.app.conflicts import apply_refines
+    from server.memory.domain.conflicts import conflict_peer
+
+    # A replaced row's id -> the row this call last kept over it.
+    holder: dict[str, Any] = {}
+    for row, gone in sorted(kept, key=lambda k: str(k[0].memory_key)):
+        # A sibling kept earlier in this call stands for the row it replaced. It is passed
+        # as its proposal: `conflict_peer` reads only its identity and pin, and
+        # `apply_refines` reads it again, by then the kept version.
+        replaced = {str(p.memory_id): p for p in (holder.get(str(g.memory_id), g) for g in gone)}
+        holder.update({str(g.memory_id): row for g in gone})
+        try:
+            # `apply_refines` first reads the kept row, which must not answer the proposal.
+            with sequential_reads():
+                await apply_refines(
+                    org=org,
+                    namespace=namespace,
+                    new_memory_id=str(row.memory_id),
+                    new_memory_key=str(row.memory_key),
+                    refined_peers=[conflict_peer(p) for p in replaced.values()],
+                    expected_sha256=str(row.content_sha256 or ""),
+                    reason=KEPT_IN_REVIEW,
+                    by_decision=True,
+                )
+        except Exception as e:  # noqa: BLE001 — the keep already landed; the old row stays live
+            log.warning("proposals: replaced rows not retired for %s: %s", row.memory_key, e)
+            degradations.partial("memory", "replaced_not_retired", e)
 
 
 async def apply_policy(

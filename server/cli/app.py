@@ -18,6 +18,7 @@ from server.cli.doctor import _DOCTOR_HELP, _add_doctor_flags, _cmd_doctor, _cmd
 from server.cli.hygiene import _add_namespace_hygiene_parsers, _add_namespaces_adopt_parser
 from server.cli.import_brain import _add_brain_import_parser
 from server.cli.import_clickgap import _add_clickgap_import_parser
+from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
 from server.cli.login import SDK_COMMANDS, add_login_parsers, run_sdk_command
@@ -28,6 +29,7 @@ from server.cli.maintenance import (
     _add_reextract_parser,
 )
 from server.cli.ops import (
+    _add_lexical_postings_parsers,
     _add_recalibrate_parser,
     _add_sensitivity_sweep_parser,
     _cmd_integrity_repair,
@@ -170,6 +172,10 @@ def _add_module_parsers(sub: Any) -> None:
 
     register_workers_cli(sub)
 
+    from server.cli.org import register_org_cli
+
+    register_org_cli(sub)
+
 
 def _add_claim_release_parser(sub: Any) -> None:
     """The `claim-release` subcommand."""
@@ -259,9 +265,9 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
     p_lex = sub.add_parser(
         "lexical-stats-rebuild",
-        help="Recompute BM25 document frequency for a namespace from its live rows "
-        "(the term-frequency views only see inserts; supersession and tombstones "
-        "leave stale vocabulary behind), or fill the session statistics of every "
+        help="Recompute BM25 document frequency and the spelling counts for a namespace "
+        "from its live rows (the views that fold them only see inserts; supersession and "
+        "tombstones leave stale vocabulary behind), or fill the session statistics of every "
         "namespace with --backfill.",
     )
     p_lex.add_argument("--org", help="Org that owns the namespace")
@@ -270,7 +276,10 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
         "--no-knowledge", dest="knowledge", action="store_false", help="Skip knowledge chunks"
     )
     p_lex.add_argument(
-        "--no-memory", dest="memory", action="store_false", help="Skip memory excerpts"
+        "--no-memory",
+        dest="memory",
+        action="store_false",
+        help="Skip memory excerpts (their BM25 statistics and spelling counts)",
     )
     p_lex.add_argument(
         "--no-sessions",
@@ -324,6 +333,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_clickgap_import_parser,
     _add_recall_import_parser,
     _add_brain_import_parser,
+    _add_native_import_parser,
     _add_claim_release_parser,
     _add_mint_token_parser,
     _add_revoke_token_parser,
@@ -340,6 +350,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespaces_adopt_parser,
     _add_sensitivity_sweep_parser,
     _add_integrity_and_stats_parsers,
+    _add_lexical_postings_parsers,
     _add_version_install_demo_init_parsers,
     _add_shell_client_parsers,
     add_login_parsers,

@@ -69,6 +69,18 @@ KINDS: tuple[Kind, ...] = (
         row=False,
     ),
     Kind(
+        kind="user_contradicted",
+        reason=(
+            "Two or more people said in coding sessions that were served this memory that "
+            "it is wrong, and it still holds the text they saw. A writer revises it, which "
+            "clears the mark; if it still holds, an admin dismisses the corrections with "
+            "memory.user_corrections.dismiss."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
         kind=EVIDENCE_CHANGED,
         reason=(
             "The fact cites a document whose title or text has changed since it was "
@@ -131,9 +143,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=CURATOR_DRAFT_KIND,
         reason=(
-            "The curator drafted an answer to a repeated question from a shared document. "
-            "It is a candidate, not a fact, and no reader is served it until an admin "
-            "accepts or rejects it."
+            "The curator drafted an answer to a repeated question or to a missing-knowledge "
+            "report from a shared document. It is a candidate, not a fact, and no reader "
+            "is served it until an admin accepts or rejects it."
         ),
         settle_op="learnings.review",
         settle_role="admin",

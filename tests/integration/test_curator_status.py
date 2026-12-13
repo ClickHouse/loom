@@ -10,26 +10,49 @@ stale. A fact served on three of the last seven days is a pin candidate, and the
 its finding names pins it; so is a fact three readers were served in those days, by the
 read record, and each candidate carries its days, readers and sessions. A pinned fact
 with no `used` label in thirty days is an unpin candidate once some fact of the namespace
-has one. A namespace with no rows answers zeros.
+has one. A namespace with no rows answers zeros. The proposals accepted and rejected
+are counted over 7 and 30 days, and the drafted answers accepted, rejected and
+rewritten over 30; `loom curator status` prints both.
 
 The stale-link case runs the handler in-process against the same ClickHouse, since a
 code link needs a registered repository; the rest go over HTTP. Served days, receipts
 and usage labels of earlier days are planted in their tables: a read today is one day.
+So are a month of decisions and a namespace of decided candidates: no op writes that
+many in a test's time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import os
+import random
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
+from loom import cli_curator
 
+from server.memory.app.curator_opinions import hash_prefix
+from server.memory.domain import curator as codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.domain.session_runs import (
+    PASS_AGENT,
+    PASS_GOAL,
+    PASS_VERSION_BASE,
+    REQUEST_GOAL,
+    pass_run_id,
+    request_run_id,
+)
 from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration.test_curator_draft_candidate import _seed
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,6 +66,15 @@ NO_PROPOSALS = {
     # No pending proposal has a model's opinion: the namespace's mode is not `assist`.
     "with_opinion": 0,
     "opinion_withheld": 0,
+    # No proposal was decided in 30 days, and no row holds an opinion a decision
+    # could go against.
+    "accepted_7d": 0,
+    "rejected_7d": 0,
+    "accepted_30d": 0,
+    "rejected_30d": 0,
+    "overridden_30d": 0,
+    "overridden_since": None,
+    "overridden_unavailable": "",
 }
 # A section with no finding. Only `stale` ever sets `citing_unavailable`.
 NO_FINDINGS: dict[str, Any] = {
@@ -81,8 +113,17 @@ NO_STEWARDSHIP = {
     "last_reminder": None,
     "unavailable": "",
 }
-# No drafted answer waits for review; 20 is the most that may wait.
-NO_DRAFTS: dict[str, Any] = {"open": 0, "cap": 20, "items": [], "unavailable": ""}
+# No drafted answer waits for review, 20 is the most that may wait, and none was
+# decided in 30 days.
+NO_DRAFTS: dict[str, Any] = {
+    "open": 0,
+    "cap": 20,
+    "items": [],
+    "unavailable": "",
+    "accepted_30d": 0,
+    "rejected_30d": 0,
+    "rewritten_30d": 0,
+}
 
 
 def _ago(days: int) -> datetime:
@@ -291,7 +332,14 @@ async def test_proposal_counts_follow_the_queue(space: _Namespace) -> None:
 
     async def counted() -> bool:
         # A rejected proposal was still filed this week; the audit row lands after the write.
-        want = {**NO_PROPOSALS, "pending": 1, "filed_7d": 2, "decided_7d": 1}
+        want = {
+            **NO_PROPOSALS,
+            "pending": 1,
+            "filed_7d": 2,
+            "decided_7d": 1,
+            "rejected_7d": 1,
+            "rejected_30d": 1,
+        }
         return (await space.status("proposals"))["proposals"] == want
 
     await eventually(counted, description="one pending, two filed, one decided")
@@ -375,6 +423,8 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
         # The state leads: this namespace set no curator mode.
         "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
+        # No decision in 30 days, and no stored opinion a decision could go against.
+        "  decided: 0 accepted, 0 rejected in the last 7 days; 0 accepted, 0 rejected in the last 30 days",
         "flagged: 4",
         "  Reported harmful (3): door-code  no guarded write",
         "  Reported harmful (2): refund-window  fix with memory.update_by_id",
@@ -1000,7 +1050,7 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     assert (out.pop("mirrored_source"), out.pop("mirrored_source_note")) == (False, "")
     assert all(
         entry["title"]
-        and entry["needed_for"] in ("pass", "opinions", "drafts")
+        and entry["needed_for"] in ("pass", "opinions", "drafts", "repeated_questions")
         and entry["changed_by"]
         for entry in setup.values()
     )
@@ -1036,3 +1086,466 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     # The budget is a section, left out like any other; the list of what the curator
     # needs comes with every answer.
     assert one["budget"] is None and len(one["setup"]) == len(setup)
+
+
+# ---- decisions: the proposals and the drafted answers decided in 7 and 30 days -------
+
+COMMAND = "loom curator status"
+
+
+def _person(space: _Namespace, name: str) -> str:
+    """The token of a person who administers the namespace."""
+    return space.token("admin", subject=name, is_service_account=False)
+
+
+def _decision_counts(section: dict[str, Any]) -> tuple[int, int, int, int]:
+    return (
+        section["accepted_7d"],
+        section["rejected_7d"],
+        section["accepted_30d"],
+        section["rejected_30d"],
+    )
+
+
+async def test_two_accepts_and_three_rejects_read_2_3_and_5(space: _Namespace) -> None:
+    """Fails when the answer does not read two accepted, three rejected and five
+    decided over 7 days with the same two counts over 30, or when `loom curator status`
+    does not print them."""
+    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    hashes: dict[str, str] = {}
+    for i in range(5):
+        filed = await space.remember(
+            f"lesson-{i}", f"A lesson a run drew, the one numbered {i}.", proposed=True
+        )
+        hashes[f"lesson-{i}"] = filed["content_sha256"]
+    # A person who administers the namespace and proposed none of the five.
+    rita = _person(space, "rita")
+    for decision, keys in (
+        ("accept", ["lesson-0", "lesson-1"]),
+        ("reject", ["lesson-2", "lesson-3", "lesson-4"]),
+    ):
+        decided = await space.call(
+            "memory.proposal_decide",
+            {
+                "decision": decision,
+                "memory_keys": keys,
+                "approved_sha256": {key: hashes[key] for key in keys},
+                "reason": "read against the handbook",
+            },
+            token=rita,
+        )
+        assert decided["decided"] == len(keys), decided
+
+    want = {
+        **NO_PROPOSALS,
+        "filed_7d": 5,
+        "decided_7d": 5,
+        "accepted_7d": 2,
+        "rejected_7d": 3,
+        "accepted_30d": 2,
+        "rejected_30d": 3,
+    }
+
+    async def counted() -> dict[str, Any] | None:
+        # The audit rows land after the decision's write.
+        answer = await space.status("proposals")
+        return answer if answer["proposals"] == want else None
+
+    answer = await eventually(counted, description="two accepted and three rejected")
+    printed = cli_curator.render(answer, COMMAND, space.ns).splitlines()
+    assert (
+        "  decided: 2 accepted, 3 rejected in the last 7 days; "
+        "2 accepted, 3 rejected in the last 30 days"
+    ) in printed, printed
+
+
+_DECISIONS = 10_000
+_RANGE_ROWS = 100
+_ROW_OPINIONS = 20
+_TIMED_CALLS = 20
+
+
+def _stored_opinions(ids: list[str], first: int) -> str:
+    """The metadata of a pass row or a request row that holds one opinion on each of
+    `ids`, the proposals numbered from `first`: an even one does not fit, an odd one
+    fits. Each proposal's content hash is its number."""
+    return json.dumps(
+        {
+            "mode": "assist",
+            "outcome": "ok",
+            "prompt_version": 1,
+            "opinions": [
+                {
+                    "memory_id": memory_id,
+                    "hash_prefix": hash_prefix(f"{n:064x}"),
+                    "verdict": "fits" if n % 2 else "does_not_fit",
+                    "reason": "in_scope" if n % 2 else "not_durable",
+                    "guide_revision": 1,
+                }
+                for n, memory_id in enumerate(ids, start=first)
+            ],
+        }
+    )
+
+
+def _plant_lookback(ch: Any, space: _Namespace, ids: list[str], newest_s: int) -> None:
+    """Plant as many pass rows and request rows as each range of the lookback reads,
+    a second apart and the passes a day after the requests, the newest pass at
+    `newest_s`. Together they hold one opinion on each of `ids`."""
+    rows = []
+    for k in range(2 * _RANGE_ROWS):
+        requested, at = k >= _RANGE_ROWS, newest_s - k % _RANGE_ROWS
+        at -= 86400 if requested else 0
+        rows.append(
+            [
+                space.org,
+                space.ns,
+                PASS_AGENT,
+                request_run_id(at) if requested else pass_run_id(at),
+                REQUEST_GOAL if requested else PASS_GOAL,
+                "completed",
+                datetime.fromtimestamp(at, UTC),
+                _stored_opinions(
+                    ids[k * _ROW_OPINIONS : (k + 1) * _ROW_OPINIONS], k * _ROW_OPINIONS
+                ),
+                PASS_VERSION_BASE,
+            ]
+        )
+    ch.insert(
+        "loom.agent_runs",
+        rows,
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "run_id",
+            "goal",
+            "status",
+            "started_at",
+            "metadata",
+            "version",
+        ],
+    )
+
+
+async def test_a_month_of_10_000_decisions_is_counted_inside_the_budget(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """10,000 decisions of the last 30 days in a namespace whose lookback holds 100
+    rows in each range, 4,000 of them by people on proposals a row holds an opinion on.
+    Fails when a count is wrong: a decision by the review policy or a service account
+    counted against an opinion, a decision of the earlier weeks in a 7-day count. Fails
+    when `curator.status` is over its budget at the 95th percentile of 20 calls."""
+    # The same call while the namespace is empty: what the rows below add to it.
+    empty = []
+    for _ in range(_TIMED_CALLS):
+        started = time.perf_counter()
+        await space.status("proposals")
+        empty.append(time.perf_counter() - started)
+    judged = [str(uuid.uuid4()) for _ in range(2 * _RANGE_ROWS * _ROW_OPINIONS)]
+    now = int(time.time())
+    newest = now - 40 * 86400
+    _plant_lookback(ch_client, space, judged, newest)
+
+    # Each decision as its event, its actor and the number of the proposal it decides;
+    # -1 is a proposal no row holds an opinion on.
+    decisions: list[tuple[str, str, int]] = []
+    for n in range(len(judged)):
+        # A person accepts the proposals numbered 0 and 1 of every four and rejects 2
+        # and 3: against the opinion on the one numbered 0 (it does not fit) and on the
+        # one numbered 3 (it fits).
+        decisions.append(("accept" if n % 4 < 2 else "reject", "human:rita", n))
+    # The review policy rejects proposals the model said fit.
+    decisions += [("reject", "process:proposal_policy", 2 * (i % 2000) + 1) for i in range(3000)]
+    # A service account accepts proposals the model said do not fit.
+    decisions += [("accept", "process:release-bot", 2 * (i % 2000)) for i in range(2000)]
+    decisions += [("accept", "human:rita", -1) for _ in range(1000)]
+    assert len(decisions) == _DECISIONS
+    random.Random(7).shuffle(decisions)
+    # The first 3,000 are of the last 6 days and the rest of days 8 to 29: none is so
+    # close to the edge of a window that the time of the call decides it.
+    recent = 3000
+    ages = [3600 + i * (5 * 86400 // recent) for i in range(recent)] + [
+        8 * 86400 + i * (21 * 86400 // (_DECISIONS - recent)) for i in range(_DECISIONS - recent)
+    ]
+    ch_client.insert(
+        "loom.audit_log",
+        [
+            [
+                datetime.fromtimestamp(now - age, UTC),
+                f"memory.proposal_{event}",
+                space.org,
+                space.ns,
+                actor,
+                json.dumps(
+                    {
+                        "memory_key": f"lesson-{n}",
+                        "memory_id": judged[n] if n >= 0 else str(uuid.uuid4()),
+                        "content_sha256": f"{max(n, 0):064x}",
+                        "reason": "",
+                    },
+                    sort_keys=True,
+                ),
+                "",
+            ]
+            for (event, actor, n), age in zip(decisions, ages, strict=True)
+        ],
+        column_names=["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"],
+    )
+
+    def of(event: str, rows: list[tuple[str, str, int]]) -> int:
+        return sum(e == event for e, _, _ in rows)
+
+    want = (
+        of("accept", decisions[:recent]),
+        of("reject", decisions[:recent]),
+        of("accept", decisions),
+        of("reject", decisions),
+    )
+    assert want[2:] == (5000, 5000) and 0 < want[0] < recent
+    took = []
+    for _ in range(_TIMED_CALLS):
+        started = time.perf_counter()
+        section = (await space.status("proposals"))["proposals"]
+        took.append(time.perf_counter() - started)
+        assert _decision_counts(section) == want
+        assert section["decided_7d"] == recent
+        # A quarter of the people's 4,000 decisions accept what does not fit, a quarter
+        # reject what fits; the policy's and the service account's are none.
+        assert (section["overridden_30d"], section["overridden_unavailable"]) == (2000, "")
+        # Both ranges are at their bound: the count is whole from the later of the two
+        # oldest rows, the oldest pass.
+        since = datetime.fromtimestamp(newest - _RANGE_ROWS + 1, UTC)
+        assert section["overridden_since"] == since.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["curator.status"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\ncurator.status, {_DECISIONS} decisions and {2 * _RANGE_ROWS} lookback rows,"
+        f" {_TIMED_CALLS} calls: p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms,"
+        f" p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms;"
+        f" an empty namespace p50 {sorted(empty)[len(empty) // 2] * 1000:.0f} ms"
+    )
+    assert p95 <= budget, f"p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
+
+
+async def _review(space: _Namespace, token: str, cid: str, **body: Any) -> httpx.Response:
+    """One `learnings.review` of the pending draft `cid` with the hash the list serves
+    for it, past the pace of the test's calls."""
+    listed = await space.call("learnings.list", {"status": "pending"}, token=token)
+    (entry,) = [r for r in listed["rows"] if r["candidate_id"] == cid]
+    review = {
+        **space.scope,
+        "candidate_id": cid,
+        "approved_sha256": entry["content_sha256"],
+        **body,
+    }
+    return await past_rate_limit(
+        lambda: space.client.post(
+            "/v1/learnings.review", json=review, headers={"Authorization": f"Bearer {token}"}
+        )
+    )
+
+
+def _draft_counts(section: dict[str, Any]) -> tuple[int, int, int]:
+    return section["accepted_30d"], section["rejected_30d"], section["rewritten_30d"]
+
+
+async def _drafts_read(space: _Namespace, want: tuple[int, int, int]) -> dict[str, Any]:
+    """The answer once its `drafts` section counts `want` accepted, rejected and
+    rewritten."""
+
+    async def counted() -> dict[str, Any] | None:
+        answer = await space.status("drafts")
+        return answer if _draft_counts(answer["drafts"]) == want else None
+
+    return await eventually(counted, max_wait=120.0, description=f"draft decisions {want}")
+
+
+def _draft(ch: Any, space: _Namespace, name: str) -> str:
+    """One pending draft of the namespace, with a key and a text of its own."""
+    return _seed(
+        ch,
+        space.org,
+        space.ns,
+        key=f"curator/gap/{name}",
+        value=f"Returns of {name} items are accepted within 30 days of delivery.",
+    )
+
+
+REWRITE = "A return is accepted for thirty days after the day of delivery."
+
+
+async def test_one_accepted_one_rejected_and_one_rewritten_draft_read_1_1_and_1(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a draft a person accepted, one they rejected and one they rewrote do
+    not read 1, 1 and 1, or when `loom curator status` does not print them."""
+    alice = _person(space, "alice")
+    assert (await space.status("drafts"))["drafts"] == NO_DRAFTS
+    for name, body in (
+        ("boxed", {"decision": "promote"}),
+        ("opened", {"decision": "reject", "reason": "The handbook says otherwise."}),
+        ("worn", {"decision": "rewrite", "value": REWRITE}),
+    ):
+        done = await _review(space, alice, _draft(ch_client, space, name), **body)
+        assert done.status_code == 200, done.text
+
+    answer = await _drafts_read(space, (1, 1, 1))
+    assert answer["drafts"] == {
+        **NO_DRAFTS,
+        "accepted_30d": 1,
+        "rejected_30d": 1,
+        "rewritten_30d": 1,
+    }
+    printed = cli_curator.render(answer, COMMAND, space.ns).splitlines()
+    at = printed.index("drafts: 0 of 20 waiting for review")
+    assert printed[at + 1] == "  decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days"
+
+
+async def test_a_typed_reason_that_begins_rewritten_counts_as_rejected(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a rejection whose reason a person typed, "rewritten by hand", reads
+    as a rewrite, or when a reason that begins with the marker a rewrite stores is
+    accepted by the review and changes a count."""
+    alice = _person(space, "alice")
+    typed = _draft(ch_client, space, "boxed")
+    done = await _review(space, alice, typed, decision="reject", reason="rewritten by hand")
+    assert done.status_code == 200, done.text
+    assert (await _drafts_read(space, (0, 1, 0)))["drafts"]["open"] == 0
+
+    forged = _draft(ch_client, space, "opened")
+    refused = await _review(
+        space, alice, forged, decision="reject", reason=f"rewritten:{uuid.uuid4()}"
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["code"] == "VALIDATION_FAILED"
+    section = (await space.status("drafts"))["drafts"]
+    # The refused draft still waits, and no count moved.
+    assert (section["open"], _draft_counts(section)) == (1, (0, 1, 0))
+
+
+_DRAFT_REASON = (
+    "SELECT decision_reason FROM loom.learnings_queue FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND candidate_id = {cid:UUID}"
+)
+_FACT_VERSION = (
+    "SELECT max(version) FROM loom.memory_versions "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID}"
+)
+
+
+async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a rewritten draft whose reason a redaction of its fact blanked still
+    reads as rewritten, or leaves the counts: without its reason it names no fact."""
+    alice = _person(space, "alice")
+    cid = _draft(ch_client, space, "boxed")
+    done = await _review(space, alice, cid, decision="rewrite", value=REWRITE)
+    assert done.status_code == 200, done.text
+    memory_id = done.json()["memory_id"]
+    await _drafts_read(space, (0, 0, 1))
+
+    # A redaction names a version that is no longer the live head.
+    scope = {"org": space.org, "ns": space.ns}
+    ((version,),) = ch_client.query(
+        _FACT_VERSION, parameters={**scope, "id": memory_id}
+    ).result_rows
+    await space.call(
+        "memory.delete", {"agent": PASS_AGENT, "memory_key": "curator/gap/boxed"}, token=alice
+    )
+    redacted = await space.call(
+        "memory.redact",
+        {"memory_id": memory_id, "version": str(version), "reason": "wrong"},
+        token=alice,
+    )
+    assert redacted["redacted"], redacted
+
+    # The scrub is a mutation the redaction does not wait for.
+    await _drafts_read(space, (0, 1, 0))
+    ((reason,),) = ch_client.query(_DRAFT_REASON, parameters={**scope, "cid": cid}).result_rows
+    assert reason == ""
+
+
+_CANDIDATES = 5_000
+_DECIDED_COLUMNS = [
+    "candidate_id",
+    "org",
+    "namespace",
+    "memory_key",
+    "memory_type",
+    "proposed_value",
+    "supporter_count",
+    "confidence_avg",
+    "supporters",
+    "status",
+    "proposed_at",
+    "decided_at",
+    "decided_by",
+    "decision_reason",
+    "version",
+    "source_kind",
+]
+
+
+def _decided_candidate(space: _Namespace, n: int, kind: str, status: str, reason: str) -> list[Any]:
+    """A candidate of `kind` under a draft's key, decided `n % 29` days ago."""
+    return [
+        str(uuid.uuid4()),
+        space.org,
+        space.ns,
+        f"curator/gap/question-{n}",
+        "semantic",
+        json.dumps(f"An answer to the question numbered {n}."),
+        3,
+        0.0,
+        [],
+        status,
+        _ago(n % 29 + 1),
+        _ago(n % 29),
+        "human:alice",
+        reason,
+        2,
+        kind,
+    ]
+
+
+async def test_a_namespace_of_5_000_candidates_counts_only_curator_drafts(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """5,000 decided candidates of other kinds beside three decided drafts, a third of
+    them accepted, a third rejected and a third rejected with the reason a rewrite
+    stores. Fails when a candidate of another kind is counted, or when `curator.status`
+    is over its budget at the 95th percentile of 20 calls."""
+    decided = (
+        ("promoted", ""),
+        ("rejected", "Not a lesson."),
+        ("rejected", f"{codes.REWRITTEN_PREFIX}{uuid.uuid4()}"),
+    )
+    rows = [
+        _decided_candidate(
+            space, n, ("memory_supporters", "definition_draft")[n % 2], *decided[n % 3]
+        )
+        for n in range(_CANDIDATES)
+    ]
+    rows += [
+        _decided_candidate(space, _CANDIDATES + n, CURATOR_DRAFT_KIND, status, reason)
+        for n, (status, reason) in enumerate(decided)
+    ]
+    ch_client.insert("loom.learnings_queue", rows, column_names=_DECIDED_COLUMNS)
+
+    took = []
+    for _ in range(_TIMED_CALLS):
+        started = time.perf_counter()
+        section = (await space.status("drafts"))["drafts"]
+        took.append(time.perf_counter() - started)
+        assert section == {**NO_DRAFTS, "accepted_30d": 1, "rejected_30d": 1, "rewritten_30d": 1}
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["curator.status"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\ncurator.status, {_CANDIDATES} decided candidates and 3 decided drafts,"
+        f" {_TIMED_CALLS} calls: p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms,"
+        f" p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
+    )
+    assert p95 <= budget, f"p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"

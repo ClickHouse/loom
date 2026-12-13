@@ -37,6 +37,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person accepts a correction plan over HTTP or an SDK: a session that read a
         # plan must not publish it.
         "knowledge.corrections.apply",
+        # A person undoes their own import from the CLI; an agent never removes imported history.
+        "conversation.undo_import",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -91,6 +93,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "instance.bundle.get_part",
         # A platform admin's org administration, from the API or an SDK, never an agent's.
         "org.create",
+        "org.delete",
         "org.get",
         "org.list",
         "org.update",
@@ -117,9 +120,20 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # indecision. SDK + HTTP keep the per-store endpoints reachable.
         "memory.search",
         "knowledge.search",
+        # Raw turns: loom_search's conversation section and conversation.search read them.
+        "memory.recall",
         # ---- Code plane ----
         # Feedback telemetry (plugin hooks/bots call it; chat never should).
         "code.outcome",
+        # The code hook's post of what it checked.
+        "code.hook_events",
+        # The code hook's check of which files changed since the indexed commit.
+        "code.changed_paths",
+        # A person's adoption report, its session list and a session's timeline, not an
+        # agent's tools.
+        "code.agent_use",
+        "code.agent_sessions",
+        "code.session_timeline",
         # Ingest + admin surface: CI/operator only.
         "code.refresh",
         # Coverage watches: a consumer's bot subscribes its inbox.
@@ -137,6 +151,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
+        # stays callable by name.
+        "code.repo_group.set",
+        "code.repo_group.delete",
         # A copy rule feeds a namespace from another one under a person's name: a
         # person saves and deletes it. memory.copy_rule.list stays callable.
         "memory.copy_rule.set",
@@ -417,6 +435,7 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "code.search",
         "code.symbol",
         # Read-only SQL over the analysis allowlist, held to the namespace by ClickHouse.
@@ -512,6 +531,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "code.search",
         "code.symbol",
         "insights.query",
@@ -538,7 +558,9 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "memory.aggregate": ("rows",),
     "facts.traverse": ("nodes",),
     "knowledge.search": ("results",),
-    "knowledge.list": ("rows",),
+    # A folder's subfolders are finds too.
+    "knowledge.list": ("rows", "prefixes"),
+    "knowledge.grep": ("lines",),
     "knowledge.inspect": ("listed",),
     "code.search": ("results",),
     # A fuzzy candidate is no find; a presence answer is.

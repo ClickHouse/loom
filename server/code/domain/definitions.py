@@ -9,6 +9,24 @@ from typing import Any
 from server.code.domain.anchor import NO_SHAPE, Definition
 from server.code.domain.declaration import Declarations, Member, Prints
 
+# Every symbol kind whose definition nests member definitions. An anchor on one follows
+# its own statements and the members the section that names it cites, not every member.
+CONTAINER_KINDS = frozenset(
+    {
+        "class",
+        "struct",
+        "union",
+        "interface",
+        "trait",
+        "enum",
+        "record",
+        "impl",
+        "module",
+        "namespace",
+        "object",
+    }
+)
+
 
 def definitions(
     path: str, source: bytes, symbols: Sequence[Any], tree: Any = None, *, named: str = ""

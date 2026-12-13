@@ -1,30 +1,47 @@
 """memory.instructions_plan: the edit that brings an instruction file up to date with the
 rules Loom holds for the repository.
 
-`World` replaces the store, the head reads, the served-days read, the embedder and the
-namespace checks: it keeps the memories, their refs and the token's reach in memory.
+`World` replaces the store, the head reads, the served-days read, the out-of-date read,
+the embedder and the namespace checks: it keeps the memories, their refs, their event flags
+and the token's reach in memory.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass, field
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pydantic
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
+from loom import instruction_sync as sync
 
+from server.auth import authz
+from server.code.app import memory_links
+from server.code.domain.index import repos
+from server.code.domain.index.repos import RegistryUnread
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
-from server.memory.app import instructions, instructions_plan
+from server.memory.app import event_ref_reads, instructions, instructions_plan
+from server.memory.app.code_link_reads import memory_inputs
+from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
+from server.memory.app.event_ref_reads import Marked
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12, marker_for
+from server.memory.store import code_links as link_store
+from server.memory.store import event_refs as ref_store
 from server.memory.store.instructions import Located, LocateTooBroad, RefRow
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
+from tests.unit.event_ref_fakes import WIDGETS, WIDGETS_TAG, marked_head, repo_entry
 
 ORG = "acme"
 TAG = "repo:0123456789"
@@ -66,9 +83,24 @@ class World:
     embed_error: Exception | None = None
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
     same: set[str] = field(default_factory=set)
+    # text -> its cosine with the shared vector of `same`
+    near: dict[str, float] = field(default_factory=dict)
+    # The calibration the plan resolves for every namespace; None: calibration is off.
+    calibration: CalibrationResult | None = None
     embedded: list[list[str]] = field(default_factory=list)
     served_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
+    # The repository the refs belong to.
+    tag: str = TAG
+    # memory id -> the event that makes it out of date
+    flags: dict[str, EventFlag] = field(default_factory=dict)
+    # namespace -> how its out-of-date read fails: the exception it raises, or "full"
+    # for a read that came back full ([], True)
+    ood_failure: dict[str, Exception | str] = field(default_factory=dict)
+    # each out-of-date read: (namespace, keys, limit, where)
+    ood_reads: list[tuple[str, tuple[str, ...], int, Callable[[Mapping[str, Any]], bool]]] = field(
+        default_factory=list
+    )
 
     def memory(
         self,
@@ -165,8 +197,40 @@ class World:
         ][:cap]
 
     async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
-        assert (org, repo_id) == (ORG, TAG.removeprefix("repo:"))
+        assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
         return dict(self.refs)
+
+    async def marked_memories(
+        self,
+        org: str,
+        ns: str,
+        *,
+        keys: Sequence[str],
+        limit: int,
+        where: Callable[[Mapping[str, Any]], bool],
+    ) -> tuple[list[Marked], bool]:
+        """The flagged heads of `ns` under `keys` (any identity) that `where` keeps, as
+        `event_ref_reads.marked_memories` gives them."""
+        self.ood_reads.append((ns, tuple(keys), limit, where))
+        failure = self.ood_failure.get(ns)
+        if isinstance(failure, Exception):
+            raise failure
+        if failure == "full":
+            return [], True
+        heads = [
+            marked_head(
+                org=org,
+                namespace=ns,
+                agent=r.agent,
+                user_id=r.user_id,
+                memory_key=r.memory_key,
+                mid=str(r.memory_id),
+            )
+            for r in self.heads.values()
+            if r.namespace == ns and r.memory_key in keys and str(r.memory_id) in self.flags
+        ]
+        kept = [Marked({}, h, self.flags[h["mid"]]) for h in heads if where(h)]
+        return kept[:limit], False
 
     async def heads_by_ids(self, org: str, ns: str, ids: list[str]) -> dict[str, MemoryRow]:
         return {
@@ -192,13 +256,26 @@ class World:
         self.embedded.append(list(texts))
         if self.embed_error is not None:
             raise self.embed_error
-        # One axis per distinct text, one shared axis for the texts in `same`.
+        # One axis per distinct text, one shared axis (0) for the texts in `same`; a text
+        # in `near` leans toward the shared axis by its cosine.
         axes = {t: n + 1 for n, t in enumerate(dict.fromkeys(texts))}
         size = len(axes) + 1
-        return [
-            [1.0 if (0 if t in self.same else axes[t]) == n else 0.0 for n in range(size)]
-            for t in texts
-        ]
+
+        def vector(t: str) -> list[float]:
+            v = [0.0] * size
+            if t in self.same:
+                v[0] = 1.0
+            elif t in self.near:
+                v[0] = self.near[t]
+                v[axes[t]] = math.sqrt(1.0 - self.near[t] ** 2)
+            else:
+                v[axes[t]] = 1.0
+            return v
+
+        return [vector(t) for t in texts]
+
+    async def resolve_calibration(self, org: str, ns: str) -> CalibrationResult | None:
+        return self.calibration
 
     async def row_reach(self, org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
         return None if ns in self.unverified else ns in self.readable
@@ -215,6 +292,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
+    monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
     monkeypatch.setattr(plan_module, "embedder_is_fake", lambda: w.fake_embedder)
     monkeypatch.setattr(plan_module, "get_embedder", lambda: w)
     monkeypatch.setattr(plan_module, "request_scope", lambda: w.scope)
@@ -230,6 +308,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(plan_module, "namespace_is_own", own)
     monkeypatch.setattr(plan_module, "_resolve_threshold", threshold)
+    monkeypatch.setattr(plan_module, "resolve_calibration", w.resolve_calibration)
     monkeypatch.setattr(instructions, "row_reach", w.row_reach)
     monkeypatch.setattr(instructions, "request_narrowed", lambda: w.scope.narrowed)
     monkeypatch.setattr(
@@ -730,6 +809,36 @@ async def test_close_listed_not_added_and_only_close_reason(world: World) -> Non
     assert (out.added, out.reason, out.unavailable) == ([], "only_close", [])
 
 
+@pytest.mark.parametrize(
+    ("close_cut", "listed_close"),
+    [
+        (0.6, True),  # the calibration's cut, derived from rule lines
+        (0.0, False),  # a calibration published before the cut: the conflict gate
+        (None, False),  # calibration off: the conflict gate
+    ],
+)
+async def test_close_cut_comes_from_the_calibration_before_the_conflict_gate(
+    world: World, monkeypatch: pytest.MonkeyPatch, close_cut: float | None, listed_close: bool
+) -> None:
+    async def conflict_gate(org: str, ns: str, memory_type: str | None = None) -> float:
+        return 0.82
+
+    monkeypatch.setattr(instructions_plan, "_resolve_threshold", conflict_gate)
+    if close_cut is not None:
+        world.calibration = replace(
+            derive_thresholds([0.8], [0.5], [0.1], embedder_model="m"),
+            instruction_close_threshold=close_cut,
+        )
+    world.fake_embedder = False
+    reworded = "Checks have to pass before anything is pushed."
+    world.memory(1, reworded)
+    world.same = {RULE}
+    world.near = {reworded: 0.65}
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert [c.memory_id for c in out.close] == ([mid(1)] if listed_close else [])
+    assert added_ids(out) == ([] if listed_close else [mid(1)])
+
+
 async def test_embedder_down_line(world: World) -> None:
     world.fake_embedder = False
     world.embed_error = TimeoutError()
@@ -919,6 +1028,59 @@ async def test_other_file_marked_not_applied(world: World) -> None:
     assert (entry.path, entry.applied, out.edits) == ("AGENTS.md", False, [])
 
 
+async def test_a_generated_block_is_read_and_never_edited(world: World) -> None:
+    """A copy `loom instructions sync` wrote below the learned section states its rules, but
+    the plan edits none of its lines and adds above its header, so the copy's check finds
+    no hand edit and no lesson line below it."""
+    world.memory(1)  # stated in the copy
+    world.memory(2, "Use 2 spaces.")  # its line in the copy carries an older version
+    world.memory(3, "Keep the changelog current.")  # added
+    world.memory(4, "Ship small changes.")  # marked in the learned section
+    body = f"# Repository rules\n\n- {RULE}\n{line(2, 'Use 4 spaces.')}"
+    learned = line(4, "Ship small changes.")
+    text = (
+        f"# Mine\n\n<!-- loom:learned -->\n## Rules learned in Loom sessions\n\n{learned}\n\n"
+        f"{sync.block_text('AGENTS.md', body)}\n"
+    )
+    out = await plan({"CLAUDE.md": text})
+    assert out.target_path == "CLAUDE.md"
+    added = line(3, "Keep the changelog current.")
+    assert [(e.op, e.line, e.lines) for e in out.edits] == [("insert", 7, [added])]
+    assert out.new_text == text.replace(f"{learned}\n", f"{learned}\n{added}\n")
+    assert [(a.memory_id, a.line, a.applied) for a in out.already_stated] == [(mid(1), 12, False)]
+    assert [(u.memory_id, u.line, u.applied) for u in out.updated] == [(mid(2), 13, False)]
+    assert _copy_drift(out.new_text, body) == []
+
+
+async def test_a_new_learned_section_goes_above_a_generated_block_with_text_below(
+    world: World,
+) -> None:
+    """With text of the file's own below the copy, a new section still goes above it, so
+    the copy's check finds no lesson line below it."""
+    world.memory(3, "Keep the changelog current.")
+    body = f"# Repository rules\n\n- {RULE}"
+    copy = sync.block_text("AGENTS.md", body)
+    text = f"# Mine\n\n{copy}\n\n## Local notes\n\nMine.\n"
+    out = await plan({"CLAUDE.md": text})
+    added = line(3, "Keep the changelog current.")
+    learned = f"<!-- loom:learned -->\n## Rules learned in Loom sessions\n\n{added}\n\n"
+    assert out.new_text == text.replace(copy, f"{learned}{copy}")
+    assert _copy_drift(out.new_text, body) == []
+
+
+def _copy_drift(text: str, body: str) -> list[sync.Drift]:
+    """The drift `loom instructions sync --check` reports on CLAUDE.md copying `body`."""
+    return sync.target_drift(
+        "claude-code",
+        text,
+        sync.parse_sync(text),
+        source="AGENTS.md",
+        body=body,
+        skip_reason="",
+        clients=("claude-code",),
+    )
+
+
 # ---- size notes and the Codex cut
 
 
@@ -1016,3 +1178,231 @@ async def test_crlf_file_rewritten_and_marked(world: World) -> None:
     )
     assert [e.op for e in out.edits] == ["mark", "replace"]
     assert out.diff.startswith("diff --git a/AGENTS.md b/AGENTS.md\n")
+
+
+# ---- out of date
+
+OUT_OF_DATE = "out of date: PR #812 merged 2026-12-09"
+OUT_OF_DATE_UNREAD = "out-of-date check unavailable; run the plan again"
+
+
+def flag() -> EventFlag:
+    """PR #812 merged on 9 December, after the memory's text was written."""
+    return EventFlag(
+        ref="#812",
+        kind="pr",
+        state="merged",
+        at=datetime(2026, 12, 9, 10, 0, tzinfo=UTC),
+        title="Auth refactor",
+        cue="in_progress",
+    )
+
+
+async def test_out_of_date_refused(world: World) -> None:
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.")
+    world.flags = {mid(1): flag(), mid(2): flag()}
+    out = await plan({"AGENTS.md": "# App\n"}, memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (mid(1), "out_of_date", OUT_OF_DATE)
+    ]
+    assert (out.added, out.edits, out.reason) == ([], [], "none_eligible")
+    assert (out.scanned.repo_tagged, out.scanned.other, out.scanned.eligible) == (2, 2, 0)
+    assert "out_of_date_unread" not in out.notes
+
+
+async def test_out_of_date_line_removed_with_label(world: World) -> None:
+    world.memory(1)
+    world.ref(1)
+    world.flags = {mid(1): flag()}
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    entry = out.removed[0]
+    assert (entry.reason, entry.line, entry.text, entry.applied) == (
+        OUT_OF_DATE,
+        2,
+        line(1, RULE),
+        True,
+    )
+    assert out.new_text == "# App\n"
+    assert (out.added, out.already_stated, out.scanned.marked) == ([], [], 0)
+
+
+async def test_out_of_date_kept_line_stays(world: World) -> None:
+    world.memory(1)
+    world.ref(1, state="kept")
+    world.flags = {mid(1): flag()}
+    out = await plan({"AGENTS.md": f"{line(1, RULE)}\n"})
+    assert (out.removed, out.edits) == ([], [])
+
+
+async def test_out_of_date_one_call_per_namespace(world: World) -> None:
+    """One read per namespace, with its candidates' and cited lines' keys together.
+    `where` keeps only the plan's memories: another identity's memory under the same key
+    is never taken for one of them."""
+    world.readable = {"P", "T"}
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.", located=False)
+    world.ref(2, "Keep migrations additive.")
+    world.memory(3, "Use pnpm.", ns="T")
+    world.memory(9, key="rules/k1", user_id="bob", located=False)
+    world.flags = {mid(9): flag()}
+    out = await plan(
+        {"AGENTS.md": f"{line(2, 'Keep migrations additive.')}\n"}, namespaces=["P", "T"]
+    )
+    reads = [(ns, keys, limit) for ns, keys, limit, _ in world.ood_reads]
+    assert reads == [("P", ("rules/k1", "rules/k2"), 3), ("T", ("rules/k3",), 2)]
+    where = world.ood_reads[0][3]
+    assert [where(marked_head(mid=m)) for m in (mid(1), mid(2), mid(9))] == [True, True, False]
+    assert (sorted(added_ids(out)), out.refused, out.removed) == ([mid(1), mid(3)], [], [])
+
+
+@pytest.mark.parametrize(
+    ("failure", "cause"),
+    [
+        (
+            RegistryUnread("the registry is not read yet"),
+            "the server has not read its repository list since it started",
+        ),
+        (
+            DatabaseError("Code: 241. DB::Exception: Memory limit exceeded"),
+            "the check could not be read",
+        ),
+        ("full", "too many event references to check"),
+    ],
+)
+async def test_out_of_date_read_failure_adds_nothing(
+    world: World, failure: Exception | str, cause: str
+) -> None:
+    """A namespace whose out-of-date read failed adds, marks and rewrites nothing and
+    removes nothing as out of date; its other removals and the other namespace go on."""
+    world.readable = {"P", "T"}
+    world.ood_failure = {"P": failure}
+    world.memory(1)  # a candidate the plan would add
+    world.memory(2, "Keep migrations additive.")  # a candidate a file line states
+    world.memory(3, "Use pnpm.", located=False)  # a cited line whose memory changed
+    world.ref(3, "Use npm.")
+    world.memory(4, "Ship on Fridays.", located=False)  # a cited line, flagged out of date
+    world.ref(4, "Ship on Fridays.")
+    world.memory(5, "An old rule.", located=False)  # a cited line whose memory was deleted
+    world.ref(5, "An old rule.")
+    world.revise(5, tombstoned_at=datetime(2026, 12, 9), status="tombstoned")
+    world.memory(6, "Use the Makefile.")  # named
+    world.memory(7, "Write the test first.", ns="T")
+    world.flags = {mid(4): flag()}
+    files = {
+        "AGENTS.md": "\n".join(
+            [
+                "# App",
+                "- Keep migrations additive.",
+                f"- Use npm. <!-- {mark(3, 'Use npm.')} -->",
+                line(4, "Ship on Fridays."),
+                line(5, "An old rule."),
+                "",
+            ]
+        )
+    }
+
+    out = await plan(files, namespaces=["P", "T"], memory_ids=[mid(6)])
+
+    assert added_ids(out) == [mid(7)]
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (mid(6), "out_of_date", OUT_OF_DATE_UNREAD)
+    ]
+    assert [r.reason for r in out.removed] == ["deleted in Loom"]
+    assert (out.updated, out.already_stated) == ([], [])
+    assert sorted(e.op for e in out.edits) == ["insert", "remove"]
+    gap = (
+        f"unavailable: out-of-date check — {cause}; run the plan again in a minute "
+        "(rules from P were left out)"
+    )
+    assert [u for u in out.unavailable if "out-of-date" in u] == [gap]
+    assert out.notes == ["out_of_date_unread"]
+    assert (out.scanned.other, out.scanned.eligible) == (3, 1)
+    assert [ns for ns, *_ in world.ood_reads] == ["P", "T"]
+    assert any("out_of_date_unread" in note for note in degradations.current())
+
+    counted = await plan(files, namespaces=["P", "T"], count_only=True)
+    assert (counted.scanned.addable, counted.scanned.other) == (1, 3)
+
+
+def _pr_812_merged(
+    monkeypatch: pytest.MonkeyPatch, world: World, *, code_readable: bool = True
+) -> None:
+    """Memory 1, tagged for acme/widgets (indexed into code-widgets), is in progress in
+    PR #812, which merged after the memory was written. The real `marked_memories` reads
+    it, with only its store reads stubbed; `code_readable` is whether the caller may read
+    code-widgets."""
+    tags = (WIDGETS_TAG, "source:claude-code", "source_role:user")
+    world.tag = WIDGETS_TAG
+    world.memory(1, tags=tags)
+    head = marked_head(
+        RULE, org=ORG, namespace="P", agent="a", memory_key="rules/k1", mid=mid(1), tags=[*tags]
+    )
+    ref = ref_store.ref_row(
+        org=ORG,
+        namespace="P",
+        memory_id=mid(1),
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="rules/k1",
+        code_namespace="code-widgets",
+        ref="812",
+        cue="in_progress",
+        cue_version=1,
+        inputs_hash=memory_inputs(head, "code-widgets"),
+        written_at=datetime(2026, 12, 1, 9, 0),
+    )
+    merged = {
+        "src": "gh",
+        "is_pr": True,
+        "state": "closed",
+        "state_reason": "",
+        "title": "Auth refactor",
+        "opened_at": datetime(2026, 11, 20, 9, 0),
+        "closed_at": datetime(2026, 12, 9, 10, 0),
+        "merged_at": datetime(2026, 12, 9, 10, 0),
+    }
+
+    async def cued(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
+        return [dict(ref)] if ns == "P" and "rules/k1" in kw["keys"] else []
+
+    async def heads(org: str, memories: list[tuple[str, ...]]) -> list[dict[str, Any]]:
+        return [head] if any(m[5] == mid(1) for m in memories) else []
+
+    async def items(org: str, cns: str, numbers: list[int]) -> dict[int, list[dict[str, Any]]]:
+        return {812: [merged]} if cns == "code-widgets" and 812 in numbers else {}
+
+    async def reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
+        return code_readable or ns != "code-widgets"
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    for name in ("_registry_repos", "_registry_namespaces", "_page_namespaces", "_registry_loaded"):
+        monkeypatch.setattr(repos, name, getattr(repos, name))  # restored after the test
+    entry = replace(repo_entry(WIDGETS, "code-widgets", "acme/widgets"), org=ORG)
+    repos.set_registry_repos([entry], frozenset())
+    monkeypatch.setattr(ref_store, "cued_in_namespace", cued)
+    monkeypatch.setattr(link_store, "heads_by_identity", heads)
+    monkeypatch.setattr(memory_links, "item_states", items)
+    monkeypatch.setattr(authz, "row_reach", reach)
+    monkeypatch.setattr(instructions_plan, "marked_memories", event_ref_reads.marked_memories)
+
+
+async def test_out_of_date_read_end_to_end(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _pr_812_merged(monkeypatch, world)
+    out = await plan({"AGENTS.md": "# App\n"}, repo=WIDGETS_TAG, memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (mid(1), "out_of_date", OUT_OF_DATE)
+    ]
+    assert (out.added, out.notes) == ([], [])
+
+
+async def test_out_of_date_hidden_for_caller_without_code_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller who may not read the repository's code namespace gets no flag: the memory
+    is added, and nothing names the PR."""
+    _pr_812_merged(monkeypatch, world, code_readable=False)
+    out = await plan({"AGENTS.md": "# App\n"}, repo=WIDGETS_TAG, memory_ids=[mid(1)])
+    assert (added_ids(out), out.refused, out.notes) == ([mid(1)], [], [])
+    assert "#812" not in out.model_dump_json()

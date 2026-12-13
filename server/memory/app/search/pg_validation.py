@@ -19,9 +19,11 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.ch import sequential_reads, sequential_reads_active
+from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row_key, is_shared_row
 from server.memory.store import pg_memory, read_your_writes_enabled
 from server.observability import pg_pipeline
@@ -142,6 +144,17 @@ def doc_version(h: Any) -> int:
     return int(h.version or h._row_version)
 
 
+def doc_sha256(h: Any) -> str:
+    """The content hash of the stored row a hit's text came from, which the head must
+    hold; '' where the leg read none, where it is no content hash, and for a hit showing
+    a chunk's passage, which the chunk is judged by. A hit read back from a parked page
+    has none here: the page keeps it as the hit's guidance digest (`search_pages._parked`)
+    and the page's head read drops a hit whose head holds another
+    (`guidance._head_holds_hit`)."""
+    sha = hash_text(h._row_content_sha256)
+    return sha if h._row_chunk is None and is_content_hash(sha) else ""
+
+
 async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     """For each hit, whether the authority no longer serves it; none without the
     Postgres authority."""
@@ -150,7 +163,12 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     judged = [_judged_by_authority(h) for h in hits]
     # A chunk made into its row's hit shows the chunk's type: its row is checked by any type.
     full = {
-        i: (*doc_key(h, namespace), "" if h._chunk_typed else h.memory_type, doc_version(h))
+        i: (
+            *doc_key(h, namespace),
+            "" if h._chunk_typed else h.memory_type,
+            doc_version(h),
+            doc_sha256(h),
+        )
         for i, h in enumerate(hits)
         if judged[i] and h._row_identity is not None
     }

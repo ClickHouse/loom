@@ -6,217 +6,18 @@ rule_files:
   - alerts.rules.yaml
 evaluation_interval: 1m
 tests:
-  - name: 6 server faults in 100 requests over 10 minutes
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+9.4x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+0.6x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              job: loom/loom.loom
-            exp_annotations:
-              summary: More than 5% of requests failed on the server over 10 minutes
-              description: At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency.
-              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultratio
-  - name: 4 in 40 is under the 5-fault minimum
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+3.6x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+0.4x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-  - name: 4 in 100
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+9.6x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+0.4x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-  - name: unavailable auth refusals on ops count in both terms, expired ones in neither
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+9.5x40
-      - series: loom_auth_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",reason="unavailable",loom_transport="http",loom_surface="op"}
-        values: 0+0.6x40
-      - series: loom_auth_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",reason="expired",loom_transport="http",loom_surface="op"}
-        values: 0+50x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              job: loom/loom.loom
-            exp_annotations:
-              summary: More than 5% of requests failed on the server over 10 minutes
-              description: At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency.
-              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultratio
-  - name: unavailable auth refusals off the op surface are left out
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+9.5x40
-      - series: loom_auth_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",reason="unavailable",loom_transport="http",loom_surface="other"}
-        values: 0+0.6x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-  - name: every request refused by an unloaded revocation list
-    interval: 1m
-    input_series:
-      - series: loom_auth_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",reason="unavailable",loom_transport="http",loom_surface="op"}
-        values: 0+1x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              job: loom/loom.loom
-            exp_annotations:
-              summary: More than 5% of requests failed on the server over 10 minutes
-              description: At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency.
-              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultratio
-  - name: a drifted process
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+5x40
-      - series: loom_process_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="CONFIG_DRIFT",loom_transport="http",loom_surface="op"}
-        values: 0+1x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              job: loom/loom.loom
-            exp_annotations:
-              summary: More than 5% of requests failed on the server over 10 minutes
-              description: At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency.
-              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultratio
-  - name: a stopping process alone is no fault
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+5x40
-      - series: loom_process_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="PROCESS_STOPPING",loom_transport="http",loom_surface="op"}
-        values: 0+5x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-  - name: build N-1's series beside N's change nothing
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+9.6x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+0.4x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",success="false",loom_error_code="INTERNAL_ERROR"}
-        values: 0+50x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-  - name: another release at 50% beside this one at 1%
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+9.9x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+0.1x40
-      - series: loom_requests_total{job="loom/other",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+5x40
-      - series: loom_requests_total{job="loom/other",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+5x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-  - name: this release at 6 in 100 beside another at 50%
-    interval: 1m
-    input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+9.4x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+0.6x40
-      - series: loom_requests_total{job="loom/other",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
-        values: 0+5x40
-      - series: loom_requests_total{job="loom/other",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
-        values: 0+5x40
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: LoomServerFaultRatio
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: LoomServerFaultRatio
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              job: loom/loom.loom
-            exp_annotations:
-              summary: More than 5% of requests failed on the server over 10 minutes
-              description: At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency.
-              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultratio
   - name: one of three pods at 30% and the others at 0%
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+10x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+10x40
     alert_rule_test:
       - eval_time: 5m
@@ -236,21 +37,21 @@ tests:
   - name: one of two pods at 30% in both its processes, the other pod's two at 0%
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:13",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:13",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:13",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:13",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:13",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+10x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:13",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:13",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+10x40
     alert_rule_test:
       - eval_time: 5m
@@ -270,15 +71,15 @@ tests:
   - name: one of two pods at 30% and the other at 2%
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+9.8x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+0.2x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-2:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+0.2x40
@@ -300,21 +101,21 @@ tests:
   - name: all three pods at 30%
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-2:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-3:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
@@ -328,15 +129,15 @@ tests:
   - name: 3 such errors on a quiet pod
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+0.7x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+0.3x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+0.3x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+10x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+10x40
     alert_rule_test:
       - eval_time: 5m
@@ -348,9 +149,9 @@ tests:
   - name: a single pod at 30%
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
@@ -361,61 +162,137 @@ tests:
       - eval_time: 25m
         alertname: LoomInstanceBackendUnavailable
         exp_alerts: []
-  - name: a single pod at 30% fires the server-fault ratio
+  - name: a single pod at 30% fires the server-fault fast burn, not its own alert
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
     alert_rule_test:
       - eval_time: 25m
-        alertname: LoomServerFaultRatio
+        alertname: LoomServerFaultFastBurn
         exp_alerts:
           - exp_labels:
               severity: critical
               job: loom/loom.loom
             exp_annotations:
-              summary: More than 5% of requests failed on the server over 10 minutes
-              description: At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency.
-              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultratio
+              summary: Server faults spend the 99.9% objective's budget 14.4 times too fast
+              description: "Over the last hour and the last 5 minutes more than 1.44% of requests failed on the server, with at least 5 such failures in the hour: 2% of 30 days' error budget in one hour. GET /v1/health names the failing dependency."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultfastburn
       - eval_time: 25m
         alertname: LoomInstanceBackendUnavailable
         exp_alerts: []
-  - name: three pods at 30% fire the server-fault ratio once
+  - name: three pods at 30% fire the server-fault fast burn once
     interval: 1m
     input_series:
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-1:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-1:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-2:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-2:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="ok",loom_over_budget="false"}
         values: 0+7.0x40
-      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server"}
+      - series: loom_requests_total{job="loom/loom.loom",instance="loom-web-3:12",loom_operation="memory.set",loom_transport="http",loom_slo_class="write",loom_status_class="server",loom_over_budget="false"}
         values: 0+3.0x40
       - series: loom_request_errors_total{job="loom/loom.loom",instance="loom-web-3:12",loom_error_code="BACKEND_UNAVAILABLE",loom_transport="http",loom_status_class="server"}
         values: 0+3.0x40
     alert_rule_test:
       - eval_time: 25m
-        alertname: LoomServerFaultRatio
+        alertname: LoomServerFaultFastBurn
         exp_alerts:
           - exp_labels:
               severity: critical
               job: loom/loom.loom
             exp_annotations:
-              summary: More than 5% of requests failed on the server over 10 minutes
-              description: At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency.
-              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultratio
+              summary: Server faults spend the 99.9% objective's budget 14.4 times too fast
+              description: "Over the last hour and the last 5 minutes more than 1.44% of requests failed on the server, with at least 5 such failures in the hour: 2% of 30 days' error budget in one hour. GET /v1/health names the failing dependency."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomserverfaultfastburn
       - eval_time: 25m
         alertname: LoomInstanceBackendUnavailable
+        exp_alerts: []
+  - name: a rise in the rows the SLI rollup missed fires for 30 minutes, not for the day it is counted
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x10 3x60
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The SLI rollup missed more request rows in the last 30 minutes
+              description: "Their ledger insert committed after loom_telemetry.sli_minute's mark had passed them, so ops.incidents and the SLO dashboards undercount those minutes."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslirollupmissedrows
+      - eval_time: 50m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+  - name: rows missed while older ones leave the day fire, though the count is lower than 30 minutes ago
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 10x34 6x5 9x30
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The SLI rollup missed more request rows in the last 30 minutes
+              description: "Their ledger insert committed after loom_telemetry.sli_minute's mark had passed them, so ops.incidents and the SLO dashboards undercount those minutes."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslirollupmissedrows
+  - name: missed rows leaving the day fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 10x20 8x20 5x20
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+  - name: a new workers-lease holder reads the same missed rows and fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 3x30
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-1:7"}
+        values: _x25 3x40
+    alert_rule_test:
+      - eval_time: 28m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+  - name: a rollup that missed no row
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomSliRollupMissedRows
         exp_alerts: []

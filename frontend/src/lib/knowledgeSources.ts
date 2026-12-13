@@ -5,7 +5,8 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle, parseChTime } from "./format";
+import { listTimeTitle } from "./format";
+import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
@@ -161,6 +162,9 @@ export interface KnowledgeSource {
     status?: string | null;
     last_synced_at?: string | null;
     requested_at?: string | null;
+    /** When a turn last read a resource early because its server said it had changed:
+     *  answered as the state above is, "" when no turn did; absent from an older server. */
+    hinted_at?: string | null;
     /** The registration's id, which a replacement of its selection names, and whether
      *  other members read it through their own accounts: answered to its owner with the
      *  writer role alone, by a server that replaces selections. */
@@ -1098,11 +1102,19 @@ function configProblems(f: SourceForm): string[] {
   }
 }
 
+/** What is wrong with a source's name as typed; "" when the server takes it as
+ *  `normalisedName` sends it. */
+export function sourceNameProblem(name: string): string {
+  return NAME_RE.test(normalisedName(name))
+    ? ""
+    : "Name: 2-32 lower-case letters, digits, - or _, starting with a letter.";
+}
+
 /** What keeps the form from being checked, one line each; [] when it can be. */
 export function sourceFormProblems(f: SourceForm): string[] {
   const problems: string[] = [];
-  if (!NAME_RE.test(normalisedName(f.name)))
-    problems.push("Name: 2-32 lower-case letters, digits, - or _, starting with a letter.");
+  const name = sourceNameProblem(f.name);
+  if (name) problems.push(name);
   problems.push(...configProblems(f));
   if (f.credentialMode === "shared" && !f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
   return problems;

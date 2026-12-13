@@ -3,7 +3,7 @@ consolidate_apply, consolidations.list."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
@@ -253,9 +253,11 @@ class MemoryHealthInput(_Identity):
     silent_after_days: int = Field(default=30, ge=1, le=3650)
     # How many entries `top_recalled` lists.
     top_k: int = Field(default=10, ge=1, le=50)
-    # True skips the scan of the live rows: only `staleness.event_*` is filled, and every
-    # other count is 0.
+    # True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are
+    # filled, and every other count is 0.
     events_only: bool = False
+    # How many ISO weeks, this one included, `user_corrections` reports (1-12).
+    correction_weeks: int = Field(default=12, ge=1, le=12)
 
 
 class MemoryHealthTypeRow(BaseModel):
@@ -284,7 +286,7 @@ class EventStaleSample(BaseModel):
     state: str  # merged | closed
     state_reason: str = ""  # "not_planned" for an issue closed as not planned
     event_at: datetime  # when the item merged or closed
-    cue: str  # the in-flight wording's class, such as `waiting`
+    cue: str  # the in-flight wording's class, such as `until`
     by: str  # the memory's writer, as its actor names it
     phrase: str  # "PR #4127 merged 2026-12-09"
 
@@ -324,6 +326,53 @@ class MemoryHealthFootprint(BaseModel):
     tokens_per_row_est: float = 0.0
 
 
+class MemoryHealthStoreWrites(BaseModel):
+    """Agent and harness writes by store over the sessions closed in the report's
+    window, from the coding plugins' per-session counts (`metadata.store_writes` of
+    their runs)."""
+
+    # Sessions closed in the window whose run carries counts.
+    sessions: int = 0
+    # Agent saves to Loom; null when no session measured them.
+    loom: int | None = None
+    # Agent saves to Claude Code auto memory or Codex memories; null when not measured.
+    native: int | None = None
+    # Native memory files new or changed during a session that no edit of its own agent
+    # names; null when not measured. They include another session's edits to the same
+    # folder and the agent's shell writes, and a file counts once for each session open
+    # when it changed.
+    harness: int | None = None
+    # native / (loom + native) over the sessions that measured both, 0..1; null when
+    # that sum is 0.
+    native_share: float | None = None
+
+
+class UserCorrectionWeek(BaseModel):
+    """One ISO week of the namespace's user corrections."""
+
+    # The ISO week, as `2026-W07`.
+    week: str
+    # Its Monday.
+    start: date
+    # The user turns session captures examined, the sessions they came from, and the
+    # corrections found in them that nobody dismissed.
+    turns: int
+    sessions: int
+    corrections: int
+    # Corrections per 100 user turns and per session; null when no turn was examined.
+    per_100_turns: float | None = None
+    per_session: float | None = None
+
+
+class UserCorrectionRate(BaseModel):
+    """How often users corrected their coding agents in the namespace, by ISO week."""
+
+    # Whether captures here count user corrections now (`memory.user_corrections.list`).
+    counting: bool
+    # The requested weeks, oldest first, a week with no examined turn included.
+    weeks: list[UserCorrectionWeek] = Field(default_factory=list)
+
+
 class MemoryHealthOutput(BaseModel):
     # Active, untombstoned rows in the namespace, across every agent and user.
     live: int
@@ -348,6 +397,19 @@ class MemoryHealthOutput(BaseModel):
     staleness: MemoryHealthStaleness = Field(default_factory=MemoryHealthStaleness)
     # Summed value length of the live rows and its chars/4 token estimate.
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
+    # Live conflicted rows in the caller's read scope, restatements of a replaced value
+    # included: the count the session primer's conflicts line and the Review queue badge
+    # read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
+    # count could not be read, or from a server that does not report it.
+    conflicted: int | None = None
+    # Where the coding agents saved, over the sessions closed in the last
+    # `silent_after_days` days (from 00:00 UTC): null with no counted session, with
+    # `events_only`, or when the totals could not be read.
+    store_writes: MemoryHealthStoreWrites | None = None
+    # The weekly user-correction rate over `correction_weeks`. Null when it could not be
+    # read, before every replica keeps the events, with `events_only`, or from a server
+    # that does not report it.
+    user_corrections: UserCorrectionRate | None = None
 
 
 # ============================================================
@@ -364,16 +426,16 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the memories it read; omit to
-    # start at the newest memory.
+    # The previous call's next_cursor, to go on below the last memory it embedded or left
+    # out; omit to start at the newest memory.
     cursor: str | None = None
 
 
 class MemoryReindexOutput(BaseModel):
     # Rows re-embedded in this call.
     processed: int
-    # Rows read but left as they were: their text is too long for the embedding model by
-    # Loom's count, or the provider refused it with a 400, 413 or 422.
+    # Rows read but left as they were: the embedding model does not take their text (too
+    # long by Loom's count, or refused by the provider with a 400, 403, 413 or 422).
     left_out: int = 0
     # Pass as cursor to go on; null once the namespace was read to its oldest memory.
     next_cursor: str | None = None

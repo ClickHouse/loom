@@ -145,6 +145,11 @@ class MemoryRow(BaseModel):
     # Set by a preview read (list_by_namespace(preview=True)) when the stored
     # value is longer than the 2 KB preview `value` then carries.
     value_truncated: bool = False
+    # Set by a preview read on a located row whose version its fetch did not return
+    # (merged away or erased between the two statements): `value` is None because it
+    # was not read. A row read with an empty stored value, or the JSON null, also has
+    # None and is not marked.
+    value_unread: bool = False
     recall_count: int = 0
     last_recalled_at: datetime | None = None
     value_json: str = "{}"
@@ -263,6 +268,9 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "value_text",
             "value_json",
             "value_truncated",
+            # A mark of the read, not of the row. A delete stores the hash of this state
+            # for its recovery, so a field left in changes every row's hash.
+            "value_unread",
         }
     )
     state["value"] = compared_value(row)
@@ -283,9 +291,10 @@ def compared_value(row: MemoryRow) -> str:
     try:
         return _dumped(parse_memory_value(row.value_text))
     except RecursionError:
-        # A restore keeps any text beside its JSON column: one nested past the parser's
-        # depth is compared as the text itself. So is one nested to that depth: sorting
-        # an object's members compares its keys one call deeper than the parser went.
+        # The depth the parser accepts is what the stack leaves at this call: a text
+        # nested past it is compared as the text itself. So is one nested to that depth:
+        # sorting an object's members compares its keys one call deeper than the parser
+        # went.
         return _dumped(row.value_text)
 
 
@@ -627,12 +636,11 @@ def build_first_version_row(
 # Canonical column list for loom.memory_embeddings — the mirror table. Every
 # searchable write funnels through build_embedding_row so no path silently omits
 # a column (omitting one lands the schema DEFAULT, which FINAL then surfaces over
-# the prior real value). MATERIALIZED columns (content_excerpt_lc, _stem,
-# _cased and _plain) are CH-derived and intentionally absent.
-# content_excerpt_lemma is populated app-side (lemmagen3) — see
-# build_embedding_row — so the lemma lexical column needs no server-side
-# <lemmatizers> dictionary (unavailable on ClickHouse Cloud). Defaults mirror
-# the DDL.
+# the prior real value). MATERIALIZED columns (content_excerpt_lc / _stem) are
+# CH-derived and intentionally absent. content_excerpt_lemma is populated
+# app-side (lemmagen3) — see build_embedding_row — so the lemma lexical column
+# needs no server-side <lemmatizers> dictionary (unavailable on ClickHouse
+# Cloud). Defaults mirror the DDL.
 EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     "content_excerpt_lemma": "",
     "org": "",
@@ -921,6 +929,15 @@ def _bound_capture(row: Mapping[str, Any]) -> dict[str, str]:
     return {"capture_origin": "", "capture_sha256": ""}
 
 
+def _json_column_text(column: Any) -> str:
+    """A `value_json` cell as the JSON text an insert parses. A statement that selects
+    the column as `toString(value_json)` hands the text; the client decodes the bare JSON
+    column into a dict, whose `str()` is no JSON."""
+    if isinstance(column, dict):
+        return json.dumps(column, default=str)
+    return str(column or "{}")
+
+
 def _hydrate(row: dict[str, Any]) -> MemoryRow:
     """Convert a CH row dict into a typed MemoryRow."""
     value = parse_memory_value(row.get("value"))
@@ -947,6 +964,8 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         value=value,
         value_text=value_text,
         value_truncated=bool(row.get("value_truncated") or False),
+        # No statement selects it: the preview read sets it on the rows it joins.
+        value_unread=bool(row.get("value_unread") or False),
         confidence=float(row["confidence"]),
         version=int(row["version"]),
         pinned=bool(row["pinned"]),
@@ -972,7 +991,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         entities=list(row.get("entities") or []),
         recall_count=int(row.get("recall_count") or 0),
         last_recalled_at=row.get("last_recalled_at"),
-        value_json=str(row.get("value_json") or "{}"),
+        value_json=_json_column_text(row.get("value_json")),
         redacted_at=row.get("redacted_at"),
         redaction_reason=row.get("redaction_reason", "") or "",
         conflict_with=[str(x) for x in (row.get("conflict_with") or [])],

@@ -208,38 +208,19 @@ slower store or many more parts make that likely. The build is the
 `MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
 far it has got, and `is_done` is 1 once it has run.
 
-## The spelling word indexes on memory_embeddings
+## The spelling roll-up
 
-Migration 185 adds two `MATERIALIZED` columns to `memory_embeddings`,
-`content_excerpt_cased` and `content_excerpt_plain`, and a text index on each, for the
-spelling lookup of `memory.search`
-([text indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). It
-changes metadata only and applies in seconds on any table: inserts and merges write
-both columns and both indexes into every new part. The parts the table already has stay
-without them until they are built, out of band:
+Migration 217 adds `loom.memory_spelling_freq`, the spelling counts a whole-namespace
+`memory.search` reads for its query spelling, and its refresh view. The view's first pass, a
+minute after the migration, folds every served row `memory_embeddings` already holds: it
+reads `content_excerpt` of each row once, and later passes read only the rows written since.
+Until that first pass commits, such a search finds no spelling and embeds its query as
+typed. `SYSTEM WAIT VIEW loom.memory_spelling_freq_refresh` returns once a running pass has
+finished, and `system.view_refreshes` shows the view's last success.
 
-```bash
-python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
-    --column content_excerpt_cased --column content_excerpt_plain \
-    --index content_excerpt_cased_text --index content_excerpt_plain_text --yes
-```
-
-Without `--yes` it prints what each partition lacks. With it, it builds one partition at a
-time in a single mutation, waits for it, checks every part of the partition, issues the
-mutation once more when a build wrote nothing (as one issued right after its `ADD INDEX`
-can on ClickHouse Cloud), and fails if the partition still lacks something. A rerun skips
-finished partitions, so the build can be stopped between partitions. Each build reads
-`content_excerpt` and writes two columns and two posting lists for every row of the
-partition, every tenant's: time it on one partition before the rest. An erasure step
-issued during a partition's build waits for it, and fails past `erasure_mutation_wait_s`
-(3600 s), so run the build when no erasure is in flight, or raise that wait for it. On
-Loom Lite the tables are small: run the command once.
-
-Before a partition is built, the lookup still answers on it: its substring test reads the
-partition as before, the columns are computed only for rows that hold the word, and each
-read is bounded. A rare word in a namespace with more unbuilt rows than the bound may be
-kept as typed until the build reaches them. The `memory_spelling_build` check of
-`ops.health` warns, naming the command, while any part lacks a column or an index.
+The same migration drops the word columns and text indexes migration 185 added to
+`memory_embeddings` (`content_excerpt_cased`, `content_excerpt_plain`), which no release
+reads.
 
 ## Session search's word indexes and statistics
 
@@ -277,9 +258,9 @@ nothing and is recorded.
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
-the Loom database ([deployment](./deployment.md)): a user erasure waits on the spend
-rollup's refresh with it. Before the upgrade, check the grant as that user:
-`CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
+the Loom database ([deployment](./deployment.md)): an erasure waits on the spend rollup's
+refresh and refreshes the spelling roll-up with it. Before the upgrade, check the grant as
+that user: `CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
 `LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
 settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
 `GRANT CURRENT GRANTS ON loom.*` from an admin covers it.
@@ -294,6 +275,13 @@ Without it, the new pods stop at their preflight:
   replaced one at a time and the first new one stops, and with `workers.replicaCount: 1`
   no background loop runs (erasure recovery, retention, embeddings, code indexing) until
   an admin grants it.
+
+## The document extractor
+
+The extractor holds no state, and a server reads only the capabilities and artifact fields it knows. When a release
+adds an extractor capability, such as hidden-text detection (`hidden_text`), upgrade the Loom servers first and the
+extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
+in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
 
 ## Upgrade procedure
 
@@ -430,14 +418,15 @@ Upgrading to the first release after 1.4 does not roll: it is
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes three things in each erasure's scope: orphan row links (rows of
+   deletes four things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no
    live row and no row written since the erasure's census), read receipts that landed
-   after that census ([read receipts](../architecture/read-receipts.md#erasure)), and
-   the rows of the history of shared copies stamped before that census, which an old
-   replica's erasure left ([rolling upgrades](../architecture/rolling-upgrades.md), rule
-   158). Without `--resume` it counts them and exits 1 if any are left. Data written
-   after the erasure stays. A run that stops on a store error has not checked the
+   after that census ([read receipts](../architecture/read-receipts.md#erasure)), the
+   rows of the history of shared copies stamped before that census
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
+   records and anchors of documents written before it, which an old replica's erasure
+   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
+   written after the erasure stays. A run that stops on a store error has not checked the
    erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
@@ -1207,7 +1196,24 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). Before rolling back to a build that
+`memory_vector_index` worker running (rule 173). Before rolling back to a build without
+`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
+running process and wait until the table carries no TTL (rule 231):
+
+```sql
+SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables
+WHERE database = 'loom' AND name = 'memory_usage_events'
+```
+
+Then delete the rows the readers had left out, with `<days>` the value it had, and roll
+back once the delete has finished:
+
+```sql
+DELETE FROM loom.memory_usage_events
+WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
+```
+
+Before rolling back to a build that
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
@@ -1249,7 +1255,16 @@ row: a key, a prefix or a case it removes from a required suite shows only in th
 counts of its `knowledge.suites.publish` row. A namespace erasure the previous build
 runs once session word search exists leaves the namespace's rows of
 `loom.session_term_freq`, hashed terms and counts; run the erasure again once the
-newer build serves (rule 212). A namespace erasure the previous build runs leaves the
+newer build serves (rule 212). The previous build leaves the contract facts of the
+files it re-indexes, deletes or renames as they were; run
+`loom code backfill --contract-facets` per namespace once the newer build serves
+(rule 214). Before rolling back to a build without session erasure, let
+every session erasure finish: the previous build reads an unfinished one as an erasure of
+every namespace, so the org's memory intake waits, and its conflict resolution and
+projection repair pause, until its recovery worker abandons the saga. Run
+`loom reconcile` and `loom erasure-re-verify` for a session erasure on the newer build,
+and request again each session erasure the previous build abandoned once the newer build
+serves (rule 219). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

@@ -167,6 +167,7 @@
       "methods": {
         "list": [
           "event_type",
+          "actor",
           "since",
           "limit",
           "cursor"
@@ -306,6 +307,14 @@
         "code": {
           "class": "CodeOps",
           "methods": {
+            "agent_sessions": [
+              "body",
+              "options"
+            ],
+            "agent_use": [
+              "body",
+              "options"
+            ],
             "ask": [
               "body",
               "options"
@@ -338,6 +347,10 @@
               "body",
               "options"
             ],
+            "changed_paths": [
+              "body",
+              "options"
+            ],
             "context_pack": [
               "body",
               "options"
@@ -366,6 +379,10 @@
               "body",
               "options"
             ],
+            "diagram": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -391,6 +408,10 @@
               "options"
             ],
             "history": [
+              "body",
+              "options"
+            ],
+            "hook_events": [
               "body",
               "options"
             ],
@@ -450,6 +471,18 @@
               "body",
               "options"
             ],
+            "repo_group_delete": [
+              "body",
+              "options"
+            ],
+            "repo_group_list": [
+              "body",
+              "options"
+            ],
+            "repo_group_set": [
+              "body",
+              "options"
+            ],
             "repo_remote_branches": [
               "body",
               "options"
@@ -487,6 +520,10 @@
               "options"
             ],
             "search": [
+              "body",
+              "options"
+            ],
+            "session_timeline": [
               "body",
               "options"
             ],
@@ -677,6 +714,10 @@
               "options"
             ],
             "threads": [
+              "body",
+              "options"
+            ],
+            "undo_import": [
               "body",
               "options"
             ],
@@ -1028,6 +1069,10 @@
               "body",
               "options"
             ],
+            "grep": [
+              "body",
+              "options"
+            ],
             "ingest": [
               "body",
               "options"
@@ -1331,6 +1376,10 @@
               "options"
             ],
             "apply": [
+              "body",
+              "options"
+            ],
+            "apply_everywhere": [
               "body",
               "options"
             ],
@@ -1670,6 +1719,26 @@
               "body",
               "options"
             ],
+            "user_corrections_accept": [
+              "body",
+              "options"
+            ],
+            "user_corrections_decline": [
+              "body",
+              "options"
+            ],
+            "user_corrections_dismiss": [
+              "body",
+              "options"
+            ],
+            "user_corrections_list": [
+              "body",
+              "options"
+            ],
+            "user_corrections_undecline": [
+              "body",
+              "options"
+            ],
             "verify": [
               "body",
               "options"
@@ -1885,6 +1954,10 @@
           "class": "OrgOps",
           "methods": {
             "create": [
+              "body",
+              "options"
+            ],
+            "delete": [
               "body",
               "options"
             ],
@@ -3155,7 +3228,8 @@
           "tags",
           "metadata",
           "source_link",
-          "source_modified_at"
+          "source_modified_at",
+          "expected_revision"
         ],
         "bulk_add": [
           "entries",
@@ -3176,14 +3250,26 @@
           "confirm_duplicate_uri"
         ],
         "delete": [
-          "source_uri"
+          "source_uri",
+          "expected_revision"
         ],
         "download": [
           "source_uri"
         ],
         "get": [
           "source_uri",
-          "include_superseded"
+          "include_superseded",
+          "lines"
+        ],
+        "grep": [
+          "pattern",
+          "mode",
+          "uri_prefix",
+          "namespaces",
+          "ignore_case",
+          "context",
+          "limit",
+          "cursor"
         ],
         "ingest": [
           "upload_id",
@@ -3220,7 +3306,8 @@
           "fields",
           "since",
           "until",
-          "order"
+          "order",
+          "delimiter"
         ],
         "outline": [
           "source_uri",
@@ -3282,7 +3369,8 @@
           "tags",
           "metadata",
           "source_link",
-          "source_modified_at"
+          "source_modified_at",
+          "expected_revision"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -3305,7 +3393,8 @@
           "destination",
           "reason",
           "approver",
-          "approved_sha256"
+          "approved_sha256",
+          "value"
         ]
       }
     },
@@ -4117,7 +4206,8 @@
           "duration_ms",
           "metadata",
           "reflection",
-          "retain"
+          "retain",
+          "used_versions"
         ],
         "get": [
           "run_id"
@@ -4511,7 +4601,9 @@
     "LOOM_TOOL_SPECS",
     "LoomError",
     "NETWORK_ERROR_CODE",
+    "NotAppliedError",
     "NotFound",
+    "OlderReplicaError",
     "OpsClient",
     "PastTimeNotAnswered",
     "PreconditionFailed",

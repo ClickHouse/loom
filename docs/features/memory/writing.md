@@ -287,6 +287,11 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         ...  # re-read (the error carries current_sha256), decide, retry
 ```
 
+The 409 of a row graded `high` carries an empty `current_sha256`, whichever op took the
+precondition: read the row by key (`memory.get` or `memory.get_by_id`, an audited read)
+and retry with the hash that read returns; an empty `if_match_sha256` checks nothing, so
+never resend the empty hash.
+
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
 precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
 accepts it for the row being attested or revoked, and takes the hash a `memory.get` or
@@ -443,7 +448,9 @@ recorded by then) from the version history, with what the answer covers
   `tag_registry`. `namespace.taxonomy` lists the namespace's top tags and entities.
 - `entities` are stored lowercased, so `entity_filter`, the entity graph and
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
-  fills them later.
+  fills them later. A `memory.set` that sends none and repeats the value the row holds
+  keeps the row's entities, so the worker reads only changed text; the one case that
+  keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit. Unset, files are detected from the value. The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
@@ -748,7 +755,8 @@ the `source_trace` a write carried and does not verify that the text came from i
 `not_recorded` is a row with no trace. `none` is a kind with nothing Loom can look up
 (`extracted`, `observed`, `consolidated`, `app`, `other`), or a trace that names no id.
 `readable` means the caller can read every id of `refs`: a conversation with a live
-message, a review candidate, a run, both sessions of a contrast, or a document of the
+message in the caller's [session reach](../../architecture/security.md#session-reach), a
+review candidate, a run, both sessions of a contrast, or a document of the
 namespace. `unavailable` means at least one cannot be read. A source that does not
 exist and one the caller may not read are that one state, and it serves no id, so the
 answer confirms neither. A private review candidate is `unavailable` to everyone but the
@@ -813,7 +821,8 @@ and a rejection can carry a reason. The tab does not undo a rejection:
 the proposal back in the queue, waiting again from that moment.
 A call decides one pending row of a key, and the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
-contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
+contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab,
+unless every row it contradicted has been retired since.
 An administrator can also tick rows and decide them in one call. **Reject…** takes any
 number of the listed rows: its plan shows each row's key, proposer and preview, takes one
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
@@ -838,7 +847,10 @@ answer (`curator_draft`, [drafted answers](../../architecture/curator.md#drafted
 A drafted answer is not a proposal: `memory.proposals` does not list it and no read
 serves it. A person who administers the namespace accepts it with `learnings.review`
 and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
-becomes a fact with that reviewer as its `actor`.
+becomes a fact with that reviewer as its `actor`. With `decision: "rewrite"` and
+`value` the same person stores their own text in place of the draft's: the fact is
+`asserted` by the reviewer, cites the draft's document, and the draft is closed
+without its text being served ([the review](../../architecture/curator.md#the-review)).
 
 ### Have your coding agent ask before it saves
 
@@ -879,8 +891,12 @@ It is not a copy of the chat turn. See
 
 The coding-agent plugins do not follow this instruction for their own capture. They
 send the session to `memory.set_from_messages`, which writes extracted facts directly.
-Those facts are not proposals. The instruction covers the agent's own `memory.set`
-calls. To constrain what extraction keeps, see
+With [capture review](../integrations/claude-code.md#capture-review) on, the plugin
+sends `proposed: true` with the session, and in a namespace that is the person's own
+the server holds each extracted fact as a proposal until the person keeps it, through
+the agent ("review Loom memories") or on the dashboard. The instruction covers the
+agent's own `memory.set` calls, which capture review does not hold. To constrain what
+extraction keeps, see
 [when captures keep task-only instructions](./extraction.md#when-captures-keep-task-only-instructions).
 
 ### Citing a document on a proposal
@@ -1011,6 +1027,41 @@ sign-in, every session memory there. Each proposal of a `mine` page carries
 `kept_tags`, the tags a keep writes, so a script that edits a memory instead of keeping
 it as it is sends them with its `memory.set`. A cursor of a `mine` listing pages only
 for the caller that asked for it.
+
+A `mine` listing also says what the expiry rule drops soon
+([expiry and the cap](./extraction.md#expiry-and-the-cap)). Send `offered_before`, the
+time the caller was last offered a review: with `count_only` the answer adds
+`expiring_3d`, the memories it counts that were last written before then and are dropped
+within 3 days, and on a page each of those proposals carries `expiring`. With `count_only`
+and `corrected`, the answer adds `corrected_7d`, the session memories it covers that were
+deleted in the last 7 days. Every `mine` answer carries `capture_ttl_days`, the
+deployment's `memory_capture_proposal_ttl_days`.
+
+A session memory waits for its own writer's review. In a namespace that is not the
+caller's own, the listing, its `count_only` total, its `same_text_keys` and the
+**Review queue** badge leave out the session memories another writer's token wrote; a
+caller to whom the namespace is its own sees every one, as an agent sign-up's claiming
+person sees its agent's. Each listed proposal carries `seen_count`: 1, plus each time a
+later extraction by the same identity found its exact text again, which is folded into
+it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
+when the usage counts could not be read.
+
+Each listed proposal also carries `said_by` and `stage`, read as `memory.get` reads them
+([stage and speaker](./extraction.md#stage-and-speaker)), and `label`, the one
+parenthetical a printed line puts before its text: `(undecided)`, `(undecided, said=assistant)`
+or `""`. The answer's `legend` is one line explaining the labels its page carries, `""`
+when none carries one.
+
+On every page in a namespace that is the caller's own, `mine` or not, a session memory
+names the rows its keep replaces: its writer's live rows at the key it was captured over
+and its sibling keys ([held for the writer's review](./extraction.md#held-for-the-writers-review)).
+`replaces` holds at most 5, each with its id, hash and the first 400 characters of its text
+(neither for a `high` row), its `kept_tags`, and `by_edit` for a pinned, locked or
+definition row, which the keep flags and only an edit replaces; `replaces_total` counts
+them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
+Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
+waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
+read scope is left out of both.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
@@ -1243,9 +1294,10 @@ nothing; a decided key that still holds a pending proposal of other text answers
 `changed`, because the hash names none of what is left. When a row of the batch changes
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
 writes no row of the batch; the retry answers each key. A decision sent while another
-call decides the same row can also answer `changed` for its key and writes nothing for
-it; the row then reads as decided, and the same decision sent again answers
-`not_proposed`. One call's decisions are one insert into the audit log.
+call decides the same row writes nothing for its key and answers as the same decision
+sent after that call does: `not_proposed` with the status the row now holds
+(`not_rejected` for a reopen), or that 503. One call's decisions are one insert into
+the audit log.
 
 ### The labelled proposal set
 
@@ -1423,8 +1475,11 @@ administrator of the deployment checks. A namespace holds one open request at a 
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
-that no search answered, and the passages of its shared documents that answer them. A
-namespace with no guide gets no opinion.
+that no search answered, the text of open missing-knowledge reports, cut to 600
+characters, the passages of its shared documents that answer them, and each reported
+fact of its shared scope that is not marked `high`, with the words of the report about
+it and the passages of its shared documents on the subject. A namespace with
+no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
 and the `advice` of `memory.proposals` does not read it.
@@ -1462,6 +1517,15 @@ memories serves it. It waits in the
 candidate of `source_kind` `curator_draft`, which only the namespace's administrators
 read, until a person accepts it by its hash or rejects it
 ([drafted answers](../../architecture/curator.md#drafted-answers)).
+
+The pass drafts an answer to an open
+[missing-knowledge report](../../architecture/knowledge-reports.md) the same way, from a
+shared document of the namespace the report was filed in, and one person's report is
+enough: it needs no repeated question, no recorded miss and no kept query text. The draft
+names the report and holds none of its words, and its review shows the report beside the
+answer. A pass reads at most 10 open reports, another 10 the next day when the namespace
+holds more ([a report as a question](../../architecture/curator.md#a-report-as-a-question)).
+File a missing-knowledge report in the namespace that should hold the knowledge.
 
 A pass makes at most 5 drafting calls, and none while 20 drafts wait for review in the
 namespace. `curator.status` says how each question ended in the `questions` of its

@@ -28,7 +28,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(dc, "GUI_PATH", str(tmp_path / "gui-path"))
     monkeypatch.setattr(dc, "DARWIN", True)
     monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
-    monkeypatch.setitem(dc._CLAUDE_MDM_FILES, sys.platform, tmp_path / "mdm.plist")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
     _settings(tmp_path, {})
     return tmp_path
 
@@ -109,6 +109,12 @@ def test_a_node_only_on_the_shell_path_warns_for_claude_code(home: Path) -> None
     assert grade == dc.WARN
     assert line.startswith(f"Loom hook runtime ready: {node} (v24.0.0), but only with this shell")
     assert "set PATH in the `env` block of ~/.claude/settings.json" in line
+    # With CLAUDE_CONFIG_DIR, the settings.json Claude Code reads is in that folder.
+    cfg = home / ".claude"
+    line = _checks(home, PATH=str(node.parent), CLAUDE_CONFIG_DIR=str(cfg))[
+        "client:claude-code:node"
+    ][1]
+    assert f"set PATH in the `env` block of {cfg / 'settings.json'}" in line
 
 
 def test_off_macos_a_shell_path_node_passes_with_no_gui_run(
@@ -371,6 +377,13 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
         "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
         '--config "server_url=<endpoint>"`.',
     )
+    # The managed settings keep clickhouse-loom@loom off: moving first would
+    # leave no plugin, so whoever sets them comes first.
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    line = _checks(home)["client:claude-code:node"][1]
+    assert f"The managed settings in {remote}, which override every other settings file" in line
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in line
 
 
 def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
@@ -383,6 +396,12 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
         "claude plugin install clickhouse-loom@loom "
         '--config "server_url=<endpoint>"`.',
     )
+    # The managed settings keep clickhouse-loom@loom off: whoever sets them first.
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    line = _checks(home)["client:claude-code:node"][1]
+    assert f"The managed settings in {remote}, which override every other settings file" in line
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in line
 
 
 @pytest.mark.parametrize("settings", ["{not json", "[]", '{"enabledPlugins": []}'])

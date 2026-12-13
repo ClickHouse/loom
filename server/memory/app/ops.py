@@ -3,13 +3,17 @@ server.memory.api.models_<group> modules."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import secrets
+import string
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import usage_counters
+from server.core import usage_counters, write_deadline
 from server.core.datetimes import naive_utc_now
+from server.core.errors import RequestDeadlineError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_scope
@@ -44,6 +48,7 @@ from server.memory.store import ReindexPosition, categories
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key
+from server.memory.store.usage import rejection_count
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
@@ -150,15 +155,10 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 ],
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
-            cnt = await ch.query_one(
-                "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
-                "WHERE org = {org:String} AND namespace = {ns:String} "
-                "AND memory_id = {mid:String} AND event_type = 'rejection'",
-                params={"org": input.org, "ns": input.namespace, "mid": memory_id},
-            )
+            rejections = await rejection_count(input.org, input.namespace, memory_id, ch=ch)
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
             # reject skips every copy that is either.
-            if int((cnt or {}).get("n") or 0) >= threshold and not refuses_retirement(row):
+            if rejections >= threshold and not refuses_retirement(row):
                 # The row resolved above, as the authority holds it.
                 try:
                     rejected = await reject_by_identity(
@@ -167,7 +167,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                         row.agent,
                         row.user_id,
                         row.memory_key,
-                        f"auto-quarantine: {int((cnt or {}).get('n') or 0)} negative outcomes",
+                        f"auto-quarantine: {rejections} negative outcomes",
                         skip=refuses_retirement,
                         ch=ch,
                     )
@@ -323,6 +323,13 @@ async def _recheck_reindexed_heads(
 # What the identity in a reindex cursor is sealed for.
 _REINDEX_POSITION = "memory.reindex position"
 
+# The keys of a reindex page's row that are not copied into its embedding row as read: the
+# version read and the page position (`created_at_s`) are not columns, and the excerpt, hash
+# and attestation are recomputed from the stored value, as memory.set computes them.
+_REINDEX_KEYS_NOT_COPIED = frozenset(
+    {"memory_version", "created_at_s", "content_excerpt", "content_sha256", "verified"}
+)
+
 
 def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
     """The bound cursor of a reindex position, its identity sealed: a cursor names no
@@ -351,70 +358,91 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     return ReindexPosition(int(at.timestamp()), agent, user, session, key)
 
 
-def _refused_text(e: Exception) -> bool:
-    """An answer about one text: too long for the model by the embedder's own count, or a
-    provider 400, 413 or 422 that is not about the key. Anything else (a refused key, a 403,
-    a hold, an outage, a malformed answer, missing credentials) is every row's."""
+def _refused_text(e: Exception) -> str:
+    """Why `e` may be about one text, for the log, or "" when it is every row's: too long
+    for the model by the embedder's own count (its class), or the provider's status for a
+    400, 413 or 422 whose body does not name the key, or for any 403 (a proxy in front of
+    the provider can answer one text's content 403; the probe in `_page_vectors` tells an
+    account refused everything apart). Anything else (a refused key, a hold, an outage, a
+    malformed answer, missing credentials) is every row's."""
     from server.clients._http_errors import refused_key
     from server.embedding._provider import EmbedderInputTooLarge
 
+    if isinstance(e, EmbedderInputTooLarge):
+        return type(e).__name__
     status = getattr(getattr(e, "response", None), "status_code", None)
-    return isinstance(e, EmbedderInputTooLarge) or (
-        status in (400, 413, 422) and not refused_key(e)
-    )
+    return str(status) if status in (400, 403, 413, 422) and not refused_key(e) else ""
 
 
 async def _page_vectors(
     embedder: Any, texts: list[tuple[str, str, str]]
 ) -> list[tuple[list[float], list[float]] | None]:
-    """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`.
-    A batch refused for one of its texts (`_refused_text`) is split in halves until each
-    refused text is alone, so k refused texts cost about 2k·log2(n) calls and only their
-    rows are left out (None), all of them if need be: a memory the embedding worker marked
-    failed may be refused again, and the walk goes on past it. Any other failure fails the
-    call, so the caller runs the same cursor again instead of walking past rows nothing
-    embedded."""
-    refused: list[Exception] = []
-    out = await _split_vectors(embedder, texts, refused, first=True)
-    if refused:
-        status = getattr(getattr(refused[0], "response", None), "status_code", None)
-        log.warning(
-            "memory.reindex: %d of %d texts refused (%s)",
-            len(refused),
-            len(texts),
-            status or type(refused[0]).__name__,
-        )
-    return out
-
-
-async def _split_vectors(
-    embedder: Any, texts: list[tuple[str, str, str]], refused: list[Exception], first: bool
-) -> list[tuple[list[float], list[float]] | None]:
-    """One batch of the value texts, then the key texts that exist (memory.set embeds
-    both), strictly paired back; halves of it when a text is refused."""
+    """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`:
+    one batch of the value texts, then the key texts that exist (memory.set embeds both),
+    strictly paired back. A batch refused for one of its texts (`_refused_text`) is split
+    in halves until each refused text is alone, so k refused texts cost about 2k·log2(n)
+    calls and only their rows are left out (None), all of them if need be: a memory the
+    embedding worker marked failed may be refused again, and the walk goes on past it.
+    The first refusal from the provider embeds a random lowercase word first, which no
+    cache answers and no content filter takes for a credential or a number: a provider that
+    refuses it too refuses every request (an unknown model, a parameter it does not take,
+    an account without access), and that fails the call.
+    Any other failure fails the call too, so the caller runs the same cursor again
+    instead of walking past rows nothing embedded.
+    The embedding stops `HANDOFF_BEFORE_DEADLINE_S` before the request's write deadline,
+    as an erasure's steps do, so the page's writes still start in time: the answer is then
+    the rows decided by that point, the first ones of the page, in order. With that much
+    left or less it does not start, and the answer is empty."""
     from server.embedding._provider import EmbedderInputTooLarge
 
-    keyed = [i for i, (_e, _t, key) in enumerate(texts) if key]
+    out: list[tuple[list[float], list[float]] | None] = []
+    probed = False
+    reason = ""
+
+    async def vectors(part: list[tuple[str, str, str]]) -> None:
+        nonlocal probed, reason
+        keyed = [i for i, (_e, _t, key) in enumerate(part) if key]
+        try:
+            got = await document_vectors(
+                embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed]
+            )
+        except Exception as e:  # only a refused text is split out; anything else fails the call
+            if not (why := _refused_text(e)):
+                raise
+            reason = reason or why
+            if not probed and not isinstance(e, EmbedderInputTooLarge):
+                probed = True
+                word = "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
+                await document_vectors(embedder, [word])
+            if len(part) == 1:
+                out.append(None)
+                return
+            half = len(part) // 2
+            await vectors(part[:half])
+            await vectors(part[half:])
+            return
+        key_vecs = {i: got[len(part) + j] for j, i in enumerate(keyed)}
+        out.extend((got[i], key_vecs.get(i, [])) for i in range(len(part)))
+
+    left = write_deadline.left_s()
+    handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
+    if left is not None and left <= handoff:
+        return out  # not started: no embedder call, whose answer could start a late write
+    stop = asyncio.timeout(None if left is None else left - handoff)
     try:
-        vectors = await document_vectors(
-            embedder, [t for _e, t, _k in texts] + [texts[i][2] for i in keyed]
+        async with stop:
+            await vectors(texts)
+    except TimeoutError:
+        if not stop.expired():
+            raise  # the provider's own timeout fails the call
+        log.warning(
+            "memory.reindex: the write deadline ended the page after %d of %d rows",
+            len(out),
+            len(texts),
         )
-    except Exception as e:  # only a refused text is split; anything else fails the call
-        if not _refused_text(e):
-            raise
-        if first and not isinstance(e, EmbedderInputTooLarge):
-            # A provider that refuses one word too refuses every request (an unknown model,
-            # a parameter it does not take): that fails the call instead of every row.
-            await document_vectors(embedder, ["probe"])
-        if len(texts) == 1:
-            refused.append(e)
-            return [None]
-        half = len(texts) // 2
-        return await _split_vectors(
-            embedder, texts[:half], refused, first=False
-        ) + await _split_vectors(embedder, texts[half:], refused, first=False)
-    key_vecs = {i: vectors[len(texts) + j] for j, i in enumerate(keyed)}
-    return [(vectors[i], key_vecs.get(i, [])) for i in range(len(texts))]
+    if left_out := out.count(None):
+        log.warning("memory.reindex: %d of %d rows left out (%s)", left_out, len(texts), reason)
+    return out
 
 
 async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutput:
@@ -451,8 +479,15 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
 
     texts = [_reindex_texts(r) for r in rows]
     paired = await _page_vectors(embedder, texts)
+    if not paired:
+        raise RequestDeadlineError(
+            "memory.reindex neither embedded nor left out a memory before the request's "
+            "write deadline; retry it, with a smaller limit if it fails again"
+        )
+    if len(paired) < len(rows):  # the deadline ended the page: the next call goes on from here
+        rows, texts = rows[: len(paired)], texts[: len(paired)]
+        next_cursor = _reindex_cursor(ReindexPosition.of(rows[-1]), scope)
     embedded = [(r, t, v) for r, t, v in zip(rows, texts, paired, strict=True) if v is not None]
-    rows = [r for r, _t, _v in embedded]
 
     # The embedding row mirrors its memory row (status, validity, provenance,
     # facets): a row built from defaults would serve a superseded fact as
@@ -466,11 +501,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
-                **{
-                    k: v
-                    for k, v in r.items()
-                    if k not in ("memory_version", "content_excerpt", "content_sha256", "verified")
-                },
+                **{k: v for k, v in r.items() if k not in _REINDEX_KEYS_NOT_COPIED},
                 content_sha256=canonical_hash,
                 verified=int(
                     bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash
@@ -485,7 +516,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
             )
         )
     admitted = await memory_repo.insert_embedding_rows(embedding_rows, ch=ch)
-    await _recheck_reindexed_heads(rows, embedding_rows, ch=ch, model=target_model)
+    await _recheck_reindexed_heads(
+        [r for r, _t, _v in embedded], embedding_rows, ch=ch, model=target_model
+    )
     # One above versions read before the embed call: under the BM25 watermark.
     await memory_repo.index_late_rows(admitted, ch=ch)
 

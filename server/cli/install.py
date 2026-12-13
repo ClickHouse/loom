@@ -14,10 +14,14 @@ from typing import Any
 from server.cli._client import DEFAULT_BASE_URL, agent_mode, default_base_url, resolve_token
 from server.cli._paths import write_private
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
+from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import (
+    CODEX_TOKEN_ENV,
     CODING_CLIENTS,
     CODING_TOOLSET,
     CONFIG_PATHS,
+    codex_config_toml,
+    codex_tool_tables,
     config_key,
     config_path_keys,
     mcp_entry,
@@ -165,7 +169,7 @@ def _shell_words(argv: list[str]) -> str:
 
 
 # Claude Code expands `${VAR}` in an HTTP server's headers at launch, from its
-# own environment including ~/.claude/settings.json `env` (verified on 2.1.283),
+# own environment including its settings.json `env` (verified on 2.1.283),
 # which `_install_claude_code_capture` fills with LOOM_API_KEY. So the header it
 # stores names the variable and the token never rides `claude mcp add`'s argv
 # (visible in `ps`) or a printed command line.
@@ -210,11 +214,9 @@ def _plugin_mounts_the_server(force: bool) -> bool:
     Code already mounts the server from the plugin's `.mcp.json`; a
     user-scope entry on top lists every tool twice and its copy carries no
     code scope. Skip it (and say why) unless --force."""
-    from pathlib import Path
-
     from server.cli.doctor_client import claude_plugin_installed
 
-    if force or not claude_plugin_installed(Path.home()):
+    if force or not claude_plugin_installed(Path.home(), env=os.environ):
         return False
     print(
         "claude-code: the loom plugin is installed and mounts the server itself — not "
@@ -264,15 +266,9 @@ def _install_claude_code_mcp(
     print("    " + _json.dumps(block, indent=2).replace("\n", "\n    "))
     print(
         f"  Claude Code reads the token from ${_CLAUDE_CODE_TOKEN_ENV} at launch "
-        "(`loom install` writes it into ~/.claude/settings.json `env`)."
+        "(`loom install` writes it into the `env` of its settings.json)."
     )
     return ok
-
-
-# Codex reads the bearer for a streamable-HTTP server from an environment
-# variable it is told the NAME of (`bearer_token_env_var`); the token itself
-# never sits in config.toml. LOOM_API_KEY is the name the hooks already read.
-_CODEX_TOKEN_ENV = "LOOM_API_KEY"
 
 
 def _codex_mcp_add_argv(*, name: str, mcp_url: str) -> list[str]:
@@ -286,13 +282,55 @@ def _codex_mcp_add_argv(*, name: str, mcp_url: str) -> list[str]:
         "--url",
         mcp_url,
         "--bearer-token-env-var",
-        _CODEX_TOKEN_ENV,
+        CODEX_TOKEN_ENV,
     ]
 
 
-def _codex_config_toml(*, name: str, mcp_url: str) -> str:
-    """The same entry as TOML, for a hand edit of ~/.codex/config.toml."""
-    return f'[mcp_servers.{name}]\nurl = "{mcp_url}"\nbearer_token_env_var = "{_CODEX_TOKEN_ENV}"\n'
+def _codex_config_path() -> Path:
+    """The config.toml `codex mcp add` writes: under $CODEX_HOME, else ~/.codex."""
+    return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "config.toml"
+
+
+def _toml_table(doc: object, key: str) -> dict[str, Any]:
+    value = doc.get(key) if isinstance(doc, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _indented(toml: str) -> str:
+    """TOML text indented for the terminal, its blank rows left empty."""
+    return "\n".join(f"    {row}" if row else "" for row in toml.strip("\n").splitlines())
+
+
+def _add_codex_tool_limits(path: Path, name: str) -> None:
+    """Append the `[mcp_servers.<name>.tools.<tool>]` output limits `path` lacks,
+    leaving every byte already there as it was. A tool's table that is already there
+    is the user's and stays. A file that cannot be read, parsed or written, or that
+    holds no `[mcp_servers.<name>]` server with a `url` or `command`, is left alone,
+    and the warning prints the tables to add by hand: the tables alone would make a
+    server entry Codex refuses."""
+    import tomllib
+
+    try:
+        text = path.read_bytes().decode("utf-8")
+        server = _toml_table(_toml_table(tomllib.loads(text), "mcp_servers"), name)
+        if not server.keys() & {"url", "command"}:
+            raise ValueError(f"it holds no [mcp_servers.{name}] server")
+        tools = _toml_table(server, "tools")
+        missing = [tool for tool in LARGE_REPLY_TOOLS if tool not in tools]
+        if not missing:
+            return
+        updated = text + ("" if text.endswith("\n") else "\n") + codex_tool_tables(name, missing)
+        tomllib.loads(updated)  # the tables must not clash with how the file holds `tools`
+        write_private(path, updated, newline="")
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8, not TOML, or no server
+        print(
+            f"WARNING (codex): {path} was not changed ({e}). Add these tables beside the "
+            f"[mcp_servers.{name}] server, or Codex cuts a long Loom reply:\n"
+            f"{_indented(codex_tool_tables(name))}",
+            file=sys.stderr,
+        )
+        return
+    print(f"✓ codex: output limits for {', '.join(missing)} added to {path}")
 
 
 def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: str) -> bool:
@@ -300,34 +338,44 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     <name> --url … --bearer-token-env-var LOOM_API_KEY` when the `codex` binary
     is on PATH, else print that exact command; print the config.toml form
     either way, and an export placeholder for the token Codex needs at launch.
-    Never edits config.toml directly — it is Codex's whole state file."""
+    After `codex mcp add`, the only edit to config.toml is appending the tool output
+    limits it lacks: `codex mcp add` takes no flag for them, so a printed command is
+    followed by the tables to append."""
     import shutil
     import subprocess
 
     mcp_url = _install_mcp_url(server_url, toolset)
     argv = _codex_mcp_add_argv(name=name, mcp_url=mcp_url)
     line = _shell_words(argv)
-    codex_bin = shutil.which("codex")
+    path = _codex_config_path()
+    tables = _indented(codex_tool_tables(name))
+    then_append = (
+        f"  then append to {path} each of these tables it lacks, as `codex mcp add` "
+        f"sets no output limit:\n{tables}"
+    )
     ok = True
     if dry_run:
         print(f"would run: {line}")
-    elif codex_bin:
+        print(f"would append to {path} each of these tables it lacks:\n{tables}")
+    elif shutil.which("codex"):
         rc = subprocess.run(argv, check=False).returncode
         if rc == 0:
-            print(f"✓ codex: registered {name} via `codex mcp add` (~/.codex/config.toml)")
+            print(f"✓ codex: registered {name} via `codex mcp add` ({path})")
+            _add_codex_tool_limits(path, name)
         else:
             print(
-                f"ERROR (codex): `codex mcp add` exited {rc}; re-run it by hand:\n    {line}",
+                f"ERROR (codex): `codex mcp add` exited {rc}; re-run it by hand:\n"
+                f"    {line}\n{then_append}",
                 file=sys.stderr,
             )
             ok = False
     else:
         print("codex: `codex` is not on PATH — run this once Codex is installed:")
-        print(f"    {line}")
-    print("  or put this in ~/.codex/config.toml:")
-    print("    " + _codex_config_toml(name=name, mcp_url=mcp_url).replace("\n", "\n    ").rstrip())
-    print(f"  Codex reads the token from ${_CODEX_TOKEN_ENV} at launch; add to your shell profile:")
-    print(f'    export {_CODEX_TOKEN_ENV}="<token>"')
+        print(f"    {line}\n{then_append}")
+    print(f"  or put this in {path}:")
+    print(_indented(codex_config_toml(name=name, url=mcp_url)))
+    print(f"  Codex reads the token from ${CODEX_TOKEN_ENV} at launch; add to your shell profile:")
+    print(f'    export {CODEX_TOKEN_ENV}="<token>"')
     print("  Replace <token> with your Loom token before saving.")
     return ok
 
@@ -603,7 +651,7 @@ def _install_claude_code_capture(
     server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None = None
 ) -> bool:
     """Configure the Claude Code capture *plugin* (conversation hooks) by
-    writing LOOM_BASE_URL + LOOM_API_KEY into ~/.claude/settings.json's `env`,
+    writing LOOM_BASE_URL + LOOM_API_KEY into Claude Code's settings.json `env`,
     which the plugin's hooks inherit. The MCP entry written above is the separate
     tools surface; this is what turns on background conversation capture. The
     plugin itself installs via `claude plugin install` (this CLI can't run it), so
@@ -618,9 +666,9 @@ def _install_claude_code_capture(
     the printed line is changed."""
     import json as _json
 
-    from server.cli.doctor_client import plugin_endpoint
+    from server.cli.doctor_client import claude_dir, plugin_endpoint
 
-    path = Path(os.path.expanduser("~/.claude/settings.json"))
+    path = claude_dir(Path(os.path.expanduser("~")), os.environ) / "settings.json"
     existing: dict[str, Any] = {}
     if path.exists():
         try:

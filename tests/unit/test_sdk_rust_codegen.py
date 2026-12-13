@@ -255,6 +255,18 @@ def test_required_nullable_default_and_keyword_fields() -> None:
     assert 'from_str("5")' in em.defaults["default_contract_count"]
 
 
+def test_a_setter_named_after_an_operator_method_allows_clippys_trait_lint() -> None:
+    em = gen.Emitter()
+    em.model(
+        "Request",
+        {"properties": {"add": {"type": "string"}, "remove": {"type": "string"}}},
+        request=True,
+    )
+    text = em.declarations["Request"]
+    assert "#[allow(clippy::should_implement_trait)] pub fn add(" in text
+    assert "] pub fn remove(" not in text
+
+
 def test_type_field_and_method_collisions_are_refused() -> None:
     em = gen.Emitter()
     em.wire_type({"type": "string", "enum": ["yes"]}, "Label")
@@ -292,6 +304,17 @@ def test_a_referenced_string_enum_is_an_enum_not_a_model() -> None:
     assert '#[serde(rename = "live")]\nLive,' in text
     assert '#[serde(rename = "selected_refresh")]\nSelectedRefresh,' in text
     assert "pub modes: Vec<Mode>" in em.declarations["Request"]
+
+
+def test_a_string_enum_value_of_symbols_is_named_by_its_characters() -> None:
+    em = gen.Emitter()
+    em.wire_type({"anyOf": [{"const": "/", "type": "string"}, {"type": "null"}]}, "Delimiter")
+    assert '#[serde(rename = "/")]\nSolidus,' in em.declarations["Delimiter"]
+    assert [gen.variant(v) for v in ("", "selected_refresh", "/")] == [
+        "Empty",
+        "SelectedRefresh",
+        "Solidus",
+    ]
 
 
 def test_string_literals_use_rust_escapes() -> None:

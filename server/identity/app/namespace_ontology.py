@@ -167,9 +167,7 @@ async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
         )
         for r in rows
     )
-    left = settings.namespace_ontology_cardinality_ttl_s - (time.monotonic() - now)
-    if left > 0:
-        _ontology_cache.put(key, (now, entries), ttl_s=left)
+    _ontology_cache.put(key, (now, entries), started=now)
     return entries
 
 

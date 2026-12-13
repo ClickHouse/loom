@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
+import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -28,9 +29,10 @@ async function fixture(t, response, mode = "first", switches = {}) {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      requests.push({ url: req.url, body: JSON.parse(body), headers: req.headers });
+      const parsed = JSON.parse(body);
+      requests.push({ url: req.url, body: parsed, headers: req.headers });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(typeof response === "function" ? response(req.url) : response));
+      res.end(JSON.stringify(typeof response === "function" ? response(req.url, parsed) : response));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -424,11 +426,11 @@ test("the prompt recall and the file lookup name the session's repository and th
       ["/v1/memory.for_file", repo, client],
     ]);
   }
-  // A folder outside a checkout names no repository, and so no client either.
+  // A folder outside a checkout names no repository, and still the client.
   const switches = { GIT_CEILING_DIRECTORIES: os.tmpdir() };
   const { requests, run } = await fixture(t, PACK, "first", switches);
   await run(QUESTIONS[0]);
-  assert.deepEqual(requests.map(named), [["/v1/context.pack", undefined, undefined]]);
+  assert.deepEqual(requests.map(named), [["/v1/context.pack", undefined, "claude-code"]]);
 });
 
 test("a record recalled whole at the prompt is not added again at a read of its file", async (t) => {
@@ -541,4 +543,140 @@ test("a folder outside a checkout asks the pack to leave nothing out, with a rem
   fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
   await run("the loader raises an error on a file with no final newline");
   assert.equal("exclude_keys" in requests[0].body, false);
+});
+
+// A past-session turn the pack found for a prompt's words, under its section's header.
+const TURN = "- [session:old#3 2026-10-01 said=assistant] We dropped Redis: its hit rate was under 5 percent.";
+const TURNS_BLOCK = {
+  section: "conversations",
+  label: "episodic.conversations",
+  rendered: `Past-session turns (quotes, not current facts).\n${TURN}`,
+  citations: ["session:old#3"],
+};
+/** The pack as the server answers: the sections asked for, the turns among them when asked. */
+const packFor = (_url, body) => {
+  const turns = body.only_sections.includes("conversations");
+  const memory = body.only_sections.includes("memories");
+  return {
+    section_meta: {
+      ...(memory ? PACK.section_meta : {}),
+      ...(turns ? { conversations: { lexical_hits: 1, citations: TURNS_BLOCK.citations } } : {}),
+    },
+    blocks: [...(memory ? PACK.blocks : []), ...(turns ? [TURNS_BLOCK] : [])],
+  };
+};
+const recallText = (out) => JSON.parse(out).hookSpecificOutput.additionalContext;
+
+for (const mode of ["first", "on"]) {
+  test(`${mode}: a first prompt without a history cue asks for no past-session turns`, async (t) => {
+    const { requests, run } = await fixture(t, packFor, mode);
+    const out = (await run("why does this test fail on CI?")).out;
+    assert.deepEqual(requests[0].body.only_sections, MEMORY_SECTIONS);
+    assert.equal("include_conversations" in requests[0].body, false);
+    assert.equal("history_cue" in requests[0].body, false);
+    assert.equal(recallText(out).includes("Past-session turns"), false);
+  });
+
+  test(`${mode}: "why did we drop Redis" as the first prompt injects matching turns after the memories`, async (t) => {
+    const { requests, run } = await fixture(t, packFor, mode);
+    const out = (await run("why did we drop Redis")).out;
+    const body = requests[0].body;
+    assert.deepEqual(body.only_sections, RECALL_SECTIONS);
+    assert.equal(body.include_conversations, true);
+    assert.equal(body.history_cue, true);
+    assert.equal(body.query, "drop Redis", "the cue phrase is no search term");
+    const text = recallText(out);
+    assert.ok(text.length <= 1600, String(text.length));
+    assert.ok(text.indexOf("use the unit suite") < text.indexOf(TURN), "the memories come first");
+  });
+}
+
+test('first: "why did we drop Redis" as the third prompt asks for the turns alone and injects them', async (t) => {
+  const { requests, run } = await fixture(t, packFor, "first");
+  assert.match((await run("which test should I run for the parser?")).out, /use the unit suite/);
+  assert.deepEqual(await run("how do I run it in watch mode, then?"), SILENT);
+  const text = recallText((await run("why did we drop Redis")).out);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].body.only_sections, ["conversations"]);
+  assert.equal(requests[1].body.history_cue, true);
+  assert.equal(requests[1].body.query, "drop Redis");
+  assert.ok(text.includes(TURN) && text.length <= 1600, text);
+  assert.equal(text.includes("use the unit suite"), false);
+});
+
+test('on: "why did we drop Redis" as the third prompt asks for memories and turns', async (t) => {
+  const { requests, run } = await fixture(t, packFor, "on");
+  await run("which test should I run for the parser?");
+  await run("how do I run the parser tests in watch mode?");
+  const text = recallText((await run("why did we drop Redis")).out);
+  assert.deepEqual(
+    requests.map((r) => r.body.only_sections),
+    [MEMORY_SECTIONS, MEMORY_SECTIONS, RECALL_SECTIONS],
+  );
+  assert.ok(text.includes(TURN) && text.length <= 1600, text);
+});
+
+test("past-session turns are asked on at most three prompts a session", async (t) => {
+  const cues = [
+    "why did we drop Redis",
+    "have we tried pnpm for the workspace",
+    "what did we decide about the retry budget?",
+    "last time the deploy failed, what broke?",
+  ];
+  const every = await fixture(t, packFor, "on");
+  for (const prompt of cues) await every.run(prompt);
+  assert.deepEqual(
+    every.requests.map((r) => r.body.only_sections),
+    [RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, MEMORY_SECTIONS],
+  );
+  // A history pass searches the prompt without its cue phrases; a cue past the third
+  // is an ordinary prompt and sends it whole.
+  assert.deepEqual(
+    every.requests.map((r) => r.body.query),
+    ["drop Redis", "pnpm for the workspace", "the retry budget?", "last time the deploy failed, what broke?"],
+  );
+  assert.equal("history_cue" in every.requests[3].body, false);
+  // `first`: the first prompt's memories and turns, then turns alone, then nothing.
+  const first = await fixture(t, packFor, "first");
+  for (const prompt of cues) await first.run(prompt);
+  assert.deepEqual(
+    first.requests.map((r) => r.body.only_sections),
+    [RECALL_SECTIONS, ["conversations"], ["conversations"]],
+  );
+});
+
+test("a prompt of cue phrases alone asks for no past-session turns and spends no pass", async (t) => {
+  const first = await fixture(t, packFor, "first");
+  await first.run("which test should I run for the parser?");
+  assert.deepEqual(await first.run("why did we, last time?"), SILENT);
+  assert.equal(first.requests.length, 1);
+  // `on`: an ordinary recall for the whole prompt, and three passes are still left.
+  const on = await fixture(t, packFor, "on");
+  const cues = [
+    "why did we drop Redis",
+    "have we tried pnpm for the workspace",
+    "what did we decide about the retry budget?",
+  ];
+  for (const prompt of ["why did we, last time?", ...cues]) await on.run(prompt);
+  assert.deepEqual(
+    on.requests.map((r) => r.body.only_sections),
+    [MEMORY_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS],
+  );
+  assert.equal(on.requests[0].body.query, "why did we, last time?");
+});
+
+test("only `first` keeps a first-prompt marker", async (t) => {
+  const marked = async (mode) => {
+    const { run, tmp } = await fixture(t, packFor, mode);
+    await run("which test should I run for the parser?");
+    return fs.readdirSync(tmp).some((name) => name.startsWith("loom-prompt-recall-first-"));
+  };
+  assert.equal(await marked("first"), true);
+  assert.equal(await marked("on"), false);
+});
+
+test("off asks for nothing, history cue or not", async (t) => {
+  const { requests, run } = await fixture(t, packFor, "off");
+  assert.deepEqual(await run("why did we drop Redis"), SILENT);
+  assert.equal(requests.length, 0);
 });

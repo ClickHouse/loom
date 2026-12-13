@@ -315,6 +315,13 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=WHOLE_NAMESPACE,
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+    await M.list_history(
+        ident,
+        "k1",
+        without=[("00000000-0000-0000-0000-000000000001", 1)],
+        ch=ch,
+        scope=WHOLE_NAMESPACE,
+    )
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     # the head of each key that carries an id, and the consolidation run that names a
     # deleted id as a source at its tombstone's second
@@ -984,6 +991,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await event_refs.code_namespaces_of(ORG, NS, ch=ch)
+    await event_refs.has_cued_refs(ORG, NS, ["code-a", "repo:0123456789"], ch=ch)
     await event_refs.ref_repos(ch=ch)
     head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
     await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)

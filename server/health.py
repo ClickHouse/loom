@@ -167,6 +167,9 @@ def _health_provider_fields(
         "providers_degraded": fake_embedding or fake_llm or provider_status["degraded"],
         "fake_embedding": fake_embedding,
         "fake_llm": fake_llm,
+        # The deferred extraction worker writes the turns a client sends with `defer`, the
+        # only past-session turns a namespace keeps with recording off.
+        "extraction_queue_enabled": settings.extraction_queue_enabled,
         "providers": provider_status["providers"],
         "problems": [p.as_dict() for p in problems],
     }
@@ -240,6 +243,9 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
         "abstain_threshold": round(calibration.abstain_threshold, 4),
         "conflict_threshold": round(calibration.conflict_threshold, 4),
         "duplicate_threshold": round(calibration.duplicate_threshold, 4),
+        "rule_paraphrase_p10": round(calibration.rule_paraphrase_p10, 4),
+        "rule_distractor_p90": round(calibration.rule_distractor_p90, 4),
+        "instruction_close_threshold": round(calibration.instruction_close_threshold, 4),
     }
 
 
@@ -410,6 +416,7 @@ async def health(
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
     the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
+    from server.core import pg
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
@@ -443,11 +450,9 @@ async def health(
         "ch_ok": ch_ok,
         "mode": _mode(),
         # Which store holds live memory; under postgres, whether it answers.
-        "storage_authority": settings.storage_authority,
+        "storage_authority": pg.authority(),
         **prov,
     }
-    from server.core import pg
-
     if pg.enabled():
         out["pg_ok"] = await _pg_ok()
         # The detail is opt-in: the default answer stays one ping for a liveness probe.

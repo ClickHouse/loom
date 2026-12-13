@@ -31,6 +31,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.memory.domain import fact_scope
 from server.memory.domain.extraction_prompts import (
     DURABILITY_VERIFIER_PROMPT_VERSION as VERIFIER_PROMPT_VERSION,
 )
@@ -124,6 +125,17 @@ def _role(fact: dict[str, Any]) -> str:
     return mark + ("[proposed] " if fact.get("stage") == "proposed" else "")
 
 
+def _scope_of(fact: dict[str, Any]) -> str:
+    """The extractor's scope label: "session", "branch", or "" (everywhere)."""
+    return str(fact.get("scope") or "")
+
+
+def _scope_mark(fact: dict[str, Any]) -> str:
+    """`[this session only] ` or `[this branch only] ` for a scoped fact: Part A keeps an
+    instruction limited to the rest of the session or branch."""
+    return fact_scope.scope_mark(_scope_of(fact))
+
+
 def _key(fact: dict[str, Any]) -> str:
     key = str(fact.get("key") or fact.get("memory_key") or "")
     return f"({key}) " if key else ""
@@ -152,7 +164,8 @@ def _user_prompt(
     undecided: frozenset[int] = frozenset(),
 ) -> str:
     lines = "\n".join(
-        f"{i}. {_role(f)}{_key(f)}{' '.join(_fact_value(f).split())}" for i, f in enumerate(facts)
+        f"{i}. {_role(f)}{_scope_mark(f)}{_key(f)}{' '.join(_fact_value(f).split())}"
+        for i, f in enumerate(facts)
     )
     head = ""
     if context is not None and (context.goal or context.lookups):
@@ -429,6 +442,13 @@ async def verify(
         t_out += sum(a.tokens_out for a in answers)
         answered = answered or answers[0].ok
         drops = decide(len(chunk), answers)
+        # No fold crosses scope labels: "skip the tests this time" never retires "always
+        # run the tests", nor the other way round.
+        drops = {
+            i: d
+            for i, d in drops.items()
+            if d[1] is None or _scope_of(chunk[d[1]]) == _scope_of(chunk[i])
+        }
         restated = answers[0].stored if answers[0].ok else {}
         part_d, inherited, standing_at = _part_d(answers[0], drops)
         standing += [(chunk[m], chunk[rep]) for m, rep in standing_at.items()]

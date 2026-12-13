@@ -54,10 +54,12 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — a memory.search or memory.search_trace reads the whole namespace and the
-    namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
-    read_scope (own_user with user_id, own_session with session_id), user_id, session_id
-    or session_ids, or an agent under scope private."""
+    """422 — the scope is too large: a memory.search or memory.search_trace of a namespace
+    past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or
+    `code.agent_sessions` read past its budget. Narrow a search with read_scope (own_user
+    with user_id, own_session with session_id), user_id, session_id or session_ids, or an
+    agent under scope private; narrow the code read with fewer days (since_days), one
+    branch or one client."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -140,24 +142,27 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued:
-    start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
+    `code.session_timeline`) cannot be read as one this op issued: start again without a
+    cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
 
 
 class CursorVersionUnknownError(ValidationError):
-    """422 — the `cursor` of a `knowledge.search` was issued in a form this build does
-    not read: start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
+    `code.session_timeline`) was issued in a form this build does not read: start again
+    without a cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
 
 
 class CursorFiltersChangedError(ValidationError):
-    """422 — the `cursor` of a `knowledge.search` was issued for another query or other
-    filters: send the ones it was made with, or start again without it."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
+    `code.session_timeline`) was made for another query or filters: send those, or start
+    again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -172,8 +177,9 @@ class CursorNeedsOrderRecentError(ValidationError):
 
 
 class CursorOrderChangedError(ValidationError):
-    """422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start
-    again without a cursor to change the order."""
+    """422 — the `cursor` of a `knowledge.list` was issued for another order of the list:
+    under the other `order`, or by a list by time and sent with `delimiter` to list a
+    folder in path order. Start again without a cursor."""
 
     code = "CURSOR_ORDER_CHANGED"
     status_code = 422
@@ -247,7 +253,8 @@ class PreconditionFailedError(LoomServerError):
     stores a new revision, or for a revision the rule is not at, and with `reason:
     "unverified"` on a deployment that does not require sign-in, which no retry
     changes. A mismatch returns the live hash so the caller can retry without a
-    separate read; for `approved_sha256`, show the current text again and approve
+    separate read, and an empty hash for a row graded `high`: a read by key serves
+    that one; for `approved_sha256`, show the current text again and approve
     that, never resend the returned hash unseen.
     An allow of two definitions and a confirm that two disagree (`conflicts.resolve`)
     return the second one's live hash as `peer_current_sha256`. A copy rule's refusal
@@ -265,8 +272,10 @@ class PreconditionFailedError(LoomServerError):
     `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
     that would render a table's TTL past the server's `max_query_size`: clear another
     namespace's value, or have the operator raise the limit.
-    `knowledge.corrections.open` answers it with `reason:
-    "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
+    `/v1/admin/tenant_quota.set` answers it on a ClickHouse-only deployment to a request
+    that sets a `memories` or `documents` limit, which only the Postgres memory authority
+    holds; a clear is taken in both modes. `knowledge.corrections.open` answers it with
+    `reason: "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
     `reason: "state"` and the `state` of a correction that is closed: only an open
     correction is cancelled. `knowledge.corrections.checkpoint` and
@@ -286,7 +295,9 @@ class PreconditionFailedError(LoomServerError):
     not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
     `setup`: the role named changes it; and while the namespace's newest request is
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
-    `curator.status` reports it closed."""
+    `curator.status` reports it closed. `code.repo_group.set` answers it with
+    `current_version` when `if_version` is stale, 0 where no live group has the name: list
+    the group again and send that version, or 0 to create it."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -495,19 +506,17 @@ class WrongCellError(LoomServerError):
 
 
 class QuotaExceededError(LoomServerError):
-    """409 — the write would take its org past its limit on what it holds: `unit`
-    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
-    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
-    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
-    stay open: delete what the org no longer needs, or ask a platform admin to raise the
-    org's limit (`/v1/admin/tenant_quota.set`)."""
+    """409 — the write would take its org past its limit on what it holds, under the
+    Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's
+    `usage` as counted at `measured_at` (UTC). `adding` is what the write adds. Nothing
+    was written. Revisions of live memories and sources, deletes and erasure stay open:
+    delete what the org no longer needs, or ask a platform admin to raise the org's limit
+    (`/v1/admin/tenant_quota.set`)."""
 
     code = "QUOTA_EXCEEDED"
     status_code = 409
 
-    def __init__(
-        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
-    ) -> None:
+    def __init__(self, unit: str, limit: int, usage: int, adding: int, measured_at: str) -> None:
         super().__init__(
             f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
             f"of {limit}: delete some, or ask a platform admin to raise the limit",
@@ -581,6 +590,55 @@ class OrgExistsError(LoomServerError):
 
     def __init__(self, message: str, org: str) -> None:
         super().__init__(message, org=org)
+
+
+class OrgNameRetiredError(LoomServerError):
+    """409 — `org.create`, a sign-up or an import names an org that was deleted or is being
+    deleted: a deleted org's name is never used again (docs/architecture/cells.md,
+    "Deleting an org"). Nothing was written; create the org under another name."""
+
+    code = "ORG_NAME_RETIRED"
+    status_code = 409
+
+    def __init__(self, org: str) -> None:
+        super().__init__(f"org {org!r} was deleted, and its name is retired", org=org)
+
+
+class OrgNotSuspendedError(LoomServerError):
+    """409 — `org.delete` names an org that is not suspended: a platform admin suspends an
+    org with org.update before deleting it (docs/architecture/cells.md, "Deleting an
+    org"). Nothing was written."""
+
+    code = "ORG_NOT_SUSPENDED"
+    status_code = 409
+
+    def __init__(self, message: str, org: str) -> None:
+        super().__init__(message, org=org)
+
+
+class OrgDeleteGraceError(LoomServerError):
+    """409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago,
+    with no `immediate` (docs/architecture/cells.md, "Deleting an org"). Nothing was
+    written; delete it after `deletable_at`, or with `immediate` and a reason."""
+
+    code = "ORG_DELETE_GRACE"
+    status_code = 409
+
+    def __init__(self, message: str, org: str, deletable_at: str) -> None:
+        super().__init__(message, org=org, deletable_at=deletable_at)
+
+
+class OrgRegistryRequiredError(LoomServerError):
+    """409 — `org.delete` on a first cell whose org registry is not required yet: a deleted
+    org has no live row, and only a required registry refuses an org with none
+    (docs/architecture/cells.md, "The org registry"). Nothing was written; an operator makes
+    the registry required first."""
+
+    code = "ORG_REGISTRY_REQUIRED"
+    status_code = 409
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
 
 
 class CellFullError(LoomServerError):
@@ -758,8 +816,8 @@ class OverloadedError(LoomServerError):
     memory: a statement found the server's or the ClickHouse user's memory, which every
     query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
-    unchecked; a conversation delete or compaction: writes to the thread's embeddings kept
-    landing; insights.query while its replica's probe has no answer from ClickHouse; a
+    unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
+    insights.query while its replica's probe has no answer from ClickHouse; a
     document source a build without items cannot read, while such a build may still serve; a
     source another write changed during an update's or a rotate's probe;
     `knowledge.corrections.open` while a live replica lacks the corrections table
@@ -770,15 +828,20 @@ class OverloadedError(LoomServerError):
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
-    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1). Safe
-    to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
-    is the wait."""
+    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
+    session erasure or `conversation.delete` while a live replica lacks the session scope
+    (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
+    unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
+    another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
+    nothing was written); a `knowledge.grep` call while every grep slot of the process
+    stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`). Safe to resend on an
+    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 1) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class OverrideBusyError(OverloadedError):
@@ -787,15 +850,15 @@ class OverrideBusyError(OverloadedError):
 
 
 class RateLimitedError(LoomServerError):
-    """429 — the caller is over one of its admission limits (for example the org's in-flight
-    requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's
-    retry layer honours."""
+    """429 — the caller is over one of its admission limits (the org's in-flight requests,
+    memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry
+    layer honours."""
 
     code = "RATE_LIMITED"
     status_code = 429
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 1) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class GatewayRequiredError(LoomServerError):
@@ -869,7 +932,7 @@ class BackendUnavailableError(LoomServerError):
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
     shared memory or at its limit of simultaneous queries. The session-content gate runs
-    it before the body is read, so resending that refusal is safe on any op.
+    it before the body is validated, so resending that refusal is safe on any op.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
@@ -909,6 +972,15 @@ class BackendTimeoutError(LoomServerError):
         self, message: str = "", *, statement_class: str = "", timeout_s: float = 0.0
     ) -> None:
         super().__init__(message, statement_class=statement_class, timeout_s=timeout_s)
+
+
+class RequestDeadlineError(LoomServerError):
+    """504 — a write the request was about to start was refused: the request ran past its
+    write deadline, 600 s after the check that admitted it. The writes it started before
+    then stand; a retry is admitted with a deadline of its own."""
+
+    code = "REQUEST_DEADLINE"
+    status_code = 504
 
 
 # A read the server could not make now (down, past its deadline, out of connections):

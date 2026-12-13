@@ -8,6 +8,8 @@
 | `tests/analyzer/`                                                         | every statement builder's shapes through the ClickHouse analyzer                             | a migrated ClickHouse                                                                        | `integration`         |
 | `tests/snapshots/`                                                        | the ClickHouse statements of each write and present-time read, a file an op and authority    | a control plane (`LOOM_BASE_URL`) and its ClickHouse; `make write-shapes` rewrites the files | `integration`         |
 | `tests/code_lanes/`, `tests/fixtures/code_lanes/`                         | the multilingual extraction corpus and its expected rows                                     | nothing                                                                                      | `unit`                |
+| `tests/fixtures/code_diagram/`, `tests/fixtures/code_diagram_graphs.py`   | Mermaid goldens: `test_code_mermaid.py` renders and checks them, vitest parses them          | nothing                                                                                      | `unit`, vitest        |
+| `tests/fixtures/curator/`                                                 | the missing-knowledge report cases `test_curator_pass.py` drafts from                        | a control plane (`LOOM_BASE_URL`) and its ClickHouse                                         | `integration`         |
 | `tests/inventory/`                                                        | the inventory and feature ledger ([README](inventory/README.md))                             | git                                                                                          | `unit`                |
 
 ## Tiers and markers
@@ -65,6 +67,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/markdown_links.py`        | the links and GitHub heading anchors of a Markdown page                                                                                            |
 | `tests/unit/workflow_expressions.py`  | `expression_value(...)`: a workflow's `${{ }}` expression worked out as Python, over the contexts the test supplies                                |
 | `tests/unit/code_edit_fakes.py`       | `EditRepo` and `run_edit_context(...)`: `code.edit_context` over made-up index rows                                                                |
+| `tests/unit/code_bundle_fakes.py`     | `World`, `FakeRepo` and `install(...)`: `code.read` with `prefix` over made-up index rows, mirror blobs and call sites                             |
 | `tests/unit/join_fake.py`             | `wire_join(...)` and `directory_row(...)`: `namespace.join` over a fake directory row, admin list and grant lookup, with the rows it writes        |
 | `tests/knowledge_factory_example.py`  | `comparable(...)`: an example result without the values that differ between runs                                                                   |
 | `tests/knowledge_factory_scripted.py` | `ScriptedLoom`: a scripted server for the knowledge factory example, with `run(...)` and `cleanup(...)` of its two commands                        |

@@ -1278,7 +1278,7 @@ def test_an_encoding_error_names_the_byte_offset_counting_a_byte_order_mark() ->
 
 def test_a_page_with_only_an_unclosed_head_reads_whole() -> None:
     a = extract(b"<head><title>Doc</title>", "x.html")
-    assert a.blocks == () and a.attrs == {"title": "Doc"}
+    assert a.blocks == () and a.attrs == {"title": "Doc", "hidden_checked": True}
     assert a.coverage.failed == ()
 
 
@@ -1539,7 +1539,7 @@ def test_html_and_toml_name_the_python_whose_parser_read_them() -> None:
 
     for data, name in ((b"<p>x</p>", "x.html"), (b"a = 1\n", "c.toml")):
         assert extract(data, name).parser_version.endswith(f"+python{platform.python_version()}")
-    assert extract(b"# x\n", "a.md").parser_version == "2"
+    assert extract(b"# x\n", "a.md").parser_version == "3"
 
 
 def test_text_inside_an_unclosed_hidden_element_is_recorded_as_not_read() -> None:
@@ -1674,9 +1674,10 @@ def test_a_comment_on_the_line_a_crossing_comment_ends_on_belongs_with_it() -> N
 
 def test_an_html_pages_title_is_an_attr_and_no_block() -> None:
     a = extract(b"<html><head><title>Loom  Guide</title></head><body><p>x</p>", "x.html")
-    assert a.attrs == {"title": "Loom Guide"} and [b.text for b in a.blocks] == ["x"]
+    assert a.attrs == {"title": "Loom Guide", "hidden_checked": True}
+    assert [b.text for b in a.blocks] == ["x"]
     assert a.coverage.complete
-    assert extract(b"<p>no title</p>", "x.html").attrs == {}
+    assert extract(b"<p>no title</p>", "x.html").attrs == {"hidden_checked": True}
 
 
 def test_a_deck_opening_on_a_rule_then_a_heading_is_no_front_matter() -> None:

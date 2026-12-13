@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from tests.integration._eventually import wait_until
 from tests.integration._resources import as_person, past_rate_limit_sync, unique_org
 
 KEY = "billing/refund-window"
@@ -83,6 +84,17 @@ def _ok(base: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
     r = _post(base, token, op, body)
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
     return dict(r.json())
+
+
+def _submissions(url: str, admin: str, base: dict[str, str]) -> list[dict[str, Any]]:
+    """The namespace's `knowledge.suites.submit_results` audit rows, once one has landed:
+    the transport writes the row after the call answers."""
+
+    def rows() -> list[dict[str, Any]]:
+        audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
+        return [r for r in audit["rows"] if r["event_type"] == "knowledge.suites.submit_results"]
+
+    return wait_until(rows, description="the submission's audit row")
 
 
 @pytest.fixture
@@ -254,8 +266,7 @@ def test_a_candidate_that_fixes_one_case_and_breaks_another_reads_failed(
     assert _results(url, admin, base, sha, "shipping/eta") == _NOT_COVERED
 
     # the audit row names no case and no configuration value
-    audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
-    rows = [r for r in audit["rows"] if r["event_type"] == "knowledge.suites.submit_results"]
+    rows = _submissions(url, admin, base)
     assert len(rows) == 1
     recorded = str(rows[0])
     assert sha in recorded and KEY in recorded
@@ -567,8 +578,7 @@ def test_results_for_a_document_revision_read_satisfied(
     assert _results(url, admin, base, sha)["state"] == "missing"
 
     # the audit row names the address under `source_uri`, no key, case or value
-    audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
-    rows = [r for r in audit["rows"] if r["event_type"] == "knowledge.suites.submit_results"]
+    rows = _submissions(url, admin, base)
     assert len(rows) == 1
     recorded = str(rows[0])
     assert sha in recorded and POLICY in recorded and "source_uri" in recorded

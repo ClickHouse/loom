@@ -8,6 +8,59 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `code.agent_sessions`
+
+The coding-agent sessions of a scope the caller may see, latest activity first.
+
+`POST /v1/code.agent_sessions` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | Any branch namespace of the repository; lists sessions on every indexed branch of it. |
+| `branch` | `str` | `''` | One branch namespace of that repository, to list its sessions alone. |
+| `repo_group` | `str` | `''` | A repository group, exclusive with namespace; with neither, every repository you can read. |
+| `since_days` | `int` | `28` | Days back from now the list covers. |
+| `client` | `str` | `''` | List one client id's sessions only. |
+| `limit` | `int` | `50` | Sessions per page. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `sessions` | `list[SessionRow]` | One page of sessions, latest activity first. |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
+| `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
+| `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |
+
+## `code.agent_use`
+
+How coding agents used the code index, per repository, client and week.
+
+`POST /v1/code.agent_use` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | Any branch namespace of the repository; the report covers every indexed branch of it. |
+| `branch` | `str` | `''` | One branch namespace of that repository, to report it alone. |
+| `repo_group` | `str` | `''` | A repository group to report, exclusive with namespace; with neither, every repository you can read. |
+| `since_days` | `int` | `28` | Days back from now the report covers. |
+| `client` | `str` | `''` | Report one client id only. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `summary` | `str` | One sentence on the report, or why it is empty. |
+| `scope` | `Literal['repository', 'repo_group', 'readable']` | The form of the request's scope: one repository, a group, or all. |
+| `since` | `date` | The first day the report covers, UTC. |
+| `first_event` | `date \| None` | The day of the scope's first hook event in the window; null with none. |
+| `rows` | `list[AgentUseRow]` | One per repository, client and week with any activity. |
+| `totals` | `list[AgentUseRow]` | One per client: its rows' counts summed, and its sessions counted once across repositories and weeks. |
+| `top_paths` | `list[TopPath]` | Up to 20 answered paths agents re-ran or worked around most. |
+| `sessions_visible` | `Literal['all', 'own']` | Whose sessions the scope shows the caller: everyone's to a maintainer of every repository in it, else the caller's own. |
+| `empty_reason` | `str` | Why rows is empty; '' when it is not. |
+| `notes` | `list[AgentUseNote]` | What the counts leave out, and the next step. |
+| `method` | `str` | How the token estimate is computed. |
+
 ## `code.ask`
 
 Ask a QUESTION about this codebase and get a grounded answer with [file:line] citations — 'how does TTL drop old rows', 'where is the memory limit enforced'.
@@ -291,6 +344,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `candidate_min_confidence` | `float \| None` | `None` | Unset = on; candidates below `candidate_min_confidence` (default the deployment floor, 0.2) are counted in the block's note and not returned. 0 shows every site. |
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds (`refs/pull/N/head`). |
 | `edge_kinds` | `list[str]` | *(computed)* | The edge kinds the walk follows — a subset of calls \| inherits \| overrides \| fixture_use \| reads \| writes. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read; `namespace` must be a member. code.callers adds `cross_repo`, the callers in the other members through contracts; code.callees refuses it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -315,11 +369,12 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.callers`
 
-Find callers before editing shared code.
+Find callers before editing shared code; code.diagram kind=calls draws them as a Mermaid diagram.
 
 `POST /v1/code.callers` · MCP `loom_code_callers` · role `viewer` · read
 
@@ -345,6 +400,7 @@ Find callers before editing shared code.
 | `candidate_min_confidence` | `float \| None` | `None` | Unset = on; candidates below `candidate_min_confidence` (default the deployment floor, 0.2) are counted in the block's note and not returned. 0 shows every site. |
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds (`refs/pull/N/head`). |
 | `edge_kinds` | `list[str]` | *(computed)* | The edge kinds the walk follows — a subset of calls \| inherits \| overrides \| fixture_use \| reads \| writes. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read; `namespace` must be a member. code.callers adds `cross_repo`, the callers in the other members through contracts; code.callees refuses it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -369,7 +425,34 @@ Find callers before editing shared code.
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+
+## `code.changed_paths`
+
+Paths that differ between a commit the checkout holds and the indexed commit.
+
+`POST /v1/code.changed_paths` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `base_commit` | `str` | required | A commit the checkout holds: its merge base with the indexed branch, or HEAD. |
+| `as_of` | `str` | `''` | The indexed commit to compare with; '' = the namespace's indexed head. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `known` | `bool` | True exactly when `paths` is the complete list; false means nothing is known. |
+| `reason` | `Literal['', 'base_unknown', 'no_mirror', 'capped', 'as_of_unknown']` | Why the list is not known: base_unknown (the mirror lacks `base_commit`), no_mirror (no mirror here, or git failed on it), capped (more than 5,000 paths differ) or as_of_unknown (no indexed head, or the mirror lacks it). |
+| `base_commit` | `str` | The request's `base_commit`. |
+| `as_of` | `str` | The indexed commit compared: the request's `as_of`, else the namespace's indexed head ('' when it has none). |
+| `paths` | `list[str]` | Repo-relative paths added, modified or deleted between the two commits, sorted; a rename lists both names. |
+| `count` | `int` | len(paths) when known, else 0. |
+| `truncated` | `bool` | True only with reason `capped`. |
 
 ## `code.context_pack`
 
@@ -484,6 +567,7 @@ Report how much of a repository the index covers at its head: per language, per 
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `as_of_commit` | `str` | git_head |
 | `languages` | `list[CodeLanguageCoverage]` | One row per language, the most files first. |
+| `text_languages` | `list[CodeTextLanguage]` | Source languages present only as text rows, most files first. |
 | `tiers` | `list[CodeTierCoverage]` | Call-graph edge counts per tier. |
 | `gaps` | `CodeCoverageGaps \| None` | None when the gap queries failed — absence, never a fabricated zero. |
 | `pr_history_from` | `str` | The oldest merge time among the stored merged PRs; '' when none are stored. |
@@ -578,6 +662,49 @@ Is this already tested?
 | `measured` | `dict[str, Any]` | Imported execution evidence, {} when none exists: measured, executed, paths, hits, commit (empty for mixed commits), commits, index_commit, run_current, files (per-path commit, indexed_commit, symbol_commits, freshness), freshness… |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |
 
+## `code.diagram`
+
+One Mermaid flowchart drawn from index rows.
+
+`POST /v1/code.diagram` · MCP `loom_code_diagram` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `kind` | `Literal['module', 'calls', 'service', 'change']` | required | module: directories and their calls; calls: a symbol's callers and callees; service: a group's repositories and contracts; change: what a PR or diff touches. |
+| `prefix` | `str` | `''` | module: the directory prefix to draw; '' (default) is the repository root. |
+| `depth` | `int \| None` | `None` | module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). |
+| `name` | `str` | `''` | calls: the symbol as a name, path:symbol or path:line, as code.symbol takes it. |
+| `symbol_id` | `str` | `''` | calls: an index symbol id; wins over `name`. |
+| `direction` | `Literal['callers', 'callees', 'both']` | `'both'` | calls: which side of the symbol to walk (default both). |
+| `repo_group` | `str` | `''` | service: the repository group to draw (code.repo_group.list names them); a namespace the request names must be one of its members, and is highlighted. |
+| `pr_number` | `int` | `0` | change: a pull request merged inside the indexed commit, or an open one whose head the mirror holds. |
+| `diff` | `str` | `''` | change: a unified diff against the indexed commit, as code.impact takes it. |
+| `max_nodes` | `int` | `60` | The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. |
+| `max_edges` | `int` | `120` | The most edges drawn (default 120). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `summary` | `str` | One line: what was drawn, what was cut and, when something was, how to narrow. |
+| `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no indexed commit, sorted by namespace and joined by ", ". |
+| `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, contract for service, or '' without edges. |
+| `epistemic` | `str` | exact or lower_bound: whether the diagram may miss nodes or edges. |
+| `causes` | `list[str]` | Why it may: truncated and the coverage causes of code.callers; calls_only, module_edges_skipped, module_edges_capped (module); contract_match, deployment_unknown (service); touched_symbols_capped, drifted_since_merge, diff_cut (change). |
+| `mermaid` | `str` | The flowchart; paste it unchanged into a code block whose language is mermaid. |
+| `nodes` | `int` | The nodes drawn, the `more` node aside. |
+| `edges` | `int` | The edges drawn. |
+| `truncated` | `bool` | Something was cut: nodes folded into the `more` node or edges not drawn. |
+| `omitted_nodes` | `int` | The nodes the `more` node stands for. |
+| `omitted_edges` | `int` | The edges read but not drawn: past the cap, or with an end not drawn. |
+| `node_index` | `list[DiagramNode]` | One row per node in id order, the `more` node included. |
+| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, at its first old line, or its first new line if it only adds lines (a merged PR's diff runs from the merge to its parent); at most 50 entries and 6,000 characters. |
+| `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
+| `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+
 ## `code.edit_context`
 
 Before editing, read source, tests and notes.
@@ -607,7 +734,7 @@ Before editing, read source, tests and notes.
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
-| `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / interface / enum definition, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends \| implements), tier, confidence, path… |
+| `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -794,6 +921,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | `exclude_globs` | `list[str]` | *(computed)* | Drop paths matching any of these rg-style globs. |
 | `langs` | `list[str]` | *(computed)* | Keep only files with these languages' extensions (rg `-t` names: cpp, py, ts, go, …); an unknown name is a 422 that lists the known ones. |
 | `namespaces` | `list[str]` | *(computed)* | Several namespaces, mode="presence" only: at most 8, trimmed, duplicates removed; `namespace`, when set and absent, leads the list. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list), mode="presence" only: every indexed member, all of which the caller must read, up to 16 members. |
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block in the SAME call, matches mode only: the hits' enclosing functions become anchors (at most 20, first appearance) and each carries up to `neighbour_k` callers, callees and mapped tests at edge confidence >= 0.8… |
 | `neighbour_k` | `int` | `5` | With `neighbours`: at most this many callers and callees per anchor (1..20). |
 | `deadline_ms` | `int \| None` | `None` | The request's wall-clock budget in ms, from arrival (values under 200 read as 200). |
@@ -865,6 +993,30 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 | `items` | `list[dict[str, Any]]` | number lookups only: what each number is (issue / pr, state, title) |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.hook_events`
+
+Record what a code hook decided about the local reads and searches of one session.
+
+`POST /v1/code.hook_events` · not served over MCP · role `viewer` · idempotent
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `session_id` | `str` | required | The client's session id; required. |
+| `client` | `str` | `'unknown'` | The hook client id, in any letter case; a value that names no hook client lets the X-Loom-Client header decide, and the row stores unknown when neither does. |
+| `hook_version` | `str` | `''` | The plugin or bundle version that wrote the events. |
+| `events` | `list[dict[str, Any]]` | required | Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `int` | Events stored. |
+| `dropped` | `int` | Events not stored; recorded + dropped = events posted. |
+| `dropped_reasons` | `dict[str, int]` | Events not stored, by reason: invalid, stale_ts, future_ts, unknown_reason, log_off (the deployment records no code telemetry). |
+
 ## `code.impact`
 
 Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
@@ -896,6 +1048,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds. |
 | `new_side_sha` | `str` | `''` | The mirror commit the diff's new side is parsed at when `pr_number` is 0 (an open PR's overlay is its new side), so a line the diff adds sits in the function of the index that spans it there; '' with no `pr_number` places no added line. |
 | `touched_ids` | `bool` | `False` | Adds each `touched_symbols` row's extent end (`end_line`) and ids: `symbol_id`, and on a row both tiers hold `tier_ids`, the ids its callers are read under. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read; `namespace` must be a member. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -915,6 +1068,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `ambiguous_calls` | `int` | Declined call sites with several same-named definitions (see `unresolved_calls`). |
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
+| `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: the sites in the group's other members that consume the seeds, or the IDL messages, enums and services the change is inside, through HTTP routes, IDL and published packages, as code.callers' `cross_repo`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `truncated` | `bool` | True when `impacted_symbols` is a page of the radius (per_hop_limit / offset sliced it, or the per-hop edge read hit its cap). |
 | `resolved_by` | `str` | `anonymous_namespace` \| `tail` \| `python_module` \| `registration` \| `file_symbol` when a read-side name form bound; "" and off the wire for an exact hit. |
@@ -1009,6 +1163,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `chunks_embedded` | `int` | Live chunks that carry an embedding vector. |
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
 | `event_coverage` | `EventCoverage \| None` | Whether memories that name this repository's PRs and issues are checked for being out of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes. |
+| `groups` | `list[str]` | The repository groups holding this namespace (code.repo_group.list), in name order. |
 
 ## `code.map`
 
@@ -1176,14 +1331,19 @@ Read indexed lines.
 | `path` | `str \| None` | `None` | Repository-relative file for a single range or a batch of line pairs. |
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
+| `prefix` | `str \| None` | `None` | A scope bundle: every indexed file under this path prefix ('' = the whole repository) as one reply; not with path or ranges. |
+| `token_budget` | `int \| None` | `None` | The bundle's cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85 % and never over 12000 so the reply stays under 48000 characters. |
+| `count_only` | `bool` | `False` | With prefix: estimated tokens per child directory and whether the scope fits whole, no source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
-| `results` | `list[CodeReadRange]` |  |
+| `results` | `list[CodeReadRange]` | Empty for a bundle or a count. |
 | `as_of` | `dict[str, Any]` |  |
 | `trace_run_id` | `str` | Joins this read to the code trace and request ledger. |
+| `bundle` | `BundleBlock \| None` | `prefix`: the scope bundle; a scope past 2000 files gives `counts` and no files. |
+| `counts` | `CountBlock \| None` | `count_only`, or a scope past 2000 files. |
 
 ## `code.recent_commits`
 
@@ -1443,6 +1603,59 @@ A maintainer sets the trackers this repository reads (records of issues, PRs, te
 | `not_covering` | `list[str]` | Linked trackers that do not list this repository (they read only the repositories they name, so they answer nothing here), and the sentence that says so |
 | `warning` | `str` | One clause per `not_covering` tracker naming the repositories it reads, and one naming the registered branches that read these links too; '' when neither. |
 
+## `code.repo_group.delete`
+
+A maintainer (admin) of every member deletes a repository group.
+
+`POST /v1/code.repo_group.delete` · not served over MCP · role `viewer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `repo_group` | `str` | required | The name of the group to delete. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo_group` | `str` | The name of the deleted group. |
+| `deleted` | `bool` | True once the group is deleted; a name no live group has answers 404 instead. |
+| `members` | `list[str]` | The members the group held, in stored order, so it can be set again. |
+
+## `code.repo_group.list`
+
+The repository groups the caller can see: those with a member the caller reads.
+
+`POST /v1/code.repo_group.list` · MCP `loom_code_repo_group_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `member` | `str` | `''` | '' = every group the caller can see; else the groups holding this code namespace. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `groups` | `list[RepoGroup]` | Sorted by name. |
+
+## `code.repo_group.set`
+
+A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 16 code namespaces of one org.
+
+`POST /v1/code.repo_group.set` · not served over MCP · role `viewer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `repo_group` | `str` | required | The group's name: lowercase letters, digits and `-`, starting with a letter or a digit, at most 63 characters. |
+| `members` | `list[str]` | required | Code namespaces of the org, in the order replies list them; duplicates are dropped. |
+| `description` | `str` | `''` | What the group is for, at most 280 characters; it replaces the stored one, and '' (the default) leaves the group without one. |
+| `if_version` | `int \| None` | `None` | The version the caller read: 0 creates only, a version replaces only that version, and None (the default) replaces whatever is stored. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `group` | `RepoGroup` | The group as written: the caller reads and maintains every member. |
+| `created` | `bool` | True when no live group had the name (a deleted group's name counts as free). |
+| `added` | `list[str]` | Members this call added, in the order they were sent. |
+| `removed` | `list[str]` | Members this call removed, in the order they were stored. |
+
 ## `code.repos`
 
 List readable repositories and permitted request-only or adoption metadata.
@@ -1614,6 +1827,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `llm_legs` | `Literal['auto', 'none'] \| None` | `None` | `none` skips the model-backed legs — HyDE (an LLM passage, a second embed and a full scan) and a model-named concept source; `auto` (None = the deployment default, LOOM_CODE_SEARCH_LLM_LEGS_DEFAULT) runs what the deployment configures. |
 | `deadline_ms` | `int \| None` | `None` | The request's wall-clock budget in ms, from arrival (values under 200 read as 200). |
 | `namespaces` | `list[str]` | *(computed)* | Several namespaces at once: the single-namespace search runs once per entry, concurrently, and the rankings are interleaved by RANK in this order — scores are not comparable across namespaces (the lexical idf is per namespace). |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read, searched as `namespaces` is, up to 16 members. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1642,12 +1856,45 @@ Find implementations by question, behavior or identifier using `query`.
 | `trace_run_id` | `str` | Id of the loom.code_search_trace row the server writes for this call. |
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
-| `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}. |
+| `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |
 | `partial` | `bool` | True when retrieval is unavailable, a leg timed out or a deadline cut a stage; false (and off the wire) when no such limitation was observed. |
 | `partial_reason` | `str` | Explanation of unavailable or timed-out retrieval and deadline cuts; empty (and off the wire) when no such limitation was observed. |
+
+## `code.session_timeline`
+
+One coding-agent session's code calls and code hook decisions in order, across every code namespace you read: every session on a namespace you maintain, your own elsewhere.
+
+`POST /v1/code.session_timeline` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `session_id` | `str` | `''` | The session to show; give exactly one of session_id and run_id. |
+| `run_id` | `str` | `''` | A run whose session to show, read from an hour before the run began to an hour after it ended, within since_hours; give exactly one of session_id and run_id. |
+| `client` | `str` | `''` | Show one client id's steps only. |
+| `since_hours` | `int` | `720` | Hours back from now the timeline covers. |
+| `compare_with` | `str` | `''` | A second session id; the paths and symbols only one session touched are marked. |
+| `limit` | `int` | `200` | Steps per page. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | `str` | The session shown; '' when a run names none you see. |
+| `client` | `str` | The client of the session's last step. |
+| `actor` | `str` | Who ran the session: the principal of its last step. |
+| `own` | `bool` | The session is the caller's own. |
+| `first_ts` | `datetime \| None` | When the first step on any page was taken; null when none. |
+| `last_ts` | `datetime \| None` | When the last step on any page was taken; null when none. |
+| `steps` | `list[TimelineStep]` | This page of the session's steps, in order. |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
+| `total_steps` | `int` | How many steps the session has across every page, at most 5,000. |
+| `truncated` | `bool` | The session has more than its first 5,000 steps. |
+| `unattributed` | `list[TimelineStep]` | Up to 200 code calls of the session's person in its time span that named no session; never merged into steps. |
+| `compare` | `CompareBlock \| None` | What only one of the two sessions touched; null without compare_with or when you see no step of that session. |
+| `empty_reason` | `str` | Why steps is empty: no_such_session or trace_log_off; '' when not. |
 
 ## `code.setting_facts`
 
@@ -1709,6 +1956,7 @@ Find an exact definition by name or path:line.
 | `near_paths` | `list[str]` | *(computed)* | When several definitions match, rank them by the change at hand — the files in `near_paths` (<= 20) or the merged PR's file list for `pr_number` from the ledger: same file, same directory, co-change in code_pr_history, then path distance. |
 | `pr_number` | `int` | `0` | A merged PR whose file list (from the PR ledger) ranks several matching definitions; 0 = no PR ranking. |
 | `namespaces` | `list[str]` | *(computed)* | Presence on several namespaces: `presence: true` runs the resolve once per entry of `namespaces` (at most 8; `namespace`, when set and absent, leads the list; unset list = the addressed namespace alone), concurrently under… |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list), with `presence` only: every indexed member, all of which the caller must read, up to 16 members. |
 | `presence` | `bool` | `False` | Answer per namespace in `namespaces` whether the definition is there (the `presence` / `summary` blocks) instead of returning definitions. |
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block for the resolved definitions themselves — k callers, callees, tests and citing documents per definition, in the same call. |
 | `neighbour_k` | `int` | `5` | How many callers, callees, tests and citing documents (each) the `neighbours` block lists per definition. |
@@ -1721,7 +1969,7 @@ Find an exact definition by name or path:line.
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
-| `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / interface / enum definition, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends \| implements), tier, confidence, path… |
+| `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

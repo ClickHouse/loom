@@ -8,10 +8,11 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Any, NamedTuple
 
 from server.code.api.models_symbol import CodeImpactInput, CodeImpactOutput
+from server.code.app import cross_repo
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -33,7 +34,9 @@ from server.code.app.symbol.coverage import (
 )
 from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
+    Hunk,
     NewSide,
+    Side,
     _parse_unified_diff_full,
     new_side_paths,
     paired_extents,
@@ -348,35 +351,59 @@ async def _symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
     return hit
 
 
-async def _diff_seeds(
+class DiffTouch(NamedTuple):
+    """What a diff touches in the index (`diff_touch`)."""
+
+    # the files the request reads: the files sent, then the diff's
+    seed_paths: list[str]
+    # the index's definitions in them, classes aside, then an open PR's post-image symbols
+    symbol_rows: list[dict[str, Any]]
+    # the definitions the diff touches, ranked (`_touched_rank`), then the functions an
+    # open PR adds
+    touched_rows: list[dict[str, Any]]
+    # the ids a walk from them seeds
+    seed_ids: list[str]
+    # the definitions code.test_gate reads for the change, and those of its files
+    gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]]
+    # why a changed line was not placed: `new_side_unread`, `new_side_failed`,
+    # `unmapped_changes` and `placement_pending`
+    causes: list[str]
+    # per source file, the changed lines placed on no definition (`Placement.unmapped`)
+    unmapped: dict[str, list[tuple[int, int, Side]]]
+    # per file the index reads, the diff's hunks
+    changes: dict[str, list[Hunk]]
+    # the changed files whose new side was read (`_new_side`): the lines they add were
+    # placed on it, those of any other file on no definition
+    new_side: frozenset[str]
+
+
+async def diff_touch(
     repo: CodeRepo,
     org: str,
     ns: str,
-    in_files: list[str],
-    in_diff: str,
+    files: list[str],
+    diff: str,
     overlay: Any,
     new_side_sha: str = "",
-) -> tuple[
-    list[str],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[str],
-    tuple[list[dict[str, Any]], list[dict[str, Any]]],
-    list[str],
-]:
-    """Diff shape: (seed paths, the index's function rows in them, the touched rows, the
-    ids the walk seeds, the definitions the diff touches and those of its files as
-    code.test_gate reads them: classes included, the index's rows only, none of a test
-    file; the causes that say a changed line was not placed, `new_side_unread`,
-    `new_side_failed`, `unmapped_changes` and `placement_pending`). The changed lines
-    narrow whole files to the functions actually edited, which is what makes this sharper
-    than a flat file-level reaching set; the functions an open PR adds are seeds the index
-    lacks, appended as tier `overlay`. A line the diff adds is placed on its new side
-    (`_new_side`), read from an open PR's overlay or at `new_side_sha`."""
+    *,
+    exclude_paths: Collection[str] = frozenset(),
+) -> DiffTouch:
+    """What `files` and `diff` touch in the index (`DiffTouch`): the definitions it touches,
+    which seed code.impact's walk, the definitions code.test_gate reads, as code.test_gate
+    reads them (classes included, the index's rows only, none of a test file), and the
+    causes that say a changed line was not placed. The changed lines narrow whole files to
+    the functions actually edited, which is what makes this sharper than a flat file-level
+    reaching set; the functions an open PR adds are seeds the index lacks, appended as tier
+    `overlay`. A line the diff adds is placed on its new side (`_new_side`), read from an
+    open PR's overlay or at `new_side_sha`. A file of `exclude_paths` is read as if the
+    diff did not name it: its lines would land on rows of other code."""
     with code_span("impact.diff_parse") as sp:
-        hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
+        hunks, _, changes = _parse_unified_diff_full(diff) if diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
-    seed_paths = list(dict.fromkeys([*in_files, *hunks.keys()]))[:200]
+    if exclude_paths:
+        hunks = {p: r for p, r in hunks.items() if p not in exclude_paths}
+        changes = {p: h for p, h in changes.items() if p not in exclude_paths}
+    seed_paths = [p for p in dict.fromkeys([*files, *hunks]) if p not in exclude_paths][:200]
     with code_span("impact.functions_for_paths", seeds=len(seed_paths)) as sp:
         definitions = (
             await repo.functions_for_paths(
@@ -448,7 +475,17 @@ async def _diff_seeds(
         ]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
-    return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes
+    return DiffTouch(
+        seed_paths,
+        symbol_rows,
+        touched_rows,
+        seed_ids,
+        gate_rows,
+        causes,
+        unmapped,
+        changes,
+        frozenset(new_side or ()),
+    )
 
 
 async def _parser_rows(
@@ -605,10 +642,26 @@ async def _test_links(
 
 
 @reads_post_image
-async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
+async def handle_code_impact(
+    input: CodeImpactInput, *, check_unsearched: bool = True
+) -> CodeImpactOutput:
+    """code.impact. `check_unsearched=False` (the review brief's in-process read, whose reader
+    cannot call again with `repo_group`) runs no check for the groups not searched."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
+    side = await cross_repo.side_for(
+        input.repo_group, org, ns, op="code.impact", check_unsearched=check_unsearched
+    )
+    try:
+        return await _impact(input, org, ns, side, started)
+    finally:
+        side.cancel()
+
+
+async def _impact(
+    input: CodeImpactInput, org: str, ns: str, side: cross_repo.Side, started: float
+) -> CodeImpactOutput:
     repo = CodeRepo()
 
     overlay, in_files, in_diff = await _impact_inputs(repo, org, ns, input)
@@ -627,19 +680,19 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     seeds: list[dict[str, Any]] = []
     symbol_rows: list[dict[str, Any]] = []
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
-    unplaced: list[str] = []
+    placement_causes: list[str] = []
+    changes: dict[str, list[Hunk]] = {}
     if diff_shaped:
-        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unplaced = await _diff_seeds(
-            repo, org, ns, in_files, in_diff, overlay, input.new_side_sha
-        )
-        seeds = touched_rows
-        touched_symbols, touched_source_left_out = _touched_wire(
-            touched_rows, ids=input.touched_ids
-        )
+        touch = await diff_touch(repo, org, ns, in_files, in_diff, overlay, input.new_side_sha)
+        seed_paths, symbol_rows, seeds = touch.seed_paths, touch.symbol_rows, touch.touched_rows
+        seed_ids, gate_rows, placement_causes = touch.seed_ids, touch.gate_rows, touch.causes
+        changes = touch.changes
+        touched_symbols, touched_source_left_out = _touched_wire(seeds, ids=input.touched_ids)
     else:
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
             repo, org, ns, input
         )
+    side.start(repo, org, ns, seeds, hunks=changes, files=in_files)
 
     if diff_shaped:
         known_paths, bare_paths = _graph_paths(list(seed_paths), symbol_rows)
@@ -712,8 +765,8 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         scip_stale=bool(marked or stale),
         truncated=truncated,
     )
-    if unplaced:
-        env.epistemic, env.causes = "lower_bound", [*env.causes, *unplaced]
+    if placement_causes:
+        env.epistemic, env.causes = "lower_bound", [*env.causes, *placement_causes]
     # An empty radius is a verdict, not an abstain. Seeds that resolved and a walk that
     # found nobody is "nothing calls this" (risk by the seeds' tier, as for any graph
     # answer); a change that touches no indexed function is "the graph is untouched". Only
@@ -737,6 +790,8 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     )
     if verdict_is_exact(verdict, seen_paths):
         env.epistemic, env.causes = "exact", []
+    walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
+    cross = await side.merge(env)  # after the reset, which would drop its causes
     abstain = is_abstain(verdict)
     risk = _impact_risk(impacted_rows, seeds, abstain=abstain)
     trace_run_id = new_trace_run_id()
@@ -763,7 +818,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         agent=input.agent,
         user_id=input.user_id,
         verdict=verdict,
-        reason=impact_reason(verdict, env.causes, seen_paths),
+        reason=impact_reason(verdict, walk_causes, seen_paths),
     )
     set_code_span_attributes(
         route=route,
@@ -796,6 +851,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         resolved_by=resolved_by_of(seeds) if not diff_shaped else "",
         **_env_fields(env),
         **(overlay.disclosure() if overlay is not None else {}),
+        cross_repo=cross,
         trace_run_id=trace_run_id,
     )
     out._paths = list(seed_paths)
@@ -941,6 +997,7 @@ def _impact_args(input: CodeImpactInput) -> dict[str, Any]:
         "offset",
         "pr_number",
         "new_side_sha",
+        "repo_group",
         shape=shape,
         diff_bytes=len(input.diff) or None,
     )

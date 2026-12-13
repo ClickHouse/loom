@@ -25,8 +25,8 @@ class _AnyRow(dict[str, Any]):
     """A read row with a value in every column."""
 
     def __missing__(self, key: str) -> str | int:
-        # h is a cityHash64; version an int the summary read parses
-        return 1 if key in ("h", "version") else "x"
+        # h is a cityHash64; version an int the summary read parses; n a count
+        return 1 if key in ("h", "version", "n") else "x"
 
 
 class _TraceCH:
@@ -48,6 +48,10 @@ class _TraceCH:
             return {"stored": 0, "elsewhere": 0}
         if "count()" not in sql:
             return None
+        # The count after the postings step's delete of term rows: the delete is done at
+        # the first poll, so none is left and the step goes on to the chunk rows.
+        if "count() AS term_rows" in sql:
+            return {"term_rows": 0}
         # A rewrite adds newer versions: the older ones still match a count bound by version.
         done = "version <" not in sql and any(
             f"FROM {t} " in sql for step, t in self.rewritten if step == _STEP.get()

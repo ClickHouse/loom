@@ -1572,29 +1572,36 @@ async def test_the_count_is_every_vector_row_of_the_namespace() -> None:
     assert [int(r["vector_rows"]) for r in empty] == [0]
 
 
+def _kept_counts(*namespaces: str) -> bool:
+    """The kept counts are exactly these namespaces'. A check reads an entry, so list them
+    least recently read first to leave the order as it was."""
+    kept = scan_ceiling._counts
+    return len(kept) == len(namespaces) and all(("o", ns) in kept for ns in namespaces)
+
+
 async def test_the_kept_counts_are_bounded(
     counts: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "namespace_scan_size_max_namespaces", 2)
     for ns in ("a", "b", "c"):
         await scan_ceiling.refresh("o", ns)
-    assert set(scan_ceiling._counts) == {("o", "b"), ("o", "c")}  # the oldest went
+    assert _kept_counts("b", "c")  # the oldest went
     await scan_ceiling.refresh("o", "c")  # a kept namespace counted again evicts none
-    assert set(scan_ceiling._counts) == {("o", "b"), ("o", "c")}
+    assert _kept_counts("b", "c")
     await scan_ceiling.refresh("o", "b")  # counted again, b is now newer than c
     await scan_ceiling.refresh("o", "d")
-    assert set(scan_ceiling._counts) == {("o", "b"), ("o", "d")}  # the oldest count went
+    assert _kept_counts("b", "d")  # the oldest count went
     # A bound lowered live: a new namespace evicts both kept counts, ...
     monkeypatch.setattr(settings, "namespace_scan_size_max_namespaces", 1)
     await scan_ceiling.refresh("o", "e")
-    assert set(scan_ceiling._counts) == {("o", "e")}
+    assert _kept_counts("e")
     monkeypatch.setattr(settings, "namespace_scan_size_max_namespaces", 3)
     for ns in ("f", "g"):
         await scan_ceiling.refresh("o", ns)
     # ... and a kept namespace counted again evicts the others past it
     monkeypatch.setattr(settings, "namespace_scan_size_max_namespaces", 1)
     await scan_ceiling.refresh("o", "g")
-    assert set(scan_ceiling._counts) == {("o", "g")}
+    assert _kept_counts("g")
 
 
 async def test_the_counts_running_at_once_are_bounded(
@@ -1916,17 +1923,19 @@ async def test_the_write_flag_and_the_search_ceiling_are_apart(
 async def test_a_parked_page_serves_past_the_ceiling(
     ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.search import handler
 
     served: list[str] = []
+    kept = MemorySearchOutput(results=[], embedding_model="fake")
 
     async def parked(inp: Any) -> Any:
         served.append(inp.page)
-        return "kept hits"
+        return kept
 
     monkeypatch.setattr(handler, "_serve_parked_page", parked)
     await _keep(ceiling.counts, 5000)
-    assert await _op_search(_whole(page="p1")) == "kept hits"
+    assert await _op_search(_whole(page="p1")) is kept
     assert served == ["p1"]
 
 

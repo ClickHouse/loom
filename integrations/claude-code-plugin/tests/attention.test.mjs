@@ -14,16 +14,21 @@ import {
   compose,
   conflictsAttention,
   countLabel,
+  dueNotice,
   durableStateDir,
+  endedScopeAttention,
   gapLine,
   markQuestionAsked,
+  noticeShown,
   partialLine,
   questionAsked,
   resetShown,
   serverGaps,
   tokensOf,
+  weeklyShownAt,
 } from "../lib/attention.mjs";
 import { namespaceNotices, namespaceStateFrom } from "../lib/recording.mjs";
+import { START_LOST_NOTICE, SWITCHES_NOTICE } from "../lib/session-switches.mjs";
 
 const SCOPE = "https://loom.example|acme|team";
 const NOW = 1_000_000_000_000;
@@ -98,6 +103,15 @@ test("an item of a slot with a trailer prints only when the trailer fits too", (
   assert.deepEqual(sectionLines(out.section), [wordsOf(38), trailer, "Also waiting: 1 thing."]);
   assert.deepEqual(out.printed, ["a"]);
   assert.ok(tokensOf(out.section) <= MAX_TOKENS);
+});
+
+test("an item left in Also waiting brings no trailer: slot 6 prints its first item only", (t) => {
+  const run = composer(dirs(t));
+  const gap = item(6, "gap", { noun: ["operator gap", "operator gaps"] });
+  const offer = item(6, "offer", { trailer: "Answer with accept or decline.", noun: ["offer", "offers"] });
+  const out = run({ items: [gap, offer] });
+  assert.deepEqual(sectionLines(out.section), ["Do gap.", "Also waiting: 1 offer."]);
+  assert.deepEqual(out.printed, ["gap"]);
 });
 
 test("the Also waiting line takes the last item line's place when it would not fit", (t) => {
@@ -264,6 +278,39 @@ test("conflicts weekly unless risen: an unchanged count prints no line until a w
   assert.deepEqual(run({ items: conflicts(4), now: NOW + 3 * HOUR + WEEK_MS }).printed, ["conflicts"]);
 });
 
+test("onRise: printed once, then again only when its rise grew and the last print is a week old", (t) => {
+  const run = composer(dirs(t));
+  const offer = (rise) => [item(6, "user-correction:uc_1", { rise, onRise: true })];
+  assert.deepEqual(run({ items: offer(2) }).printed, ["user-correction:uc_1"]);
+  assert.equal(run({ items: offer(2), now: NOW + 2 * WEEK_MS }).section, "", "an unchanged count is never again");
+  assert.equal(run({ items: offer(3), now: NOW + HOUR }).section, "", "a rise within the week waits");
+  assert.deepEqual(run({ items: offer(3), now: NOW + WEEK_MS }).printed, ["user-correction:uc_1"]);
+  assert.equal(run({ items: offer(3), now: NOW + 3 * WEEK_MS }).section, "");
+  assert.equal(run({ items: offer(2), now: NOW + 4 * WEEK_MS }).section, "", "a lower count is not news");
+});
+
+test("an onRise item folded into Also waiting is printed at a later start", (t) => {
+  const run = composer(dirs(t));
+  const filler = ["a", "b", "c"].map((key) => item(1, key));
+  const offer = item(6, "user-correction:uc_1", { rise: 2, onRise: true });
+  assert.match(run({ items: [...filler, offer] }).section, /Also waiting: 1 thing\.$/, "counted once, not by its rise");
+  assert.deepEqual(run({ items: [offer], now: NOW + HOUR }).printed, ["user-correction:uc_1"]);
+});
+
+test("noticeShown: a once notice shown in this scope at the version asked or above", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const notice = (version) => ({ priority: 3, key: "counted", text: "Counted.", once: true, version });
+  const shown = (version, scopeKey = SCOPE) => noticeShown("counted", version, { scopeKey, durable: where.durable });
+  assert.equal(shown(1), false);
+  run({ notices: [{ priority: 1, key: "first", text: "First.", once: true }, notice(1)] });
+  assert.equal(shown(1), false, "a notice that waited for a later start was not shown");
+  run({ notices: [notice(1)] });
+  assert.equal(shown(1), true);
+  assert.equal(shown(2), false);
+  assert.equal(shown(1, "https://other.example|acme|team"), false, "per scope");
+});
+
 test("a weekly item folded into Also waiting is not marked as printed", (t) => {
   const run = composer(dirs(t));
   const filler = ["a", "b", "c"].map((key) => item(1, key));
@@ -271,6 +318,57 @@ test("a weekly item folded into Also waiting is not marked as printed", (t) => {
   const first = run({ items: [...filler, ...gap] });
   assert.match(first.section, /Also waiting: 1 operator gap\.$/);
   assert.deepEqual(run({ items: gap, now: NOW + HOUR }).printed, ["gap-embedder"]);
+});
+
+test("ended scoped memories: one weekly line, singular or plural, dated by its since", () => {
+  const since = Date.UTC(2026, 11, 5, 23, 30);
+  const one = endedScopeAttention({ scopedEnded: { count: 1, keys: ["test_policy"] }, since });
+  assert.deepEqual(one, [
+    {
+      slot: 6,
+      key: "scoped-ended",
+      line: '1 session or branch note ended since 5 Dec ("test_policy"); offer to apply one everywhere with loom_op memory.apply_everywhere.',
+      noun: ["ended session or branch note", "ended session or branch notes"],
+      count: 1,
+      weekly: true,
+    },
+  ]);
+  const many = endedScopeAttention({ scopedEnded: { count: 3, keys: [] }, since });
+  assert.equal(
+    many[0].line,
+    "3 session or branch notes ended since 5 Dec; offer to apply one everywhere with loom_op memory.apply_everywhere.",
+  );
+  // None ended, an older server's answer without the field, or a count that is no count.
+  for (const scopedEnded of [{ count: 0, keys: [] }, null, undefined, { count: "many" }, { count: 1.5 }]) {
+    assert.deepEqual(endedScopeAttention({ scopedEnded, since }), [], JSON.stringify(scopedEnded));
+  }
+});
+
+test("the ended line names the keys that fit its cap, quoted, and keeps the offer", () => {
+  const since = Date.UTC(2026, 11, 5);
+  const keys = ["deploy_url_this_branch", "skip_e2e_tests", "a_third_key_that_does_not_fit"];
+  const [item] = endedScopeAttention({ scopedEnded: { count: 3, keys }, since });
+  assert.equal(
+    item.line,
+    '3 session or branch notes ended since 5 Dec ("deploy_url_this_branch", "skip_e2e_tests"); offer to apply one everywhere with loom_op memory.apply_everywhere.',
+  );
+  assert.ok(tokensOf(item.line) <= MAX_LINE_TOKENS);
+  // A key too long for the line names none; one with a quote or a comma reads whole.
+  const long = endedScopeAttention({ scopedEnded: { count: 1, keys: ["k".repeat(80)] }, since });
+  assert.ok(long[0].line.startsWith("1 session or branch note ended since 5 Dec; offer"));
+  const odd = endedScopeAttention({ scopedEnded: { count: 1, keys: ['a, "b"'] }, since });
+  assert.ok(odd[0].line.includes('("a, \\"b\\""); offer'), odd[0].line);
+});
+
+test("the ended item's weekly marker says when it was last shown", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: SCOPE, durable: where.durable }), 0);
+  const items = endedScopeAttention({ scopedEnded: { count: 2 }, since: NOW - WEEK_MS });
+  assert.deepEqual(run({ items }).printed, ["scoped-ended"]);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: SCOPE, durable: where.durable }), NOW);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: "other", durable: where.durable }), 0);
+  assert.equal(run({ items, now: NOW + HOUR }).section, "", "weekly");
 });
 
 test("gap weekly: one unavailable line naming the operator's setting, none for a fake LLM", (t) => {
@@ -294,6 +392,33 @@ test("gap weekly: one unavailable line naming the operator's setting, none for a
   assert.deepEqual(run({ items: extraction, now: NOW + WEEK_MS }).printed, ["gap-extraction"]);
   assert.equal(gapLine("f", "c", "x"), "unavailable: f — c; x");
   assert.equal(partialLine("f", "c", "x"), "partial: f — c; x");
+});
+
+test("one operator gap per section: the first slot-6 line prints, a second is counted and not marked", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const [extraction] = serverGaps({ extraction_queue_enabled: false });
+  const outOfDate = {
+    slot: 6,
+    key: "out-of-date-gap:repo:pr-history-off",
+    line: gapLine(
+      "out-of-date checks",
+      "PR history is off",
+      "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true",
+    ),
+    noun: ["operator gap", "operator gaps"],
+    weekly: true,
+  };
+  const both = [extraction, outOfDate];
+  const first = run({ items: both });
+  assert.deepEqual(sectionLines(first.section), [extraction.line, "Also waiting: 1 operator gap."]);
+  assert.deepEqual(first.printed, ["gap-extraction"]);
+  const shownAt = (key) => weeklyShownAt(key, { scopeKey: SCOPE, durable: where.durable });
+  assert.deepEqual([shownAt(extraction.key), shownAt(outOfDate.key)], [NOW, 0]);
+  // At the next start the first gap is weekly, so the second takes the line.
+  const next = run({ items: both, now: NOW + HOUR });
+  assert.deepEqual(sectionLines(next.section), [outOfDate.line]);
+  assert.deepEqual(next.printed, [outOfDate.key]);
 });
 
 test("one notice per start: the lowest priority number; the other waits for a later start", (t) => {
@@ -369,6 +494,47 @@ test("a versioned once notice shows again only for a greater version", (t) => {
   assert.equal(at(7, NOW + 3), "v7");
 });
 
+test("switches notice shows once per version", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const shown = (notice, scopeKey = SCOPE) => run({ notices: [notice], systemMessage: true, scopeKey }).notice;
+  assert.equal(SWITCHES_NOTICE.priority, 4);
+  assert.equal(
+    shown(SWITCHES_NOTICE),
+    "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
+  );
+  assert.equal(shown(SWITCHES_NOTICE), "");
+  // One notice for the machine: another server, org or namespace does not show it again.
+  assert.equal(shown(SWITCHES_NOTICE, "https://other.example|o|n"), "");
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), SWITCHES_NOTICE.text);
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), "");
+  // Any notice due before it goes first; it waits for a start with none.
+  const first = run({
+    notices: [
+      { priority: 2, key: "token", text: "Token.", once: true },
+      { ...SWITCHES_NOTICE, version: 3 },
+    ],
+  });
+  assert.equal(first.noticeKey, "token");
+  assert.equal(
+    run({ notices: [{ ...SWITCHES_NOTICE, version: 3 }], systemMessage: true }).notice,
+    SWITCHES_NOTICE.text,
+  );
+});
+
+test("always notice shows at every start", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(
+      run({ notices: [START_LOST_NOTICE], systemMessage: true, now: NOW + i }).notice,
+      START_LOST_NOTICE.text,
+    );
+  }
+  assert.deepEqual(fs.existsSync(where.durable) ? fs.readdirSync(where.durable) : [], [], "no marker");
+  assert.deepEqual(fs.readdirSync(where.tmp), []);
+});
+
 test("Codex shows the notice as the section's first line, within its 3 lines and 150 tokens", (t) => {
   const run = composer(dirs(t));
   const text = wordsOf(68);
@@ -383,6 +549,45 @@ test("Codex shows the notice as the section's first line, within its 3 lines and
   assert.equal(lines.filter((line) => line.startsWith("abc")).length, MAX_LINES - 1);
   assert.deepEqual(out.printed, ["a", "b"]);
   assert.equal(lines.at(-1), "Also waiting: 1 thing.");
+});
+
+test("codex conflicts notice yields to slot 1: a notice that would crowd out its first item waits unmarked", (t) => {
+  const trailer = wordsOf(63);
+  const slotOne = item(1, "a", { line: wordsOf(36), trailer });
+  const conflictsIn = (namespace) => conflictsAttention({ count: 8, serverUrl: "https://loom.example", namespace });
+  const noticeMarkers = (where) =>
+    fs.readdirSync(where.tmp).filter((name) => name.startsWith("loom-attention-notice-"));
+  // With the header, the slot-1 item and its trailer, the notice of a 24-character
+  // namespace comes to 152 tokens, and that of "team" to 147.
+  const long = conflictsIn("a-namespace-of-24-chars-");
+  const short = conflictsIn("team");
+  const together = ({ notices }) =>
+    tokensOf([HEADER, `Tell the user once: ${notices[0].text}`, slotOne.line, trailer].join("\n"));
+  assert.deepEqual([together(long), together(short)], [152, 147]);
+
+  const where = dirs(t);
+  const run = composer(where);
+  const yielded = run({ items: [slotOne, ...long.items], notices: long.notices });
+  assert.deepEqual(sectionLines(yielded.section), [slotOne.line, trailer, "Also waiting: 8 conflicting memories."]);
+  assert.deepEqual([yielded.printed, yielded.noticeKey, yielded.notice], [["a"], "", ""]);
+  assert.deepEqual(noticeMarkers(where), [], "no throttle marker");
+  // Unmarked, it is due at the next start that has room for it.
+  assert.equal(run({ notices: long.notices, now: NOW + HOUR }).noticeKey, "conflicts");
+
+  const room = dirs(t);
+  const shown = composer(room)({ items: [slotOne, ...short.items], notices: short.notices });
+  assert.deepEqual(sectionLines(shown.section), [
+    `Tell the user once: ${short.notices[0].text}`,
+    slotOne.line,
+    trailer,
+  ]);
+  assert.deepEqual([shown.printed, shown.noticeKey], [["a"], "conflicts"]);
+  assert.equal(noticeMarkers(room).length, 1);
+  assert.ok(tokensOf(shown.section) <= MAX_TOKENS);
+
+  // Under Claude Code the notice takes no line of the section, so it never yields.
+  const claude = composer(dirs(t))({ items: [slotOne, ...long.items], notices: long.notices, systemMessage: true });
+  assert.deepEqual([claude.noticeKey, claude.printed], ["conflicts", ["a"]]);
 });
 
 const NAMESPACE_GET = {
@@ -448,12 +653,13 @@ const SHARED_RECORDING = {
 };
 const X8 =
   "Loom: team now records everyone's coding sessions (prompts and text replies, secrets removed), " +
-  "and its members can search them.";
+  "and its members can search them. Delete one of yours: Conversations → the session → " +
+  "Delete my session. Older sessions may need an admin of team to delete them.";
 
 test("x8 notice: a shared namespace recording everyone tells each member once per turn-on", (t) => {
   const notices = (body) => namespaceNotices(namespaceStateFrom(body), { namespace: "team" });
   const [x8] = notices(SHARED_RECORDING);
-  assert.deepEqual(x8, { priority: 1, key: "x8", once: true, version: 1_800_000_000_000, text: X8 });
+  assert.deepEqual(x8, { priority: 1, key: "x8-delete", once: true, version: 1_800_000_000_000, text: X8 });
   assert.ok(tokensOf(X8) <= 70, `${tokensOf(X8)} tokens`);
   // Recording since before the change time was stored: the same text without "now".
   const [old] = notices({ ...SHARED_RECORDING, conversation_logging_set_at: 0 });
@@ -478,7 +684,7 @@ test("no x8 notice in an own namespace, with recording off, for a personal-token
   ]) {
     const state = namespaceStateFrom({ ...SHARED_RECORDING, ...change });
     assert.deepEqual(
-      namespaceNotices(state, { namespace: "team" }).filter((n) => n.key === "x8"),
+      namespaceNotices(state, { namespace: "team" }).filter((n) => n.key === "x8-delete"),
       [],
       JSON.stringify(change),
     );
@@ -503,12 +709,33 @@ test("record_sessions scope notice: once in a shared namespace, never in an own 
   const both = notices({ ...SHARED_RECORDING });
   assert.deepEqual(
     both.map((n) => n.key),
-    ["x8", "record-sessions-scope"],
+    ["x8-delete", "record-sessions-scope"],
   );
   const run = composer(dirs(t));
-  assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "x8");
+  assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "x8-delete");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "record-sessions-scope");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "");
+});
+
+test("dueNotice picks as compose does, and writes no marker", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const due = (notices, now = NOW) => dueNotice(notices, { scopeKey: SCOPE, now, ...where })?.key ?? "";
+  const markers = () =>
+    [where.tmp, where.durable].flatMap((dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : [])).length;
+  const recording = namespaceNotices(namespaceStateFrom(SHARED_RECORDING), { namespace: "team", recordSessions: true });
+  const conflicts = conflictsAttention({ count: 3, serverUrl: "https://loom.example", namespace: "team" }).notices;
+  const notices = [...conflicts, ...recording];
+  // The x8 notice, then the scope notice, then the conflicts notice, then none.
+  for (const [i, key] of ["x8-delete", "record-sessions-scope", "conflicts", ""].entries()) {
+    const now = NOW + i;
+    const before = markers();
+    assert.equal(due(notices, now), key);
+    assert.equal(due(notices, now), key, "asking twice gives the same answer");
+    assert.equal(markers(), before, "dueNotice writes no marker");
+    assert.equal(run({ notices, systemMessage: true, now }).noticeKey, key);
+  }
+  assert.equal(dueNotice([], { scopeKey: SCOPE, ...where }), null);
 });
 
 test("no notice without own: an older server answers neither ownership field", () => {

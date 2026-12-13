@@ -39,8 +39,8 @@ idle keeps them
 ([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
 
 Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
-days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
-`loom.code_search_outcome` 180 days;
+days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace`,
+`loom.code_search_outcome` and `loom.code_hook_events` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
@@ -54,12 +54,35 @@ sample, so no erasure removes it: the rows of a deleted or erased namespace stay
 they are 400 days old.
 
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
-query a code read op was sent, the ids and paths it returned and the `user_id` the request
-named (`-` when it named none), under the repository's code namespace. A coding-agent
-plugin with its prompt pointers on sends a prompt's text as that query. A restricted
-namespace's row holds a digest of the query and no path. A `namespace` erasure deletes the
-namespace's rows and a `user_id` erasure the rows that carry the user id;
-`LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
+query a code read op was sent, the ids and paths it returned, the session, client and
+caller that made the call, and the `user_id` the request named (`-` when it named none),
+under the repository's code namespace. A coding-agent plugin with its prompt pointers on
+sends a prompt's text as that query. A restricted namespace's row holds a digest of the
+query and no path. A code search outcome row (`loom.code_search_outcome`) records what an
+agent did after an answer, or a code hook's decision on a local read or search, with the
+same session, client and caller, and the agent and `user_id` the request named. A code
+hook event row (`loom.code_hook_events`) records what a coding agent's code hook decided
+about one local read or search: the client, the session, a repository-relative path and
+line span, the search pattern with secrets redacted, and token counts, never file
+content. A `namespace` erasure deletes the namespace's rows in the three tables; a
+`user_id` erasure deletes the rows that carry the user id or were made with that user's
+token ([agent-use telemetry](../../architecture/agent-use-telemetry.md#erasure)).
+`LOOM_CODE_TRACE_LOG_ENABLED=false` writes none of them.
+
+A user who keeps making code calls after asking to be erased writes new trace and outcome
+rows, and their code hook posts new events. The erasure deletes the rows it finds, and its
+census counts the calls stamped, and the events stored, up to the second the erasure was
+requested in, so later ones do not fail it; their rows expire after 180 days or leave with
+the user's next erasure.
+
+A [user-correction](user-corrections.md) row (`loom.memory_user_corrections`) has no TTL. It
+holds the turn's id and, for a correction, a subject, two lines of at most 80 characters and,
+while the namespace records conversations, the first 400 characters of the turn. An erasure
+deletes the rows with the raw evidence (`raw_evidence.delete`): a `namespace` erasure the
+namespace's rows, a `session` erasure the session's, a `user_id` erasure the rows filed under
+that user id. A row is filed under the `user_id` its capture named, as an evidence row is, not
+under its author: a capture that named no user (`-`) is reached by the erasure of its
+namespace.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
@@ -185,13 +208,14 @@ refused, in the server's words. It is not offered when more than 1,000 rows matc
 
 All off by default (0 = keep forever).
 
-| Where                        | Set by                                                                                                     | Effect                                                                                                                                                             |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.             |
-| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.           |
-| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                        |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`. |
+| Where                        | Set by                                                                                                     | Effect                                                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                           |
+| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                              |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                         |
+| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                      |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.               |
+| The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)). |
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
@@ -272,10 +296,11 @@ automatic TTL merges would not pick those rows until the part merged for another
 `namespace.register` refuses it with 422 where none has, as on ClickHouse Cloud.
 
 - **A table TTL deletes physically** at the part's next TTL merge. ClickHouse runs one
-  per partition at most every `merge_with_ttl_timeout`: a day on `agent_events` and
-  `agent_events_private`, 4 hours by default on the other tables. A row may stay up to
-  that long past its expiry; erasure, not retention, is the deletion guarantee. There is
-  no restore window, and tombstones age out with the rows they hide.
+  per partition at most every `merge_with_ttl_timeout`: a day on `agent_events`,
+  `agent_events_private` and `memory_usage_events`, 4 hours by default on the other
+  tables. A row may stay up to that long past its expiry; erasure, not retention, is the
+  deletion guarantee. There is no restore window, and tombstones age out with the rows
+  they hide.
 - **An Undo holds while its record does.** The conflict resolver honours a person's Undo
   of a retirement by its `memory.unsupersede` row in `audit_log`. With an `audit_log` TTL
   shorter than a pair's life, an aged-out Undo stops holding, and the resolver may judge
@@ -311,6 +336,46 @@ has no warm tier.
   the table keeps its TTL until an operator runs
   `ALTER TABLE loom.memory_versions REMOVE TTL`.
 
+### The usage ledger
+
+`loom.memory_usage_events` holds a row per search hit and per credit, the largest table
+of a busy deployment. `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (N) gives it one TTL,
+`ts + N days`, whatever a namespace or an org sets: the usage fold and the credit
+retraction read across namespaces under one window. It is 0 or at least 31, so the
+curator's 30-day read of `used` labels stays inside what the table keeps.
+
+- **Readers count the last N - 1 days.** `include_usage`'s counters, the usage fold's
+  `used_cited` credit, retractions and clock, the quarantine's rejection count and
+  `run.retract_credit` count only credits whose time is inside the last N - 1 days. A
+  label and its compensations share that time, so they enter and leave the window
+  together. The day short of the TTL covers clocks up to 12 hours apart: a compensation
+  written by a replica running behind, and a merging server running ahead of the reader.
+  The usage totals keep their whole history.
+- **A credit counts only while its label is kept.** A credit whose label is gone counts
+  nothing, even when its compensations remain, and each credit counts at least zero.
+- **A memory is refolded as of its last event.** Its stored boost counts the credits of
+  the N - 1 days before it, and the search-time decay keeps ageing it. A refold that finds
+  nothing reinforcing left writes the memory's write-time base, when the key's stored
+  boost was folded for that memory: a key written in two sessions keeps the boost the
+  other session's memory earned.
+- **A retraction finds what the window holds.** A window that starts earlier cancels the
+  part inside it; a run whose labels all left the window answers 404 without a ledger row,
+  and nothing retracted with one.
+- **Whole parts drop** (`ttl_only_drop_parts`): a part of a monthly partition drops once
+  all its rows are past `ts + N`, so a row stays between N and about N + 32 days, and
+  erasure's scans of the table read those rows too. Once N is set or lowered, the
+  `retention_recalc` worker recalculates every partition's recorded expiry, so months
+  written before the change leave too.
+- **A change of N is not exact for a while.** Until the larger N has passed since the
+  change, a credit whose time lies between the two windows' starts may be missing, or a
+  retracted one may count again because its compensation left first. No count reads below
+  zero.
+- **A rollback below the build that added the setting** goes through the setting:
+  [rolling upgrades](../../architecture/rolling-upgrades.md#the-rules), rule 231.
+- **Before setting N**, replay the namespace with the most credits under it with
+  `bench/usage_window_gate.py`
+  ([results](../../benchmarks/results.md#the-usage-events-retention)).
+
 ## Erasure
 
 `erasure.request` erases one scope everywhere Loom keeps it, and returns once it can show
@@ -325,6 +390,7 @@ below). `memory.clear` tombstones one agent's or user's memories in one namespac
 | `user_id`        | The user id, across every namespace of the org                              | An org admin                                 |
 | `namespace`      | One namespace                                                               | An admin of that namespace (or an org admin) |
 | `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "purge": bool}` | An org admin                                 |
+| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace   | An admin of that namespace (or an org admin) |
 
 The op is callable with a writer token, but the handler requires admin on the target
 (403 `AUTH_INSUFFICIENT` otherwise).
@@ -386,6 +452,37 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+### One session
+
+A `session` erasure removes one session's raw turns from one namespace: its conversation
+turns, its thread rows and turn embeddings, its evidence rows, its queued extraction and
+the user corrections read from it.
+It always purges. The memories extracted from the session stay and keep answering; erase
+them by key, user or namespace. Session search's word statistics hold hashed terms and
+turn counts, no words, and a session erasure does not reduce them. The session id is
+never `-`, which means no session.
+
+While a session erasure is unfinished (a failed one until the recovery worker ends it),
+memory intake holds back the late writes of that session only: other sessions of the
+namespace, and other namespaces, keep writing. It sends no `memory.erased` event, since
+no memory row goes, and pauses no background work: conflict resolution, projection
+repair and the code-link sweeps keep running. Like every erasure, it drops the org's
+stored instance-transfer bundles and fails a running transfer, whose refusal names
+`a session delete in <namespace> at <time>`.
+
+`erasure.status` answers a session erasure to its requester, while they may read the
+namespace, and to the namespace's admins. `erasure.list` shows it to its requester and to
+org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
+ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
+
+`erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
+live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
+
+[`conversation.delete`](../conversations-and-sessions.md#compacting-and-deleting) runs a
+session erasure for a writer who wrote the whole session, with that writer as its
+requester. A person may have three such deletes unfinished at a time, so one person cannot
+fill the queue that memory intake reads.
+
 ### The saga
 
 ```mermaid
@@ -407,7 +504,10 @@ flowchart TD
   `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
   or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
   its mutation, then fails naming it, and the server log names the last failure reason
-  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)).
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
+  a minute before its call's [write
+  deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
+  the call answers `in_progress` and the worker resumes it.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire`, its first step, clearing their credentials, then waits for
@@ -501,8 +601,9 @@ flowchart TD
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
-  agent's label, the run id and the principal that posted it. A namespace erasure deletes
-  the namespace's events. A user erasure keeps the counts, which the usage totals already
+  agent's label, the run id and the principal that posted it, as long as its
+  [retention](#the-usage-ledger) keeps them. A namespace erasure deletes the namespace's
+  events. A user erasure keeps the counts, which the usage totals already
   summed, and sets the principal to `<erased>`, and the run id when it has one, on the
   labels posted under any of the user's spellings, case-folded (names equal under case
   folding are one principal): as a person (`human:<spelling>`), as an end user
@@ -763,8 +864,9 @@ reaches, so the extra cancellation stays.
 | `erasure.list`    | viewer                       | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`.                                                                                                                                                                                                                                                     |
 | `erasure.export`  | admin                        | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
 
-`erasure.status` and `erasure.list` read a ledger row for 89 days; the table's TTL drops
-it at 90. Field lists:
+`erasure.status` and `erasure.list` read a ledger row for 89 days, a session erasure's for
+6; the table's TTL drops it at 90, a session erasure's at 7. `erasure.export` reads a user
+or namespaces, never one session. Field lists:
 [operations reference](../../reference/operations.md#erasure).
 
 ### Example

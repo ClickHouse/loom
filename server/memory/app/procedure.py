@@ -12,7 +12,7 @@ import logging
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import NotFoundError, ValidationError
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
@@ -33,12 +33,14 @@ from server.memory.api.models_procedure import (
 )
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.stack import recall_guidance_for_rows
+from server.memory.domain import fact_scope
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import utility_from_stats
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from server.memory.domain.trust import row_content_sha256
 from server.observability import degradations
+from server.observability.metrics import record_memory_drop
 
 log = logging.getLogger(__name__)
 _REJECTED_PUBLIC_KEYS = ("revision", "digest", "reason", "before", "after", "steps")
@@ -227,9 +229,28 @@ async def _procedure_rows(
     return rows
 
 
+def _on_line(
+    rows: dict[tuple[str, str], Any], line: fact_scope.ServeLine | None
+) -> dict[tuple[str, str], Any]:
+    """`rows` less the ones kept for a session, branch or person off `line`, a branch's
+    written by the time it merged included; all of them with no line."""
+    if line is None:
+        return rows
+    kept = {
+        k: r
+        for k, r in rows.items()
+        if fact_scope.in_line(r.tags, r.session_id, line, created_at=parse_iso_dt(r.created_at))
+    }
+    if dropped := len(rows) - len(kept):
+        record_memory_drop(stage=fact_scope.DROP_STAGE, reason="procedures", n=dropped)
+    return kept
+
+
 async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOutput:
     """Top-K procedures by situation similarity (and goal similarity when a
-    goal is given), each with its full body."""
+    goal is given), each with its full body. Called for an automatic surface
+    (`_serve_line`), it leaves out a procedure its row keeps for another session, branch
+    or person, judged on the row read for its body."""
     from server.memory.app import search as _search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
@@ -264,7 +285,7 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
     if input.goal and keys_by_ns:
         goal_sims = await _goal_similarities(input.org, input.goal, keys_by_ns)
 
-    rows_by_key = await _procedure_rows(input, keys_by_ns)
+    rows_by_key = _on_line(await _procedure_rows(input, keys_by_ns), input._serve_line)
 
     matches: list[_ProcedureMatch] = []
     guidance_rows: list[dict[str, Any]] = []

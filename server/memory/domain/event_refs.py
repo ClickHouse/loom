@@ -1,11 +1,12 @@
-"""The PRs and issues a memory's text names, and whether one makes the memory out of date
-(docs/architecture/memory-architecture.md, "Memories made stale by an event").
+"""The PRs, issues and branches a memory's text names, and whether one makes the memory
+out of date (docs/architecture/memory-architecture.md, "Memories made stale by an event").
 
 The link worker extracts a memory's refs (`extract`) into loom.memory_event_refs. A read
-joins each cued ref to the PR-history mirror's rows of its item (`item_state`) and asks
-`marks` whether that item merged or closed after the memory's text was written. A ref is
-cued when the in-flight wording around it ("waiting on #12", "until #12 lands") says the
-memory was written while the item was open. Pure: no I/O.
+joins each cued ref to the PR-history mirror: a number to its item's rows (`item_state`),
+a branch to the newest merged PR opened from it (`branch_state`). It asks `marks` whether
+that item merged or closed after the memory's text was written. A ref is cued when the
+in-flight wording around it ("until #12 lands", "PR #12 is not merged yet", "in progress
+on branch feat/x") says the memory was written while the item was open. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -25,14 +26,15 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import CONFIRMED_STATES, verification_state
 
 # Raise on any change to the patterns below: the worker extracts every memory again.
-CUE_VERSION = 1
+CUE_VERSION = 3
 # The cue classes a read honours: a ref whose cue a later build dropped never marks.
-CUE_CLASSES = frozenset(
-    {"in_progress", "waiting", "blocked", "draft", "open", "not_merged", "todo", "until"}
-)
-# Classes that count only near the number: "waiting on #12, a follow-up to #9" waits on
+# "waiting on", "blocked by", "still open" and "TODO" cue nothing: in a memory they more
+# often record history or name something else (a setting, a mechanism) than say that the
+# item is still open.
+CUE_CLASSES = frozenset({"until", "in_progress", "not_merged", "draft"})
+# Classes that count only near the number: "keep it until #12 lands, see #9" holds until
 # #12 alone.
-NEAR_CUES = frozenset({"waiting", "blocked", "until"})
+NEAR_CUES = frozenset({"until"})
 # Refs kept of one memory, as a memory keeps at most 32 code links.
 # not a setting: reads limit their rows by it, so lowering it can hide stored refs
 MAX_REFS = 32
@@ -41,6 +43,9 @@ _MAX_CHARS = 20_000  # not a setting: part of the extraction, so a change raises
 
 EventKind = Literal["pr", "issue", "branch"]
 EventState = Literal["merged", "closed"]
+# A served revision's event freshness in its use guidance: `closed` when an event makes it
+# out of date (`marks`).
+EventFreshness = Literal["closed", "not_applicable"]
 
 
 class EventFlag(BaseModel):
@@ -70,13 +75,14 @@ class EventRef(BaseModel):
     at: datetime | None = None  # when the item merged or closed
     cue: str = ""
     marks: bool = False  # this ref makes the memory out of date now
+    pr: int = 0  # for a branch: the PR that merged it; 0 otherwise
 
 
 @dataclass(frozen=True)
 class Found:
     """A ref `extract` found in a memory's text."""
 
-    ref: str  # the number, as digits without leading zeros
+    ref: str  # a number as digits without leading zeros, or a branch name
     cue: str  # the cue class, or "" when the text names the item without in-flight wording
     url_repo: str = ""  # "https://host/owner/name" when a full URL named it, else ""
 
@@ -119,11 +125,6 @@ _CUES = tuple(
             r"|\bafter\b[^.;!?]{0,40}\b(?:lands?|merges?|is merged)\b",
         ),
         (
-            "waiting",
-            r"\bwait(?:ing|s)?\b|\bawait(?:ing|s)?\b|\bpending\b|\bdepends? on\b|\bdepending on\b",
-        ),
-        ("blocked", r"\bblock(?:ed|ing|er)\b"),
-        (
             "in_progress",
             r"\bin[ -]progress\b|\bwip\b|\bwork in progress\b|\bongoing\b|\bunderway\b"
             r"|\bbeing worked on\b|\bin[ -]flight\b",
@@ -134,9 +135,6 @@ _CUES = tuple(
             r"|\b(?:hasn't|has not|haven't|have not) (?:merged|landed)\b|\byet to (?:merge|land)\b",
         ),
         ("draft", r"\bdraft\b"),
-        ("open", r"\bstill open\b|\b(?:is|remains) open\b|\bopen (?:pr|issue|pull request)\b"),
-        # "a follow-up to #9" names what came before, not work still to do
-        ("todo", r"\btodo\b|\bto-do\b|\bfollow[- ]up\b(?!\s+to\b)|\btbd\b"),
     )
 )
 _DONE = r"(?:merged|landed|fixed|closed|resolved|shipped|done|completed|reverted)"
@@ -151,16 +149,35 @@ _CONDITION = re.compile(r"\b(?:until|till|once|after|when|unless|before|if)\b", 
 # Where `_cited` splits a sentence into clauses; a URL's colon ("https://", ":8443") splits
 # none.
 _CLAUSE = re.compile(r"[,;(—]|:(?!//|\d)")
-# A clause break; a comma before another ref keeps a list together ("blocked by #12, #13"),
+# A clause break; a comma before another ref keeps a list together ("until #12, #13 land"),
 # and a URL's colon ("https://", ":8443") is none.
 _BREAK = re.compile(r"[;(—]|:(?!//|\d)|,(?!\s*(?:and\b|or\b|#|PR\b|pull request\b|issue\b))", re.I)
 # Words between a near cue and its number.
 _NEAR_WORDS = 6
+# A branch a sentence names: "branch feat/x", "Branch: feat/x", "the `feat/x` branch",
+# "the feat/x branch", "on feat/x". A name starts with a word character, as a git
+# branch's does, never `-`, `/` or `.`: "on -n" and "on ./x" name none. The two forms
+# without quotes or the word "branch" before the name take only a name with a `/`, so
+# prose such as "on read-only", "on user_id" or "the long-lived branch" names none.
+_BRANCHES = tuple(
+    re.compile(pattern, re.I)
+    for pattern in (
+        r"\bbranch:?\s+[`'\"]?(\w[\w./-]*)",
+        r"`(\w[\w./-]*)`\s+branch\b",
+        # no name character before the name, so each word is tried once: the work stays
+        # linear on a long dashed token
+        r"(?<![\w./-])(\w[\w.-]*/[\w./-]*)\s+branch\b",
+        r"\bon\s+[`'\"]?(\w[\w.-]*/[\w./-]*)",
+    )
+)
+_FILE_EXTENSION = re.compile(r"\.[A-Za-z]\w{0,5}$")
+# The longest branch name kept: the mirror cuts a PR's `head_ref` at 200 characters.
+_MAX_BRANCH_CHARS = 200  # not a setting: it follows the mirror's cut
 
 
 def extract(text: str, *, near_cues: frozenset[str] = NEAR_CUES) -> list[Found]:
-    """The PRs and issues `text` names, each once, with the cue class of its in-flight
-    wording. A cued occurrence of an item wins over an uncued one; at most `MAX_REFS`.
+    """The PRs, issues and branches `text` names, each once, with the cue class of its
+    in-flight wording. A cued occurrence of an item wins over an uncued one; at most `MAX_REFS`.
     An occurrence that cannot change the answer (its item already cued, or a new item
     once `MAX_REFS` are found) is passed over, so the work stays linear in the text."""
     found: dict[tuple[str, str], Found] = {}
@@ -170,31 +187,49 @@ def extract(text: str, *, near_cues: frozenset[str] = NEAR_CUES) -> list[Found]:
             continue
         cues = [(cue, ms) for cue, pattern in _CUES if (ms := list(pattern.finditer(sentence)))]
         cited = _cited(sentence) if cues else set()
-        for m, digits, url_repo in refs:
-            number = digits.lstrip("0")
-            if not number:
-                continue
-            earlier = found.get((url_repo, number))
+        for m, ref, url_repo in refs:
+            earlier = found.get((url_repo, ref))
             if earlier is not None and earlier.cue:
                 continue  # a cued occurrence already won
             if earlier is None and len(found) >= MAX_REFS:
                 continue
-            cue = "" if (url_repo, number) in cited else _cue_of(sentence, m, cues, near_cues)
-            found[(url_repo, number)] = Found(number, cue, url_repo)
+            cue = "" if (url_repo, ref) in cited else _cue_of(sentence, m, cues, near_cues)
+            found[(url_repo, ref)] = Found(ref, cue, url_repo)
     return list(found.values())
 
 
 def _refs_in(sentence: str) -> list[tuple[re.Match[str], str, str]]:
-    """Each ref of `sentence` in order: its match, its digits and, for a full URL, the
-    repository it names. A number inside a URL is the URL's."""
+    """Each ref of `sentence` in order: its match, the ref (a number's digits without
+    leading zeros, or a branch name) and, for a full URL, the repository it names. A
+    number inside a URL is the URL's."""
     urls = list(_URL.finditer(sentence))
-    refs = [(m, m[4], _repo_of(m)) for m in urls]
-    refs += [
+    numbers = [(m, m[4], _repo_of(m)) for m in urls]
+    numbers += [
         (m, m[1], "")
         for m in _NUMBER.finditer(sentence)
         if not any(u.start() <= m.start() < u.end() for u in urls)
     ]
+    refs = [(m, digits.lstrip("0"), repo) for m, digits, repo in numbers if digits.lstrip("0")]
+    refs += [
+        (m, name, "")
+        for pattern in _BRANCHES
+        for m in pattern.finditer(sentence)
+        if (name := _branch_name(m[1]))
+    ]
     return sorted(refs, key=lambda r: r[0].start())
+
+
+def _branch_name(raw: str) -> str:
+    """The branch `raw` names, or "" when it names no work in flight. A remote's
+    `origin/` is dropped, and a sentence's closing dots are not part of the name."""
+    name = raw.rstrip(".").removeprefix("origin/")
+    if len(name) > _MAX_BRANCH_CHARS or name.lower().startswith("release"):
+        return ""  # longer than the mirror keeps, or a long-lived release line
+    if name.endswith("/") or _FILE_EXTENSION.search(name):
+        return ""  # a path
+    if not any(c in name for c in "/-_") or not any(c.isalpha() for c in name):
+        return ""  # a plain word (main, master, trunk, develop), a number or a date
+    return name
 
 
 def _repo_of(url: re.Match[str]) -> str:
@@ -278,6 +313,14 @@ def item_state(rows: Sequence[Mapping[str, Any]]) -> ItemState:
             return ItemState(kind, "closed", reason, opened, _known(gh["closed_at"]), title)
         return ItemState(kind, "open", reason, opened, None, title)
     return ItemState.UNKNOWN
+
+
+def branch_state(row: Mapping[str, Any] | None) -> ItemState:
+    """The state of one branch from its `branch_states` row (the newest merged PR opened
+    from it): merged, in that PR; unknown when no merged PR came from it."""
+    if row is None:
+        return ItemState.UNKNOWN
+    return ItemState("branch", "merged", event_at=_known(row["last_merged_at"]), pr=int(row["pr"]))
 
 
 def _known(value: Any) -> datetime | None:
@@ -371,6 +414,7 @@ def to_event_ref(ref: Mapping[str, Any], item: ItemState, *, marked: bool) -> Ev
         at=item.event_at,
         cue=str(ref["cue"]),
         marks=marked,
+        pr=item.pr,
     )
 
 
@@ -412,3 +456,17 @@ def _cut(text: str, width: int) -> str:
     """`text` in at most `width` characters (at least one), ending in `…` when cut."""
     width = max(width, 1)
     return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def instruction(single_user: bool, n: int) -> str:
+    """The line under the session-start lines of `n` out-of-date memories: when to ask the
+    user about them, once, and how to keep one. On a server without sign-in
+    (`single_user`) an MCP call carries no token, so the keep names the actor the one
+    user's agent writes as; with sign-in the token decides and the keep names none."""
+    them, each = ("it", "it") if n == 1 else ("these", "each")
+    actor = 'actor "process:you" and ' if single_user else ""
+    return (
+        f"Before relying on {them}, or at the end of the task, ask the user once whether to "
+        f"update, delete or keep {each} (keep: loom_op memory.verify with {actor}the memory_id "
+        "and content_sha256 from loom_memory_get); change nothing without an answer."
+    )

@@ -49,7 +49,7 @@ from server.memory.api.models_lifecycle import (
     MemoryDefinitionsDisputesOutput,
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
-from server.memory.app import curator_citing
+from server.memory.app import curator_citing, user_corrections_worklist
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
@@ -76,6 +76,7 @@ from server.memory.domain.worklist import (
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
 from server.memory.store import lifecycle, receipt_reads
+from server.memory.store import user_corrections as user_corrections_store
 from server.memory.store import worklist as worklist_store
 from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
@@ -154,6 +155,7 @@ def _run(**kw: Any) -> NamespaceWorklistOutput:
 FIXED_ORDER = [
     "conflict",
     "definition_dispute",
+    "user_contradicted",
     "evidence_changed",
     "report",
     "stale_verification",
@@ -319,6 +321,43 @@ class _CitingRead:
     def finds(self, n: int, code: str = curator_codes.SOURCE_CHANGED) -> None:
         """Row `n` cites a document that reads `code`."""
         self.findings.append(curator_citing.CitingFinding(_id(n), code, f"document:kb://{n}.md"))
+
+
+@pytest.fixture(autouse=True)
+def contradicted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The namespace's user corrections that name a memory, as Q8 answers them: none
+    until a test adds one."""
+    rows: list[dict[str, Any]] = []
+
+    async def read(org: str, namespace: str) -> list[dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        return list(rows)
+
+    monkeypatch.setattr(user_corrections_store, "contradicted", read)
+    return rows
+
+
+def _contradiction(author: str, key: str = "policy/refunds", sha: str = "a" * 64) -> dict[str, Any]:
+    """One author's corrections of the revision `sha` of `key`, as Q8 answers them."""
+    return {
+        "memory_key": key,
+        "memory_sha256": sha,
+        "author": author,
+        "first_at": AT,
+        "last_at": AT,
+    }
+
+
+async def _served_heads(
+    org: str, namespace: str, said: list[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The served rows holding `said`: every key's live row is at the revision
+    `_contradiction` names by default."""
+    return [
+        {"memory_key": key, "content_sha256": sha, "agent": "bot", "memory_id": _id(9)}
+        for key, sha in said
+        if sha == "a" * 64
+    ]
 
 
 @pytest.fixture(autouse=True)
@@ -587,6 +626,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
     assert [k.kind for k in out.kinds] == [
         "conflict",
         "definition_dispute",
+        "user_contradicted",
         "evidence_changed",
         "report",
         "stale_verification",
@@ -679,6 +719,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
         ("definition_dispute", 0),
+        ("user_contradicted", 0),
         ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -843,6 +884,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         noted = degradations.current()
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
+        ("user_contradicted", 0),
         ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -1066,6 +1108,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A writer revises a disputed definition; an admin's record that both apply is in
         # the reason's words.
         "definition_dispute": ("viewer", "memory.update_by_id", "writer", 1),
+        # A writer revises a memory the users contradicted; an admin dismisses the
+        # corrections when it still holds, in the reason's words.
+        "user_contradicted": ("viewer", "memory.update_by_id", "writer", 1),
         # The report queue is its admins' to list and to settle.
         "report": ("admin", "knowledge.reports.update", "admin", 1),
         "review": ("viewer", "stewardship.review", "writer", 1),
@@ -1445,16 +1490,20 @@ class _Unread:
 
 
 def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
+    monkeypatch: pytest.MonkeyPatch,
     under_stewardship: list[StewardshipItem],
     disputed: _DisputeRead,
     skill_acts: list[dict[str, Any]],
     open_reports: list[dict[str, Any]],
     drafts: _DraftReads,
+    contradicted: list[dict[str, Any]],
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
     drafts.rows.append(_draft(1))
+    contradicted.extend(_contradiction(who) for who in ("human:ann", "human:bo"))
+    monkeypatch.setattr(user_corrections_worklist.reads, "served_heads_holding", _served_heads)
     under_stewardship.append(_steward_item("policy/refunds", "overdue"))
     disputed.disputes = [_dispute("refund")]
     skill_acts.append(_act("triage", 1, "save", 1))
@@ -1482,6 +1531,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "report": 1,
         "review": 1,
         "skill_draft": 1,
+        "user_contradicted": 1,
     }
 
 
@@ -1778,6 +1828,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 1),
         ("definition_dispute", 0),
+        ("user_contradicted", 0),
         ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -1920,6 +1971,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     assert table == [
         "conflict",
         "definition_dispute",
+        "user_contradicted",
         "evidence_changed",
         "report",
         "stale_verification",
@@ -3025,9 +3077,9 @@ def test_a_curator_draft_entry_names_the_candidate_and_key_and_no_text(
     assert (kind.total, kind.capped, kind.listing_role) == (2, False, "admin")
     assert (kind.settle_op, kind.settle_role) == ("learnings.review", "admin")
     assert kind.reason == (
-        "The curator drafted an answer to a repeated question from a shared document. It is "
-        "a candidate, not a fact, and no reader is served it until an admin accepts or "
-        "rejects it."
+        "The curator drafted an answer to a repeated question or to a missing-knowledge "
+        "report from a shared document. It is a candidate, not a fact, and no reader is "
+        "served it until an admin accepts or rejects it."
     )
 
 
@@ -3117,6 +3169,22 @@ def test_a_writer_with_no_principal_lists_no_correction_and_sends_no_statement(
     _as(monkeypatch, "admin", subject="")
     assert _correction_kind(_run()).total == 1
     assert corrections.asked[-1] == (None, 10)
+
+
+def test_a_writer_spelled_as_a_pipeline_actor_lists_no_correction(
+    monkeypatch: pytest.MonkeyPatch, corrections: _CorrectionReads
+) -> None:
+    """Fails when a service account named as a pipeline is listed the corrections that
+    pipeline opened, or their count."""
+    corrections.rows.append(_correction(1))
+    _ch([]).install(monkeypatch)
+    monkeypatch.setattr(knowledge_worklist, "acting_actor", lambda: "process:curator")
+    _as(monkeypatch, "writer", subject="curator")
+    out = _run()
+    kind = _correction_kind(out)
+    assert (kind.total, kind.truncated, kind.capped) == (0, False, False)
+    assert _corrections(out) == []
+    assert corrections.asked == []
 
 
 def test_a_partly_applied_plan_is_labelled_with_its_counts(
@@ -3238,3 +3306,57 @@ def test_a_correction_read_that_raises_makes_the_kind_unavailable_and_the_rest_a
     ]
     assert [k.kind for k in out.kinds] == [k.kind for k in KINDS if k.kind != "correction"]
     assert [i.kind for i in out.items] == ["conflict"]
+
+
+def test_user_contradicted_kind_lists_two_author_keys(
+    monkeypatch: pytest.MonkeyPatch, contradicted: list[dict[str, Any]]
+) -> None:
+    """Fails when a key one person contradicted is listed, when a key revised or deleted
+    since is listed, or when the entry holds anything but the key, its writer and its id."""
+    contradicted.extend(
+        [
+            _contradiction("human:ann", "deploy/target"),
+            _contradiction("human:bo", "deploy/target"),
+            _contradiction("human:ann", "build/tool"),
+            # Two people, but the row was revised since: it holds another text.
+            _contradiction("human:ann", "lint/rule", "b" * 64),
+            _contradiction("human:bo", "lint/rule", "b" * 64),
+            _contradiction("human:ann", "gone/key"),
+            _contradiction("human:bo", "gone/key"),
+        ]
+    )
+    asked: list[list[tuple[str, str]]] = []
+
+    async def live(org: str, namespace: str, said: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        asked.append(sorted(said))
+        rows = await _served_heads(org, namespace, said)
+        return [r for r in rows if r["memory_key"] != "gone/key"]
+
+    monkeypatch.setattr(user_corrections_worklist.reads, "served_heads_holding", live)
+    total, capped, entries = asyncio.run(
+        user_corrections_worklist.contradicted_by_users("o", "n", 5, Caller("viewer", "ann"))
+    )
+    assert (total, capped) == (1, False)
+    assert asked == [[("deploy/target", "a" * 64), ("gone/key", "a" * 64), ("lint/rule", "b" * 64)]]
+    assert [dataclasses.asdict(e) for e in entries] == [
+        {
+            "kind": "user_contradicted",
+            "target_kind": "memory",
+            "target_key": "deploy/target",
+            "agent": "bot",
+            "ref": _id(9),
+            "revision": None,
+            "state": "open",
+            "label": "deploy/target",
+            "waiting_since": AT,
+            "steward": "",
+            "responsible": "",
+            "steward_problem": "",
+        }
+    ]
+    contradicted.clear()
+    asked.clear()
+    assert asyncio.run(
+        user_corrections_worklist.contradicted_by_users("o", "n", 5, Caller("viewer", "ann"))
+    ) == (0, False, [])
+    assert asked == [], "no key read when no memory was contradicted by two people"

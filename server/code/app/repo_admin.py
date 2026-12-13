@@ -45,7 +45,7 @@ from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import org_quota
+from server.core import org_quota, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import (
     AuthInsufficientError,
@@ -53,6 +53,7 @@ from server.core.errors import (
     GrantBusyError,
     LoomServerError,
     RepoQuotaError,
+    RequestDeadlineError,
     ValidationError,
     caller_text,
 )
@@ -625,6 +626,13 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         # Sources before the registry row, so a failure in between leaves the repository
         # registered to retry.
         sources_off = await deactivate_namespace_sources(input.org, input.namespace)
+        # Past the registry row a retry finds no repository to purge, so the namespace
+        # delete and the purge's registration after it start with a minute in hand.
+        left = write_deadline.left_s()
+        if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
+            raise RequestDeadlineError(
+                "too close to the request's write deadline to retire the repository; retry it"
+            )
         registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
     await reg.refresh_db_repos(force=True)
     from server.identity.app.namespace import handle_namespace_delete

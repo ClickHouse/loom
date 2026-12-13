@@ -378,6 +378,25 @@ export interface MemoryProposal {
   /** How many other keys hold the same text, also past the ones listed; absent from a
    *  server a release behind. */
   same_text_total?: number;
+  /** On a session memory, where the namespace is the caller's own: the memories a keep of it
+   *  replaces, at most five; `replaces_total` counts them all. Absent from a server a release
+   *  behind. */
+  replaces?: ReplacedMemory[];
+  replaces_total?: number;
+  /** How many memories an accept flags as conflicting beside it. Absent from a server a
+   *  release behind, where the `conflict_with` count stands for it. */
+  flagged_total?: number;
+}
+
+/** The fields of `server/memory/api/models_proposals.py::ReplacedMemory` the tab reads: a
+ *  memory a keep of a session memory replaces. */
+export interface ReplacedMemory {
+  memory_id: string;
+  /** The first 400 characters of its text; "" for a sensitive memory. */
+  value_preview: string;
+  /** Pinned, locked or a definition: a keep leaves it beside the kept memory, flagged as a
+   *  conflict, instead of replacing it. */
+  by_edit: boolean;
 }
 
 /** `server/memory/api/models_proposals.py::ProposalSource`: the source a proposal's writer
@@ -452,15 +471,16 @@ export const PROPOSAL_LIST_LIMIT = 100;
 export type ProposalOrder = "newest" | "oldest";
 
 /** POST /v1/memory.proposals: the newest pending proposals, with `order: "oldest"` the ones
- *  that waited longest, or with `keys` only those under these keys. `cursor` is the
- *  `next_cursor` of the answer before, asked with the same order and keys, and reads the page
- *  after it; an answer without `next_cursor` ended the queue. A server a release behind
- *  lists every proposal newest first, names `memory_keys`, `order` and `cursor` in
+ *  that waited longest, with `keys` only those under these keys, and with `mine` only the
+ *  session memories waiting for the caller's review. `cursor` is the `next_cursor` of the
+ *  answer before, asked with the same order, keys and `mine`, and reads the page after it;
+ *  an answer without `next_cursor` ended the queue. A server a release behind lists every
+ *  proposal newest first, names `memory_keys`, `order`, `cursor` and `mine` in
  *  `ignored_args` and answers no cursor. `degraded` names what the server could not read
  *  for this answer. */
 export async function listProposals(
   id: Scope,
-  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder; cursor?: string } = {},
+  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder; cursor?: string; mine?: boolean } = {},
 ): Promise<{
   proposals: MemoryProposal[];
   total: number;
@@ -479,6 +499,8 @@ export async function listProposals(
       ...(opts.order === "oldest" ? { order: opts.order } : {}),
       // The first page is asked with no field, so no server names one it ignored.
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
+      // Every proposal is asked with no field, as the default order is.
+      ...(opts.mine ? { mine: true } : {}),
     },
     opts.signal,
   );

@@ -43,6 +43,7 @@ _ATTRIBUTES = {
     "conversation_id": "loom.prompt.conversation_id",
     "prompt_id": "loom.prompt.prompt_id",
     "tool_call_id": "loom.prompt.tool_call_id",
+    "client": "loom.call.client",
     "benchmark_run_id": "loom.benchmark.run_id",
     "benchmark_case_id": "loom.benchmark.case_id",
     "benchmark_variant": "loom.benchmark.variant",
@@ -94,10 +95,19 @@ def bind(values: Mapping[str, str]) -> Iterator[None]:
         _declared.reset(token)
 
 
+def declared(key: str) -> str:
+    """The value this request declared for `key` (any `_ATTRIBUTES` key, `origin` and
+    `transport` included); '' when absent."""
+    return (_declared.get() or {}).get(key, "")
+
+
 def stamp(span: Any) -> None:
-    for key, value in (_declared.get() or {}).items():
+    values = _declared.get() or {}
+    for key, value in values.items():
         span.set_attribute(_ATTRIBUTES[key], value)
         span.set_attribute("langfuse.trace.metadata.loom_" + key, value)
+    if conversation := values.get("conversation_id"):
+        span.set_attribute("gen_ai.conversation.id", conversation)
 
 
 def enclosing_span() -> Any:

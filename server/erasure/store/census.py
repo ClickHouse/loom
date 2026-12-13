@@ -18,9 +18,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import authority_copy, object_store, pg
+from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
 from server.erasure.store.mutations import (
     namespaces_of,
     ns_list_predicate,
@@ -29,7 +30,9 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CODE_CALLER_UP_TO,
     CORRECTION_PERSON,
+    HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
@@ -47,6 +50,7 @@ from server.erasure.store.predicates import (
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
     USER_GRAPH_KEYS,
+    USER_LIVE_SEARCH_NAMESPACES,
     USER_MEMORY_KEYS,
     USER_PARENT_KEYS,
     USER_PRECEDENT_KEYS,
@@ -57,16 +61,20 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
     label_actors,
+    session_pred,
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import pg_census, pg_residue
+from server.knowledge.domain.chunk_terms import CHUNK_ROWS
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
+    WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
     worker_owner_rows,
 )
+from server.memory.domain.spelling_rollup_sql import TABLE as SPELLING_TABLE
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -86,6 +94,7 @@ CANONICAL_OWNER_TABLES: dict[str, str] = {
 # One census row per substrate: the live predicate the census counts ("1" =
 # every row), the user-scope predicate (None → namespace-only), and the saga
 # step that owns it in each scope. Zero live rows in scope is the only pass.
+# The session scope counts only the rows with a `session_step`.
 @dataclass(frozen=True)
 class Substrate:
     table: str
@@ -94,8 +103,9 @@ class Substrate:
     ns_step: str
     user_step: str | None
     # False for a plain MergeTree that carries a live predicate: FINAL is
-    # illegal there (loom.conversations). Tables whose live predicate is "1"
-    # never read FINAL whatever this says.
+    # illegal there (loom.conversations). False too for a ReplacingMergeTree
+    # no later version of whose rows hides one (loom.chunk_terms). Tables
+    # whose live predicate is "1" never read FINAL whatever this says.
     final: bool = True
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
@@ -104,11 +114,19 @@ class Substrate:
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
     sequential: bool = False
+    # The step that owns the table in the session scope; "" → not counted there. The
+    # session's rows are found by `scopes.SESSION_TABLES`, or org-wide when `ns_pred` is
+    # "1".
+    session_step: str = ""
 
     def counted_in(self, scope_type: str) -> bool:
+        if scope_type == "session":
+            return bool(self.session_step)
         return scope_type == "namespace" or self.user_pred is not None
 
     def owner(self, scope_type: str) -> str | None:
+        if scope_type == "session":
+            return self.session_step or None
         return self.ns_step if scope_type == "namespace" else self.user_step
 
 
@@ -177,13 +195,30 @@ _CENSUS: tuple[Substrate, ...] = (
         "working_memory.tombstone",
         "working_memory.tombstone",
     ),
-    Substrate("loom.memory_evidence", "1", UID, "raw_evidence.delete", "raw_evidence.delete"),
+    Substrate(
+        "loom.memory_evidence",
+        "1",
+        UID,
+        "raw_evidence.delete",
+        "raw_evidence.delete",
+        session_step="raw_evidence.delete",
+    ),
     Substrate(
         "loom.memory_extraction_queue",
         "1",
         UID,
         "raw_evidence.delete",
         "raw_evidence.delete",
+        session_step="raw_evidence.delete",
+    ),
+    # User corrections hold a turn's excerpt and model text read from it.
+    Substrate(
+        "loom.memory_user_corrections",
+        "1",
+        UID,
+        "raw_evidence.delete",
+        "raw_evidence.delete",
+        session_step="raw_evidence.delete",
     ),
     Substrate(
         "loom.memory_chunks",
@@ -327,6 +362,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         final=False,
+        session_step="conversations.tombstone",
     ),
     Substrate(
         "loom.conversation_threads",
@@ -334,6 +370,7 @@ _CENSUS: tuple[Substrate, ...] = (
         UID,
         "conversations.tombstone",
         "conversations.tombstone",
+        session_step="conversations.tombstone",
     ),
     Substrate(
         "loom.conversation_embeddings",
@@ -341,6 +378,7 @@ _CENSUS: tuple[Substrate, ...] = (
         UID,
         "conversations.tombstone",
         "conversations.tombstone",
+        session_step="conversations.tombstone",
     ),
     Substrate(
         "loom.context_blobs",
@@ -437,7 +475,7 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_pred="1",
     ),
     # A stored bundle of an instance transfer holds the org's rows of every scope, and an
-    # import's map and plan name its subjects, so both scopes count the rows naming the
+    # import's map and plan name its subjects, so every scope counts the rows naming the
     # org's transfers, org-wide, and the step drops each such transfer whole.
     Substrate(
         "loom.instance_transfer_orgs",
@@ -447,15 +485,33 @@ _CENSUS: tuple[Substrate, ...] = (
         "instance_transfers.drop",
         ns_pred="1",
         sequential=True,  # a transfer indexed after the step's read must fail the census
+        session_step="instance_transfers.drop",
     ),
+    # A code call's trace and outcome rows, and a code hook's event rows: in the user scope
+    # those filed under the user id or made with the user's token, up to the second the
+    # erasure was recorded in (a call's `ts`, an event's `ingested_at`). The user's later
+    # calls keep adding rows.
     Substrate(
         "loom.code_search_trace",
         "1",
-        UID,
+        CODE_CALLER_UP_TO,
         "code_search_trace.delete",
         "code_search_trace.delete",
     ),
-    Substrate("loom.code_search_outcome", "1", None, "code_search_trace.delete", None),
+    Substrate(
+        "loom.code_search_outcome",
+        "1",
+        CODE_CALLER_UP_TO,
+        "code_search_trace.delete",
+        "code_search_trace.delete",
+    ),
+    Substrate(
+        "loom.code_hook_events",
+        "1",
+        HOOK_CALLER_UP_TO,
+        "code_search_trace.delete",
+        "code_search_trace.delete",
+    ),
     Substrate("loom.events", "1", UID, "events.delete", "events.delete"),
     Substrate("loom.memory_drops", "1", None, "memory_drops.delete", None),
     # memory.delete_version's owed checks: a row's identity and key, 30-day TTL.
@@ -478,12 +534,17 @@ _CENSUS: tuple[Substrate, ...] = (
         final=False,
     ),
     Substrate("loom.entity_degree", "1", None, "entity_graph.delete", None),
+    # In the user scope: a bot rule left with no supporter, and a curator's draft whose
+    # missing-knowledge report is gone, each while it still holds its text.
     Substrate(
         "loom.learnings_queue",
         "1",
         ORPHAN_LEARNINGS,
         "learnings_queue.delete",
         "learnings_queue.delete",
+        # The predicate reads the reports: a replica behind an acknowledged one would
+        # count the draft that answers it as residue.
+        sequential=True,
     ),
     Substrate(
         "loom.learnings_supporters",
@@ -571,6 +632,13 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.chunks", LIVE_CHUNK_SQL_ALL, UID, "chunks.supersede", "chunks.supersede", final=False
     ),
+    # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
+    # its address and writer. The count is of chunk rows, which a delete removes last, so
+    # one left reopens the step; a user's are those that carry their `user_id`. No FINAL:
+    # no later version hides a posting.
+    Substrate(
+        "loom.chunk_terms", CHUNK_ROWS, UID, "chunk_terms.erase", "chunk_terms.erase", final=False
+    ),
     Substrate(
         "loom.documents",
         "(superseded_at IS NULL OR (blob_path != '' AND blob_erased_at IS NULL))",
@@ -579,6 +647,25 @@ _CENSUS: tuple[Substrate, ...] = (
         "documents.tombstone",
     ),
     Substrate("loom.document_blobs", "1", None, "documents.tombstone", None, final=False),
+    # What Loom derives from a document's text: its sections, frontmatter properties and
+    # anchor warnings, and one row per anchor with the declaration as written. A user's
+    # keys go whole, so every version counts.
+    Substrate(
+        "loom.document_parses",
+        "1",
+        UID,
+        "living_documents.delete",
+        "living_documents.delete",
+        final=False,
+    ),
+    Substrate(
+        "loom.document_anchors",
+        "1",
+        UID,
+        "living_documents.delete",
+        "living_documents.delete",
+        final=False,
+    ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate(
         "loom.blob_uploads", "1", UID, "documents.tombstone", "documents.tombstone", final=False
@@ -622,6 +709,16 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.memory_vectors", "1", UID, "memory_vectors.drop", "memory_vectors.drop", final=False
     ),
+    # The spelling counts a whole-namespace search reads and its trace shows. No user
+    # axis: the user scope counts the namespaces where a search row of the user is still
+    # live, whose counts may still hold it, and `memory.retire` rebuilds them.
+    Substrate(
+        SPELLING_TABLE,
+        "1",
+        USER_LIVE_SEARCH_NAMESPACES,
+        "term_aggregates.delete",
+        "memory.retire",
+    ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -651,6 +748,9 @@ _CENSUS: tuple[Substrate, ...] = (
 #   procedure_runs / query_nodes / session_outcomes / term_aggregates .delete
 #                                    — derived ledgers without a read path
 #                                       into memory content; not censused.
+#                                       The spelling counts that
+#                                       term_aggregates.delete also deletes
+#                                       are read by a search: a census row.
 #   code_index.purge                 — the repository index; its two
 #                                       content tables are census rows, the
 #                                       rest are derived from them.
@@ -670,7 +770,9 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_call_sites_unresolved",
     "loom.code_caller_guards",
     "loom.code_chunks_prefix",
+    "loom.code_commit_cache",
     "loom.code_context_packs",
+    "loom.code_contract_facets",
     "loom.code_coverage_files",
     "loom.code_coverage_watches",
     "loom.code_doc_stats",
@@ -725,7 +827,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "procedure_runs.delete": ("loom.procedure_runs",),
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
-    "term_aggregates.delete": TERM_AGGREGATE_TABLES,
+    # The spelling counts are a census row; the other aggregates are not.
+    "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
     "code_index.purge": CODE_INDEX_STEP_ONLY_TABLES,
     # Who began each still-open run (KeeperMap: ids and user ids, no run text);
     # dropped beside the runs, not counted.
@@ -758,8 +861,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org, left `deleted` with no map, plan or result: found through the counted rows that
     # name its orgs, before those are deleted.
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
-    # The state of a namespace's document vector index: names, a method word, counters
-    # and a cursor that is a copy of a `loom.chunks` key; no chunk text and no vector.
+    # The state of a namespace's document vector index and of its postings: names, a
+    # method or state word, counters, version ids and a cursor that is a copy of a
+    # `loom.chunks` key; no chunk text and no vector.
     # A namespace erasure deletes its rows after the drop, a user erasure writes its
     # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),
@@ -857,6 +961,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "join rule, an encrypted fetch token) — deployment configuration keyed by "
         "(org, namespace), holding no memory or source content; retired by active=false."
     ),
+    "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
     "loom.audit_checkpoints": "hash-chain checkpoints over the audit log; digests only.",
     "loom.blacklist_version": "singleton version counter for the blacklist cache.",
@@ -899,11 +1004,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, version, state, when it was "
-        "suspended, and its owner claim's hash and times; no memory, no subject or email."
+        "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
+        "memory, no subject or email. A deleted org's row is kept, so its name stays retired."
     ),
-    "loom.org_usage": (
-        "with no router under the ClickHouse authority, each org's counts of live memories "
-        "and sources and when they were taken; no memory, no subject."
+    "loom.org_deletions": (
+        "with no router, the org_delete job's record of each org it erases: its step, its "
+        "place in each step, the time its stop wait started and the org's final usage sums; "
+        "no memory content, kept after the org is deleted."
     ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects a redeemed owner claim made org "
@@ -1114,9 +1221,29 @@ async def worker_source_residue(
     return int(row["n"])
 
 
+async def worker_account_residue(
+    org: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The org's raw worker rows bound to `connections` in every namespace
+    (`WORKER_ACCOUNT_ROWS`), counted with sequential consistency, so a row another
+    replica wrote still counts."""
+    total = 0
+    with sequential_reads():
+        for part in ch_params.chunks(list(connections)):
+            row = await (ch or _default_client()).query_one(
+                f"SELECT count() AS n FROM loom.knowledge_sources WHERE {WORKER_ACCOUNT_ROWS}",
+                params={"org": org, "connections": part},
+            )
+            if row is None or "n" not in row:
+                raise RuntimeError("worker_source_census_unavailable")
+            total += int(row["n"])
+    return total
+
+
 def _pg_census(scope_type: str) -> dict[str, str]:
-    """The Postgres authority's substrates a scope counts, only under that authority."""
-    return pg_census(scope_type) if pg.enabled() else {}
+    """The Postgres authority's substrates a scope counts, only under that authority; none
+    for a session, whose raw turns Postgres never holds."""
+    return pg_census(scope_type) if pg.enabled() and scope_type != "session" else {}
 
 
 def census_tables(scope_type: str) -> list[str]:
@@ -1129,7 +1256,8 @@ def census_tables(scope_type: str) -> list[str]:
 # already. The link queue and the LLM cache are a week-long queue and cache, not ordered
 # by org; a code link goes with its loom.memory row, and so does an event ref; an upload
 # records who uploaded which original, and a usage event a request's use of a memory,
-# with no content.
+# with no content; a document's anchors go with its loom.documents row (and are ordered
+# by code namespace).
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
@@ -1138,6 +1266,7 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.memory_event_refs",
         "loom.blob_uploads",
         "loom.memory_usage_events",
+        "loom.document_anchors",
     }
 )
 
@@ -1151,7 +1280,7 @@ def namespace_tables() -> list[str]:
 
 
 def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
-    """Saga step → the census tables it owns in `scope_type` (namespace|user_id)."""
+    """Saga step → the census tables it owns in `scope_type` (namespace|user_id|session)."""
     out: dict[str, list[str]] = {}
     for s in _CENSUS:
         if not s.counted_in(scope_type):
@@ -1209,10 +1338,11 @@ async def residue_census(
     rows (`authority_copy.residue`). A user scope's `spellings` are the user's spellings,
     the user id among them, lower-cased: what a step keyed by spelling deletes under.
     Bucket objects are not counted here: see `object_residue`, which a namespace scope's
-    verify and `evidence_census` add."""
+    verify and `evidence_census` add. A session's raw turns are only in ClickHouse."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-    out.update(await pg_residue(org, scope_type, scope_value))
-    out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+    if scope_type != "session":
+        out.update(await pg_residue(org, scope_type, scope_value))
+        out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
 
@@ -1232,6 +1362,9 @@ async def table_residue(
     ns_list = isinstance(scope_value, (list, tuple))
     if scope_type == "namespace":
         params["ns"] = [str(x) for x in scope_value] if ns_list else scope_value
+    elif scope_type == "session":
+        session = parse_session_scope(str(scope_value))
+        params["ns"], params["sid"] = session.namespace, session.session_id
     else:
         if spellings is None:
             # A census without them would count misses under the subject's own spelling
@@ -1242,7 +1375,8 @@ async def table_residue(
         # and the principals the user's usage labels carry (`LABEL_ACTOR`).
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
-        # Where the count of the user's read receipts stops (`RECEIPT_READER_UP_TO`).
+        # Where the count of the user's read receipts and code calls stops
+        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the
@@ -1250,12 +1384,7 @@ async def table_residue(
     purge = purge_mode()
     for sub in _CENSUS:
         table, live = sub.table, sub.live
-        if scope_type != "namespace":
-            pred = sub.user_pred
-        else:
-            pred = sub.ns_pred or NS_EQ
-            if ns_list:  # the rewrite the steps' count_then_mutate applies
-                pred = ns_list_predicate(pred)
+        pred = _scope_predicate(sub, scope_type, ns_list=ns_list)
         if pred is None:
             continue
         if purge:
@@ -1275,14 +1404,30 @@ async def table_residue(
     return out
 
 
+def _scope_predicate(sub: Substrate, scope_type: str, *, ns_list: bool) -> str | None:
+    """The predicate that finds a substrate's rows in scope; None when the scope does not
+    count it. A session's rows are found by the column `SESSION_TABLES` names, or org-wide
+    for a substrate whose `ns_pred` is "1" (the transfer orgs)."""
+    if scope_type == "session":
+        if not sub.session_step:
+            return None
+        return "1" if sub.ns_pred == "1" else session_pred(SESSION_TABLES[sub.table])
+    if scope_type != "namespace":
+        return sub.user_pred
+    pred = sub.ns_pred or NS_EQ
+    # the rewrite the steps' count_then_mutate applies
+    return ns_list_predicate(pred) if ns_list else pred
+
+
 def _count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
     """The deadline one table's count runs under. Few sort keys order a user's rows, so a
     user-scope count can read every row the org has in a table, and `loom.read_receipts`
     has one for each item a read served: it takes the DDL class's deadline, as a step's
     delete does, where the read deadline would fail the census of a large org. With
     `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands. A
-    namespace's count keeps the read deadline."""
-    if scope_type == "namespace":
+    namespace's or a session's count keeps the read deadline: it reads the granules of
+    its key range."""
+    if scope_type in ("namespace", "session"):
         return contextlib.nullcontext()
     return statement_timeout(class_timeout_s("ddl"))
 
@@ -1300,6 +1445,8 @@ async def evidence_census(
     failed) costs only its own counts. Returns the counts and each such store's error."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
+    if scope_type == "session":  # a session's raw turns are only in ClickHouse
+        return out, errors
     try:
         out.update(await pg_residue(org, scope_type, scope_value))
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
@@ -1345,8 +1492,8 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 
 
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
-    """Offline restore purges all account and connected-source history in this deployment;
-    worker rows are counted too, so the census cannot pass while worker history exists."""
+    """Offline restore purges all account and native connected-source history in this
+    deployment."""
     from server.core.ch import set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
@@ -1355,7 +1502,7 @@ async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     with sequential_reads():
         for table, predicate in (
             ("loom.connected_accounts", "1"),
-            ("loom.knowledge_sources", f"credential_mode = 'connected' OR {WORKER_HISTORY}"),
+            ("loom.knowledge_sources", f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"),
         ):
             row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
             if row is None or "n" not in row:

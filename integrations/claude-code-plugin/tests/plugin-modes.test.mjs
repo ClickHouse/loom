@@ -19,6 +19,7 @@ import {
   recordSessions,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { LISTED, runSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,7 +75,7 @@ test("every hook script names its plane, and HOOKS.md lists the same planes for 
 // What the scripted session sends, by plane. The prompt's search is the code
 // pointers' (`prompt_pack`): sent in an indexed checkout unless the install
 // turns them off.
-const CODE = ["code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
+const CODE = ["code.hook_events", "code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
 const POINTERS = ["code.search"];
 const LEDGER = ["cost.record_turns", "run.begin", "run.complete"];
 const MEMORY = [
@@ -84,6 +85,7 @@ const MEMORY = [
   "conflicts.list",
   "memory.for_file",
   "memory.set_from_messages",
+  "memory.user_corrections.list",
   "namespace.audit",
   "namespace.get",
   "observe.crystallize",
@@ -94,8 +96,13 @@ const MEMORY = [
 ];
 
 test("a session sends its mode's ops and no other: prompt, read, grep, edit, test run, stop, session end", async () => {
+  // The code run's rules offer would print from local state alone, and start
+  // no refresh: the memory plane is off, so neither happens.
+  const armed = { pending: { n: 3, target: "AGENTS.md", at: Date.now() } };
   const [both, unset, memory, code] = await Promise.all(
-    ["both", undefined, "memory", "code"].map((mode) => runSession({ mode })),
+    ["both", undefined, "memory", "code"].map((mode) =>
+      runSession({ mode, ...(mode === "code" ? { offerState: armed } : {}) }),
+    ),
   );
   assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(unset.ops, both.ops, "the default is both");
@@ -110,14 +117,21 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // and its session is told the tag.
   // The scope line is redundant there but may come when the headers helper's note
   // arrives after SessionStart's short wait for it (the helper waits for the
-  // context SessionStart publishes).
+  // context SessionStart publishes). A session with the memory plane also
+  // hears the switches.
+  // The code plane's first session in a repository is also told, once, what
+  // its code hook records: SessionStart then prints JSON.
+  const scopeLine =
+    /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n\n?/;
   for (const s of [both, unset, code]) {
     assert.equal(s.promptContext, "");
-    const scopeLine =
-      /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n$/;
-    assert.ok(s.startText === "" || scopeLine.test(s.startText), s.startText);
+    const out = JSON.parse(s.startText);
+    assert.match(out.systemMessage, /^Loom records this session's code lookups and the paths and line ranges/);
+    const context = out.hookSpecificOutput?.additionalContext ?? "";
+    assert.equal(context.replace(scopeLine, ""), s === code ? "" : `${SWITCHES_LINE}\n`, s.startText);
   }
-  assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
+  const tagLine = /^# Loom memory primer: Save memory about this repository[^\n]*\n\n/;
+  assert.equal(memory.startText.replace(tagLine, ""), `${SWITCHES_LINE}\n`, memory.startText);
   assert.equal(memory.promptContext, "");
 });
 

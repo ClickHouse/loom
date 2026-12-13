@@ -81,6 +81,7 @@ def _run(live: list[str] | None = None, *, ranked: list[str] | None = None, **kw
         patch("server.core.ch.get_client", lambda: None),
         patch("server.embedding.embedder.get_embedder", _Embedder),
         patch("server.llm.client.get_llm_client", lambda: _Llm()),
+        patch("server.llm.client.llm_is_fake", lambda: False),
     ):
         assert asyncio.run(cm._describe(args)) == 0
     return repo

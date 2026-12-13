@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import functools
 import json
 import re
+import threading
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -47,6 +51,7 @@ READS = frozenset(
         "knowledge.corrections.list",
         "run.get",
         "run.reliance",
+        "run.revision_runs",
         "audit.list",
         "memory.search",
         "search.query",
@@ -156,7 +161,45 @@ HELD_WRITE_SAYS_NOTHING = "a held write names no review_required"
 # The advisory line of a write the review policy stored as a proposal.
 REVIEW_REQUIRED = "review_required: the write is stored as a proposal"
 
+# What a scripted server can get wrong of `run.revision_runs`: every run or every report
+# listed under the newest or the oldest revision, no grade on a listed run, no reports
+# served to an administrator, and one revision for every text. A fault of one run names
+# it by the order the namespace's runs were begun in.
+RUNS_UNDER_NEWEST = "the listing holds every run under the newest revision"
+REPORTS_UNDER_NEWEST = "the listing holds every report under the newest revision"
+REPORTS_UNDER_OLDEST = "the listing holds every report under the oldest revision"
+LISTS_NO_GRADE = "the listing holds no grade"
+SERVES_NO_REPORTS = "the listing serves no reports"
+ONE_REVISION = "the listing holds one revision for every text"
+# What it can get wrong of a report filed with `related`: the link dropped, the related
+# report's id answered in place of a new one, and the related report reopened, or given
+# the new report's evidence or resolving revision.
+DROPS_THE_LINK = "a related report keeps no link"
+ANSWERS_THE_RELATED_ID = "a related report answers the related report's id"
+REOPENS_THE_RELATED = "a related report reopens the related report"
+ADDS_EVIDENCE_TO_THE_RELATED = "a related report adds its evidence to the related report"
+RESOLVES_THE_RELATED_AGAIN = "a related report changes the related report's resolving revision"
+
+
+def unlisted(number: int) -> str:
+    """The fault of a listing that leaves out the `number`-th run begun."""
+    return f"the listing leaves out run {number}"
+
+
+def misfiled(number: int) -> str:
+    """The fault of a listing that holds the `number`-th run begun under the oldest
+    revision alone."""
+    return f"the listing holds run {number} under the oldest revision"
+
+
+def regraded(number: int, grade: str) -> str:
+    """The fault of a listing that holds the `number`-th run begun with `grade`."""
+    return f"the listing grades run {number} {grade}"
+
+
 MCP_PATH = "/mcp"
+# The least time between two rows of the scripted audit log: the log's precision.
+AUDIT_TICK = timedelta(milliseconds=1)
 # The integers a client that holds numbers as doubles reads whole.
 JS_SAFE = 2**53 - 1
 # The guidance of a definition hit whose dispute was not derived in time.
@@ -221,7 +264,9 @@ class ScriptedLoom:
     the behaviours of `FAULTS`. `replays` makes an accept of an applied plan answer the
     stored outcomes, where the server refuses it with them. `served` holds the receipts:
     for each run that labelled a read, the versions of each key it was served, by
-    content hash.
+    content hash; `unlabelled` holds those of the reads that named no run, by key.
+    `listing_receipts_late` answers of `run.revision_runs` lack the receipts of the run
+    begun last, and the `listing_grades_late` answers after them lack its grade.
 
     `POST /mcp` answers `initialize` and routes a `tools/call` of `loom_op` or
     `loom_search` to the handler of the op it names, under the same role checks and
@@ -241,6 +286,8 @@ class ScriptedLoom:
         # one `collection.list` page holds.
         self.stage = ""
         self.page = 500
+        # The rows one `audit.list` page holds at most.
+        self.audit_page = 500
         self.wrong: set[str] = set()
         self.replays = False
         self.lacks_ops: set[str] = set()
@@ -248,7 +295,10 @@ class ScriptedLoom:
         self.trace_log = False
         self.trace_late = 0
         self.served: dict[str, dict[str, dict[str, set[int]]]] = {}
+        self.unlabelled: dict[str, dict[str, set[int]]] = {}
         self.receipts_late = 0
+        self.listing_receipts_late = 0
+        self.listing_grades_late = 0
         # The version of the shared copy each promotion wrote, in order.
         self.copies: list[int] = []
         # A promotion writes the copy, then its search document: this many searches of
@@ -256,6 +306,9 @@ class ScriptedLoom:
         self.search_documents_late = 0
         # This many searches derive no dispute in time: their definition hits read `unknown`.
         self.marks_late = 0
+        # This many searches that run the term leg answer without it: no governed hit
+        # (the source row is an ordinary one) and `term_leg: "timed_out"`.
+        self.legs_late = 0
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         # The hash a review is recorded against in place of the one it names; '' for none.
         self.review_binds = ""
@@ -517,6 +570,10 @@ class ScriptedLoom:
         row["memory_id"] = held["memory_id"] if held else self.new_id()
         self.state["rows"][key] = row
         self.versioned(key, row)
+        # A memory write leaves its own audit row, which names the writer as kind and
+        # subject and no request, and holds the key, the row's id and the hash.
+        wrote = {name: row[name] for name in ("memory_key", "memory_id", "content_sha256")}
+        self.audit_row("memory.set", body["namespace"], actor(who), request_id="", **wrote)
         return row
 
     def versioned(self, key: str, row: dict[str, Any]) -> None:
@@ -582,7 +639,12 @@ class ScriptedLoom:
         lagging read leaves its receipt too, so receipts are no part of the state a lag
         replays."""
         version, over_mcp = row["version"], bool(call.get("tool"))
-        if not call["run"] or (over_mcp and "an MCP search writes no receipt" in self.wrong):
+        if not call["run"]:
+            # A read that names no run leaves its receipt under no run.
+            held = self.unlabelled.setdefault(row["memory_key"], {})
+            held.setdefault(row["content_sha256"], set()).add(version)
+            return
+        if over_mcp and "an MCP search writes no receipt" in self.wrong:
             return
         if over_mcp and "an MCP search is served the copy before" in self.wrong:
             version = self.copies[-2]
@@ -856,7 +918,9 @@ class ScriptedLoom:
         hits: list[dict[str, Any]] = []
         # The stored row each hit's text came from: a governed hit's is the shared copy.
         read: list[dict[str, Any]] = []
-        for shared in self.state["shared"].values():
+        withheld = self.legs_late > 0
+        self.legs_late -= int(withheld)
+        for shared in self.state["shared"].values() if not withheld else []:
             names = [shared["value"]["term"], *shared["value"]["aliases"]]
             named = any(re.search(rf"\b{re.escape(name.lower())}\b", query) for name in names)
             governed = self.governed(shared)
@@ -894,7 +958,7 @@ class ScriptedLoom:
             self.receipt(call, stored)
         if call["run"] in self.state["runs"]:
             self.state["runs"][call["run"]]["searched"] += [hit["memory_key"] for hit in hits]
-        leg = "timed_out" if "the term leg times out" in self.wrong else "complete"
+        leg = "timed_out" if withheld or "the term leg times out" in self.wrong else "complete"
         return 200, {"results": hits, "term_leg": leg}
 
     def on_search_query(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
@@ -1049,6 +1113,9 @@ class ScriptedLoom:
             basis.append(call["request_id"] or str(len(self.calls)))
         report_id = sha256(json.dumps([who["sub"], *basis]).encode()).hexdigest()[:32]
         reports = self.state["reports"]
+        related = [i for i in dict.fromkeys(body.get("related") or []) if i]
+        if related and ANSWERS_THE_RELATED_ID in self.wrong:
+            report_id = related[0]
         if report_id not in reports:
             # A first filing names the row as `memory.get` serves it now, and references
             # its reporter reads.
@@ -1064,14 +1131,41 @@ class ScriptedLoom:
             refs = [*body["evidence"], *([f"run:{run}"] if run else [])]
             if not all(self.cited(body["namespace"], ref) for ref in refs):
                 return 422, refusal("VALIDATION_FAILED")
+            # A related report is one its filer reads: a missing one and one the filer
+            # may not read are refused alike.
+            if not all(self.reads_report(who, body["namespace"], i) for i in related):
+                return 422, refusal("VALIDATION_FAILED")
             report = {"report_id": report_id, "version": 1, "state": "open", "kind": body["kind"]}
             report.update({name: body[name] for name in ("namespace", "agent", "problem")})
             report.update(target_kind=body["target_kind"], target_key=body["target_key"])
             report.update(target_version=row["version"], evidence=list(body["evidence"]))
+            report.update(target_sha256=row["content_sha256"], run_id=run)
+            report.update(related=[] if DROPS_THE_LINK in self.wrong else related)
             report.update(reporter=who["sub"], assignee="", resolution_revision="")
             reports[report_id] = report
+            for linked in related:
+                self.misrelate(reports[linked], report)
         held = reports[report_id]
         return 200, {name: held[name] for name in ("report_id", "state", "version")}
+
+    def reads_report(self, who: Any, namespace: str, report_id: str) -> bool:
+        """Whether the caller reads the report: its reporter, or an administrator of
+        the namespace that holds it."""
+        held = self.state["reports"].get(report_id)
+        if held is None or held["namespace"] != namespace:
+            return False
+        return held["reporter"] == who["sub"] or self.role(who, namespace) >= RANK["admin"]
+
+    def misrelate(self, linked: dict[str, Any], report: dict[str, Any]) -> None:
+        """What this server gets wrong of the report `linked` when `report` names it as
+        related: a link is written on the new report alone."""
+        if REOPENS_THE_RELATED in self.wrong:
+            linked.update(state="open", version=linked["version"] + 1)
+        if ADDS_EVIDENCE_TO_THE_RELATED in self.wrong:
+            linked["evidence"] = [*linked["evidence"], *report["evidence"]]
+        if RESOLVES_THE_RELATED_AGAIN in self.wrong:
+            # The revision the related report was about, which resolves nothing.
+            linked["resolution_revision"] = str(linked["target_version"])
 
     def reported(self, report: dict[str, Any]) -> Any:
         """The row a report is about, as it is now."""
@@ -1094,30 +1188,37 @@ class ScriptedLoom:
 
     def on_knowledge_reports_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         held = self.state["reports"].get(body["report_id"])
-        if held is None or held["namespace"] != body["namespace"]:
-            return 200, {"found": False}
         # A report is read by its reporter and by the namespace's administrators.
-        if held["reporter"] != who["sub"] and self.role(who, body["namespace"]) < RANK["admin"]:
+        if held is None or not self.reads_report(who, body["namespace"], body["report_id"]):
             return 200, {"found": False}
         row = self.reported(held)
-        shown = {name: value for name, value in held.items() if name not in ("namespace", "agent")}
+        unserved = ("namespace", "agent", "target_sha256")
+        shown = {name: value for name, value in held.items() if name not in unserved}
+        # A related report is served only while the caller reads it.
+        readable = [i for i in held["related"] if self.reads_report(who, body["namespace"], i)]
+        shown["related"] = readable
         shown["target_version_text"] = str(held["target_version"])
         shown["target_changed"] = row is None or row["version"] != held["target_version"]
         return 200, {"found": True, "report": shown}
 
     def on_knowledge_reports_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        """The namespace's reports about one target: all of them for an administrator,
-        the caller's own for anyone else."""
+        """The namespace's reports, about one target when the body names one and filed
+        by `reporter` when it names one: all of them for an administrator, the caller's
+        own for anyone else, and at most `limit`."""
         every = self.role(who, body["namespace"]) >= RANK["admin"]
-        about = (body["namespace"], body["target_kind"], body["target_key"])
+        filters = ("target_kind", "target_key", "reporter")
+        about = {name: body[name] for name in filters if body.get(name)}
         listed = []
         for held in self.state["reports"].values():
-            if (held["namespace"], held["target_kind"], held["target_key"]) != about:
+            if held["namespace"] != body["namespace"]:
+                continue
+            if any(held[name] != value for name, value in about.items()):
                 continue
             if every or held["reporter"] == who["sub"]:
                 names = ("report_id", "state", "kind", "target_key", "reporter", "version")
                 listed.append({name: held[name] for name in names})
-        return 200, {"reports": listed, "truncated": False}
+        limit = int(body.get("limit") or 50)
+        return 200, {"reports": listed[:limit], "truncated": len(listed) > limit}
 
     def on_knowledge_reports_update(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         held = self.state["reports"].get(body["report_id"])
@@ -1240,7 +1341,10 @@ class ScriptedLoom:
 
     def plan_items(self, namespace: str, plan: list[dict[str, Any]]) -> Any:
         """The items of a submitted plan as a correction serves them, each quote checked
-        in the revision it cites; a refusal for a target that is not the row as read."""
+        in the revision it cites; a refusal for a citation that quotes no words, which
+        the body alone decides, and for a target that is not the row as read."""
+        if any(not cited["quote"] for asked in plan for cited in asked["citations"]):
+            return 422, refusal("VALIDATION_FAILED")
         items = []
         for asked in plan:
             target, citations = asked["target"], []
@@ -1257,7 +1361,12 @@ class ScriptedLoom:
                     found = False
                 verdict = ("found", "") if found else ("not_in_cited_revision", "quote_absent")
                 names = {"namespace": namespace, "key": ref["key"], "version": ref["version"]}
-                citations.append({**names, "verdict": verdict[0], "reason": verdict[1]})
+                # A found citation is served with the document's text around the quote
+                # and the quote's place in it: here the passage is the quote alone.
+                quote = " ".join(cited["quote"].split())
+                shown = {"passage": quote, "quote_spans": [[0, len(quote)]]} if found else {}
+                shown = shown or {"passage": "", "quote_spans": []}
+                citations.append({**names, "verdict": verdict[0], "reason": verdict[1], **shown})
             served = {name: asked[name] for name in ("item", "action", "target")}
             items.append({**served, "proposed": asked["value"], "citations": citations})
         return items
@@ -1509,11 +1618,14 @@ class ScriptedLoom:
         metadata = {"session_run": session_run(who["sub"], call["session"])} if session else {}
         run.update(run_id=run_id, metadata=metadata)
         self.state["runs"][run_id] = {**run, "grade_source": "", "memories_used": []}
+        self.audited("run.begin", who, call)
         return 200, {"run_id": run_id}
 
     def on_run_complete(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         used = body.get("memories_used") or []
         self.state["runs"][body["run_id"]].update(status=body["status"], memories_used=used)
+        if "run.complete leaves no audit row" not in self.wrong:
+            self.audited("run.complete", who, call)
         if body.get("reflection"):
             key = {**body, "memory_key": "reflection:" + body["run_id"]}
             self.write(who, key, body["reflection"], memory_type="reflection")
@@ -1567,6 +1679,140 @@ class ScriptedLoom:
             items.append(item)
         return 200, {"found": True, "items": items, "truncated": False}
 
+    def revisions(self, namespace: str, key: str) -> list[dict[str, Any]]:
+        """Each content of the memory `key` that a read was served, the newest served
+        first: its hash, the versions it was read at, and the runs of `namespace` that
+        were served it, in the order begun."""
+        held: dict[str, dict[str, Any]] = {}
+        for content, versions in self.unlabelled.get(key, {}).items():
+            held[content] = {"sha256": content, "versions": set(versions), "runs": []}
+        for run_id, run in self.state["runs"].items():
+            if run["namespace"] != namespace:
+                continue
+            for content, versions in self.receipts(run_id, run).get(key, {}).items():
+                found = held.setdefault(content, {"sha256": content, "versions": set(), "runs": []})
+                found["versions"] |= versions
+                found["runs"].append(run_id)
+        return sorted(held.values(), key=lambda found: max(found["versions"]), reverse=True)
+
+    def relisted(
+        self, revisions: list[dict[str, Any]], numbers: dict[str, int], late: bool
+    ) -> None:
+        """Move the runs of `revisions` as the faults of this server name: a run left
+        out, the run begun last while its receipts are late, every run under the newest
+        revision, and a run under the oldest revision alone."""
+        wrong, newest = self.wrong, max(numbers, key=lambda run_id: numbers[run_id], default="")
+        for found in revisions:
+            kept = [r for r in found["runs"] if unlisted(numbers[r]) not in wrong]
+            found["runs"] = [r for r in kept if not (late and r == newest)]
+        every = list(dict.fromkeys(r for found in revisions for r in found["runs"]))
+        moved = [r for r in every if misfiled(numbers[r]) in wrong]
+        if RUNS_UNDER_NEWEST in wrong:
+            for found in revisions:
+                found["runs"] = every if found is revisions[0] else []
+        for found in revisions if moved else []:
+            kept = [r for r in found["runs"] if r not in moved]
+            found["runs"] = [*kept, *moved] if found is revisions[-1] else kept
+
+    def tied(self, revisions: list[dict[str, Any]], namespace: str, key: str) -> int:
+        """Put each report on the memory `key` under the revision it names, the newest
+        filed first: the one whose hash it stored, else the one that holds its version.
+        Returns how many name no revision of `revisions`."""
+        wrong, other = self.wrong, 0
+        for found in revisions:
+            found["reports"] = []
+        about = (namespace, "memory", key)
+        for report in reversed(list(self.state["reports"].values())):
+            if (report["namespace"], report["target_kind"], report["target_key"]) != about:
+                continue
+            by_hash = [f for f in revisions if f["sha256"] == report["target_sha256"]]
+            by_version = [f for f in revisions if report["target_version"] in f["versions"]]
+            named = (by_hash or by_version or [None])[0]
+            if revisions and REPORTS_UNDER_NEWEST in wrong:
+                named = revisions[0]
+            if revisions and REPORTS_UNDER_OLDEST in wrong:
+                named = revisions[-1]
+            if named is None:
+                other += 1
+            else:
+                named["reports"].append(report)
+        return other
+
+    def on_run_revision_runs(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The revisions of one memory key that reads were served, from the receipts:
+        one element per content, the newest served first, with the runs of the namespace
+        that were served it, each with the grade it holds now, and for an administrator
+        of the namespace the reports that name it."""
+        assert body.get("kind", "memory") == "memory", body
+        wrong, namespace, key = self.wrong, body["namespace"], body["key"]
+        runs = self.state["runs"]
+        numbers = {
+            run_id: number
+            for number, run_id in enumerate(
+                (run_id for run_id, run in runs.items() if run["namespace"] == namespace), start=1
+            )
+        }
+        newest = max(numbers, key=lambda run_id: numbers[run_id], default="")
+        # A receipt is written after its read answered, and a grade after its run closed.
+        late = self.listing_receipts_late > 0
+        self.listing_receipts_late -= int(late)
+        ungraded = not late and self.listing_grades_late > 0
+        self.listing_grades_late -= int(ungraded)
+        revisions = self.revisions(namespace, key)
+        if ONE_REVISION in wrong and revisions:
+            versions = set().union(*(found["versions"] for found in revisions))
+            every = list(dict.fromkeys(r for found in revisions for r in found["runs"]))
+            revisions = [{"sha256": "", "versions": versions, "runs": every}]
+        self.relisted(revisions, numbers, late)
+        other = self.tied(revisions, namespace, key)
+        admin = self.role(who, namespace) >= RANK["admin"] and SERVES_NO_REPORTS not in wrong
+
+        def listed(run_id: str) -> dict[str, Any]:
+            run, number = runs[run_id], numbers[run_id]
+            grade = (
+                "" if LISTS_NO_GRADE in wrong or (ungraded and run_id == newest) else run["grade"]
+            )
+            forced = [g for g in ("pass", "fail") if regraded(number, g) in wrong]
+            grade = forced[0] if forced else grade
+            shown = {"namespace": namespace, "run_id": run_id, "status": run["status"]}
+            shown.update(grade=grade, grade_source=run["grade_source"] if grade else "")
+            return {
+                **shown,
+                "graded_at": "",
+                "duration_ms": 0,
+                "reported": key in run["memories_used"],
+            }
+
+        def element(found: dict[str, Any]) -> dict[str, Any]:
+            # The runs served the revision most recently first.
+            held = [listed(run_id) for run_id in reversed(found["runs"])]
+            grades = {
+                name: sum(1 for run in held if run["grade"] == name) for name in ("pass", "fail")
+            }
+            grades["ungraded"] = len(held) - sum(grades.values())
+            reports = found["reports"]
+            closed = sum(1 for report in reports if report["state"] in ("resolved", "dismissed"))
+            ids = [report["report_id"] for report in reports]
+            resolved = [
+                report["report_id"]
+                for report in reversed(list(self.state["reports"].values()))
+                if report["resolution_revision"]
+                and int(report["resolution_revision"]) in found["versions"]
+            ]
+            shown: dict[str, Any] = {"versions": [str(v) for v in sorted(found["versions"])]}
+            shown.update(comparable=True, revision_recorded=True, runs=len(held))
+            shown.update(runs_readable=len(held), grades=grades, runs_listed=held)
+            counted = {"open": len(reports) - closed, "closed": closed, "ids": ids}
+            shown.update(reports=counted if admin else None)
+            shown.update(resolved_reports=resolved if admin else None)
+            return shown
+
+        answer: dict[str, Any] = {"found": bool(revisions), "kind": "memory", "key": key}
+        answer.update(report=None, reason="", revisions=[element(found) for found in revisions])
+        answer.update(revisions_total=len(revisions), truncated=False, reports_truncated=False)
+        answer.update(reports_on_other_revisions=other if admin else None, statement="")
+        return 200, answer
+
     def on_run_grade(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         run = self.state["runs"][body["run_id"]]
         self.audited("run.grade", who, call)
@@ -1575,14 +1821,54 @@ class ScriptedLoom:
         run.update(grade=body["grade"], grade_source=body["source"])
         return 200, {"graded": 1, "skipped_active": 0}
 
+    def audit_row(
+        self,
+        event_type: str,
+        namespace: str,
+        by: str,
+        request_id: str | None = None,
+        **subject: Any,
+    ) -> dict[str, Any]:
+        """Add one audit row, for the request that is being answered unless one is
+        named. Its time is the wall clock's, which the example's `since` is taken from,
+        and never that of an earlier row."""
+        rows = self.state["audit"]
+        at = datetime.now(UTC).replace(microsecond=0)
+        at = max(at, datetime.fromisoformat(rows[-1]["ts"]) + AUDIT_TICK) if rows else at
+        request = self.calls[-1]["request_id"] if request_id is None else request_id
+        row = {"ts": at.isoformat(), "event_type": event_type, "namespace": namespace}
+        row.update(actor=by, subject=json.dumps(subject), request_id=request)
+        rows.append(row)
+        return row
+
     def audited(self, event_type: str, who: Any, call: Any) -> None:
-        row = {"namespace": call["body"]["namespace"], "event_type": event_type}
-        self.state["audit"].append({**row, "request_id": call["request_id"], "actor": who["sub"]})
+        """The row of an audited op, which names the caller by its bare subject."""
+        self.audit_row(event_type, call["body"]["namespace"], who["sub"])
 
     def on_audit_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        scope = (body["namespace"], body["event_type"])
-        rows = [r for r in self.state["audit"] if (r["namespace"], r["event_type"]) == scope]
-        return 200, {"rows": rows}
+        """One page of the namespace's audit rows, newest first: those of the event
+        type, of the actors and from the instant the body names, after the place its
+        cursor holds. A server that does not know `actor` serves the page unfiltered
+        and names the field in `ignored_args`."""
+        knows = "audit.list does not know actor" not in self.wrong
+        since = datetime.fromisoformat(body["since"]) if body.get("since") else None
+        rows = []
+        for row in reversed(self.state["audit"]):
+            if row["namespace"] != body["namespace"]:
+                continue
+            if body.get("event_type") and row["event_type"] != body["event_type"]:
+                continue
+            if knows and body.get("actor") is not None and row["actor"] not in body["actor"]:
+                continue
+            if since is None or datetime.fromisoformat(row["ts"]) >= since:
+                rows.append(row)
+        start = int(body.get("cursor") or 0)
+        end = start + min(int(body.get("limit") or 50), self.audit_page)
+        page: dict[str, Any] = {"rows": rows[start:end]}
+        page["next_cursor"] = str(end) if end < len(rows) else None
+        if "actor" in body and not knows:
+            page["ignored_args"] = ["actor"]
+        return 200, page
 
     def on_erasure_request(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         namespace = body["scope_value"]
@@ -1633,6 +1919,50 @@ def scripted_server(
     client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(loom))
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return loom
+
+
+@contextlib.contextmanager
+def loopback(loom: ScriptedLoom) -> Iterator[str]:
+    """Serve `loom` on 127.0.0.1 at a free port for the length of a test and yield the
+    address, so a child process reads the same scripted state the example's in-process
+    client does. One request is answered at a time, and a call that arrived here is in
+    `calls` with `front: "loopback"`: the example's own calls carry no such mark."""
+    answering = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def answer(self) -> None:
+            body = self.rfile.read(int(self.headers.get("content-length") or 0))
+            url = f"http://{self.headers['host']}{self.path}"
+            request = httpx.Request(self.command, url, headers=dict(self.headers), content=body)
+            with answering:
+                held = len(loom.calls)
+                response = loom(request)
+                for call in loom.calls[held:]:
+                    call["front"] = "loopback"
+            self.send_response(response.status_code)
+            for name in ("content-type", "x-request-id", "retry-after"):
+                if name in response.headers:
+                    self.send_header(name, response.headers[name])
+            self.send_header("Content-Length", str(len(response.content)))
+            self.end_headers()
+            self.wfile.write(response.content)
+
+        do_GET = do_POST = answer
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        serving.join()
 
 
 def recorded_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:

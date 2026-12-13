@@ -1,6 +1,8 @@
-// Date / value formatters shared across views.
+// Date / value formatters shared across views. The shell imports none of them, so they load
+// with the first view: what the shell reads is in lib/chTime.ts, lib/errors.ts and
+// lib/grantSubject.ts.
 
-import { ApiError } from "./errors";
+import { parseChTime } from "./chTime";
 
 // One formatter per shape, built once. Each `toLocale*String` call constructs an
 // Intl.DateTimeFormat; a page of a hundred cards built a hundred (44 ms of main thread at
@@ -59,20 +61,6 @@ export function dayLabel(time: string): string {
   return date;
 }
 
-/** A ClickHouse time ("YYYY-MM-DD hh:mm:ss[.fff…]", no zone, so UTC) or an ISO time, as a
- *  Date; null for nothing or anything that is not a time. */
-export function parseChTime(s: string | null | undefined): Date | null {
-  if (!s) return null;
-  let t = s.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) t += "T00:00:00";
-  t = t.replace(/^(\d{4}-\d{2}-\d{2}) (\d)/, "$1T$2");
-  // DateTime64(6|9): Date reads three fraction digits at most.
-  t = t.replace(/(\.\d{3})\d+/, "$1");
-  // No zone: UTC.
-  const d = new Date(/[+-]\d{2}:?\d{2}$|Z$/.test(t) ? t : t + "Z");
-  return isNaN(d.getTime()) ? null : d;
-}
-
 /** The whole days left of the 14-day grace window for a memory deleted at `tombstonedAt`, a
  *  ClickHouse time and so UTC; null for no time or one that does not parse. */
 export function daysLeftToRestore(tombstonedAt: string | null | undefined, now = Date.now()): number | null {
@@ -81,6 +69,13 @@ export function daysLeftToRestore(tombstonedAt: string | null | undefined, now =
   // A deletion stamped a moment ahead of this browser's clock is still day one.
   const age = Math.max(0, now - deleted.getTime());
   return Math.max(0, 14 - Math.floor(age / (24 * 3600 * 1000)));
+}
+
+/** The hours a window that ends now spans to reach back to `time`: its whole hours ago and
+ *  the hour under way; 1 for a time to come or one that does not parse. */
+export function hoursSince(time: string | null | undefined, now = Date.now()): number {
+  const t = parseChTime(time);
+  return t ? Math.max(1, Math.ceil((now - t.getTime()) / 3_600_000) + 1) : 1;
 }
 
 /** "13 days left to restore", or "in grace window" when the time is unknown. */
@@ -190,16 +185,15 @@ export function previewValue(v: unknown, max = 320): string {
   }
 }
 
-/** The request id to print under an error for support, or "" when the
- *  failure carried none (a network error, a non-ApiError throw). */
-export function errorRequestId(err: unknown): string {
-  return err instanceof ApiError ? err.requestId : "";
-}
-
 export function timeOfDay(time: string): string {
   const d = parseChTime(time);
   if (!d) return "";
   return fmt("time", { hour: "2-digit", minute: "2-digit" }).format(d);
+}
+
+/** A Unix time in seconds as the hour and minute of the person's own clock. */
+export function clockTime(seconds: number): string {
+  return fmt("clock", { hour: "numeric", minute: "2-digit" }).format(seconds * 1000);
 }
 
 /** Map agent sentinels to human-readable labels. `*` is the wildcard
@@ -219,30 +213,11 @@ export const SENTINEL_AGENTS = new Set(["*", "-"]);
 /** The agent the dashboard's own writes carry; a memory from any other agent is an agent's. */
 export const DASHBOARD_AGENT = "loom-ui";
 
-/** Service-account subjects are minted as `sa:<client>-<6 hex>` (see
- *  server/identity/app/me_service_accounts.py). Nobody should read that string on a card:
- *  `sa:reporter-a1b2c3` → "Reporter bot". Human subjects (emails, the self-signup
- *  `personal-*` form) come back unchanged. */
-export function isServiceSubject(subject: string | null | undefined): boolean {
-  return !!subject && subject.startsWith("sa:");
-}
-
 /** A namespace `kind` the server marks as a bench / QA corpus rather than
  *  a person's memory namespace. Only the kinds the server sends
  *  (`NamespaceInfo.kind`); an absent kind is not a system namespace. */
 export function isSystemKind(kind: string | null | undefined): boolean {
   return kind === "qa" || kind === "bench";
-}
-
-export function displaySubject(subject: string | null | undefined): string {
-  if (!subject) return "—";
-  if (!isServiceSubject(subject)) return subject;
-  const name = subject.slice("sa:".length).replace(/-[0-9a-f]{6,}$/i, "");
-  const words = name
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
-  return words.length ? `${words.join(" ")} bot` : "Service account";
 }
 
 /** A byte count in B / KB / MB, one decimal above a kilobyte. */

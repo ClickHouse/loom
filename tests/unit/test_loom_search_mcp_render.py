@@ -5,7 +5,7 @@ the same question (namespace, fan-out set, clamped options).
 
 Regenerate the fixture only when the rendering is meant to change:
 
-    python -m tests.unit.test_loom_search_mcp_render --write
+    LOOM_UPDATE_SEARCH_ANSWERS=1 pytest tests/unit/test_loom_search_mcp_render.py -k test_every_scenario_answers_as_recorded
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import sys
-from datetime import datetime
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +28,12 @@ from server.operations.base import Role
 from tests.unit.test_mcp_lean_results import PAYLOAD as _SEARCH
 
 FIXTURE = Path(__file__).with_name("fixtures") / "loom_search_mcp_answers.json"
+# What a failed comparison ends with: the one command that rewrites the fixture.
+_REWRITE = (
+    "differs from the recorded answers; for an intended change, rewrite them with "
+    "LOOM_UPDATE_SEARCH_ANSWERS=1 pytest tests/unit/test_loom_search_mcp_render.py "
+    "-k test_every_scenario_answers_as_recorded"
+)
 ORG = "acme"
 # The request id every call of the harness is bound to.
 REQUEST_ID = "5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e"
@@ -51,24 +57,45 @@ _PROFILE = {
         {"label": "home_city", "value": "Lives in\nBerlin", "namespace": "alice", "score": 0.7}
     ]
 }
-_CONVERSATIONS = {
-    "results": [
-        {
-            "thread_id": "4ab6",
-            "msg_id": "8a46",
-            "role": "user",
-            "content": "which location\nare you on?",
-            "ts": datetime(2026, 7, 14, 11, 7, 12),
-            "namespace": "alice",
-        },
-        {
-            "thread_id": "9c01",
-            "content_excerpt": "the other thread",
-            "created_at": datetime(2026, 7, 15, 8, 0, 0),
-            "namespace": "team",
-        },
-    ]
-}
+
+
+def _conversations() -> dict[str, Any]:
+    """The conversation section as the fan-out serves it: a turn of the addressed
+    namespace `alice`, and a teammate's turn kept for memories in `team`."""
+    from server.knowledge.api.models_conversations import (
+        ConversationSearchOutput,
+        _ConversationHit,
+    )
+    from server.memory.app.loom_search.fanout import _conversations_section
+
+    found = ConversationSearchOutput(
+        hits=[
+            _ConversationHit(
+                ref="session:4ab6#3",
+                thread_id="4ab6",
+                msg_id="8a46",
+                said="user",
+                ts=datetime(2026, 7, 14, 11, 7, 12, tzinfo=UTC),
+                title="Where to go",
+                content_excerpt="which location are you on?",
+                match="both",
+            ),
+            _ConversationHit(
+                ref="session:9c01#1",
+                thread_id="9c01",
+                said="assistant",
+                ts=datetime(2026, 7, 15, 8, 0, 0, tzinfo=UTC),
+                by="bob",
+                content_excerpt="the other thread",
+                namespace="team",
+                source="evidence",
+                match="lexical",
+            ),
+        ]
+    )
+    return _conversations_section(found)
+
+
 _TRACKER = {
     "verdict": "duplicate_of",
     "namespaces": ["qa-acme"],
@@ -195,7 +222,7 @@ def _payload(kind: str) -> dict[str, Any]:
         "memory": copy.deepcopy(_SEARCH["memory"]),
         "knowledge": copy.deepcopy(_KNOWLEDGE),
         "profile": copy.deepcopy(_PROFILE),
-        "conversations": copy.deepcopy(_CONVERSATIONS),
+        "conversations": _conversations(),
     }
     if kind == "empty":
         return {
@@ -405,13 +432,16 @@ def _record(harness: Any) -> dict[str, Any]:
 
 
 def test_every_scenario_answers_as_recorded(harness: Any) -> None:
-    recorded = json.loads(FIXTURE.read_text(encoding="utf-8"))
     got = _record(harness)
-    assert sorted(got) == sorted(recorded)
+    if os.environ.get("LOOM_UPDATE_SEARCH_ANSWERS") == "1":
+        FIXTURE.parent.mkdir(exist_ok=True)
+        FIXTURE.write_text(json.dumps(got, indent=1) + "\n", encoding="utf-8")
+    recorded = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert sorted(got) == sorted(recorded), f"the scenario list {_REWRITE}"
     for name in recorded:
         assert json.dumps(got[name], sort_keys=False) == json.dumps(
             recorded[name], sort_keys=False
-        ), name
+        ), f"{name} {_REWRITE}"
 
 
 def test_a_hit_whose_code_changed_names_its_state_and_commit_on_both_channels(
@@ -1061,9 +1091,70 @@ def test_a_hundred_mixed_results_show_an_id_only_where_nothing_was_found() -> No
     assert 20 < shown < 80
 
 
-if __name__ == "__main__" and "--write" in sys.argv:
-    mp = pytest.MonkeyPatch()
-    FIXTURE.parent.mkdir(exist_ok=True)
-    FIXTURE.write_text(json.dumps(_record(_make_harness(mp)), indent=1) + "\n", encoding="utf-8")
-    mp.undo()
-    print(f"wrote {FIXTURE}")
+def _marked_hits(*, teammate: bool = True) -> list[Any]:
+    """Two out-of-date hits: a teammate's (its flag names the writer; its code changed
+    too) and the caller's own."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.domain.event_refs import EventFlag
+
+    def hit(key: str, text: str, flag: dict[str, Any], **fields: Any) -> Any:
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=0.2,
+            similarity=0.8,
+            created_at="2026-03-02T10:00:00",
+            event=EventFlag.model_validate({"cue": "in_progress", **flag}),
+            **fields,
+        )
+
+    theirs = hit(
+        "auth",
+        "Auth refactor waits on PR #12.",
+        {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z"}
+        | {"writer": "human:ana"},
+        code_state="changed",
+        code_changed_since="c0ffee" * 6,
+    )
+    mine = hit(
+        "login",
+        "Login is flaky until issue #7 is fixed.",
+        {"ref": "#7", "kind": "issue", "state": "closed", "at": "2026-12-08T10:00:00Z"},
+    )
+    return [theirs, mine] if teammate else [mine]
+
+
+def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a teammate's out-of-date hit reads as the caller's to fix: with sign-in
+    its plain line names its writer before the label, and the legend says a line with
+    `by=` is a teammate's. The caller's own marked hit prints neither, and the line of an
+    out-of-date hit prints no code note beside its label."""
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.domain import served_label
+    from server.settings import settings
+    from server.transport.mcp_tools import search_answer
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+
+    def lines(hits: list[Any]) -> tuple[list[str], dict[str, Any]]:
+        memory = MemorySearchOutput(results=hits, embedding_model="test").model_dump()
+        payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+        out = search_answer(payload, {"query": "q"}, "team", "")
+        return out["content"][0]["text"].split("Memory hits:\n")[1].splitlines(), out
+
+    shown, out = lines(_marked_hits())
+    assert shown == [
+        code_change.compared(["changed"]),
+        f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}.",
+        "  - [auth] (ns=-) by=human:ana (out of date: PR #12 merged 2026-12-09)"
+        " Auth refactor waits on PR #12.",
+        "  - [login] (ns=-) (out of date: issue #7 closed 2026-12-08)"
+        " Login is flaky until issue #7 is fixed.",
+    ]
+    theirs, mine = out["structuredContent"]["memory"]["results"]
+    assert theirs["event"]["writer"] == "human:ana" and "writer" not in mine["event"]
+    # a reply holding only the caller's own marked hit has no clause
+    shown, _ = lines(_marked_hits(teammate=False))
+    assert shown[0] == f"{served_label.OUT_OF_DATE_PART}."

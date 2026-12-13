@@ -13,6 +13,10 @@ term) pairs than the cache keeps sums them in ClickHouse and stores none.
 Tokenisation here must match the views: lower-cased `splitByNonAlpha` runs,
 digits included, of at least `bm25.MIN_TERM_LEN` bytes.
 
+The same read says which namespaces the lexical leg ranks from postings
+(`postings_namespaces`): beside each namespace's corpus size it counts the live chunks
+that carry a vector and the chunk rows of `loom.chunk_terms`, and keeps both as long.
+
 Session search reads its own statistics, `loom.session_term_freq` (`session_stats`): per
 namespace, corpus (recorded conversations, kept evidence) and month, a term's document
 frequency and the corpus size and summed length, keyed by the term's hash. Each
@@ -21,15 +25,25 @@ frequency and the corpus size and summed length, keyed by the term's hash. Each
 
 from __future__ import annotations
 
+import logging
 import time
-from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from server.core import bm25
+from server.core.error_summary import error_summary
+from server.core.logging_config import log_value
+from server.core.repo_base import _Reads
+from server.core.ttl_cache import TtlCache
+from server.core.vectors.index import state as index_state
+from server.knowledge.domain import chunk_terms as postings
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import chunk_terms
 from server.observability import degradations
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 
 class _StatsClient(Protocol):
@@ -43,25 +57,37 @@ class _StatsClient(Protocol):
 
 
 MIN_TOKEN_LEN = bm25.MIN_TERM_LEN
-# (org, namespace, embedding model) -> (read at, N, average length)
-_CORPUS_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int, float]] = OrderedDict()
+
+
+class _Corpus(NamedTuple):
+    """What one read found of a namespace's live chunks with text under one model."""
+
+    read_at: float
+    n: int
+    avgdl: float
+    # Those of them that carry a vector: the chunks a search can return.
+    rankable: int
+    # The namespace's chunk rows in `loom.chunk_terms` of versions that are not retired.
+    chunk_rows: int
+
+
+# Each entry is kept the TTL read at its put; the setting is live, so a reader checks the
+# age too, on the wall clock the entry was read at.
+# (org, namespace, embedding model) -> what one read found
+_CORPUS_CACHE: TtlCache[tuple[str, str, str], _Corpus] = TtlCache(
+    lambda: settings.knowledge_bm25_corpus_ttl_s, name="knowledge.bm25_corpus", maxsize=50_000
+)
 # (org, namespace, term) -> (read at, document frequency)
-_DF_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int]] = OrderedDict()
+_DF_CACHE: TtlCache[tuple[str, str, str], tuple[float, int]] = TtlCache(
+    lambda: settings.knowledge_bm25_corpus_ttl_s, name="knowledge.bm25_df", maxsize=50_000
+)
 # (org, namespace, corpora, first month, term) -> (read at, df, rows, dl_sum); the term ''
 # is the corpus row, whose df is the number of turns
-_SESSION_CACHE: OrderedDict[tuple[str, ...], tuple[float, int, int, int]] = OrderedDict()
-# Entries each cache keeps; the oldest go past this many.
-_CACHE_MAX = 50_000  # not a setting: an in-process cache's memory bound
+_SESSION_CACHE: TtlCache[tuple[str, ...], tuple[float, int, int, int]] = TtlCache(
+    lambda: settings.knowledge_bm25_corpus_ttl_s, name="knowledge.bm25_sessions", maxsize=50_000
+)
 # Characters of a term a frequency key holds, at most; a longer term is read on each search.
 _CACHED_TERM_CHARS = 64  # not a setting: bounds the bytes one cache key holds
-
-
-def _remember[K: tuple[str, ...], V](cache: OrderedDict[K, V], key: K, value: V) -> None:
-    """Store `value` as the cache's newest entry and drop the oldest past the bound."""
-    cache[key] = value
-    cache.move_to_end(key)
-    while len(cache) > _CACHE_MAX:
-        cache.popitem(last=False)
 
 
 def tokenize(text: str) -> list[str]:
@@ -78,36 +104,110 @@ async def corpus_stats(
     avgdl is the mean of the stored `doc_len`, the words of the split the lexical leg
     counts tf and dl in. A namespace with no chunk is not cached, so the search after
     its first upload reads it again."""
+    stats = await _corpus(ch, org=org, namespaces=namespaces, embedding_model=embedding_model)
+    n = sum(found.n for found in stats.values())
+    words = sum(found.n * found.avgdl for found in stats.values())
+    return n, (words / n if n else 0.0)
+
+
+# One row per namespace that holds a live chunk with text under the model: the corpus
+# size, the mean stored length, the chunks among them that carry a vector, and the
+# namespace's chunk rows in the postings. One statement, so the two counts a search
+# compares are of one moment: read apart, a document written between them would make
+# the postings look short until the entry expires. The two counts are stated once, in
+# the postings' modules, and a report of the postings reads the same two
+# (`store.chunk_terms.postings`).
+_CORPUS_SQL = (
+    """
+    SELECT namespace, n, avgdl, rankable, chunk_rows
+    FROM (
+        SELECT namespace, count() AS n, toFloat32(avg(doc_len)) AS avgdl,
+            countIf("""
+    + postings.WITH_VECTOR_SQL
+    + """) AS rankable
+        FROM loom.chunks
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+          AND embedding_model = {model:String}
+          AND """
+    + live_chunk_sql(namespaces="nss", model="model")
+    + " AND "
+    + postings.WITH_TEXT_SQL
+    + """
+        GROUP BY namespace
+    ) AS held
+    LEFT JOIN ("""
+    + chunk_terms.CHUNK_ROWS_HELD
+    + """) AS posted USING (namespace)
+    """
+)
+
+
+async def _corpus(
+    ch: _Reads, *, org: str, namespaces: list[str], embedding_model: str
+) -> dict[str, _Corpus]:
+    """What `corpus_stats` sums, by namespace: the kept entries, and one read of the
+    namespaces that have none."""
     now = time.time()
-    stats: dict[str, tuple[int, float]] = {}
+    stats: dict[str, _Corpus] = {}
     missing: list[str] = []
     for ns in namespaces:
         cached = _CORPUS_CACHE.get((org, ns, embedding_model))
-        if cached and now - cached[0] < settings.knowledge_bm25_corpus_ttl_s:
-            stats[ns] = (cached[1], cached[2])
+        if cached and now - cached.read_at < settings.knowledge_bm25_corpus_ttl_s:
+            stats[ns] = cached
         else:
             missing.append(ns)
     if missing:
         rows = await ch.query_all(
-            """
-            SELECT namespace, count() AS n, toFloat32(avg(doc_len)) AS avgdl
-            FROM loom.chunks
-            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-              AND embedding_model = {model:String}
-              AND """
-            + live_chunk_sql(namespaces="nss", model="model")
-            + """ AND content != ''
-            GROUP BY namespace
-            """,
-            params={"org": org, "nss": missing, "model": embedding_model},
+            _CORPUS_SQL, params={"org": org, "nss": missing, "model": embedding_model}
         )
         for r in rows:
             ns = str(r["namespace"])
-            stats[ns] = (int(r["n"] or 0), float(r["avgdl"] or 0.0))
-            _remember(_CORPUS_CACHE, (org, ns, embedding_model), (now, *stats[ns]))
-    n = sum(count for count, _ in stats.values())
-    words = sum(count * avgdl for count, avgdl in stats.values())
-    return n, (words / n if n else 0.0)
+            stats[ns] = _Corpus(
+                now,
+                int(r["n"] or 0),
+                float(r["avgdl"] or 0.0),
+                int(r.get("rankable") or 0),
+                int(r.get("chunk_rows") or 0),
+            )
+            _CORPUS_CACHE.put((org, ns, embedding_model), stats[ns])
+    return stats
+
+
+async def postings_namespaces(
+    ch: _Reads, *, org: str, namespaces: list[str], embedding_model: str
+) -> frozenset[str]:
+    """The namespaces of `namespaces` the lexical leg ranks from postings: those whose
+    `terms` row says `complete` in the org's kept state (`index_state.slot_values`) and
+    whose chunk rows of versions that are not retired are not fewer than their live
+    chunks that carry a vector, both as the corpus read counted them. The rule is the
+    postings domain's (`text_ranking_reason`), which a report of the postings applies
+    too; the counts are read only of the namespaces the state does not rule out.
+    Fail closed: a state or a count that cannot be read names no namespace, and a
+    namespace this does not name ranks from its text."""
+    values = await index_state.slot_values(DOCUMENT_INDEX, org)
+    if values is None:
+        return frozenset()
+    states = {ns: values.get((ns, postings.TERMS), "") for ns in namespaces}
+    asked = [ns for ns, state in states.items() if postings.text_ranking_reason(state) is None]
+    if not asked:
+        return frozenset()
+    try:
+        stats = await _corpus(ch, org=org, namespaces=asked, embedding_model=embedding_model)
+    except Exception as e:  # noqa: BLE001 — unread counts rank from text, they must not fail the search
+        log.warning(
+            "chunks of org %s not counted; its lexical leg ranks from text: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        return frozenset()
+    return frozenset(
+        ns
+        for ns, found in stats.items()
+        if postings.text_ranking_reason(
+            states[ns], rankable=found.rankable, chunk_rows=found.chunk_rows
+        )
+        is None
+    )
 
 
 async def idfs_for(
@@ -121,7 +221,7 @@ async def idfs_for(
     more (namespace, term) pairs than the cache keeps would evict its own entries: its
     frequencies are summed in ClickHouse, one row a term, and none is stored."""
     terms = list(dict.fromkeys(tokens))
-    if len(namespaces) * len(terms) > _CACHE_MAX:
+    if len(namespaces) * len(terms) > _DF_CACHE.maxsize:
         rows = await ch.query_all(
             """
             SELECT term, sum(df) AS df
@@ -163,7 +263,7 @@ async def idfs_for(
             for term in missing_terms:
                 dfs[ns, term] = read.get((ns, term), 0)
                 if len(term) <= _CACHED_TERM_CHARS:
-                    _remember(_DF_CACHE, (org, ns, term), (now, dfs[ns, term]))
+                    _DF_CACHE.put((org, ns, term), (now, dfs[ns, term]))
     return [bm25.idf(sum(dfs[ns, t] for ns in namespaces), n_docs) for t in tokens]
 
 
@@ -306,12 +406,12 @@ async def _session_stats(
             )
             for r in rows
         }
-        keep = len(missing_nss) * len(missing_terms) <= _CACHE_MAX
+        keep = len(missing_nss) * len(missing_terms) <= _SESSION_CACHE.maxsize
         for ns in missing_nss:
             for term in missing_terms:
                 found[ns, term] = read.get((ns, term), (0, 0, 0))
                 if keep and len(term) <= _CACHED_TERM_CHARS:
-                    _remember(_SESSION_CACHE, key(ns, term), (now, *found[ns, term]))
+                    _SESSION_CACHE.put(key(ns, term), (now, *found[ns, term]))
     turns = sum(found[ns, ""][1] for ns in namespaces)
     length = sum(found[ns, ""][2] for ns in namespaces)
     return SessionStats(
@@ -344,6 +444,7 @@ __all__: list[str] = [
     "corpus_stats",
     "idfs_for",
     "lexical_stats",
+    "postings_namespaces",
     "rarest",
     "reset_cache",
     "session_stats",

@@ -23,11 +23,17 @@ DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a doc
 # What made a directory row: org.create, the backfill of an org placed before the
 # directory, the cell's configuration, or a verified self-service sign-up.
 OrgOrigin = Literal["admin", "backfill", "config", "self_service"]
-# The states this build writes: a create, backfill and the configuration write `active`,
+# The states org.update writes: a create, backfill and the configuration write `active`,
 # and only org.update moves an org between the two. With a router, the release before this
 # one already refuses every state but `active` (docs/architecture/rolling-upgrades.md, rule
 # 3); with none, `local_orgs.update` waits for every replica to refuse it.
 OrgState = Literal["active", "suspended"]
+# The states of a deletion, which no write undoes: org.delete moves a suspended org to
+# `deleting`, and the org_delete job to `deleted` once nothing of it is left. Both refuse
+# the org as `suspended` does, in this build and the one before it.
+DELETING = "deleting"
+DELETED = "deleted"
+RETIRED = (DELETING, DELETED)
 
 
 def reserved(extra: Iterable[str] = ()) -> frozenset[str]:

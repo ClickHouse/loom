@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core.paths import MIGRATIONS_DIR
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -65,11 +66,19 @@ def _server_now(ch_client: Any) -> datetime:
 
 
 def _spend(ch_client: Any, db: str, ns: str, *, op: str = "", uid: str = "") -> tuple:
+    """(spent, `op`'s spend, `uid`'s spend) of `ns`, read by the cost caps' statement."""
     from server.observability.budget import spend_sql
 
-    sql = _private(spend_sql("org = {org:String} AND namespace = {ns:String}"), db)
-    rows = ch_client.query(sql, parameters={"org": "o", "ns": ns, "op": op, "uid": uid}).result_rows
-    return tuple(float(v) for v in rows[0][2:]) if rows else (0.0, 0.0, 0.0)
+    sql = _private(spend_sql(with_users=True), db)
+    params = {"pairs": [("o", ns)], "users": True}
+    spent = own = user = 0.0
+    for r in ch_client.query(sql, parameters=params).named_results():
+        if r["scope"] in ("n", "t"):
+            spent += r["spent"]
+            own += r["spent"] if r["operation"] == op else 0.0
+        if r["scope"] in ("u", "t") and uid and r["user_id"] == uid:
+            user += r["spent"]
+    return spent, own, user
 
 
 def _raw(ch_client: Any, db: str, ns: str, *, op: str = "", uid: str = "") -> tuple:
@@ -206,6 +215,7 @@ def test_the_migration_runs_again_as_a_no_op(ch_client: Any) -> None:
 
 @pytest.fixture
 async def ch() -> AsyncIterator[Any]:
+    """The server's client, which the budget reads use."""
     from server.core.ch import get_client
 
     client = get_client()
@@ -289,3 +299,34 @@ async def test_a_user_erasure_removes_the_users_rollup_rows_and_keeps_the_namesp
     # an `<erased>` u row, so u == 0 shows it folded under alice and the step removed it.
     assert _user_rows(ch_client, org, "u") == 0
     assert _user_rows(ch_client, org, "n") == 2
+
+
+@pytest.mark.asyncio
+async def test_another_processs_spend_refuses_once_the_entry_is_read_again(
+    ch_client: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A paid row written straight into the ledger, as another process's spend, pushes
+    the namespace over its cap: this process admits from its entry until it reads the
+    namespace again, within the 2 s TTL plus a background read."""
+    from server.observability import budget
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "budget_spend_cache_seconds", 2.0)
+    org = unique_org("spend-cache")
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, "n", 1.0]],
+        column_names=["org", "namespace", "daily_cost_cap_usd"],
+    )
+    now = _server_now(ch_client)
+    _insert(ch_client, "loom.agent_events", [(now, now, org, "n", "alice", "memory.ask", 0.5)])
+    assert await budget.namespace_over_cap(org, "n") is False
+    _insert(ch_client, "loom.agent_events", [(now, now, org, "n", "-", "code.ask", 0.75)])
+    assert await budget.namespace_over_cap(org, "n") is False  # this process's entry
+    await eventually(
+        lambda: budget.namespace_over_cap(org, "n"),
+        # The TTL, the background read's gathering second, and a generous read allowance.
+        max_wait=settings.budget_spend_cache_seconds + budget._GATHER_S + 10,
+        interval=0.2,
+        description="the other process's spend refuses",
+    )

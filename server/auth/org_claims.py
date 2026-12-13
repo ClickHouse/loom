@@ -26,7 +26,7 @@ from fastapi.responses import Response
 
 from server.auth import local_orgs, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.core import org_admins, org_names
+from server.core import org_admins, org_names, write_deadline
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -87,6 +87,10 @@ class OrgDirectory(Protocol):
     ) -> dict[str, Any]: ...
 
     async def claimed(self, name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]: ...
+
+    async def delete(
+        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+    ) -> dict[str, Any]: ...
 
     async def list_rows(
         self,
@@ -161,6 +165,18 @@ class _Router:
             "owner_claim_sha256": claim_hash.hex(),
         }
         return await ask_directory(name, "org claim", "POST", "/claimed", json=body)
+
+    async def delete(
+        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+    ) -> dict[str, Any]:
+        body = {
+            "name": name,
+            "actor": actor,
+            "grace_s": grace_s,
+            "immediate": immediate,
+            "reason": reason,
+        }
+        return await ask_directory(name, "org delete", "POST", "/delete", json=body)
 
     async def list_rows(
         self,
@@ -315,6 +331,7 @@ async def _form(request: Request) -> dict[str, str]:
 async def _not_held(org: str) -> Response | None:
     """The page that refuses `org` when this cell does not hold it, else None. No
     principal: nothing is placed."""
+    write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.ensure_held(org, None)
     except WrongCellError:

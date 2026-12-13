@@ -112,6 +112,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "knowledge.corrections.checkpoint",
             "knowledge.corrections.close",
             "knowledge.corrections.open",
+            # the Library searches its documents with knowledge.search
+            "knowledge.grep",
             "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -129,11 +131,15 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.link",
             "memory.outcome_run",
             "memory.outline",
-            "memory.recall",
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
             "memory.timeline",
+            # the agent asks the user and answers an offer; `loom memory user-corrections
+            # undecline` reopens one, and the Health page lists and dismisses corrections
+            "memory.user_corrections.accept",
+            "memory.user_corrections.decline",
+            "memory.user_corrections.undecline",
             "memory_schema.propose",
             "mentor.guide",
             "namespace.search_categories",
@@ -169,11 +175,16 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "code.calibrate",
+            # the code hook checks which files changed since the indexed commit
+            "code.changed_paths",
             "code.coverage.unwatch",
             "code.coverage.watch",
+            "code.hook_events",
             "code.outcome",
             "code.scip_ingest",
             "code.scip_status",
+            # a person undoes their own `loom ingest-transcript` run from the CLI
+            "conversation.undo_import",
             "cost.record_turns",
             "knowledge.bulk_add",
             # an evaluation job records how a suite's cases went
@@ -183,6 +194,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.export_evidence",
             "memory.import_evidence",
             "memory.keys",
+            # an SDK reads raw turns; an agent searches them through loom_search
+            "memory.recall",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
@@ -194,7 +207,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     ),
     # ---- a platform's own administration
     dict.fromkeys(
-        ("org.create", "org.get", "org.list", "org.update"),
+        ("org.create", "org.delete", "org.get", "org.list", "org.update"),
         "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
         "router; a self-hosted dashboard has no org directory to show",
     ),
@@ -309,9 +322,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_resources": (
-            "Experimental source worker setup; the dashboard has no resource picker yet"
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"

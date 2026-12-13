@@ -5,7 +5,8 @@ import { Popover } from "@clickhouse/click-ui/Popover";
 import { Title } from "@clickhouse/click-ui/Title";
 import type { GrantRole } from "../api";
 import { useStore } from "../lib/state";
-import { relativeTime, displaySubject, isServiceSubject } from "../lib/format";
+import { relativeTime } from "../lib/format";
+import { displaySubject, isServiceSubject } from "../lib/grantSubject";
 // 10.5 kB that opens on a click loads on the click.
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 

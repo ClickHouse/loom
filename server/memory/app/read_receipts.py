@@ -241,8 +241,8 @@ def _replicas_can_erase() -> bool:
             _unrecorded,
         )
     else:
-        # The process's own heartbeat reads the list, and waits for a pool slot as a
-        # read does: a read load can close the gate while the store answers.
+        # The process's own heartbeat reads the list, on a connection slot of its own:
+        # the gate closes here when no beat read it inside the live window.
         log.warning(
             "read receipts not written: no recent read of the replica list "
             "(answers not recorded since the process started: %d)",
@@ -330,8 +330,9 @@ def _request_reader(input: Any) -> store.Reader:
     named_to_transport = request_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
-    # The caller names the run, agent, user and session, and JSON can carry a lone
-    # surrogate: an insert cannot encode one, and fails with every row it carries.
+    # A token's claim can hold a lone surrogate (a request that names its run, agent,
+    # user or session with one is refused by the transports): an insert cannot encode
+    # one, and fails with every row it carries.
     return store.Reader(
         org=str(input.org),
         operation=current_operation(),
@@ -415,6 +416,20 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     # read after the search.
     version = int(get("_row_version") or get("version") or 0)
     return Item(MEMORY, *hit_row(hit, namespace), version or None)
+
+
+def cited_versions(keys: Sequence[str], hits: Iterable[Any], namespace: str) -> list[str]:
+    """For each of `keys`, the memory keys an answer cites, the version the answer's
+    receipt records for that row, as decimal text: that of the first hit `hit_item`
+    reads as a row of `namespace` under the key with a version. "0" for a key with no
+    such hit: one cited from a passage of its row, or from a hit of another namespace.
+    `hits` are the search's own models, as for `hit_item`."""
+    versions: dict[str, int] = {}
+    for hit in hits:
+        item = hit_item(hit, namespace)
+        if item is not None and item.namespace == namespace and item.version:
+            versions.setdefault(item.key, item.version)
+    return [str(versions.get(key, 0)) for key in keys]
 
 
 def other_claims(guidance: Any, namespace: str) -> list[Item]:

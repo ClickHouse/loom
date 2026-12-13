@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ import pytest
 from server.knowledge.api.models_knowledge import KnowledgeAddInput
 from server.knowledge.app import writes as kh
 from server.knowledge.store import documents as documents_repo
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 class _Store:
@@ -69,23 +71,23 @@ def _add(uri: str = "doc-a") -> KnowledgeAddInput:
     )
 
 
-def _prior(**over: object) -> SimpleNamespace:
-    row = SimpleNamespace(
-        blob_path="old",
-        blob_size=7,
-        blob_content_type="application/pdf",
-        original_filename="a.pdf",
-        superseded_at=None,
-        blob_erased_at=None,
-        content="an earlier text",  # not the new one: the writer becomes its author
-        user_id="-",  # written by no end user: its original carries to any writer
-        revision=1,
-        version=1,
-        doc_id="d-1",
-    )
-    for k, v in over.items():
-        setattr(row, k, v)
-    return row
+def _prior(**over: object) -> documents_repo.DocumentRow:
+    fields: dict[str, object] = {
+        "org": "o",
+        "namespace": "n",
+        "source_uri": "doc-a",
+        "doc_id": "d-1",
+        "blob_path": "old",
+        "blob_size": 7,
+        "blob_content_type": "application/pdf",
+        "original_filename": "a.pdf",
+        "content": "an earlier text",  # not the new one: the writer becomes its author
+        "user_id": "-",  # written by no end user: its original carries to any writer
+        "revision": 1,
+        "version": 1,
+        "ingested_at": datetime(2026, 1, 1),
+    }
+    return documents_repo.DocumentRow.model_validate({**fields, **over})
 
 
 def test_replacing_bytes_leaves_the_prior_original_to_the_sweep(store) -> None:

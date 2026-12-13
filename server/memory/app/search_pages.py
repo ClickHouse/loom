@@ -72,7 +72,17 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
 
 
 # The hit fields a page derives on every read and never parks.
-_DERIVED = frozenset({"use_guidance", "said_by", "stage"})
+_DERIVED = frozenset(
+    {
+        "use_guidance",
+        "said_by",
+        "stage",
+        "fact_scope",
+        "fact_branch",
+        "fact_scope_label",
+        "fact_scope_ended",
+    }
+)
 
 
 def _parked(hit: Any) -> dict[str, Any]:
@@ -81,7 +91,7 @@ def _parked(hit: Any) -> dict[str, Any]:
     kind, and under the Postgres authority what its check reads (`row_chunk`,
     `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
     serves the page may not know another value. What a later page derives again (the use
-    guidance, `said_by` and `stage`) is not stored."""
+    guidance, `said_by`, `stage` and the scope) is not stored."""
     if not hasattr(hit, "model_dump"):
         return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
     out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))
@@ -96,7 +106,9 @@ def _parked(hit: Any) -> dict[str, Any]:
     if getattr(hit, "_row_version", 0):
         out["row_version"] = int(hit._row_version)
     # The head read may have timed out, so the digest the search row served stands in: a
-    # continuation tells a body replaced at the same revision from the one served.
+    # continuation tells a body replaced at the same revision from the one served. Under
+    # the Postgres authority it is the hash `pg_validation.doc_sha256` sends for the first
+    # page, so a later page's head read drops the document of a commit the authority lost.
     served = hit._guidance_content_sha256
     if not served and hit._row_chunk is None and not hit._chunk_typed:
         served = hit._row_content_sha256

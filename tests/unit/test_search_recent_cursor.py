@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.core import errors
+from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import parse_iso_dt
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.knowledge.app import knowledge_search as ks
@@ -843,7 +844,7 @@ def test_the_digest_is_of_the_filters_in_a_canonical_form() -> None:
     assert ks._cursor_digest(base) == ks._cursor_digest(same)
     assert len(ks._cursor_digest(base)) == 64
     assert ks._cursor_digest(base) != ks._cursor_digest(_input(tags=["a", "b"], since_seconds=60))
-    assert search_cursor.filters_digest({"a": [1, 2]}) != search_cursor.filters_digest({"a": [12]})
+    assert filters_digest({"a": [1, 2]}) != filters_digest({"a": [12]})
     # A position round-trips through the text, whatever its address holds.
     position = (datetime(2024, 3, 9, 9), "n", "docs/é|  #1", 3)
     assert search_cursor.decode(search_cursor.encode(position, DIGEST), DIGEST) == position

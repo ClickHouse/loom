@@ -21,6 +21,7 @@ import pytest
 from server.code.api.models_grep import CodeGrepInput, CodeGrepOutput
 from server.code.api.models_history import CodeSymbolHistoryOutput
 from server.code.api.models_symbol import (
+    CodeCallersInput,
     CodeCallersOutput,
     CodeEdgeWire,
     CodeSymbolOutput,
@@ -1504,12 +1505,15 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         reset()
         refuse.update(at=at, count=0)
         (unread,) = _unread_of_calls(1)
+        control = code_coverage._control_cache
         kept = {
             f"ttl{i}:{key}": entry.value
             for i, cache in enumerate(ttl_cache._CACHES)
+            if cache is not control
             for key, entry in cache._items.items()
         }
-        kept |= {f"control:{k}": v[:2] for k, v in code_coverage._control_cache.items()}
+        # the control's third field is its read's start, which differs between calls
+        kept |= {f"control:{k}": e.value[:2] for k, e in control._items.items()}
         if status._cache["value"] is not None:
             kept["status"] = status._cache["value"]
         if ch_schema_guard._schema_guard["at"] is not None:
@@ -1627,6 +1631,47 @@ def test_the_tested_leg_counts_the_tests_code_coverage_claim_counts(monkeypatch,
     assert claim.tests_total == 15
     assert leg[0]["tested"]["tests"] == claim.tests_total
     assert leg[0]["tested"]["strongest_tier"] == claim.strongest_tier
+
+
+def test_the_callers_leg_names_no_repository_group_it_did_not_search(monkeypatch, real_client):
+    """In a namespace a group holds, code.callers of a definition serving a route names
+    the group it did not search. The callers leg runs no such check: its compact entry
+    carries no cause that would name the group. No facet read goes out on the legs'
+    claim, and the leg's answer keeps the walk's envelope."""
+    from server.code.app import cross_repo
+    from server.code.app.symbol import handle_code_callers
+
+    async def searchable(org: str, ns: str) -> list[str]:
+        return ["orders"]
+
+    route = {"path": _DEF["path"], "facet_kind": "http_route", "name": "GET /v1/foo", "line": 12}
+    driver = real_client(
+        lambda sql: [route] if "FROM loom.code_test_facets" in sql else _resolved_only(sql)
+    )
+    monkeypatch.setattr(cross_repo, "_searchable", searchable)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
+    handlers = lead._ops()
+    model, callers = handlers["code.callers"]
+    answers: list[CodeCallersOutput] = []
+
+    async def recorded(query: CodeCallersInput) -> CodeCallersOutput:
+        answers.append(await callers(query))
+        return answers[-1]
+
+    monkeypatch.setattr(lead, "_ops", lambda: {**handlers, "code.callers": (model, recorded)})
+
+    def facet_reads() -> list[str]:
+        return [sql for sql, _lane in driver.seen if "'http_route'" in sql]
+
+    direct = asyncio.run(handle_code_callers(CodeCallersInput(name=_DEF["qualified_name"])))
+    *walk_causes, not_searched = direct.causes
+    assert not_searched == "cross_repo_not_searched:orders" and facet_reads()
+    driver.seen.clear()
+    (leg,) = _unread_of_calls(1, keep=True)
+    (out,) = answers
+    assert out.causes == walk_causes and out.cross_repo is None
+    assert leg[0]["callers"]["epistemic"] == out.epistemic
+    assert facet_reads() == []
 
 
 # ------------------------------------------------------------------ as the caller

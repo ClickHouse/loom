@@ -1,6 +1,6 @@
 ---
 name: loom-memory
-description: "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact to keep, and at the end of a substantial task."
+description: "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact, and when a task ends."
 ---
 
 # loom-memory — write facts a future session can trust
@@ -57,14 +57,24 @@ one of those conventions, update it: "Namespace guide" in `reference.md`.
   `status: duplicate`: leave both rows; a conflict: revise as `next` says.
 - `status: proposed` with `review_required` in `advisories`: the write
   waits for an admin's review and is not recalled until then; do not write
-  it under another key. A fact already there is changed by a correction
-  (`knowledge.corrections.open` via `loom_op`), which an admin accepts.
+  it under another key. A fact already there is changed by a knowledge
+  correction (`knowledge.corrections.open` via `loom_op`), which an admin
+  accepts. When the user corrects you, fix the work: Loom counts it as a
+  user correction and offers a pin once it repeats.
 - `abstain` and `below_threshold` are answers; `verified: false` or a stale
   `valid_at` means say so; a moved key answers with `canonical_key`.
 - `code_state: changed` means the code the memory is about changed after it
   was written: check the code before relying on it, then `memory.update` it.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
+- To change a document, send the `revision` your `knowledge.get` returned as
+  `expected_revision` (`0` creates only; a document read at `revision` 0 has no
+  number yet: write it once without the field), and the `title`, `tags` and
+  `metadata` it answered: an upsert replaces them. `outcome: conflict` stored
+  nothing: read it again and redo your edit on what it holds now. `unchanged`
+  means it already held your text. An answer without `outcome` came from an
+  older replica that skipped the check: read the document back. The whole loop:
+  "Changing a document someone else may change" in `reference.md`.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
   acting on it, and never rewrite it as decided yourself. The user decides it
   by pinning it.

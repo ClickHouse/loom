@@ -675,7 +675,7 @@ def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
     from server.core import org_quota, pg
 
     org_quota.reset()
-    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     body = {"org": "acme", "unit": "memories", "limit": 50}
     r = client.post("/v1/admin/tenant_quota.set", json=body)
     assert r.status_code == 200 and r.json()["previous"] is None
@@ -700,6 +700,39 @@ def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
     ):
         assert client.post("/v1/admin/tenant_quota.set", json=bad).status_code == 422
     assert len(persisted) == 4
+    org_quota.reset()
+
+
+def test_tenant_quota_set_on_clickhouse_only_refuses_a_memories_or_documents_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse-only deployment holds no memories or documents limit: setting one
+    answers 409 naming the Postgres memory authority and stores nothing, a clear removes the
+    row an earlier build stored, and code_repos is stored and applied as in Postgres
+    mode."""
+    from server.core import org_quota, pg
+    from server.core.errors import PreconditionFailedError
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    for unit in ("memories", "documents"):
+        body = {"org": "a", "unit": unit, "limit": 5}
+        with pytest.raises(PreconditionFailedError) as refused:
+            client.post("/v1/admin/tenant_quota.set", json=body)
+        assert refused.value.status_code == 409
+        assert "Postgres memory authority" in refused.value.message
+    assert persisted == [] and org_quota.own_limit("a", "memories") is None
+    for unit in ("memories", "documents"):
+        # The row an earlier build stored.
+        persisted.append(("tenant.quota", ("a", unit), {"limit": 100}))
+        clear = {"org": "a", "unit": unit, "clear": True}
+        r = client.post("/v1/admin/tenant_quota.set", json=clear)
+        assert r.status_code == 200 and r.json()["previous"] == 100
+        assert persisted[-1] == ("tenant.quota", ("a", unit), None)
+    body = {"org": "a", "unit": "code_repos", "limit": 5}
+    assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
+    assert persisted[-1] == ("tenant.quota", ("a", "code_repos"), {"limit": 5})
+    assert org_quota.limit("a", "code_repos") == 5
     org_quota.reset()
 
 

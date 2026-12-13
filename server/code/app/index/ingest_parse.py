@@ -10,6 +10,10 @@ from typing import Any
 from server.code.app.index.denylist import Denylist, default_denylist
 from server.code.app.index.ingest_stats import error_text
 from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, ran_here
+from server.code.domain.extract.lane_units import (
+    LANE_UNIT_LANGS,  # noqa: F401 -- kept importable here
+)
+from server.code.domain.extract.lane_units import lane_module as _lane_module  # noqa: F401
 from server.code.domain.extract.lang_detect import (
     SHELL,
     detect_by_extension,
@@ -148,7 +152,7 @@ def detect_lang(path: str, source: bytes) -> str:
         # touch.
         lang = reference_lang_for_path(path)
     if not lang:
-        # A text file no parser claims is still chunked and searchable (Kotlin, PHP,
+        # A text file no parser claims is still chunked and searchable (Scala, Dart,
         # `.txt`, `.conf`, …); binaries and oversized files stay out. Outside every
         # extractor stamp.
         from server.code.domain.extract.lang_text import text_lang_for_path
@@ -316,6 +320,30 @@ def _parse_ruby(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
+def _parse_csharp(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_csharp import parse_csharp
+
+    return parse_csharp(path, source)
+
+
+def _parse_kotlin(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_kotlin import parse_kotlin
+
+    return parse_kotlin(path, source)
+
+
+def _parse_swift(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_swift import parse_swift
+
+    return parse_swift(path, source)
+
+
+def _parse_php(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_php import parse_php
+
+    return parse_php(path, source)
+
+
 def _parse_thrift(path: str, source: bytes) -> ParsedFile:
     from server.code.domain.extract.lang_thrift import parse_thrift
 
@@ -468,6 +496,10 @@ _PARSERS = {
     "go": _parse_go,
     "java": _parse_java,
     "ruby": _parse_ruby,
+    "csharp": _parse_csharp,
+    "kotlin": _parse_kotlin,
+    "swift": _parse_swift,
+    "php": _parse_php,
     "vue": _parse_vue,
     "svelte": _parse_svelte,
     "astro": _parse_astro,
@@ -489,6 +521,9 @@ _PARSERS = {
 _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
     {"tla", "tla_config", "flatbuffers", "cmake", "doc"}
 )
+# The languages a parser reads, which `code.coverage` reports at the `fast` tier; a lane joins
+# it by joining `_PARSERS`.
+FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
 
 
 def _shell_islands_on() -> bool:
@@ -519,12 +554,12 @@ def _facets_ride_symbols(
     facets: list[Any] | None = None,
 ) -> bool:
     """Which files carry facet rows: SQL tests, shell files with islands on, host files
-    with host islands on, and any TypeScript / JavaScript or Python file that serves a
-    route or reads the environment; a Python file with a command, a decorator or an
-    async def."""
+    with host islands on, any TypeScript / JavaScript or Python file that serves a route
+    or reads the environment, and a C# or PHP file that serves a route; a Python file
+    with a command, a decorator or an async def."""
     if is_sql or (pf.lang == "shell" and _shell_islands_on()):
         return True
-    if pf.lang in TS_LANGS or pf.lang in ("python", "config"):
+    if pf.lang in TS_LANGS or pf.lang in ("python", "config", "csharp", "php"):
         # A file that serves a route, reads the environment, declares an entry point or
         # is a notebook carries those facts whatever its SQL islands hold
         if any(getattr(f, "kind", "") in _FILE_FACT_KINDS for f in facets or []):
@@ -567,3 +602,14 @@ def _statement_records_on() -> bool:
     from server.settings import settings
 
     return bool(settings.code_sql_statement_records)
+
+
+def fast_tier_langs() -> frozenset[str]:
+    """The languages `code.coverage` reports at the `fast` tier: `FAST_TIER_LANGS`, and SQL
+    while statement records are on, since `parse_sql` then reads every SQL file. It does not
+    add `config` while host islands are on: they read only the host files among the config
+    files (Dockerfile, Makefile, Jenkinsfile, CI YAML), so `config` reports `text_search_only`
+    and its row counts their symbols."""
+    if _statement_records_on():
+        return FAST_TIER_LANGS | {SQL_LANG}
+    return FAST_TIER_LANGS

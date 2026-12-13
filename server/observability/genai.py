@@ -112,6 +112,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "extract_typed",
         "extract_relations",
         "extract_coverage_sweep",
+        # A session capture's user corrections, in a call of their own beside the fact call.
+        "extract_user_corrections",
         "judge_facts",
         # A code-linked memory's claim re-checked against its changed code.
         "code_link_revise",
@@ -161,6 +163,9 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         # The curator's `assist` pass: one repeated question and passages of one shared
         # document that answers it.
         "curator_answer",
+        # The curator's `assist` pass: one reported fact, the report's words and passages
+        # of one shared document on the subject.
+        "curator_correction",
         # `loom decisions extract`: per window of a document, the read of its decisions
         # (decision_extract) and the support check of what was read (decision_support).
         "decision_extract",

@@ -8,9 +8,9 @@ one your tool list does not show (`code.test_gate`, `code.trace`,
 `code.verify`, `code.history`) runs through `loom_op {op, arguments}`.
 
 The index answers for the indexed commit (`as_of`): merged code. Your own
-uncommitted edits are not in it — read or grep those files, and hand the
-diff to `code.impact` / `code.test_gate`, which compute its reach against
-the indexed graph.
+edits and commits since then are not in it — read or grep those files, and
+hand the diff to `code.impact` / `code.test_gate`, which compute its reach
+against the indexed graph.
 
 ## About to reach for a default? Substitute.
 
@@ -45,9 +45,10 @@ that needs no thought. Catch these:
 - `abstain: true` is an answer — the index says "nothing relevant", and its
   precision on that call is measured. Do not retry with synonyms more than
   once; fall back to grep instead.
-- `as_of` on every response names the branch/commit the index reflects. A
-  "not found" for a symbol you *just wrote* is expected staleness, not a
-  tool failure — the index trails the working tree by up to a few minutes.
+- The index holds merged commits, never uncommitted or unpushed work; `as_of`
+  on every response names the branch/commit it reflects. A "not found" for a
+  symbol you *just wrote* is expected, not a tool failure: read your own
+  changes locally.
 - Caller/impact counts are floors, not totals: dynamic dispatch through
   function pointers is invisible to any static tier.
 - An empty `code.impact` / `code.outline` names why in `verdict` (`code.verify`

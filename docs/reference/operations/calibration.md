@@ -38,5 +38,8 @@ Resolve the active calibration for (org, namespace): per-namespace, then cluster
 | `distractor_p90` | `float` | 90th percentile cosine of the distractor pairs, the anchor of `noise_floor` unless a code namespace's abstain cap moved it. |
 | `similar_pairs_n` | `int` | Paraphrase pairs the probe embedded; 0 when `source` is `scalar`. |
 | `distractor_pairs_n` | `int` | Distractor pairs the probe embedded; 0 when `source` is `scalar`. |
+| `instruction_close_threshold` | `float` | Cosine at or above which `memory.instructions_plan` lists a rule as close to a file line instead of adding it: max(`rule_paraphrase_p10`, `rule_distractor_p90` + 0.02); 0 without a probe. |
+| `rule_paraphrase_p10` | `float` | 10th percentile cosine of instruction-file rules against reworded memories of them. |
+| `rule_distractor_p90` | `float` | 90th percentile cosine of two different rules of one instruction file. |
 
 <!-- prettier-ignore-end -->

@@ -32,7 +32,8 @@ from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
-from server.knowledge.app import chunk_writes, document_gate, ingest_run
+from server.knowledge.app import chunk_writes, document_effects, document_gate, source_claims
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
@@ -144,7 +145,7 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
     admission = await document_gate.require(
         org, ns, uri, sha256_document_text(f"{doc.title}\n{doc.content}")
     )
-    async with ingest_run.claim_source(org, ns, uri) as held:
+    async with source_claims.claim_source(org, ns, uri) as held:
         if not held:
             raise BackendUnavailableError(
                 "another write of this source holds it", operation="knowledge.restore"
@@ -200,20 +201,21 @@ async def _write_back(
     # A restored source is live again: refused at the org's limit before any write.
     await org_quota.refuse(org, org_quota.DOCUMENTS, documents_repo.new_source(doc))
     restored_version = documents_repo.version_past(doc.version)
+    row = documents_repo.build_document_row(
+        doc, version=restored_version, superseded_at=None, **dropped
+    )
     await _record(doc, at, restored_version)
     call.recorded = True
     try:
         if versions:
             await chunk_writes.unretire(org, ns, uri, versions, at)
-        # Over the version read under the claim: a text write takes no claim, and one
-        # committed since refuses this restore (under the Postgres authority).
+        # Over the version read under the claim: an older build's text write takes no
+        # claim, and one committed since refuses this restore (under the Postgres
+        # authority).
         await documents_repo.insert_one(
-            documents_repo.build_document_row(
-                doc, version=restored_version, superseded_at=None, **dropped
-            ),
+            row,
             admission=admission,
             over=doc.version,
-            sources_added=documents_repo.new_source(doc),
         )
         live = await chunks_repo.count_active_for_doc(org, ns, uri)
         # An erasure registered while this ran may have passed the rows already.
@@ -234,6 +236,10 @@ async def _write_back(
         if covering:  # the erasure may have passed the index rows this restore filled
             await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
+    # Only once the restore stands: one taken back leaves the delete's records in place.
+    await document_effects.after_publish(
+        WriteContext.stored(row, route="knowledge.restore", actor=writer_actor(), prior=doc)
+    )
     return _answer(doc, restored=True, chunks_restored=live, original=original)
 
 
@@ -262,10 +268,7 @@ async def _undo(
     """Take back what this call wrote and retire its ingestions again at the delete's time:
     its row deleted under a purge, else the newest row written back retired."""
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
-    landed = False
     if purge:
-        # A restored head that landed counted as a live source against the org's limit.
-        landed = await documents_repo.head_is_counted(org, ns, uri, restored)
         # Under the Postgres authority the restored head and any delivery of it go first,
         # so no publication brings the row back.
         await documents_repo.drop_committed(org, ns, uri, restored)
@@ -282,16 +285,12 @@ async def _undo(
                     ),
                     admission=NO_NEW_TEXT,
                     over=newest.version,
-                    # Live only when the restored row landed.
-                    sources_added=-documents_repo.live_source(newest),
                 )
             except PublicationPending:
                 pass  # the retired row is committed: the delivery worker publishes it
             except (HeadMoved, DocumentErased):
                 pass  # a later write took the source, or an erasure removed it
     await _relist(doc, ingestions, at)
-    if landed:  # last, once the chunks are retired again
-        await documents_repo.count_off(org, ns, uri, restored)
 
 
 async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None:

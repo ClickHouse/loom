@@ -25,7 +25,7 @@ import { actorName } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 import { checksWords } from "./ProposalChecksCell";
-import { KINDS, kindLabel } from "./SuiteCase";
+import { KINDS, kindLabel } from "../../lib/suiteCaseWords";
 
 /** The cases drawn before Show more. */
 const FIRST_SHOWN = 20;

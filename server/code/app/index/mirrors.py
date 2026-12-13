@@ -48,6 +48,7 @@ from server.code.store import index as code_store
 from server.core import readiness
 from server.core.background import detached_task
 from server.core.ch import set_query_tag
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
@@ -73,6 +74,9 @@ _LISTED = asyncio.Event()
 # (git_dir, namespace) → the PR number the host's ledger-merge sweep continues below.
 _MERGE_BELOW: dict[tuple[str, str], int] = {}
 _TASK: asyncio.Task[None] | None = None
+# git_dir → the branch its HEAD names. Every branch entry of a repository shares the
+# mirror, so one read answers for all of them.
+_DEFAULT_BRANCH: TtlCache[str, str] = TtlCache(600, name="code.mirror_default_branch", maxsize=1024)
 
 
 def _groups(cfgs: list[Any]) -> dict[str, list[Any]]:
@@ -125,6 +129,32 @@ async def present_dir(cfg: Any) -> str:
     history from its mirrors (`LOOM_GIT_HISTORY`), else ''. Never clones: for status
     reads, which fall back to what the leader published."""
     return await dir_on_disk(cfg) if history_enabled() else ""
+
+
+async def default_branch(cfg: Any) -> str:
+    """The remote's default branch as this host's mirror records it: `git clone` names
+    it in the bare clone's HEAD, and a fetch leaves HEAD as it is, so a remote that
+    changes its default branch keeps the old name until the mirror is cloned again. ''
+    without a mirror here, when git fails on it, or with a HEAD that names no branch or a
+    name that is not UTF-8. Cached ten minutes per mirror."""
+    git_dir = await present_dir(cfg)
+    if not git_dir:
+        return ""
+    if (branch := _DEFAULT_BRANCH.get(git_dir)) is None:
+        branch = await _head_branch(git_dir)
+        _DEFAULT_BRANCH.put(git_dir, branch)
+    return branch
+
+
+async def _head_branch(git_dir: str) -> str:
+    # Asked of git, not read from the HEAD file, which a mirror in the reftable format
+    # keeps as a placeholder. Not `--short`: it shortens refs/tags/v1 to v1 as well.
+    try:
+        ref = (await gitrepo.run(git_dir, "symbolic-ref", "--quiet", "HEAD")).strip()
+    except gitrepo.GitError:
+        return ""
+    branch = ref.removeprefix("refs/heads/")
+    return "" if branch == ref or "\ufffd" in branch else branch
 
 
 def _standing_gap(cfg: Any) -> str:

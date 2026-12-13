@@ -43,6 +43,20 @@ const END = "<!-- loom:end -->";
 const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
+/** The header line `loom instructions sync` writes, matched whole and alone
+ *  on its line. A line breaks only at `\n`, as for the sync command's `re.M`
+ *  (the `m` flag also breaks one at `\r`, U+2028 and U+2029). The source
+ *  excludes U+001C-U+001F and U+0085, which only Python's `\s` holds, and
+ *  U+FEFF, which only JavaScript's holds: the sync command's header pattern
+ *  has the same class, so both engines refuse the same sources. Fence-blind,
+ *  as BLOCK_RE is. */
+const SYNC_LINE_RE =
+  /(?<![^\n])<!-- loom-sync: generated from [^\s()\x1c-\x1f\x85\uFEFF]+ \(sha256:[0-9a-f]{12}\);[^\n]*-->[ \t]*\r?(?![^\n])/;
+/** The generated block's last line. */
+const SYNC_END = "<!-- loom-sync: end -->";
+/** The opening the header line and the end line share. */
+const SYNC_PREFIX = "<!-- loom-sync:";
+const BOM = "\uFEFF";
 
 // Nothing has searched the index for the agent: the block says when a search
 // of it is worth a request, and asks for none before the agent's own search.
@@ -72,20 +86,45 @@ export function instructionBlock() {
   return [START, "", "## Loom", "", ...LINES, "", END].join("\n");
 }
 
-/** `text` holding `block`: in place of the block it has, else after its last
- *  line. The block takes the line ending the file uses. */
+/** Where the block `loom instructions sync` generated starts in `text`, or
+ *  -1: the block the sync command parses, one header line with its end after
+ *  that line and no other `<!-- loom-sync:` in the text. A header inside a code
+ *  fence counts, as it does for the sync command, so both take the same block.
+ *  A file the sync command calls malformed has none: a header with no end
+ *  after it, one with placeholders such as a fenced example of the format, a
+ *  second header or a second end. */
+function generatedAt(text) {
+  if (text.split(SYNC_PREFIX).length !== 3) return -1;
+  const header = SYNC_LINE_RE.exec(text);
+  return header && text.includes(SYNC_END, header.index + header[0].length) ? header.index : -1;
+}
+
+/** `text` holding `block`: in place of the block it has, else directly above
+ *  a block `loom instructions sync` generated, so setup writes nothing below
+ *  it, else after its last line. The block takes the line ending the file
+ *  uses. A byte order mark stays first, and the rules read the text after it. */
 export function withBlock(text, block) {
+  if (text.startsWith(BOM)) return BOM + withBlock(text.slice(1), block);
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const own = block.replaceAll("\n", eol);
   if (BLOCK_RE.test(text)) return text.replace(BLOCK_RE, () => own);
+  const at = generatedAt(text);
+  if (at >= 0) {
+    const before = text.slice(0, at);
+    const gap = !before || before.endsWith(eol + eol) ? "" : eol;
+    return `${before}${gap}${own}${eol}${eol}${text.slice(at)}`;
+  }
   const gap = !text || text.endsWith(eol + eol) ? "" : text.endsWith(eol) ? eol : eol + eol;
   return `${text}${gap}${own}${eol}`;
 }
 
 /** `text` without its block and the blank line setup put before it. A file
  *  that ended with no line ending, or with a blank line, before setup added
- *  the block ends with one line ending after it. */
+ *  the block ends with one line ending after it. A blank line setup added
+ *  between the text and a block it put above a generated block stays. A byte
+ *  order mark stays first. */
 export function withoutBlock(text) {
+  if (text.startsWith(BOM)) return BOM + withoutBlock(text.slice(1));
   const found = BLOCK_RE.exec(text);
   if (!found) return text;
   const before = text.slice(0, found.index);

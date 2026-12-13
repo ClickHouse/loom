@@ -125,7 +125,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Patterns mode links a cell or an issue with
   // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`.
   graph: ["seed", "mode", "component", "severity", "issue", "path"],
-  code: ["repo"],
+  // Repositories carries the open repository and its tab (`?tab=`), and a session's timeline
+  // (`?session=`, the session it is compared with and the hours it reads).
+  code: ["repo", "tab", "session", "compare", "hours"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
@@ -164,7 +166,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_match",
     "passage_text",
   ],
-  sessions: ["thread", ...HANDOFF_QUERY_KEYS],
+  // Conversations also carries the search hit whose turns are open (`?ref=`).
+  sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, and keeps the runs that were served one memory (`?served_key=`).
   runs: ["run", "agent", "served_key"],
@@ -337,6 +340,8 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 export const SWITCH_CLEARS = [
   "memory",
   "thread",
+  // A search hit's turns on Conversations.
+  "ref",
   "doc",
   "task",
   "key",

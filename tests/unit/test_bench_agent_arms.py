@@ -19,7 +19,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +60,7 @@ from bench.agent_arms import (
     tool_search_result,
 )
 from bench.agent_loop import BUDGET_MESSAGE, TOOL_SEARCH, LoopLimits, ToolOutcome, run_loop
-from bench.record_claude_code_request import PREVIEW_TEXTS
+from bench.record_claude_code_request import PREVIEW_TEXTS, StubServer
 from server.llm import traits
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.lean_results import SINGLE_CHANNEL_AGENTS, keep_coverage, mcp_op_result
@@ -870,7 +870,7 @@ def _recorded_loom() -> Iterator[tuple[str, _RecordedLoom]]:
 
         do_GET = do_POST = _reply
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = StubServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}", loom

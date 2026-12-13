@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel
 
 from server.core.ch import get_client
 from server.core.datetimes import utc_now
 from server.core.past_time import kind_coverage, todays_coverage
+from server.core.ttl_cache import TtlCache
 from server.memory.api.models_facts import (
     FactRow,
     FactsExpireByAdapterInput,
@@ -39,6 +40,9 @@ from server.memory.store.fact_graph import (
 )
 from server.observability import degradations, metrics
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.app.graph_write_marks import LastWrite
 
 log = logging.getLogger(__name__)
 
@@ -92,9 +96,7 @@ async def _reads_own_graph_writes[T](
 
     settling = False
     try:
-        wrote, started = await _after_own_projections(org, namespace)
-        window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-        settling = wrote is not None and started - wrote < window
+        settling = _settling(await _after_own_projections(org, namespace))
     except Exception as e:  # noqa: BLE001 — a graph read never fails on the graph marks
         degradations.partial(op, "graph_marks_unread", e)
         log.warning("%s: graph marks unread (%s); reading now", op, e)
@@ -304,11 +306,11 @@ async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
 async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     """The neighbours `handle_facts_related` returns, with no coverage block.
 
-    Walks `entity_triples` in both directions — subject=entity and
-    object=entity — and unions the neighbor sets. Each neighbor
-    carries which direction it appeared in (`role`) so callers can
-    distinguish "alice WORKS_AT acme" (acme is object) from
-    "acme EMPLOYS alice" (alice is object).
+    The statement reads `entity_triples` in both directions, subject=entity and
+    object=entity, and answers one row a neighbour, ranked and cut at `top_k`: its
+    `co_occur` summed over both directions and the direction it appeared in (`role`),
+    so callers can distinguish "alice WORKS_AT acme" (acme is object) from "acme
+    EMPLOYS alice" (acme is subject); `both` when both are stated.
     """
 
     spellings = entity_spellings(input.entity)
@@ -319,7 +321,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         "org": input.org,
         "ns": input.namespace,
         "ent": spellings,
-        "lim": input.top_k * 2,  # widen so we can collapse role=both
+        "lim": input.top_k,
     }
     if input.as_of is not None:
         params["as_of"] = input.as_of
@@ -329,25 +331,10 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         rows = await _supported_rows(ch, "facts.related", first, second, params)
     else:
         rows = await ch.query_all(fact_relations.related_sql(past=past), params=params)
-    # Collapse the two role rows per neighbor: if `alice→acme` AND
-    # `acme→alice` both exist, role='both' on a single row with the
-    # summed co_occur. The sums are ranked here, equal ones by name: the rows
-    # arrive in the order of their own sums, not of the neighbour's.
-    by_neighbor: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        n = str(r["neighbor"])
-        if n in by_neighbor:
-            by_neighbor[n]["co_occur"] += int(r["co_occur"])
-            by_neighbor[n]["role"] = "both"
-        else:
-            by_neighbor[n] = {"co_occur": int(r["co_occur"]), "role": str(r["role"])}
-    related = sorted(
-        (
-            _RelatedEntity(entity=n, co_occur=info["co_occur"], role=info["role"])
-            for n, info in by_neighbor.items()
-        ),
-        key=lambda x: (-x.co_occur, x.entity),
-    )[: input.top_k]
+    related = [
+        _RelatedEntity(entity=str(r["neighbor"]), co_occur=int(r["co_occur"]), role=r["role"])
+        for r in rows
+    ]
 
     # The type of the entity returned: another spelling can be another entity ("mar").
     types = await _types_of(ch, input, spellings[:1], op="facts.related")
@@ -403,10 +390,26 @@ async def _supported_rows(
     return rows
 
 
-async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:
+def _settling(marks: LastWrite) -> bool:
+    """Whether a graph read reads with sequential consistency: a write that counts at the
+    read (`write_now`) settles it exactly when the window is open, and either store's
+    last graph write settles it inside the replication window of that store's clock."""
+    window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
+    return (
+        (marks.write_now and window > timedelta(0))
+        or _within(marks.keeper_written, marks.started, window)
+        or _within(marks.pg_written, marks.pg_now, window)
+    )
+
+
+def _within(written: datetime | None, now: datetime | None, window: timedelta) -> bool:
+    return written is not None and now is not None and now - written < window
+
+
+async def _after_own_projections(org: str, ns: str) -> LastWrite:
     """Wait (at most `memory_facts_projection_wait_s`) for the graph projections of
     (org, ns) in flight, so a walk sees the edges a write just made. Returns
-    `graph_write_marks.last_write`'s (last write, server clock)."""
+    `graph_write_marks.last_write`'s marks."""
     import time
 
     from server.memory.app import after_write
@@ -419,57 +422,63 @@ async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, da
     )
 
 
-class _WalkMemo:
-    """Walks remembered per seed and arguments, checked against the graph-write marks.
-    Entries are (expires at, read started at, walk), on the ClickHouse server's clock:
-    the marks are shared across processes and stamped by that clock too, and the
-    start is read before the walk is."""
+class _Walked(NamedTuple):
+    expires: datetime
+    started: datetime
+    generation: int | None
+    walk: FactsTraverseOutput
 
-    def __init__(self) -> None:
-        self.cache: dict[tuple[Any, ...], tuple[datetime, datetime, FactsTraverseOutput]] = {}
 
-    async def walk(self, input: FactsTraverseInput) -> FactsTraverseOutput:
+# Walks remembered per seed and arguments, checked against the graph-write marks. The
+# expiry and the start are the ClickHouse server's clock, as the KeeperMap's stamps are,
+# and the start is read before the walk is; the generation is Postgres's, None unless the
+# marks are kept in Postgres too. No stamp of one store is compared with the other's clock.
+_walks: TtlCache[tuple[Any, ...], _Walked] = TtlCache(
+    lambda: settings.memory_facts_traverse_ttl_s, name="memory.facts_walks", maxsize=512
+)
 
-        from server.core.ch import sequential_reads, sequential_reads_active
-        from server.memory.store import read_your_writes_enabled
-        from server.settings import settings
 
-        org, ns = input.org, input.namespace
-        try:
-            # A write in the walk's own millisecond retires it (`>` below).
-            wrote, started = await _after_own_projections(org, ns)
-        except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
-            degradations.partial("facts.traverse", "graph_marks_unread", e)
-            log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
-            return await _handle_facts_traverse_uncached(input)
-        key = _traverse_key(input)
-        hit = self.cache.get(key)
-        if hit is not None and hit[0] > started and (wrote is None or hit[1] > wrote):
-            return hit[2].model_copy(deep=True)
-        window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-        settling = wrote is not None and started - wrote < window
-        with degradations.unit():
-            if settling and read_your_writes_enabled() and not sequential_reads_active():
-                with sequential_reads():
-                    out = await _handle_facts_traverse_uncached(input)
-            else:
+async def _remembered_walk(input: FactsTraverseInput) -> FactsTraverseOutput:
+    from server.core.ch import sequential_reads, sequential_reads_active
+    from server.memory.store import read_your_writes_enabled
+
+    org, ns = input.org, input.namespace
+    try:
+        marks = await _after_own_projections(org, ns)
+    except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
+        degradations.partial("facts.traverse", "graph_marks_unread", e)
+        log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
+        return await _handle_facts_traverse_uncached(input)
+    started = marks.started
+    key = _traverse_key(input)
+    hit = _walks.get(key)
+    if (
+        hit is not None
+        and not marks.write_now
+        and hit.expires > started
+        # A write in the walk's own millisecond retires it (`>`).
+        and (marks.keeper_written is None or hit.started > marks.keeper_written)
+        and hit.generation == marks.generation
+    ):
+        return hit.walk.model_copy(deep=True)
+    settling = _settling(marks)
+    with degradations.unit():
+        if settling and read_your_writes_enabled() and not sequential_reads_active():
+            with sequential_reads():
                 out = await _handle_facts_traverse_uncached(input)
-            whole = degradations.keepable()  # a walk a read left smaller is not kept
-        if settling or not whole:
-            return out
-        if len(self.cache) > 512:
-            self.cache.clear()
-        expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
-        self.cache[key] = (expires, started, out.model_copy(deep=True))
+        else:
+            out = await _handle_facts_traverse_uncached(input)
+        whole = degradations.keepable()  # a walk a read left smaller is not kept
+    if settling or marks.write_now or not whole:
         return out
-
-
-_memo = _WalkMemo()
+    expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
+    _walks.put(key, _Walked(expires, started, marks.generation, out.model_copy(deep=True)))
+    return out
 
 
 def reset_traverse_cache() -> None:
     """Tests: forget remembered walks."""
-    _memo.cache.clear()
+    _walks.clear()
 
 
 def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
@@ -504,7 +513,7 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     write. A remembered walk read before the namespace's last graph write is not served, a
     walk inside the replication window after that write reads with sequential consistency,
     and such a walk is not remembered — its edges may still be landing."""
-    return _dated(await _memo.walk(input), input)
+    return _dated(await _remembered_walk(input), input)
 
 
 async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTraverseOutput:

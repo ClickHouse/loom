@@ -85,8 +85,10 @@ def _source_role_tags(
 
 
 # Memory keys are clamped to 64 chars of [a-z0-9_] by the extractor
-# (_sanitize_key), so two distinct facts can collapse onto one key.
-_KEY_MAX_LEN = 64
+# (_sanitize_key), so two distinct facts can collapse onto one key. A key derived from
+# one (`_disambiguate_key`, capture review's `sibling_key`) keeps within it too.
+# not a setting: the keys already stored were cut to it
+KEY_MAX_LEN = 64
 
 
 def keep_latest_per_key(
@@ -122,7 +124,7 @@ def _disambiguate_key(key: str, taken: set[str]) -> str:
     n = 2
     while True:
         suffix = f"_{n}"
-        candidate = key[: _KEY_MAX_LEN - len(suffix)].rstrip("_") + suffix
+        candidate = key[: KEY_MAX_LEN - len(suffix)].rstrip("_") + suffix
         if candidate not in taken:
             return candidate
         n += 1
