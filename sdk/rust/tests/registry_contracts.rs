@@ -3962,6 +3962,11 @@ fn knowledge_add() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.add:source_uri"
     );
+    assert_eq!(
+        encoded["anchor_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:anchor_warnings"
+    );
 }
 #[test]
 fn knowledge_reads() {
@@ -4036,6 +4041,11 @@ fn knowledge_upsert() {
         encoded["source_uri"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.upsert:source_uri"
+    );
+    assert_eq!(
+        encoded["anchor_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:anchor_warnings"
     );
 }
 #[test]
@@ -4444,6 +4454,31 @@ fn knowledge_outline() {
         encoded["section_chunk_idxs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.outline:section_chunk_idxs"
+    );
+    assert_eq!(
+        encoded["document_anchors"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.outline:document_anchors"
+    );
+    assert_eq!(
+        encoded["anchor_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.outline:anchor_warnings"
+    );
+    assert_eq!(
+        encoded["scope_via"],
+        serde_json::from_str::<serde_json::Value>("\"none\"").unwrap(),
+        "knowledge.outline:scope_via"
+    );
+    assert_eq!(
+        encoded["repositories"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.outline:repositories"
+    );
+    assert_eq!(
+        encoded["anchors_current"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.outline:anchors_current"
     );
 }
 #[test]

@@ -1704,7 +1704,9 @@ async def _pack_knowledge(
     from server.knowledge.app.knowledge_search import not_noise
     from server.knowledge.app.source_passages import collect
 
-    return await collect(request, plan, st.input.agent, keep=not_noise())
+    # The section serves each passage's use guidance: a worker copy's says whether its
+    # source is syncing.
+    return await collect(request, plan, st.input.agent, keep=not_noise(), source_states=True)
 
 
 def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:

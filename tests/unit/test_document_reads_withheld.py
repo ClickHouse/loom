@@ -304,6 +304,19 @@ async def test_a_hit_whose_source_passed_the_bound_leaves_the_page(store: Store,
     assert [h.source_uri for h in hits] == [THERE] and store.asked == [THERE]
 
 
+async def test_a_withheld_copy_gets_no_source_state_read(store: Store, uri: str) -> None:
+    """Fails when the source state read a pack's or a stack's passages make asks the
+    store for the document of a copy whose source passed the bound, or answers a value
+    for it: the copy's source reads unknown, and the other copy's document is read."""
+
+    def chunk(source_uri: str) -> ChunkHit:
+        return ChunkHit(NS, source_uri, 0, "text", [], 0.1, source_class="imported")
+
+    states = await hit_documents.source_states(ORG, [chunk(uri), chunk(VERIFIED)])
+    assert states == {(NS, uri): "", (NS, VERIFIED): ""}
+    assert store.asked == [VERIFIED]
+
+
 async def test_a_reference_to_a_withheld_copy_finds_nothing(store: Store, uri: str) -> None:
     """Fails when a correction's reader learns the revision of a withheld copy."""
     now = await report_refs.revisions_now(

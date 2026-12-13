@@ -147,12 +147,21 @@ async def collect(
     agent: str,
     *,
     keep: Callable[[_SearchHit], bool] | None = None,
+    source_states: bool = False,
 ) -> CheckedPassages:
     """Keep marked k/w requests distinct and ordinary widening lazy. The passages are
-    served as text, never as hits, so no pass reads its hits' documents."""
+    served as text, never as hits, so no pass reads its hits' document fields. With
+    `source_states`, for a caller that serves the passages' use guidance, each pass
+    reads the documents of its hits that may be a worker's copy and their sources' sync
+    state, and no other document."""
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
-    request = replace(request, input=request.input.model_copy(deep=True), document_fields=False)
+    request = replace(
+        request,
+        input=request.input.model_copy(deep=True),
+        document_fields=False,
+        source_states=source_states,
+    )
     agent = request_rule_agent(agent)
     top_k = request.input.top_k
     with private_work() if plan.marked else nullcontext():

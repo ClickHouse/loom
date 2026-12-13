@@ -15,9 +15,9 @@ Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
-import subprocess
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,6 +25,8 @@ from typing import Any
 
 import pytest
 
+from tests.integration._indexed_repo import Repo as _Repo
+from tests.integration._indexed_repo import index_commit
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -56,62 +58,8 @@ _FUTURE = """class Planner:
 """
 
 
-class _Repo:
-    """A git working tree whose `.git` is the mirror the index reads."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        root.mkdir(parents=True)
-        self._git("init", "-q", "-b", "main")
-        self._git("config", "user.email", "it@example.com")
-        self._git("config", "user.name", "it")
-
-    def _git(self, *args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
-        ).stdout.strip()
-
-    def commit(self, files: dict[str, str | None], *, mv: tuple[str, str] | None = None) -> str:
-        if mv:
-            (self.root / mv[1]).parent.mkdir(parents=True, exist_ok=True)
-            self._git("mv", *mv)
-        for path, text in files.items():
-            p = self.root / path
-            if text is None:
-                self._git("rm", "-q", path)
-                continue
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text)
-            self._git("add", path)
-        self._git("commit", "-q", "-m", "change")
-        return self._git("rev-parse", "HEAD")
-
-
-async def _index(ns: str, repo: _Repo, sha: str, paths: list[str]) -> None:
-    """What the ingest worker does for one commit: re-ingest the changed paths (a path no
-    longer in the tree is tombstoned) and advance the namespace's head."""
-    from server.code.app.index.ingest import ingest_file, tombstone_file
-    from server.code.store.index import CodeRepo
-    from server.embedding.fake import FakeNGramEmbedder
-    from server.settings import settings
-
-    code = CodeRepo()
-    for path in paths:
-        p = repo.root / path
-        if p.exists():
-            await ingest_file(
-                code,
-                ORG,
-                ns,
-                path=path,
-                source=p.read_bytes(),
-                commit_sha=sha,
-                embedding_model="fake-ngram-1024",
-                embedder=FakeNGramEmbedder(dim=settings.embedding_dim),
-            )
-        else:
-            await tombstone_file(code, ORG, ns, path=path, embedding_model="fake-ngram-1024")
-    await code.set_state(ORG, ns, "git_head", sha)
+# Every commit is indexed in the test's org.
+_index = functools.partial(index_commit, ORG)
 
 
 @pytest.fixture

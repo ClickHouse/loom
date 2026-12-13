@@ -61,11 +61,12 @@ async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
         rows = await documents.list_rows_at(
             input.org, addresses, include_superseded=input.include_superseded
         )
-    by_address = {(r["namespace"], r["source_uri"]): r for r in rows}
-    # In path order; a document deleted between the two reads is dropped.
-    listed = [by_address[a] for a in addresses if a in by_address]
+        by_address = {(r["namespace"], r["source_uri"]): r for r in rows}
+        # In path order; a document deleted between the two reads is dropped.
+        listed = [by_address[a] for a in addresses if a in by_address]
+        warnings = await document_reads.anchor_warning_counts(input.org, listed)
     return KnowledgeListOutput(
-        rows=document_reads.list_entries(listed, input),
+        rows=document_reads.list_entries(listed, input, warnings),
         prefixes=[
             DirectoryPrefix(namespace=e.namespace, prefix=e.entry, documents=e.documents)
             for e in page

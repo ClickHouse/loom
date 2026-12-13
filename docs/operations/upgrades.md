@@ -418,14 +418,15 @@ Upgrading to the first release after 1.4 does not roll: it is
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes three things in each erasure's scope: orphan row links (rows of
+   deletes four things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no
    live row and no row written since the erasure's census), read receipts that landed
-   after that census ([read receipts](../architecture/read-receipts.md#erasure)), and
-   the rows of the history of shared copies stamped before that census, which an old
-   replica's erasure left ([rolling upgrades](../architecture/rolling-upgrades.md), rule
-   158). Without `--resume` it counts them and exits 1 if any are left. Data written
-   after the erasure stays. A run that stops on a store error has not checked the
+   after that census ([read receipts](../architecture/read-receipts.md#erasure)), the
+   rows of the history of shared copies stamped before that census
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
+   records and anchors of documents written before it, which an old replica's erasure
+   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
+   written after the erasure stays. A run that stops on a store error has not checked the
    erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
@@ -1267,7 +1268,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 247). A namespace erasure the previous build runs leaves the
+(rule 248). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

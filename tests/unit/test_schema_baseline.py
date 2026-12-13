@@ -265,7 +265,10 @@ def test_the_journal_files() -> None:
         "215_org_deletion.sql",
         "216_memory_user_corrections.sql",
         "217_memory_spelling_freq.sql",
-        "218_memory_recheck.sql",
+        "218_provider_participant_exit_evidence.sql",
+        "219_document_parses.sql",
+        "220_document_anchors.sql",
+        "221_memory_recheck.sql",
     ]
 
 

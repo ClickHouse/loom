@@ -57,6 +57,7 @@ def test_changed_namespace_does_not_prove_old_container_ended(monkeypatch):
     fields[2] = "c" * 64
     fields[3] = "another-namespace"
     monkeypatch.setattr(provider_process, "_container", lambda: fields[2])
+    monkeypatch.setattr(provider_process, "_host_pidns", lambda proc="/proc": None)
     assert not provider_process.proves_stopped("|".join(fields))
 
 
