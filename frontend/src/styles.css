@@ -2160,8 +2160,9 @@ textarea[aria-invalid="true"]:focus-visible {
     pointer-events: none;
   }
   /* The tune card's Draft entity types while on (aria-pressed): Click UI's secondary
-     button has no selected state, so it takes that button's :active tokens. */
-  .tune-toggle[aria-pressed="true"] {
+     button has no selected state, so it takes that button's :active tokens. Unavailable,
+     it keeps the unavailable look. */
+  .tune-toggle[aria-pressed="true"]:not([data-unavailable]) {
     border-color: var(--click-button-basic-color-secondary-stroke-active);
     background-color: var(--click-button-basic-color-secondary-background-active);
   }

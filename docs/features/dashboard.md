@@ -1394,9 +1394,10 @@ and what waits for a decision
 the Review queue, where it leads). A
 starter reads its **card** with the person's own token, gated on that read's own role and
 token scope, and shows it in the conversation: Loom's own read, so exact and with no model
-call (except the tune card's entity type drafts, below), marked "Loom's own read · <time>",
-with **Read again**, the audit's window and the mentor's agent and window as selects that
-read again, and **Open in <page>** for the page that owns it. A mentor hint links to the page that owns its plane, an admin page only for a
+call (except the tune card's entity type drafts, below), marked "Loom's own read ·
+<time>", with **Read again**, the audit's window and the mentor's agent and window as
+selects that read again, and **Open in <page>** for the page that owns it. A mentor hint
+links to the page that owns its plane, an admin page only for a
 namespace admin. One line per card goes to the assistant's live region; the focus stays
 where it is. With **Also ask the model** on (the default, kept per browser; its line under
 it says that off answers from what Loom holds and on uses the namespace's model budget) the

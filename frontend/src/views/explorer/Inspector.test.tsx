@@ -337,6 +337,20 @@ describe("Inspector entity types", () => {
     vi.mocked(listFacts).mockImplementation(async () => facts as never);
   });
 
+  it("names both ends' types in a selected edge's rows", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) =>
+      opts.subject === "logical"
+        ? ({ rows: [{ ...typed("concept", "table_engine"), subject: "logical", object: "mergetree" }] } as never)
+        : ({ rows: [] } as never),
+    );
+    mount({ selection: { kind: "edge", parent: "logical", child: "mergetree" } });
+    const logical = await screen.findByRole("button", { name: "logical" });
+    expect(logical.nextElementSibling).toHaveTextContent(/^\(concept\)$/);
+    const row = logical.closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("(table_engine)");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
   it("names no type for an untyped end or a server that sends none", async () => {
     serve([typed("", "")]);
     const view = mount();

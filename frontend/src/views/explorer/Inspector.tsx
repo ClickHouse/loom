@@ -604,7 +604,7 @@ export function Inspector({
             <SectionHeading level={2} label={isSeed ? "Seed" : "Selected"} />
             <div className="text-sm font-semibold font-mono break-words">
               {n.entity}
-              {/* In the heading, where it moves nothing below when the facts land. */}
+              {/* In the heading, after the name, rather than a row of its own among the details. */}
               {nodeType && <span className="font-normal text-text-muted"> ({nodeType})</span>}
             </div>
           </div>
@@ -754,7 +754,7 @@ export function Inspector({
           label="Typed facts"
           count={facts ? facts.length : undefined}
           caption={provenance.size ? [...provenance].join(", ") : undefined}
-          hint={`Typed facts with ${n.entity} as subject or object, with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it.`}
+          hint={`Typed facts with ${n.entity} as subject or object, with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it. An entity with an accepted entity type has it after its name, in brackets.`}
         />
         <FactList
           key={`n:${n.entity}`}

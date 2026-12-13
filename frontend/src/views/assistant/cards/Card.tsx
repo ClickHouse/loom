@@ -27,7 +27,7 @@ import { CardSection } from "./section";
 import { InventoryPopulations, InventoryScopeNote, InventorySections } from "../Inventory";
 import { INSPECTED_AS } from "../subjects";
 import { AuditBody } from "./AuditBody";
-import { callReason, ROLE_LOADING } from "../../../lib/callReason";
+import { roleReason, ROLE_LOADING } from "../../../lib/callReason";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
 import { isFresh, readCard, startStarter, useCardGate } from "./cardStore";
 import { MentorBody } from "./MentorBody";
@@ -167,7 +167,7 @@ function TuneControls({
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(namespace);
   const on = card.args.draftEntityTypes === true;
-  const reason = blocked ?? (on ? null : callReason("namespace.register_ontology", roleRead, whoami, namespace));
+  const reason = blocked ?? (on ? null : roleReason("admin", roleRead, whoami, namespace));
   return (
     <Unavailable reason={reason} tip="One model call drafts the types of the entities the facts are most about.">
       <Button
