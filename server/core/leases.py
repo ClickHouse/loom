@@ -556,29 +556,18 @@ async def holding(
     wait_s: float = 0.0,
     ch: Any = None,
     settle_writes: bool = False,
-    poll_s: float = 0.1,
-    poll_max_s: float = 2.0,
-    jitter: bool = False,
 ) -> AsyncIterator[bool]:
-    """Claim `name` for the block, waiting up to `wait_s` (polling as `take` does):
-    yields True when this caller has it, False when another holder keeps it.
-    LeaseUnavailable when the store cannot answer, ClaimExpired when a held block runs
-    past `_WORK_SHARE` of the TTL.
+    """Claim `name` for the block, waiting up to `wait_s`: yields True when this
+    caller has it, False when another holder keeps it. LeaseUnavailable when the
+    store cannot answer, ClaimExpired when a held block runs past `_WORK_SHARE` of
+    the TTL.
 
     With `settle_writes`, every INSERT must end before the claim's server-side TTL, and
     an unanswered fenced write keeps the key until safe expiry: a client cancellation or
     lost reply cannot release it early, so the next holder cannot scrub raw history
     before an older send has ended.
     """
-    lease = await take(
-        name,
-        ttl_s=ttl_s,
-        wait_s=wait_s,
-        ch=ch,
-        poll_s=poll_s,
-        poll_max_s=poll_max_s,
-        jitter=jitter,
-    )
+    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch)
     if lease is None:
         yield False
         return

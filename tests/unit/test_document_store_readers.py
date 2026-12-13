@@ -265,7 +265,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
-    "knowledge.app.ingest_run._check_unchanged": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",

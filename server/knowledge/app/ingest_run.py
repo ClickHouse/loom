@@ -404,15 +404,16 @@ async def _check_unchanged(
     """Under the source's claim: JobFailed("revision_conflict") when the source is no
     longer as it was when this publish decided its revision; a retry when one of its
     datasets was approved since the publish read them (`datasets.check_unchanged`)."""
-    latest = await documents_repo.get_one(
-        job["org"], job["namespace"], job["source_uri"], include_superseded=True
-    )
+    uri = job["source_uri"]
+    # Read with sequential consistency: a write that released the claim just before this
+    # publish took it may have landed on another replica.
+    heads = await source_claims.heads_under_claim(job["org"], job["namespace"], {uri: prior})
     # Any row written since the revision was decided (any write that took the claim
     # first, or one of an older build, which takes none) changes the latest version, so
     # this publish's revision, which its chunks record, is stale. Its version
     # is past the one it read (`_publish`): with the source unchanged its row outranks
     # every earlier one in FINAL.
-    if documents_repo.version_of(latest) != documents_repo.version_of(prior):
+    if uri in heads.moved:
         raise JobFailed("revision_conflict", "the source changed while it was published")
     await datasets.check_unchanged(job, datasets_read)
 

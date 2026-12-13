@@ -1003,6 +1003,17 @@ async def _title_admission(edited: dict[str, Any], row: DocumentRow) -> Document
     )
 
 
+def _refuse_ingested_reindex(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> None:
+    """422 for a reindex of an ingested document: its chunks were cut from the extracted
+    artifact (keys, lines, blocks), and re-cutting the rendered text would turn it into
+    a text document."""
+    if input.reindex and row.ingestion_id:
+        raise ValidationError(
+            "this document was ingested from a file: ingest it again (knowledge.ingest)"
+            " to re-index it with the new title and description"
+        )
+
+
 @dataclass(frozen=True)
 class _Edit:
     """What a metadata edit did under the source's claim."""
@@ -1023,14 +1034,16 @@ async def _edit_under_claim(
     admission: DocumentAdmission | None,
 ) -> _Edit:
     """The edit inside the source's claim, which the caller holds: the document read
-    again (404 once nothing is live), the edit made again over it, and its row stored
-    over it when anything changed. `admission`: the suites' answer for the edit of
-    `existing`, read again when the document moved since."""
+    again (404 once nothing is live, 422 for a reindex once an ingest published it), the
+    edit made again over it, and its row stored over it when anything changed.
+    `admission`: the suites' answer for the edit of `existing`, read again when the
+    document moved since."""
     org, ns, uri = input.org, input.namespace, input.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: existing})
     live = heads.rows[uri]
     if live is None or live.superseded_at is not None:
         raise _not_found(input)
+    _refuse_ingested_reindex(input, live)
     edited, changed = _edits(input, live)
     if not changed:  # no version piles up for an edit that is already applied
         return _Edit(live, edited, changed, live.version)
@@ -1095,13 +1108,7 @@ async def handle_knowledge_update_metadata(
     existing = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if existing is None:
         raise _not_found(input)
-    if input.reindex and existing.ingestion_id:
-        # Its chunks were cut from the extracted artifact (keys, lines, blocks);
-        # re-cutting the rendered text would turn it into a text document.
-        raise ValidationError(
-            "this document was ingested from a file: ingest it again (knowledge.ingest)"
-            " to re-index it with the new title and description"
-        )
+    _refuse_ingested_reindex(input, existing)
     edited, changed = _edits(input, existing)
     # Held before the claim, the datasets' carry and the row.
     admission = await _title_admission(edited, existing) if changed else None
@@ -1229,10 +1236,11 @@ async def _retire_overtaken(
         raise documents_repo.OlderNotRetired(e) from e
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Bulk:
-    """One `knowledge.bulk_add` call as it stands before its sources' claims. `plans` and
-    `outcomes` fill in as the call goes."""
+    """One `knowledge.bulk_add` call as it stands before its sources' claims. Under them
+    `_store_bulk_under_claim` updates its dicts: a moved source's plan in `plans`, and in
+    `outcomes` each entry it leaves `unchanged`. The answer is built from `outcomes`."""
 
     input: KnowledgeBulkAddInput
     stamp: dict[str, str]
@@ -1454,7 +1462,7 @@ async def handle_knowledge_bulk_add(
             stored = await _store_bulk_under_claim(b, embedded)
     for s in stored:
         uri = s.entry.source_uri
-        outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
+        b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
     own = {s.entry.source_uri: int(s.doc_row["version"]) for s in stored}
     await _retire_overtaken(org, ns, own, now, embedder.model_name, replacing=input.replace)
     return KnowledgeBulkAddOutput(
@@ -1466,11 +1474,11 @@ async def handle_knowledge_bulk_add(
             )
             for s in stored
         ],
-        unchanged=[u for u in uris if outcomes[u].outcome == "unchanged"],
+        unchanged=[u for u in uris if b.outcomes[u].outcome == "unchanged"],
         skipped_checks_required=[
             DocumentChecksHeld(**entry) for entry in document_gate.held_wire(admission)
         ],
-        outcomes=[outcomes[u] for u in uris],
+        outcomes=[b.outcomes[u] for u in uris],
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
     )

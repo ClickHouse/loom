@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ChecksRequiredError, PreconditionFailedError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
     KnowledgeDedupResolveInput,
@@ -347,6 +347,36 @@ def test_reindex_refused_when_head_moved_under_clickhouse(
     with pytest.raises(PreconditionFailedError, match="the metadata was committed"):
         asyncio.run(_metadata(title="New", reindex=True))
     assert store.documents[URI].title == "New"
+
+
+def test_reindex_refused_when_an_ingest_publishes_before_the_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reindex decides from its read before the claim: an ingest that
+    published since would have its document re-cut from the rendered text into a text
+    document, over the version the edit wrote."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_upsert("first text"))
+    admission = kh._title_admission
+
+    async def an_ingest_publishes(edited: Any, row: Any) -> Any:
+        held = store.documents[URI]
+        if not held.ingestion_id:  # once, after the edit's first read
+            ingested = {"version": held.version + 100, "ingestion_id": "job-1"}
+            store.documents[URI] = held.model_copy(update=ingested)
+        return await admission(edited, row)
+
+    async def carry(*a: Any) -> None:
+        store.log.append("datasets carried")
+
+    monkeypatch.setattr(kh, "_title_admission", an_ingest_publishes)
+    monkeypatch.setattr(datasets, "carry", carry)
+    takes = len(store.claims.takes)
+    with pytest.raises(ValidationError, match="ingested from a file"):
+        asyncio.run(_metadata(title="New", reindex=True))
+    assert len(store.claims.takes) == takes + 1
+    assert (store.documents[URI].ingestion_id, store.documents[URI].title) == ("job-1", "T")
+    assert "datasets carried" not in store.log
 
 
 def test_retire_leftovers_takes_no_claim_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
