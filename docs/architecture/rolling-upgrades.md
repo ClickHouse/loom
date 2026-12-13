@@ -4719,7 +4719,33 @@ full stop covers it.
      new in N, so no N-1 reader of it exists. It stores nothing, so a rollback leaves
      nothing behind.
 
-242. **Four cue classes dropped** (no migration, `CUE_VERSION` 3): nothing is gated. N
+242. **User correction events wait for the whole fleet** (migration
+     `216_memory_user_corrections.sql`): N-1 names `count_user_corrections` and
+     `served_keys` on `memory.set_from_messages` in `ignored_args`, records no user
+     correction and makes no corrections call; a queued N request it replays drops both
+     fields. Both builds send the same extraction call, so a capture's facts do not
+     depend on which build serves it. N-1's erasure saga and census do not know
+     `loom.memory_user_corrections`, so N writes no row to it until every live replica runs
+     the migration (`every_live_replica_at`, from the instance heartbeats); until then a
+     declared capture makes no corrections call and notes the degradation
+     `user_corrections_unrecorded`. N-1's
+     `namespace.register` rewrites a registry row without the `user_corrections` column,
+     which resets a stored `false` to `NULL` (counting on), so N refuses turning the switch
+     off with 503 `OVERLOADED` until `fleet_at` says every replica runs the migration; a
+     `true` it takes at once, as such a reset keeps counting on.
+     N-1 serves no `memory.user_corrections.list` (unknown op) and no `user_corrections` on
+     `namespace.get` or `namespace.list`. A rollback to N-1 once rows exist leaves them in
+     place: N-1 never reads them, and a user, session or namespace erasure N-1 runs
+     leaves them behind, as rule 203 describes for another table; file the erasure
+     again once N serves alone. A `namespace.register` N-1 serves during the rollback
+     resets a stored `false` to `NULL`: after rolling forward, check `namespace.get`'s
+     `user_corrections` on the namespaces that turned counting off and set it again.
+     `tests/unit/test_user_corrections_record.py` and
+     `tests/unit/test_namespace_user_corrections.py` check N's side, and the mixed-version
+     gate does not check this rule
+     ([user corrections](memory-architecture.md#user-corrections)).
+
+243. **Four cue classes dropped** (no migration, `CUE_VERSION` 3): nothing is gated. N
      cues a ref only by "until", "in progress", "draft" and "not merged" wording, and its
      reads never mark by `waiting`, `blocked`, `open` or `todo`, also on a ref N-1 wrote.
      N-1 still marks by those four on the refs it wrote, so while both serve, a memory

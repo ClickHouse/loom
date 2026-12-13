@@ -8123,6 +8123,11 @@ fn namespace_get() {
         "namespace.get:coverage_sweep"
     );
     assert_eq!(
+        encoded["user_corrections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:user_corrections"
+    );
+    assert_eq!(
         encoded["consolidation_enabled"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:consolidation_enabled"
@@ -17253,5 +17258,23 @@ fn knowledge_grep() {
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.grep:next_cursor"
+    );
+}
+#[test]
+fn memory_user_corrections_list() {
+    let value: clickhouse_loom::UserCorrectionsListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::UserCorrectionsListOutput = serde_json::from_str(
+        "{\"counting\":false,\"shown\":\"own\",\"corrections\":1,\"turns\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["events"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.user_corrections.list:events"
     );
 }

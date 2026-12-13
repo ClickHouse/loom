@@ -8328,4 +8328,21 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeGrepOutput>, crate::CallFailure> {
         self.call("knowledge.grep", &request, options)
     }
+    /// Call `memory.user_corrections.list`.
+    pub fn memory_user_corrections_list(
+        &self,
+        request: crate::UserCorrectionsListInput,
+    ) -> Result<crate::UserCorrectionsListOutput, crate::Error> {
+        self.memory_user_corrections_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.user_corrections.list` with per-request options and metadata.
+    pub fn memory_user_corrections_list_with_options(
+        &self,
+        request: crate::UserCorrectionsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::UserCorrectionsListOutput>, crate::CallFailure> {
+        self.call("memory.user_corrections.list", &request, options)
+    }
 }

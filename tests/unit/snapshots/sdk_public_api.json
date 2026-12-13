@@ -1711,6 +1711,10 @@
               "body",
               "options"
             ],
+            "user_corrections_list": [
+              "body",
+              "options"
+            ],
             "verify": [
               "body",
               "options"

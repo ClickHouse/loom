@@ -791,6 +791,19 @@ request's `(org, namespace, agent)`:
 session's support of one. A failed queue
 write is named in `pipeline_errors` and the rule is dropped.
 
+## User corrections
+
+A capture that counts user corrections (it sends `count_user_corrections: true` and every
+[switch](user-corrections.md#switches) is on) makes a second model call at the same time
+as its extraction, the corrections call, with the extraction model and a prompt of its own:
+the user turns that answer an assistant turn, each after the end of that assistant turn,
+and the memories a correction can name, among them the heads of up to 8 memories the
+session was served (from `served_keys` and the run's read receipts). The extraction itself
+is sent the same prompt and the same input as for any other capture, and every step after
+it reads the nearest rows only. A corrections call that fails costs the capture its
+corrections, never its facts. The capture records what the call lists as private events
+([user corrections](user-corrections.md)).
+
 ## Echoes: `session_values`
 
 Most junk in session captures is the session repeating what Loom already told it. Two
@@ -1051,7 +1064,8 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
 - **What follows it.** Every model call of the memory, knowledge and observe planes
   that writes stored text from raw text:
   `memory.set_from_messages` inline and deferred (the queue reads the policy when it
-  replays the request) with its retries and its coverage sweep, the typed-record value
+  replays the request) with its retries, its coverage sweep and its
+  [user-corrections call](user-corrections.md), the typed-record value
   stage, the session digest, observation replays from the `observe_extract` worker and
   that worker's event and hint notes, the `conversation.compact` summary, the
   `session.brief_save` rewrite, the context lines `memory.bulk_set` writes with
@@ -1264,6 +1278,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                |
 | `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).     |
 | `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)). |
+| `count_user_corrections`       | `true` (a coding plugin's capture) records the turns where the user corrects the agent ([user corrections](#user-corrections)).                                            |
+| `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the corrections call sees their heads.                                                        |
 
 ### Response fields
 

@@ -1150,6 +1150,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.user_corrections.list": ("sdk_method",),
     "memory.verify": (
         "sdk_method",
         "dashboard",

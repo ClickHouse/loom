@@ -1110,7 +1110,16 @@ async def without_forgotten[T](
 def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:
     values = [
         row[c]
-        for c in ("content", "caption", "source_url", "source_local_path")
+        for c in (
+            "content",
+            "caption",
+            "source_url",
+            "source_local_path",
+            # loom.memory_user_corrections: a turn row holds none, and takes the lease all the same
+            "claim",
+            "instruction",
+            "excerpt",
+        )
         if row.get(c) not in (None, "")
     ]
     metadata = row.get("metadata")
@@ -1126,7 +1135,7 @@ def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:
 
 async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """Refuse raw content under the same policy fences as canonical memory."""
-    if table not in {"loom.memory_evidence", "loom.memory_chunks"}:
+    if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
     policy = [content_policy_row(row, _raw_content_values(row)) for row in rows]
     if policy:
@@ -1137,9 +1146,15 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                     [dict(r) for r in rows],
                     settings=batched_insert_settings(),
                 )
-            else:
+            elif table == "loom.memory_chunks":
                 await ch.insert(
                     "loom.memory_chunks",
+                    [dict(r) for r in rows],
+                    settings=committed_insert_settings(),
+                )
+            else:
+                await ch.insert(
+                    "loom.memory_user_corrections",
                     [dict(r) for r in rows],
                     settings=committed_insert_settings(),
                 )

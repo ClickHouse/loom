@@ -3115,6 +3115,15 @@ class MemoryOps:
             await self._agent.call("memory.update_by_id", body, **options),
         )
 
+    async def user_corrections_list(
+        self, body: _ops.MemoryUserCorrectionsListBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsListOutput:
+        """`memory.user_corrections.list`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsListOutput",
+            await self._agent.call("memory.user_corrections.list", body, **options),
+        )
+
     async def verify(
         self, body: _ops.MemoryVerifyBody | None = None, /, **options: Any
     ) -> _ops.MemoryVerifyOutput:
