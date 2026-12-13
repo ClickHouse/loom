@@ -26,6 +26,7 @@ from server.identity.app import token_clients
 from server.settings import settings
 from server.transport import mcp_tools as mt
 
+ROOT = Path(__file__).resolve().parents[2]
 HINT = "anthropic/maxResultSizeChars"
 LIMIT = {"output_token_limit": 25_000}
 TABLES = {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
@@ -75,7 +76,7 @@ _NAMES = r"((?:`loom_\w+`(?:,? (?:or|and) |, )?)+)"
     ],
 )
 def test_the_pages_name_the_long_reply_tools(page: str, sentence: str):
-    text = " ".join((Path(__file__).resolve().parents[2] / page).read_text().split())
+    text = " ".join((ROOT / page).read_text().split())
     found = re.search(sentence, text)
     assert found, f"{page} no longer has the sentence naming the long-reply tools"
     assert set(re.findall(r"`(loom_\w+)`", found.group(1))) == set(LARGE_REPLY_TOOLS)
@@ -106,12 +107,15 @@ DEFAULT_LIMIT_CODE_TOOLS = {
 
 
 def test_each_listed_code_tool_is_a_long_reply_tool_or_left_at_the_default_limit():
-    mcp = Path(__file__).resolve().parents[2] / "integrations/codex-plugin/.mcp.json"
+    mcp = ROOT / "integrations/codex-plugin/.mcp.json"
     url = json.loads(mcp.read_text())["mcpServers"]["loom"]["url"]
-    plugin = parse_qs(urlsplit(url).query)["toolset"][0]
-    listed = _listing("coding") + _listing(plugin)
+    plugin_toolset = parse_qs(urlsplit(url).query)["toolset"][0]
+    listed = _listing("coding") + _listing(plugin_toolset)
     code = {t["name"] for t in listed if t["name"].startswith("loom_code_")}
-    assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS
+    assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS, (
+        "a tool whose reply pages to MCP_REPLY_MAX_CHARS joins LARGE_REPLY_TOOLS; "
+        "any other joins DEFAULT_LIMIT_CODE_TOOLS"
+    )
 
 
 def test_the_listing_of_code_tools_alone_hints_code_read():
