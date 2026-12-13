@@ -13,7 +13,7 @@ of a version whose document has no row; a purge of the version a restore made li
 between the pass's two reads; a retirement row deleted while its chunks are
 readable; retirement rows a stopped pass left that no later pass removes; a delete
 that reaches a version stored under another embedding model; a delete sent while a
-mutation of the table is unfinished; more than 16 delete statements a table in one
+mutation of the table is unfinished; more than 16 lists of versions deleted in one
 pass; a window under an hour accepted, or a statement sent with the window at 0; and
 a pass that starts its walk over instead of at its cursor.
 """
@@ -413,14 +413,15 @@ def test_an_unfinished_mutation_ends_the_pass() -> None:
     assert (result.purged, result.swept, table.retired) == (3, True, [])
 
 
-def test_a_pass_issues_at_most_16_deletes_a_table() -> None:
+def test_a_pass_deletes_at_most_16_lists_of_versions() -> None:
     # Addresses of 6 KiB: one bound parameter of 64 KiB carries ten versions, so the
-    # 200 versions of two namespaces are 20 delete statements a table.
+    # 200 versions of two namespaces are 20 lists of versions.
     keys = _keys(100, namespace="a", width=6 * 1024) + _keys(100, namespace="b", width=6 * 1024)
     table = _Table(keys)
     result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
     assert len(table.sent("DELETE FROM loom.chunks ")) == worker.MAX_DELETES == 16
     assert len(table.sent("DELETE FROM loom.chunk_supersessions ")) == 16
+    assert len(table.sent("DELETE FROM loom.chunk_terms ")) == 2 * worker.MAX_DELETES
     assert (result.stopped, result.swept, result.deletes) == ("deletes", False, 16)
     # The cursor is the last version deleted: the next pass deletes the rest and no
     # statement names a version twice.
