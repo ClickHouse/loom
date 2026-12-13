@@ -81,9 +81,10 @@ a report and the fact it names
 ([prepared corrections](curator.md#prepared-corrections)). It calls the functions behind
 the ops, with an idle limit of 900 s and a spend limit of 1 USD, or what the curator's
 share of the namespace's daily cost cap leaves when that is less. Each stage stores the
-cost the server metered, and the close submits a plan of one `revise` item. No token is
-that opener, so the namespace's admins are the readers of such a correction, and its
-plan is checked, reviewed and accepted as any other plan is.
+cost the server metered, and the close submits a plan of one `revise` item. A token whose
+principal is spelled as a pipeline's actor opens no correction and reads as no opener, so
+the namespace's admins are the readers of such a correction, and its plan is checked,
+reviewed and accepted as any other plan is.
 
 ## Who reads a correction
 

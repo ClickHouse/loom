@@ -71,6 +71,7 @@ from server.knowledge.domain import correction_plan as plan_rules
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.memory.app.provenance import acting_actor, deciding_actor
+from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.trust import subject_of
 
@@ -81,7 +82,8 @@ class Caller(NamedTuple):
     """Who opens or reads a correction. `opener` is the token's principal as
     `acting_actor()` names it, the pipeline actor of a server job, or for the single user
     of a single-user server only this machine reaches `human:you` from its own HTTP call
-    and `process:you`, its agent, from any other; '' when none names a caller. `person`
+    and `process:you`, its agent, from any other; '' when none names a caller, and for a
+    token whose principal is spelled as a pipeline's actor (`_token_opener`). `person`
     is the person the token stands for, folded onto one spelling; the token's own subject
     when no person stands behind it (an agent's own account). A call without a token gets
     `you` on a single-user server only this machine reaches, unless it is an HTTP request
@@ -821,6 +823,13 @@ async def redact_item(
         )
 
 
+def _token_opener() -> str:
+    """The token's principal as an opener; '' when it is spelled as a pipeline's actor,
+    which only the server's own job opens and reads as."""
+    actor = acting_actor()
+    return "" if is_pipeline_actor(actor) else actor
+
+
 async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
     """The caller from the token. A read by an admin whose person cannot be resolved goes
     on without one: an admin reads any correction, so only a filer match is lost."""
@@ -836,7 +845,7 @@ async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
         # With no token the single user is the person the row rests on, so its erasure
         # finds it.
         person = single_user_subject()
-    return Caller(acting_actor(), person, admin)
+    return Caller(_token_opener(), person, admin)
 
 
 async def handle_knowledge_corrections_open(
@@ -860,7 +869,7 @@ async def handle_knowledge_corrections_list(
 ) -> KnowledgeCorrectionsListOutput:
     # A listing matches the principal alone: no directory read names the caller's person.
     admin = await record_writes.maintainer(input.org, input.namespace)
-    return await list_corrections(input, Caller(acting_actor(), None, admin))
+    return await list_corrections(input, Caller(_token_opener(), None, admin))
 
 
 async def handle_knowledge_corrections_cancel(
