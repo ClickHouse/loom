@@ -4421,6 +4421,13 @@ type CuratorCode struct {
 	Title string `json:"title"`
 }
 
+// CuratorCorrectionCount is a model used by Loom operations.
+type CuratorCorrectionCount struct {
+	Code  string `json:"code"`
+	Title string `json:"title"`
+	Count int64  `json:"count"`
+}
+
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft struct {
 	CandidateID      string               `json:"candidate_id"`
@@ -4493,17 +4500,18 @@ type CuratorFlagged struct {
 
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass struct {
-	RunID      string                  `json:"run_id"`
-	StartedAt  string                  `json:"started_at"`
-	Status     string                  `json:"status"`
-	Outcome    string                  `json:"outcome"`
-	DurationMs int64                   `json:"duration_ms"`
-	Mode       string                  `json:"mode"`
-	Counts     *map[string]int64       `json:"counts,omitempty"`
-	Model      *string                 `json:"model,omitempty"`
-	LLMCalls   *int64                  `json:"llm_calls,omitempty"`
-	SpendUsd   *float64                `json:"spend_usd,omitempty"`
-	Questions  *[]CuratorQuestionCount `json:"questions,omitempty"`
+	RunID       string                    `json:"run_id"`
+	StartedAt   string                    `json:"started_at"`
+	Status      string                    `json:"status"`
+	Outcome     string                    `json:"outcome"`
+	DurationMs  int64                     `json:"duration_ms"`
+	Mode        string                    `json:"mode"`
+	Counts      *map[string]int64         `json:"counts,omitempty"`
+	Model       *string                   `json:"model,omitempty"`
+	LLMCalls    *int64                    `json:"llm_calls,omitempty"`
+	SpendUsd    *float64                  `json:"spend_usd,omitempty"`
+	Questions   *[]CuratorQuestionCount   `json:"questions,omitempty"`
+	Corrections *[]CuratorCorrectionCount `json:"corrections,omitempty"`
 }
 
 // CuratorLastReminder is a model used by Loom operations.

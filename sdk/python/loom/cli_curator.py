@@ -144,10 +144,13 @@ the curator sends content of this namespace to the deployment's model provider:
     cut to 2,000 characters;
   - the questions people keep asking that no search answered;
   - the text of open missing-knowledge reports, cut to 600 characters;
-  - the passages of its shared documents that answer them.
+  - the passages of its shared documents that answer them;
+  - each reported fact of its shared scope that is not marked `high`, with the words
+    of the report about it and the passages of its shared documents on the subject.
 
 The model's answer is an opinion for the reviewer: it accepts and rejects nothing. An
-answer it drafts waits in the review queue until a namespace admin accepts it.
+answer it drafts waits in the review queue until a namespace admin accepts it, and a
+correction it prepares for a reported fact changes nothing until a person accepts it.
 `off` stops the pass. The mode records the namespace's choice: a pass also needs the
 deployment's own switch. A person's own namespace takes only `off`.
 

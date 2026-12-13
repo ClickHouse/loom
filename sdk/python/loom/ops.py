@@ -11717,10 +11717,19 @@ class CuratorLastPass(TypedDict, total=False):
     llm_calls: NotRequired[int]
     spend_usd: NotRequired[float]
     questions: NotRequired[list["CuratorQuestionCount"]]
+    corrections: NotRequired[list["CuratorCorrectionCount"]]
 
 
 class CuratorQuestionCount(TypedDict, total=False):
     "How many of its questions a pass decided one way: the questions people keep"
+
+    code: Required[str]
+    title: Required[str]
+    count: Required[int]
+
+
+class CuratorCorrectionCount(TypedDict, total=False):
+    "How many of the namespace's reported facts the correction step of a pass ended"
 
     code: Required[str]
     title: Required[str]

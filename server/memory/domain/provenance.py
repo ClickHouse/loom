@@ -188,6 +188,8 @@ pipeline_session_owner_var: ContextVar[str] = ContextVar("loom_pipeline_session_
 # The worker's own principal when the queue row names nobody (a payload with
 # no `enqueued_by`, or a row a dev-mode server enqueued).
 EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
+# The opener of every correction the curator's pass prepares.
+CURATOR_ACTOR: Final = "process:curator"
 
 
 @contextmanager
@@ -232,6 +234,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:code_rename",
         "process:consolidation",
         "process:copy-rule-runs",
+        CURATOR_ACTOR,
         "process:embedding-rebuild",
         "process:erasure",
         "process:knowledge-vector-index",

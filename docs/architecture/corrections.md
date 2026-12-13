@@ -76,6 +76,15 @@ one user: as `human:you` over HTTP from this machine, and as the user's agent,
 token that names a caller, so it opens no correction: the open answers 422 with
 `reason: "signed_out"`.
 
+The curator's scheduled pass opens corrections as the opener `process:curator`, each on
+a report and the fact it names
+([prepared corrections](curator.md#prepared-corrections)). It calls the functions behind
+the ops, with an idle limit of 900 s and a spend limit of 1 USD, or what the curator's
+share of the namespace's daily cost cap leaves when that is less. Each stage stores the
+cost the server metered, and the close submits a plan of one `revise` item. No token is
+that opener, so the namespace's admins are the readers of such a correction, and its
+plan is checked, reviewed and accepted as any other plan is.
+
 ## Who reads a correction
 
 The opener and the namespace's admins read a correction. Anyone else gets

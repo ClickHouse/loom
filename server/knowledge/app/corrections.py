@@ -317,6 +317,16 @@ async def _open(
     return KnowledgeCorrectionsOpenOutput(correction=await served_to(row, caller), resumed=False)
 
 
+async def newest_attempt(
+    org: str, namespace: str, opener: str, inputs: list[str]
+) -> dict[str, Any] | None:
+    """The newest correction `opener` opened on `inputs`, as it is stored; None when
+    they opened none. The read the open makes for its attempt number: it opens nothing
+    and takes no claim, so what it answers may be replaced by the time it is used."""
+    base = rules.base_id(org, namespace, opener, inputs)
+    return await corrections_store.newest_attempt(org, namespace, *rules.attempt_range(base))
+
+
 async def read_correction(
     org: str, namespace: str, correction_id: str, caller: Caller
 ) -> KnowledgeCorrectionsGetOutput:
