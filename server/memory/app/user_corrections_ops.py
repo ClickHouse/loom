@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from server.auth.authz import row_in_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import LoomServerError
+from server.core.errors import LoomServerError, wire_code
 from server.core.hashing import served_content_sha256
 from server.core.instances import every_live_replica_at
 from server.identity.app.request_scope import request_narrowed, request_scope
@@ -342,15 +342,11 @@ async def handle_user_corrections_accept(
     try:
         out = await _accept(input, found.offer, found.repo, owner)
     except (LoomServerError, HTTPException) as e:
-        # A refusal (a 4xx) is answered with its code; any other failure raises.
+        # A refusal (a 4xx) is answered with the code the wire names it by, and none of
+        # its message; any other failure raises.
         if not 400 <= e.status_code < 500:
             raise
-        if isinstance(e, LoomServerError):
-            code = e.code
-        else:
-            detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
-            code = str(detail.get("code") or e.status_code)
-        return UserCorrectionsAcceptOutput(reason=code)
+        return UserCorrectionsAcceptOutput(reason=wire_code(e, ""))
     if not out.reason:
         await store.insert(
             [

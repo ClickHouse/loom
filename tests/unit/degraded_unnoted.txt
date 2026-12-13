@@ -483,6 +483,7 @@ server/memory/app/search/telemetry.py::_staged::1                               
 server/memory/app/search/telemetry.py::_start_actual_work::1                           telemetry
 server/memory/app/search/telemetry.py::_trace_operation::1                             telemetry
 server/memory/app/search/telemetry.py::search_shape_sha256::1                          telemetry
+server/memory/app/search/user_contradicted.py::_load::1                                logged_only_nonanswer  # the deferred load of the contradicted map, shared by the namespace's readers and bound to no op: a failed read marks nothing and is not cached
 server/memory/app/search/verdict.py::_flag_below_threshold::1                          full_answer_fallback
 server/memory/app/search_tag_filter.py::stamp_row_tags::1                              full_answer_fallback
 server/memory/app/sensitivity_sweep.py::_close_mined_facts::1                          logged_only_nonanswer
