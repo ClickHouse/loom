@@ -23,8 +23,8 @@ import {
   CREATE_ONLY,
   type WriteConflict,
   conflictOf,
-  freeAddress,
   liveConflict,
+  liveFreeAddress,
   overRevision,
   useOpenedRevision,
 } from "../lib/guardedWrite";
@@ -174,10 +174,11 @@ export function AddDocumentDialog({
   const [hold, setHold] = useState<SuiteHold | null>(null);
   // The write its revision guard refused: nothing was stored, and the form keeps what was typed.
   const [conflict, setConflict] = useState<WriteConflict | null>(null);
-  // The address the person last sent, and every address an Add found taken: "Add as" offers
-  // the first free one after them.
+  // The address the person last sent, every address an Add found taken, and the first one
+  // after them at which no document is live, which "Add as" offers.
   const typedUri = useRef("");
   const takenUris = useRef(new Set<string>());
+  const [nextFree, setNextFree] = useState("");
   const opened = useOpenedRevision(
     identity,
     replaceMode
@@ -270,6 +271,7 @@ export function AddDocumentDialog({
     setHold(null);
     setConflict(null);
     takenUris.current.clear();
+    setNextFree("");
     setBusy(null);
     setStep("");
     setJobId(null);
@@ -378,10 +380,16 @@ export function AddDocumentDialog({
     toast(msg, level);
     closeAdded();
   };
-  // A write its revision guard refused: the notice says what is live, and an Add's address
-  // counts as taken for "Add as".
-  const showConflict = (c: WriteConflict) => {
+  // A write its revision guard refused: the notice says what is live. An Add's address counts
+  // as taken, and "Add as" offers the next one at which no document is live.
+  const showConflict = async (c: WriteConflict, signal?: AbortSignal) => {
     takenUris.current.add(c.sourceUri);
+    // A failed read offers no address; the conflict is still said.
+    const free = replaceMode
+      ? ""
+      : await liveFreeAddress(identity, typedUri.current, takenUris.current, signal).catch(() => "");
+    if (signal?.aborted) return; // closed meanwhile: the dialog was reset
+    setNextFree(free);
     setStep("");
     setConflict(c);
     setBusy(null);
@@ -397,7 +405,7 @@ export function AddDocumentDialog({
       // The job meets its guard only once it publishes, after the extraction: a taken address
       // or a revision written since is said before the file is sent.
       const before = await liveConflict(identity, uri, guard, ctrl.signal);
-      if (before) return showConflict(before);
+      if (before) return showConflict(before, ctrl.signal);
       const status = await ingestFile(
         identity,
         file,
@@ -427,7 +435,7 @@ export function AddDocumentDialog({
       }
       if (status.error_code === "revision_conflict") {
         const late = await liveConflict(identity, uri, guard, ctrl.signal, status.error_message);
-        if (late) return showConflict(late);
+        if (late) return showConflict(late, ctrl.signal);
       }
       // The reason once, in the alert: the status line would repeat it.
       setStep("");
@@ -501,10 +509,9 @@ export function AddDocumentDialog({
     await send(typedUri.current, replaceMode ? overRevision(opened.revision ?? 0) : CREATE_ONLY);
   };
   // An Add's ways past a taken address: over the document live there, at the revision the
-  // conflict named, or at the first free address after those found taken.
+  // conflict named, or at the next free address.
   const replaceLive = ({ sourceUri: uri, current }: WriteConflict) =>
     current ? () => void send(uri, overRevision(current.revision)) : undefined;
-  const nextFree = !replaceMode && shownConflict ? freeAddress(typedUri.current, takenUris.current) : "";
   const addAs = (uri: string) => {
     setSourceUri(uri);
     void send(uri, CREATE_ONLY);
@@ -745,7 +752,7 @@ export function AddDocumentDialog({
                 unsaved={mode === "paste" ? content : undefined}
                 onReload={replaceMode && onReload ? () => onReload(!!shownConflict.current) : undefined}
                 onReplace={replaceMode ? undefined : replaceLive(shownConflict)}
-                addAs={replaceMode ? undefined : { uri: nextFree, add: () => addAs(nextFree) }}
+                addAs={nextFree ? { uri: nextFree, add: () => addAs(nextFree) } : undefined}
               />
             )}
             {/* The hold is the pasted text's: a file's job words its own in the line above, and

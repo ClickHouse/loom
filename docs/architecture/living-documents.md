@@ -424,8 +424,8 @@ The dashboard guards every Library write of one document through one helper,
 - **The guard.** An add sends `expected_revision: 0`. A replace, an edit of details and a
   delete send the revision the view loaded: the preview's `knowledge.get`, or else one
   read as the dialog opens or as the delete is confirmed (`liveRevision`, a
-  `knowledge.get` of the first line, so no text is sent). A delete that finds nothing
-  live sends `0`. A document at revision 0 is written without the field, as
+  `knowledge.get` of the first line, so only that line is sent). A delete that finds
+  nothing live sends `0`. A document at revision 0 is written without the field, as
   [the guard](#the-guard) asks.
 - **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
   no revision and can be older than the revision read. `changedSinceListed` compares the

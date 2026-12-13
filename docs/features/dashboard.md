@@ -1254,10 +1254,11 @@ server's answer names the writer (the check of a file's address and the read as 
 opens do not), and the server's note; **Copy your text** copies the pasted text. A
 replace, an edit or a delete offers **Reload**, which closes the dialog, reads the list
 again and opens the document with its row as it is now. An add whose address is taken
-offers **Replace it**, over the revision the notice names, and **Add as** the first free
-address after the ones found taken (`guides/setup-2.md` after `guides/setup.md`). A
-replica of the earlier build ignores the guard and stores the write, which the dialog
-reads as stored ([rolling upgrades](../architecture/rolling-upgrades.md)).
+offers **Replace it**, over the revision the notice names, and **Add as** the first
+address after it at which no document is live (`guides/setup-2.md` after
+`guides/setup.md`). A replica of the earlier build ignores the guard and stores the
+write, which the dialog reads as stored
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 The writes of many documents are not guarded: a folder or several files replace the
 documents found at their addresses whatever their revision (each new one is added only

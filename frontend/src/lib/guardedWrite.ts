@@ -75,7 +75,8 @@ export async function liveConflict(
   const expected = guard.expected_revision;
   if (expected === undefined) return null;
   const live = await liveRevision(place, sourceUri, signal);
-  if ((live?.revision ?? null) === (expected === 0 ? null : expected)) return null;
+  const holds = expected === 0 ? live === null : live?.revision === expected;
+  if (holds) return null;
   return { sourceUri, current: live && currentOf(live), note };
 }
 
@@ -93,7 +94,8 @@ export function changedSinceListed(listed: ListedDocument, live: LiveRevision): 
 }
 
 // The Loom workers that own their documents' source fields, named as the server's notes
-// name them.
+// name them (tests/unit/test_dashboard_writer_labels.py compares these and writerLabel's
+// forms with the server's).
 const SOURCE_OWNERS = new Map([
   ["worker:knowledge-source-sync", "a document source's sync"],
   ["worker:code-repo-documents", "the code index, from a repository's Markdown file"],
@@ -119,6 +121,21 @@ export function freeAddress(uri: string, taken: ReadonlySet<string>): string {
   for (let n = 2; ; n++) {
     const next = `${uri.slice(0, cut)}-${n}${uri.slice(cut)}`;
     if (!taken.has(next)) return next;
+  }
+}
+
+/** The first `freeAddress` after `uri` at which no document is live; each address it finds
+ *  live joins `taken`. */
+export async function liveFreeAddress(
+  place: Place,
+  uri: string,
+  taken: Set<string>,
+  signal?: AbortSignal,
+): Promise<string> {
+  for (;;) {
+    const next = freeAddress(uri, taken);
+    if (!(await liveRevision(place, next, signal))) return next;
+    taken.add(next);
   }
 }
 

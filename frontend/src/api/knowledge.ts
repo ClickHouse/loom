@@ -139,7 +139,7 @@ export function liveOf(d: KnowledgeDocument): LiveRevision {
 }
 
 /** The live revision of the document at `sourceUri`, or null when none is live: a
- *  `knowledge.get` of its first line, so the text stays on the server. */
+ *  `knowledge.get` of its first line, so only that line of its text is sent. */
 export async function liveRevision(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,

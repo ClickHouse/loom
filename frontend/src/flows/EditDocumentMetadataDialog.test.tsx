@@ -105,6 +105,18 @@ describe("EditDocumentMetadataDialog", () => {
     });
   });
 
+  it("a failed revision read says why and saves nothing", async () => {
+    vi.mocked(liveRevision).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    open();
+    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Refund escalation" } });
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    // Enter in a field submits the form: still nothing is sent.
+    fireEvent.submit(save);
+    expect(updateKnowledgeMetadata).not.toHaveBeenCalled();
+  });
+
   it("a document no write numbered is edited without a guard", async () => {
     vi.mocked(liveRevision).mockResolvedValueOnce({ ...OPENED, revision: 0 });
     vi.mocked(updateKnowledgeMetadata).mockResolvedValue({
