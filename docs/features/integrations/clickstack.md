@@ -85,7 +85,10 @@ so the backend (`ClickStackBackend` in `server/erasure/app/backends.py`) runs li
   `user_id,user.id,enduser.id,loom.user_id,langfuse.user.id`), ORed, since SDKs disagree
   on the key name. Loom's request span carries `enduser.id`; its model-call spans carry
   `loom.user_id` and `langfuse.user.id`, and with Langfuse configured so does every other
-  span the request opens once its caller is resolved. Each of them also carries
+  span the request opens once its caller is resolved. The user on a request's spans is
+  the one its op ledger row (`loom.agent_events`) names: the `user_id` the request names,
+  the pinned user for a token pinned to one (`read_user_id`) whatever the request names,
+  and the token's subject for a request that names none. Each of them also carries
   `loom.org`, so the org guard below applies.
 - **A namespace scope** matches `loom.namespace` or `service.namespace`. Loom's exporter
   sets `service.namespace` to the constant `loom` and carries the tenant in

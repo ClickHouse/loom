@@ -671,18 +671,21 @@ async def _bind_context_and_policy(
 
 
 def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
-    """Stamp the authorized tenant on the call span and the span it runs under."""
+    """Publish the admitted call's identity on the call span and the span it runs
+    under, for every span and model call of the request: the tenant the gate
+    authorized, and the agent, user and session of the call's op ledger row
+    (`ledger_identity`). Runs once the read scope is bound, so a token pinned to a
+    user is published as that user, whatever the body names."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
-    # Tag the OTel span with Loom-specific attributes for tenant/op
-    # filtering; no-op when OTel is disabled. Prefer the payload's
-    # user_id, but fall back to auth.subject (SENTINEL means unset) so
-    # federated tokens still tag traces with the real user.
-    effective_user_id = identity.get("user_id")
+    filed = ledger_identity(call.raw_body)
+    # A ledger user that is unset (SENTINEL) is published as the token's subject, so
+    # a federated token's traces carry the real user.
+    effective_user_id = filed["user_id"]
     if (not effective_user_id or effective_user_id == SENTINEL) and auth is not None:
         effective_user_id = auth.subject
-    # The payload session_id, not the tenant triple. SENTINEL ("-") means the
-    # caller sent none, and must not become a literal session named "-".
-    span_session_id = identity.get("session_id")
+    # SENTINEL ("-") means the caller sent no session, and must not become a literal
+    # session named "-".
+    span_session_id: str | None = filed["session_id"]
     if not span_session_id or span_session_id == SENTINEL:
         span_session_id = None
 
@@ -690,7 +693,7 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
         op_name=op.name,
         org=identity["org"],
         namespace=identity["namespace"],
-        agent=identity.get("agent", "-"),
+        agent=filed["agent"],
         user_id=effective_user_id,
         request_id=request_id,
         session_id=span_session_id,
