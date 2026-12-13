@@ -33,6 +33,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { auditBody, decideAsk, decideAudit, healthPayload, renderHealth } from "../lib/namespace-health.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const ENABLED = planeEnabled("memory") && envSwitch("LOOM_NAMESPACE_HEALTH", true);
@@ -56,6 +57,11 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // Off the record: no audit (Codex starts this hook itself).
+  if (offView(payload).off) {
+    scheduleExit(0);
+    return;
+  }
   const cp = sessionStatePath("nshealth", payload.session_id);
 
   if (process.argv[2] === "UserPromptSubmit") {

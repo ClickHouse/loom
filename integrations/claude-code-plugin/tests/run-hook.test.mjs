@@ -6,6 +6,7 @@ import {
   beginBody,
   completeBody,
   lastAssistantText,
+  markedBegin,
   readRecalledStash,
   retainFor,
   runIdFor,
@@ -15,6 +16,7 @@ import {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -139,4 +141,55 @@ test("run.begin and run.complete bodies carry no secret the session typed", () =
     assert.ok(!body.includes(secret.slice(4)), body);
     assert.ok(body.includes("[redacted]"), body);
   }
+});
+
+const offNow = { off: true, everOff: true, spans: [[1, null]] };
+const wasOff = {
+  off: false,
+  everOff: true,
+  spans: [
+    [1, 2],
+    [3, 4],
+  ],
+};
+
+test("withheld begin and marked complete", () => {
+  const begin = beginBody(scope, { session_id: "s1", cwd: "/repo" }, "loom: off-record\nfix the secret parser", offNow);
+  assert.equal(begin.goal, OFF_GOAL);
+  assert.equal(begin.user_request, "");
+  assert.equal(begin.metadata.off_record, true);
+  assert.equal(begin.metadata.off_record_spans, 1);
+  assert.ok(offAllows("run.begin", begin));
+  const done = completeBody(scope, { session_id: "s1", reason: "exit" }, "the secret answer", {}, ["k1"], offNow);
+  assert.equal(done.final_response, "");
+  assert.equal("recalled_keys" in done, false);
+  assert.equal(done.metadata.off_record, true);
+  assert.ok(offAllows("run.complete", done));
+  // The gate lets nothing else out: a body that names what was said is refused.
+  assert.equal(offAllows("run.complete", { ...done, final_response: "x" }), false);
+  assert.equal(offAllows("run.begin", { ...begin, goal: "fix it" }), false);
+  assert.equal(offAllows("memory.set", { metadata: { off_record: true } }), false);
+});
+
+test("a resumed ever-off session's begin keeps the mark", () => {
+  const begin = beginBody(scope, { session_id: "s1" }, "loom: on-record\nfix the parser", wasOff);
+  assert.equal(begin.goal, "fix the parser");
+  assert.equal(begin.metadata.off_record, true);
+  assert.equal(begin.metadata.off_record_spans, 2);
+  const done = completeBody(scope, { session_id: "s1", reason: "exit" }, "Fixed.", {}, [], wasOff);
+  assert.equal(done.final_response, "Fixed.");
+  assert.equal(done.metadata.off_record, true);
+  // A session that never went off is sent as it always was.
+  const plain = beginBody(scope, { session_id: "s1" }, "fix the parser");
+  assert.equal("off_record" in plain.metadata, false);
+});
+
+test("the SessionEnd re-ask is withheld while off", () => {
+  // The body a prompt kept before the session went off still names its prompt.
+  const kept = beginBody(scope, { session_id: "s1" }, "fix the secret parser");
+  const reasked = markedBegin(kept, offNow);
+  assert.equal(reasked.goal, OFF_GOAL);
+  assert.equal(reasked.user_request, "");
+  assert.ok(offAllows("run.begin", reasked));
+  assert.equal(markedBegin(kept, null), kept);
 });

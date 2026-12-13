@@ -49,6 +49,12 @@ from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.search import taken_up
 from server.memory.app.search.payload import _get_call
+from server.memory.app.serve_line import (
+    current_serve_line,
+    line_scope_label,
+    pack_hits,
+    printed_scope_label,
+)
 from server.memory.app.stack import recall_guidance_with_events
 from server.memory.domain import code_change, memory_stage, served_label, session_change
 from server.memory.domain.context_layout import (
@@ -87,6 +93,7 @@ from server.memory.domain.evidence_pack import (
     cut_to_fit,
     pack_evidence,
 )
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
@@ -401,7 +408,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     receipts: list[Item | None] = []
     layers: list[str] = []
     guidance: list[UseGuidance | None] = []
-    labels: list[str] = []  # the out-of-date label each line prints, "" for none
+    labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
     for entry in out.entries:
         layer = entry.section
@@ -416,9 +423,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         cited = label_part(f"{layer}/{entry.memory_key}")
-        # A pinned or recent row is decided: only an event labels it.
+        # A pinned or recent row is decided: only an event or its scope labels it.
         event = getattr(entry, "event", None)
-        label = served_label.line_label("", "", event)
+        label = served_label.line_label("", "", event, scope=getattr(entry, "_scope_label", ""))
         labels.append(label)
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
@@ -482,10 +489,12 @@ def _value_text(v: Any) -> str:
     return json.dumps(v, default=str)
 
 
-def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict[str, Any]]:
+def _startup_listing(
+    input: ContextPackInput, namespace: str, line: ServeLine
+) -> tuple[Any, dict[str, Any]]:
     """The identity and the statement flags under which a pack lists `namespace`'s rows
     with no query: the home namespace's pins and recent rows, and another namespace's
-    pins."""
+    pins, on the request's `line`."""
     import server.memory.store as memory_repo
 
     # The user SENTINEL ("-") means unset, as on the query path; "*" drops the axis. The
@@ -497,11 +506,11 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
         user_id=named(input.user_id) or "*",
         session_id=_own_session(input) or "*",
     )
-    # Transcripts and the duplicate, superseded, proposed, lapsed and undecided rows leave
-    # in the statement, before the limit, or they would take listed rows' places: an
-    # undecided memory answers queries, never session start. Across sessions the recall
-    # also leaves out what an unfiltered memory.search does (session replays, profiles,
-    # reflections).
+    # Transcripts, the duplicate, superseded, proposed, lapsed and undecided rows and the
+    # rows off the request's line leave in the statement, before the limit, or they would
+    # take listed rows' places: an undecided memory answers queries, never session start.
+    # Across sessions the recall also leaves out what an unfiltered memory.search does
+    # (session replays, profiles, reflections).
     shape: dict[str, Any] = {
         "exclude_high_sensitivity": True,
         "exclude_transcripts": True,
@@ -515,6 +524,7 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
         ),
         "order_by": "created_at_desc",
         "scope": request_scope(),
+        "line": line,
     }
     return ident, shape
 
@@ -547,7 +557,9 @@ async def _pack_startup_recall(st: _PackState) -> None:
     import server.memory.store as memory_repo
     from server.memory.app.code_link_reads import annotate_hits
 
-    ident, shape = _startup_listing(input, input.namespace)
+    ident, shape = _startup_listing(
+        input, input.namespace, await current_serve_line(input.org, input.namespace)
+    )
     k = input.top_k
     try:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
@@ -585,9 +597,9 @@ async def _pack_startup_recall(st: _PackState) -> None:
         EvidenceItem(
             citation=f"memory:{input.namespace}/{r.memory_key}",
             # No undecided row is listed: a pinned idea prints the option alone, and only
-            # an event labels a row.
+            # an event or the row's scope labels a row.
             text=_code_now(h, flag) + memory_stage.decided_value(_value_text(r.value)),
-            served_label=served_label.line_label("", "", flag),
+            served_label=served_label.line_label("", "", flag, scope=printed_scope_label(h)),
             source="fact",
             group=f"fact:{input.namespace}",
             score=float(r.confidence or 0.0),
@@ -678,7 +690,9 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
-    ident, shape = _startup_listing(input, namespace)
+    ident, shape = _startup_listing(
+        input, namespace, await current_serve_line(input.org, namespace)
+    )
     guide = await current_guide(input.org, namespace)
     pins = await memory_repo.list_by_namespace(
         ident,
@@ -735,15 +749,15 @@ def _other_pins(
     room: int,
 ) -> PackedEvidence:
     """Another namespace's pinned rows as evidence lines of at most `room` characters,
-    in the order listed (newest first), each with its use guidance and, when out of
-    date, its label. Every line names its writer: none of them is in the `memories`
+    in the order listed (newest first), each with its use guidance and its label (out of
+    date, or its scope). Every line names its writer: none of them is in the `memories`
     section, where a line with no `by=` is the reader's own."""
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
-            # A pin is decided: only an event labels it.
-            served_label=served_label.line_label("", "", flag),
+            # A pin is decided: only an event or its scope labels it.
+            served_label=served_label.line_label("", "", flag, scope=line_scope_label(r.tags)),
             source="fact",
             group=f"fact:{namespace}",
             temporal_anchor=(
@@ -1103,7 +1117,9 @@ async def _pack_decisions_from_hits(
         record_stage = _RECORD_STAGES.get(str(rec.get("stage") or ""), "")
         stage = str(getattr(h, "stage", "") or "") or record_stage
         event = getattr(h, "event", None)
-        label = served_label.line_label(stage, str(getattr(h, "said_by", "") or ""), event)
+        label = served_label.line_label(
+            stage, str(getattr(h, "said_by", "") or ""), event, scope=printed_scope_label(h)
+        )
         labels.append(label)
         served = served_label.text(
             excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
@@ -1176,7 +1192,9 @@ def _hit_evidence(
     return EvidenceItem(
         citation=_hit_citation(h, home),
         text=_code_now(h, event) + served,
-        served_label=served_label.line_label(stage, str(getattr(h, "said_by", "") or ""), event),
+        served_label=served_label.line_label(
+            stage, str(getattr(h, "said_by", "") or ""), event, scope=printed_scope_label(h)
+        ),
         source=getattr(h, "source", "fact") or "fact",
         group=group,
         score=score,
@@ -1287,6 +1305,9 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
 # The hits a startup pack's search asks for beyond `top_k`, so the undecided hits it
 # drops do not leave the primer short.
 STARTUP_UNDECIDED_SLACK = 5  # not a setting: a few more rows scored by the same search
+# The hits every pack's search asks for beyond `top_k`, so the hits off the request's line
+# it drops (`serve_line.pack_hits`) do not leave the section short.
+OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
 
 
 def _decided_only(hits: list[Any]) -> list[Any]:
@@ -1329,9 +1350,12 @@ async def _pack_memories(st: _PackState) -> None:
         session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
-        # At session start the undecided hits are dropped below, so the search asks for
-        # a few more, and the primer is not left short.
-        top_k=input.top_k + (STARTUP_UNDECIDED_SLACK if input.mode == "startup" else 0),
+        # The hits off the request's line, and at session start the undecided hits, are
+        # dropped below, so the search asks for a few more, and the section is not left
+        # short.
+        top_k=input.top_k
+        + OUT_OF_LINE_SLACK
+        + (STARTUP_UNDECIDED_SLACK if input.mode == "startup" else 0),
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
@@ -1358,6 +1382,8 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
+    # A taken-up hit off the line gives its place before the search cuts them.
+    search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.
@@ -1372,8 +1398,9 @@ async def _pack_memories(st: _PackState) -> None:
     taken_up_found = list(getattr(out, "taken_up_results", None) or [])
     if input.mode == "startup":
         # An undecided memory answers queries, never the primer.
-        found = _decided_only(found)[: input.top_k]
+        found = _decided_only(found)
         taken_up_found = _decided_only(taken_up_found)
+    found, taken_up_found = pack_hits(found, taken_up_found, line, top_k=input.top_k)
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
@@ -1534,18 +1561,18 @@ async def _pack_procedures(st: _PackState) -> None:
         if input.situation and input.query and input.query.strip() != situation.strip()
         else None
     )
-    out = await handle_procedure_match(
-        ProcedureMatchInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent="*",
-            user_id=input.user_id,
-            session_id=_own_session(input) or _WM_SENTINEL,
-            situation=situation,
-            goal=goal,
-            top_k=min(input.top_k, 5),
-        )
+    match_input = ProcedureMatchInput(
+        org=input.org,
+        namespace=input.namespace,
+        agent="*",
+        user_id=input.user_id,
+        session_id=_own_session(input) or _WM_SENTINEL,
+        situation=situation,
+        goal=goal,
+        top_k=min(input.top_k, 5),
     )
+    match_input._serve_line = await current_serve_line(input.org, input.namespace)
+    out = await handle_procedure_match(match_input)
     matches = own_procedures(list(out.matches))
     explore_meta: dict[str, Any] = {}
     if matches and _explore_this_pack(input, situation):

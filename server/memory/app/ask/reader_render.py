@@ -126,7 +126,12 @@ def render_reader_block(
             mtype = f"{mtype}, {label_namespace}"
         stage = str(_get(h, "stage") or "")
         event = _get(h, "event")
-        lbl = served_label.line_label(stage, str(_get(h, "said_by") or ""), event)
+        lbl = served_label.line_label(
+            stage,
+            str(_get(h, "said_by") or ""),
+            event,
+            scope=str(_get(h, "fact_scope_label") or ""),
+        )
         labels.append(lbl)
         writer = str(_get(event, "writer") or "") if event else ""
         writer_shown = writer_shown or bool(writer)

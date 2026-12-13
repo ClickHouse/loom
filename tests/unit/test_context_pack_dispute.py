@@ -15,6 +15,7 @@ from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import context_pack, read_receipts
 from server.memory.app.context_pack import _PackState, _render_checked_pack
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.context_layout import (
     _DEFAULT_SECTION_TOKENS,
     DISPUTE_READ,
@@ -72,14 +73,17 @@ def _hit(
     key: str, detail: DefinitionDisputeDetail | None = None, *, text: str = "thirty days"
 ) -> _MemorySearchHit:
     """A definition a search served, marked with `detail` when it has one."""
-    hit = _MemorySearchHit(
-        memory_key=key,
-        memory_type="definition",
-        content_excerpt=text,
-        distance=0,
-        similarity=1,
-        version=1,
-        status="active",
+    hit = stamp_row_tags(
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type="definition",
+            content_excerpt=text,
+            distance=0,
+            similarity=1,
+            version=1,
+            status="active",
+        ),
+        (),
     )
     guidance = guidance_for_row({"status": "active"})
     resolved = "none" if detail is None or detail.state in ("alternatives", "allowed") else None

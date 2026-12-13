@@ -29,8 +29,16 @@ from server.memory.app.code_link_reads import guidance_code_states, relocated
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
+from server.memory.app.serve_line import current_serve_line, drop_out_of_line, printed_scope_label
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import code_change, fix_record, memory_stage, served_label, session_change
+from server.memory.domain import (
+    code_change,
+    fact_scope,
+    fix_record,
+    memory_stage,
+    served_label,
+    session_change,
+)
 from server.memory.domain.context_layout import author_label
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
@@ -40,6 +48,7 @@ from server.memory.domain.decision_schema import (
     is_decision,
     is_whole_row,
 )
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
 from server.memory.domain.trust import row_verification
@@ -106,7 +115,9 @@ _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
 
 def _select(scope: str, columns: str = "") -> str:
-    """The rows read for a file, of the namespaces `scope` names."""
+    """The rows read for a file, of the namespaces `scope` names, on the line
+    `fact_scope.in_line_params` binds: a row off it leaves before the LIMIT, so it takes
+    no served row's place."""
     return f"""
 SELECT
     memory_key, memory_type,
@@ -129,6 +140,7 @@ WHERE org = {{org:String}} AND {scope}
   AND status IN {{statuses:Array(String)}}
   AND (length({{tags:Array(String)}}) = 0 OR hasAny(tags, {{tags:Array(String)}}))
   AND ({{whole_only:UInt8}} = 0 OR {_WHOLE_ROW})
+  AND {fact_scope.in_line_sql()}
 """
 
 
@@ -312,9 +324,10 @@ class _Stage(NamedTuple):
     """A row's stage (`memory_stage.row_stage`), its stage's label (`served_label.label`)
     and the one parenthetical its line prints (`printed`), each "" for none: read once per
     row (`_stage_of`), where the row is first laid out, and handed to what prints its line
-    and its legend. The out-of-date label, when the row carries an event, is the one
-    printed; the stage's label still says what the row is (the `[decision]` marker, a team
-    line's head), since an out-of-date rule or decision is still one."""
+    and its legend. The out-of-date label, when the row carries an event, or else its scope
+    label is the one printed; the stage's label still says what the row is (the
+    `[decision]` marker, a team line's head), since an out-of-date or scoped rule or
+    decision is still one."""
 
     stage: str
     label: str
@@ -329,7 +342,7 @@ def _stage_of(hit: dict[str, Any]) -> _Stage:
     return _Stage(
         stage,
         served_label.label(stage, said_by),
-        served_label.line_label(stage, said_by, _event(hit)),
+        served_label.line_label(stage, said_by, _event(hit), scope=printed_scope_label(hit)),
     )
 
 
@@ -872,14 +885,15 @@ async def _rows_for(
     tags: list[str],
     linked: asyncio.Task[dict[str, list[LinkRow]] | None],
     *,
+    line: ServeLine,
     whole_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> list[dict[str, Any]]:
-    """One namespace's rows naming the file or linked to code still in it (`linked`:
-    memory_id -> its links here, read alongside the files match; None when that read
-    failed), each stamped with its namespace, those links (`links`), their worst state
-    and the commit that put it there.
+    """One namespace's rows on `line` naming the file or linked to code still in it
+    (`linked`: memory_id -> its links here, read alongside the files match; None when that
+    read failed), each stamped with its namespace, those links (`links`), their worst
+    state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole)."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params = {
@@ -893,6 +907,7 @@ async def _rows_for(
         "whole_only": int(whole_only),
         "full_values": int(full_values),
         "include_source_links": int(include_source_links),
+        **fact_scope.in_line_params(line),
     }
     ch = get_client()
     found, read = await asyncio.gather(ch.query_all(_FILES_SQL, params), linked)
@@ -1040,16 +1055,17 @@ async def _merged_rows(
     input: MemoryForFileInput,
     path: str,
     *,
+    line: ServeLine,
     whole_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, int]:
-    """(rows, links skipped, dropped): the caller's namespace, plus each readable extra
-    namespace (tag filter on the caller's only), merged in constraint-first order,
-    deduplicated by (namespace, memory_key), cut at top_k; whether the code-links read
-    failed, so a row reached only by a link is missing; and how many of the selected rows
-    the head filter dropped (`current_file_rows`). An extra namespace's failed read is
-    dropped; the caller's own raises."""
+    """(rows, links skipped, dropped): the rows on `line` of the caller's namespace, plus
+    each readable extra namespace (tag filter on the caller's only), merged in
+    constraint-first order, deduplicated by (namespace, memory_key), cut at top_k; whether
+    the code-links read failed, so a row reached only by a link is missing; and how many
+    of the selected rows the head filter dropped (`current_file_rows`). An extra
+    namespace's failed read is dropped; the caller's own raises."""
     extras = await _readable_extras(input)
     linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
@@ -1060,6 +1076,7 @@ async def _merged_rows(
             path,
             tags,
             linked,
+            line=line,
             whole_only=whole_only,
             full_values=full_values,
             include_source_links=include_source_links,
@@ -1076,6 +1093,7 @@ async def _merged_rows(
                     path,
                     [],
                     linked,
+                    line=line,
                     whole_only=whole_only,
                     full_values=full_values,
                     include_source_links=include_source_links,
@@ -1105,7 +1123,7 @@ async def _merged_rows(
 
 
 async def _own_rows(
-    input: MemoryForFileInput, path: str
+    input: MemoryForFileInput, path: str, line: ServeLine
 ) -> tuple[list[dict[str, Any]], int] | None:
     """(rows, dropped): the rows for the file that the caller wrote in other namespaces of
     their own, marked `own`, in the block's order, and how many of the selected rows the
@@ -1124,7 +1142,7 @@ async def _own_rows(
     if not tags or settings.memory_search_default_namespace_scope != "all_mine":
         return None
     try:
-        return await asyncio.wait_for(_read_own(input, path, tags), _OWN_ROWS_SECONDS)
+        return await asyncio.wait_for(_read_own(input, path, tags, line), _OWN_ROWS_SECONDS)
     except TimeoutError as e:
         degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.debug("memory.for_file: the caller's other namespaces ran past their bound")
@@ -1135,12 +1153,13 @@ async def _own_rows(
 
 
 async def _read_own(
-    input: MemoryForFileInput, path: str, tags: list[str]
+    input: MemoryForFileInput, path: str, tags: list[str], line: ServeLine
 ) -> tuple[list[dict[str, Any]], int] | None:
-    """One statement over the caller's other namespaces for the rows that name the file,
-    beside the read of their links to code in it, then one for the rows those links
-    reach, whatever the number of namespaces: the rows past the head filter, and how many
-    it dropped. None with no such namespace, or with a token that names no principal."""
+    """One statement over the caller's other namespaces for the rows on `line` that name
+    the file, beside the read of their links to code in it, then one for the rows those
+    links reach, whatever the number of namespaces: the rows past the head filter, and how
+    many it dropped. None with no such namespace, or with a token that names no
+    principal."""
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
     from server.memory.app.search.trace import reader_actors
@@ -1167,6 +1186,7 @@ async def _read_own(
         "whole_only": 0,
         "full_values": 0,
         "include_source_links": 0,
+        **fact_scope.in_line_params(line),
     }
     ch = get_client()
     # The memory and link statements end on ClickHouse at the bound the wait for them has.
@@ -1244,7 +1264,7 @@ async def _taken_up_names(input: MemoryForFileInput) -> tuple[list[str], list[st
 
 
 async def _taken_up_rows(
-    input: MemoryForFileInput, path: str
+    input: MemoryForFileInput, path: str, line: ServeLine
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     """(rows, dropped, skipped): the rows for the file of the taken-up namespaces the
     request reads (`_taken_up_names`), marked `taken_up`, namespace by namespace in the
@@ -1257,7 +1277,7 @@ async def _taken_up_rows(
         return [], 0, skipped
     try:
         rows, dropped = await asyncio.wait_for(
-            _read_taken_up(input, path, namespaces), _TAKEN_UP_SECONDS
+            _read_taken_up(input, path, namespaces, line), _TAKEN_UP_SECONDS
         )
         return rows, dropped, skipped
     except TimeoutError as e:
@@ -1270,10 +1290,10 @@ async def _taken_up_rows(
 
 
 async def _read_taken_up(
-    input: MemoryForFileInput, path: str, namespaces: list[str]
+    input: MemoryForFileInput, path: str, namespaces: list[str], line: ServeLine
 ) -> tuple[list[dict[str, Any]], int]:
-    """One statement over `namespaces` for the accepted rows whose `files` name the file,
-    `top_k` of each at most: the first `_TAKEN_UP_ROWS` of each namespace after
+    """One statement over `namespaces` for the accepted rows on `line` whose `files` name
+    the file, `top_k` of each at most: the first `_TAKEN_UP_ROWS` of each namespace after
     `_supersede_order`, past the head filter, and how many it dropped. A row is read by
     its `files` alone: its links to code are not, so it carries no code state. The
     request's `repo:` tags say which repository's rows are read; its other tags filter
@@ -1290,6 +1310,7 @@ async def _read_taken_up(
         "whole_only": 0,
         "full_values": 0,
         "include_source_links": 0,
+        **fact_scope.in_line_params(line),
     }
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
@@ -1429,8 +1450,8 @@ async def listing_rows(
     """(rows, links skipped) for a reader that lists several files' rows itself: each row the
     hit memory.for_file serves with its `memory_id` and `supersedes_ids` (the older rows it
     is placed above), and whether the code-links read failed (a row reached only by a link
-    is then missing). No undecided row is listed. Values are complete so the reader can
-    apply its own output budget.
+    is then missing). No undecided row is listed, nor a row kept for one session, branch
+    or person. Values are complete so the reader can apply its own output budget.
     `whole_only` keeps decisions and constraints (typed `decision`, or tagged `decision`
     or `constraint`). `include_source_links` carries private checked link metadata for
     callers that match the listing to retained source windows."""
@@ -1438,6 +1459,8 @@ async def listing_rows(
     rows, skipped, _dropped = await _merged_rows(
         input,
         path,
+        # The listing serves several sessions alike: the line that names none.
+        line=ServeLine(),
         whole_only=whole_only,
         full_values=True,
         include_source_links=include_source_links,
@@ -1492,6 +1515,9 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     path = repo_relative(input.path)
+    # Each read leaves out the rows kept for another session, branch or person than the
+    # request's in its statement.
+    line = await current_serve_line(input.org, input.namespace)
     # each extra namespace, each link and each trunk is asked for its entry and its gate
     with derived_once():
         # The rows the caller wrote in their other namespaces are read beside the request's
@@ -1499,7 +1525,9 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         # the narrower one served. The rows of the taken-up namespaces are read beside both
         # and follow them, on top of `top_k`.
         merged, others, (team, team_dropped, unread) = await asyncio.gather(
-            _merged_rows(input, path), _own_rows(input, path), _taken_up_rows(input, path)
+            _merged_rows(input, path, line=line),
+            _own_rows(input, path, line),
+            _taken_up_rows(input, path, line),
         )
     rows, _skipped, stale_dropped = merged
     if others is not None:
@@ -1509,6 +1537,8 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         stale_dropped += own_dropped
     # A row the caller wrote in a taken-up namespace is answered once, as their own row.
     rows, stale_dropped = rows + _not_answered(team, rows), stale_dropped + team_dropped
+    # The belt: the statements above left out the rows off the line.
+    drop_out_of_line(rows, line, op="memory.for_file", surface="for_file")
     # Nor a row the request's repository already carries in an instruction file its
     # client loads: the agent has that line in its context.
     refs = await present_refs(input.org, op="memory.for_file")
