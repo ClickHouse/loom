@@ -718,7 +718,7 @@ does not know.
 | -------------------- | ----------------------------- | -------------------------------------------------------------- | ---------------- |
 | `policy_ready`       | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
 | `policy_reject`      | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
-| `contradicts_fact`   | A conflict is recorded        | `conflict_with` is not empty, except as below                  | blocks `accept`  |
+| `contradicts_fact`   | A conflict is recorded        | `flagged_total` is above 0                                     | blocks `accept`  |
 | `harm_reported`      | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
 | `usage_unread`       | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
 | `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
@@ -738,10 +738,8 @@ carries `usage_unread`, and it is not called `stale`. `stale` counts from `creat
 date the row under the key was first written: a key proposed again under the same identity,
 also after a rejection, keeps that date, and a key deleted and proposed again starts a new
 one. The reasons come from the fields the answer serves its caller: a token narrowed below
-the namespace reads no `contradicts_fact` for a conflict outside its read scope. On a
-session memory in a namespace that is the caller's own, `conflict_with` also names the
-writer's older rows that keeping it replaces, so there `contradicts_fact` holds only when
-`flagged_total` is above 0.
+the namespace reads no `contradicts_fact` for a conflict outside its read scope, and a
+row of `conflict_with` retired since, or one a keep replaces, gives none.
 `count_only` computes no advice.
 
 Each listed proposal carries `source`: where its writer said the text came from, and
@@ -1164,9 +1162,9 @@ the proposals when any of them carries a label. Then it prints the `source`: the
 `kind`, the `refs` when there are any, the `state` in brackets (`not checked` for an
 empty state) and the `source_class`; a proposal with no trace prints `not recorded` in
 place of the kind and the state. Under the source, for a proposal whose
-`same_text_total` is above 0, it prints the
-`same_text_keys` (`same text       also proposed under <key>, <key>`), then the total in
-brackets (`(7 keys)`) when the server counted more keys than it listed. The graded
+`same_text_total` is above 0, it prints the `same_text_keys`
+(`same text       also proposed under <key>, <key>`), then the total in brackets
+(`(7 keys)`) when the server counted more keys than it listed. The graded
 line says which runs it counts: `(runs that started after this text was written)` for
 an answer that carries `graded_set_aside`, followed, when that is above 0, by the line
 `set aside       <n> graded runs that started before this text` (`1 graded run` for
@@ -1182,14 +1180,17 @@ each entry of `documents` and the `note`. A document's line holds its key, revis
 the proposal's (`returns.md @3 in namespace handbook`). `show` lists the proposal by its
 key, so the counts are that proposal's own. For a session memory whose keep replaces
 rows, in a namespace that is the caller's own, it prints `replaces` under the line
-`keeping         replaces <n> rows` (`replaces_total`): one line per named row, its
-id and quoted text, `a sensitive memory` for a row whose text is not served, a
-`by_edit` row followed by `kept beside it, flagged: pinned, locked or a definition`,
-and `and <n> more` for the rows it does not name. For a proposal whose acceptance
-flags rows as contradicted it prints how many (`flagged_total`; for an answer without
-it, the ids it names), the first five ids of `conflict_with` that a keep does not
-replace and the command that reads one. A row a keep replaces is never printed as a
-contradiction:
+`keeping         <n> rows under its base key` (`replaces_total`): one line per named
+row, `replaces` or, for a `by_edit` row, `leaves`, then its id and quoted text, or
+`a sensitive memory` for a row whose text is not served, a `by_edit` row followed by
+`beside it, flagged: pinned, locked or a definition`, and `and <n> more` for the rows
+it does not name. For a proposal whose acceptance flags rows as contradicted it prints
+how many (`flagged_total`; for an answer without it, the ids it names). It names the
+first five and prints the command that reads one only when the ids it can name are as
+many as that count: the ids of `conflict_with` a keep does not replace, with the
+`by_edit` rows. `conflict_with` keeps every id recorded on trial, so a row retired
+since, or a replaced row `replaces` does not name, leaves the count alone
+(`contradicts     1 row`). A row a keep replaces is never printed as a contradiction:
 
 ```console
 $ loom proposals show deploy_day_r4f1c2a --namespace alice-notes
@@ -1203,8 +1204,8 @@ deploy_day_r4f1c2a
   graded runs     0 pass, 0 fail (runs that started after this text was written)
   advice          -
     No graded run relied on it
-  keeping         replaces 1 row
-    <id> "Deploys run on Tuesdays."
+  keeping         1 row under its base key
+    replaces <id> "Deploys run on Tuesdays."
   checks          -
   content_sha256  <hash of the read>
 
@@ -1375,7 +1376,7 @@ The same run checks the listings it decides from. Every advice reason of every
 `memory.proposals` answer the set reads is backed by a field of the same answer, by the
 rules in `tests/fixtures/proposal_triage_rules.py`: `policy_ready` by `ready` and the
 graded counts against the `policy` the answer carries, `contradicts_fact` by
-`conflict_with`, `usage_unread` by a `degraded` note, and so on for each code. A token
+`flagged_total`, `usage_unread` by a `degraded` note, and so on for each code. A token
 narrowed to one user lists its own proposal with no graded count, no contradiction and
 no suite state from outside its scope, and its answer names the contradicting fact
 nowhere: not by id, key or value. A change that adds a reason code adds its rule, or the

@@ -371,7 +371,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     await _name_peers(ch, input.org, input.namespace, page, rows, scope, own=visible_to is None)
     # Last, from the fields this answer serves: a conflict outside the caller's scope
     # gives no reason, and a row beyond the page is not advised.
-    _advise_page(page, rows, own=visible_to is None, usage_read=usage is not None)
+    _advise_page(page, usage_read=usage is not None)
     return MemoryProposalsOutput(
         proposals=page,
         total=len(located),
@@ -407,26 +407,22 @@ def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:
     return (source, rule) if source and rule else ("", "")
 
 
-def _advise_page(
-    page: list[MemoryProposal], rows: list[dict[str, Any]], *, own: bool, usage_read: bool
-) -> None:
-    """Sets the advice on each proposal of `page`, judged at one instant. `rows` are the
-    located rows of `page`, in the same order."""
+def _advise_page(page: list[MemoryProposal], *, usage_read: bool) -> None:
+    """Sets the advice on each proposal of `page`, judged at one instant."""
     now = _now()
-    for p, r in zip(page, rows, strict=True):
-        # A keep that replaces its writer's older rows flags only the rest
-        # (`flagged_total`); those older rows sit in `conflict_with` too.
-        conflicted = p.flagged_total > 0 if _keep_replaces(r, own=own) else bool(p.conflict_with)
-        _advise(p, conflicted=conflicted, usage_read=usage_read, now=now)
+    for p in page:
+        _advise(p, usage_read=usage_read, now=now)
 
 
-def _advise(p: MemoryProposal, *, conflicted: bool, usage_read: bool, now: datetime) -> None:
-    """Sets the advice on `p` and the reasons for it, from the fields `p` serves."""
+def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
+    """Sets the advice on `p` and the reasons for it, from the fields `p` serves. A
+    conflict counts when an accept flags a row beside it (`flagged_total`): a peer
+    retired since, or one a keep replaces, is in `conflict_with` and is not flagged."""
     p.advice, reasons = proposal_advice.advise(
         ready=p.ready,
         graded_passes=p.graded_passes,
         graded_fails=p.graded_fails,
-        conflicted=conflicted,
+        conflicted=p.flagged_total > 0,
         harm_count=p.harm_count,
         used_count=p.used_count,
         sensitivity=p.sensitivity,
@@ -501,7 +497,7 @@ async def _name_replaced(
         if row_in_read_scope(scope, head.user_id, head.session_id)
     }
     for p, r in zip(page, rows, strict=True):
-        if not _keep_replaces(r, own=own):
+        if not (own and is_capture(r)):
             p.flagged_total = len(live_peers(p, heads))
             continue
         gone, edit_only, flagged = split_peers(r, visible)
@@ -510,12 +506,6 @@ async def _name_replaced(
         p.replaces = [_replaced(h, roles, by_edit=e) for h, e in shown[:REPLACES_SHOWN]]
         p.replaces_total = len(shown)
         p.flagged_total = len(flagged)
-
-
-def _keep_replaces(row: Mapping[str, Any], *, own: bool) -> bool:
-    """Whether keeping the located `row` replaces its writer's older rows under its key:
-    a capture, where the namespace is the caller's own (`own`)."""
-    return own and is_capture(row)
 
 
 def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> ReplacedMemory:

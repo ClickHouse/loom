@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from itertools import product
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import MemoryProposalsInput, MemoryProposalsOutput
-from server.memory.app import proposals, proposals_ops
+from server.memory.app import capture_review, proposals, proposals_ops
 from server.memory.domain import proposal_advice
 from server.memory.domain.proposal_advice import REASON_TITLES, STALE_AFTER_DAYS, advise
 from server.memory.domain.proposal_policy import ProposalPolicy
@@ -243,8 +244,9 @@ _PASSED = proposals.GradedCounts(passes=2)
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Runs the handler over located `rows` at `_NOW`: every key passed twice, the usage
-    counters as `usage` answers them (an exception fails that read), and the ids in
-    `visible` in the caller's scope."""
+    counters as `usage` answers them (an exception fails that read), the ids in
+    `visible` in the caller's scope, and every peer a row names live, so an accept flags
+    it."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
@@ -258,6 +260,13 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(proposals, "graded_counts", _graded)
     no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "_now", lambda: _NOW)
+
+    async def _peer_heads(_org: str, _ns: str, rows: list[Any], **_k: Any) -> dict[str, Any]:
+        named = {str(i) for r in rows for i in r.get("conflict_with") or []}
+        live = {"status": "active", "tags": [], "user_id": "u", "session_id": ""}
+        return {i: SimpleNamespace(memory_id=i, **live) for i in named}
+
+    monkeypatch.setattr(capture_review, "peer_heads", _peer_heads)
 
     async def read(
         rows: list[dict[str, Any]],
@@ -287,8 +296,6 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
                     for mid, version in params["pairs"]
                 ],
             )
-            # The peers' heads (`peer_heads`) are not found: no advice reads what they fill.
-            .on("SELECT DISTINCT agent, user_id, session_id, memory_key", [])
             # The conflicts' scope check (`ids_in_scope`).
             .on("{ids:Array(UUID)}", [{"mid": i} for i in visible])
             # No regression suite covers a key.

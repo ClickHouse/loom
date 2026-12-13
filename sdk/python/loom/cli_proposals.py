@@ -47,13 +47,14 @@ the server stamped on the row. Above the hash it prints the advice with one line
 for each reason, the citations (the count per verdict, the count per reason, one line for
 each cited document the caller can read, with its quotes that were not found when the
 proposal was written and its namespace when that is not the proposal's, and the server's
-note on what `found` means), what keeping it replaces (for a session memory in a
-namespace that is yours alone: each row with its id and text, `a sensitive memory` for
-one whose text is not served, a pinned, locked or definition row as kept beside it and
-flagged, and how many more), the rows accepting it flags as contradicted (how many, the
-first five ids and the command that reads one; a row a keep replaces is not one of them)
-and the checks: the suite, its revision, the state, the cases passed, failed and
-unavailable, and `required` when an acceptance needs them satisfied.
+note on what `found` means), what keeping it does to its writer's rows under its base
+key (for a session memory in a namespace that is yours alone: each row it replaces or,
+pinned, locked or a definition, leaves beside it and flags, with its id and text,
+`a sensitive memory` for one whose text is not served, and how many more), the rows
+accepting it flags as contradicted (how many, then the first five ids and the command
+that reads one when the server's answer says which they are; a row a keep replaces is
+never one of them) and the checks: the suite, its revision, the state, the cases passed,
+failed and unavailable, and `required` when an acceptance needs them satisfied.
 
 The advice and the citation counts are the server's and decide nothing: the command
 derives neither, and `accept` and `reject` send only the keys and hashes given.
@@ -301,9 +302,9 @@ def _source_mark(row: Mapping[str, Any]) -> str:
 
 # How many of the rows a proposal contradicted `show` names; the rest are counted.
 _CONTRADICTED_SHOWN = 5
-# What keeping a proposal does to a pinned, locked or definition row it names: no keep
-# supersedes such a row, so it stays and is flagged as a conflict.
-_BY_EDIT = "kept beside it, flagged: pinned, locked or a definition"
+# Why a keep leaves a row it names beside it: no keep supersedes a pinned, locked or
+# definition row, so the row stays and is flagged as a conflict.
+_BY_EDIT = "beside it, flagged: pinned, locked or a definition"
 
 
 def _rows(n: int) -> str:
@@ -311,22 +312,25 @@ def _rows(n: int) -> str:
 
 
 def _replaced(row: Mapping[str, Any]) -> list[str]:
-    """The lines of `show` for what keeping the proposal replaces, as `replaces` names it
-    (a session memory in a namespace that is the caller's own): how many, then one line
-    per named row with its id and text, `a sensitive memory` for a row whose text is not
-    served, a `by_edit` row marked as kept beside it, and how many more `replaces_total`
-    counts. No line for a row that names none."""
+    """The lines of `show` for what keeping the proposal does to its writer's rows under
+    its base key, as `replaces` names them (a session memory in a namespace that is the
+    caller's own): how many `replaces_total` counts, then one line per named row with
+    what the keep does to it, its id and its text (`a sensitive memory` for a row whose
+    text is not served), and how many more. No line for a row that names none."""
     named = [_mapping(replaced) for replaced in row.get("replaces") or []]
     if not named:
         return []
     total = row.get("replaces_total")
     total = total if isinstance(total, int) and total > len(named) else len(named)
-    lines = [f"  keeping         replaces {_rows(total)}"]
+    lines = [f"  keeping         {_rows(total)} under its base key"]
     for replaced in named:
+        memory_id = _line(replaced.get("memory_id"))
         preview = replaced.get("value_preview")
         text = f'"{_line(preview)}"' if preview else "a sensitive memory"
-        stays = f"; {_BY_EDIT}" if replaced.get("by_edit") else ""
-        lines.append(f"    {_line(replaced.get('memory_id'))} {text}{stays}")
+        if replaced.get("by_edit"):
+            lines.append(f"    leaves {memory_id} {text} {_BY_EDIT}")
+        else:
+            lines.append(f"    replaces {memory_id} {text}")
     if total > len(named):
         lines.append(f"    and {total - len(named)} more")
     return lines
@@ -334,22 +338,25 @@ def _replaced(row: Mapping[str, Any]) -> list[str]:
 
 def _contradicted(row: Mapping[str, Any]) -> list[str]:
     """The lines of `show` for the rows accepting the proposal flags as contradicted: how
-    many, the first five ids and the command that reads one. The ids are those of
-    `conflict_with` that a keep does not supersede (`replaces` names those), and the
-    count is the server's `flagged_total`; an answer without it, from a server a release
-    behind, counts the ids. No line when the count is 0."""
-    superseded = {
-        str(replaced.get("memory_id"))
-        for replaced in map(_mapping, row.get("replaces") or [])
-        if not replaced.get("by_edit")
-    }
-    ids = [_line(i) for i in row.get("conflict_with") or [] if str(i) not in superseded]
+    many (the server's `flagged_total`; an answer without it, from a server a release
+    behind, counts the ids), then the first five ids and the command that reads one. The
+    ids are those of `conflict_with` a keep does not supersede and the rows a keep leaves
+    beside it (`replaces` names both). `conflict_with` keeps every id recorded on trial,
+    among them a row retired since and a replaced row `replaces` does not name, so ids
+    that are not as many as the count are not named. No line when the count is 0."""
+    named = [_mapping(replaced) for replaced in row.get("replaces") or []]
+    superseded = {str(r.get("memory_id")) for r in named if not r.get("by_edit")}
+    recorded = [str(i) for i in row.get("conflict_with") or [] if str(i) not in superseded]
+    beside = [str(r.get("memory_id")) for r in named if r.get("by_edit")]
+    ids = [_line(i) for i in dict.fromkeys([*recorded, *beside])]
     flagged = row.get("flagged_total")
     count = flagged if isinstance(flagged, int) else len(ids)
-    # Never more ids than the count: the line names what it counts.
-    shown = ids[: min(count, _CONTRADICTED_SHOWN)]
-    if not shown:
+    if count <= 0:
         return []
+    if len(ids) != count:
+        # The answer counts the flagged rows and does not say which recorded ids they are.
+        return [f"  contradicts     {_rows(count)}"]
+    shown = ids[:_CONTRADICTED_SHOWN]
     more = count - len(shown)
     return [
         f"  contradicts     {_rows(count)}: {', '.join(shown)}"

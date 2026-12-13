@@ -13,12 +13,12 @@ server lists none for, and when the advice, one of its reasons, a contradicted r
 state of the suite's checks is missing from `list` or `show`, misplaced, derived by the
 command or printed with a control character unescaped, and when the counts of a
 proposal's citations, a cited document or the server's note is missing, misplaced, or
-printed for a proposal whose answer carries no check. They fail when `show` names a row
-a keep replaces as contradicted, leaves out what a keep replaces or the proposal's label,
-or prints the server's legend other than once above labelled proposals. They fail too
-when a listing that
-goes on does not name its cursor, when `--all` stops before the queue ends or reads a page
-twice, and when an answer that ignored the cursor is printed or exits 0.
+printed for a proposal whose answer carries no check. They fail when `show` names as
+contradicted a row a keep replaces or one the server did not flag, leaves out what a
+keep replaces or the proposal's label, or prints the server's legend other than once
+above labelled proposals. They fail too when a listing that goes on does not name its
+cursor, when `--all` stops before the queue ends or reads a page twice, and when an
+answer that ignored the cursor is printed or exits 0.
 
 `review-policy` prints a namespace's review rule with who it covers, and with a value
 the `namespace.register` row that sets it. Its tests fail when a run without `--apply`
@@ -969,8 +969,8 @@ def test_show_names_what_a_keep_replaces_apart_from_what_it_contradicts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `show` leaves out a row a keep replaces, prints the text of a row whose
-    text is not served, does not mark a row a keep leaves beside it, drops the count of
-    the rows it does not name, or names a row a keep replaces as contradicted."""
+    text is not served, says a row a keep leaves beside it is replaced, drops the count
+    of the rows it does not name, or names a row a keep replaces as contradicted."""
     monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
     rows = {"id-of-deploy_day": _read("deploy_day")}
     _wired(monkeypatch, tmp_path, _Server(pending=[_capture("deploy_day")], rows=rows))
@@ -978,10 +978,10 @@ def test_show_names_what_a_keep_replaces_apart_from_what_it_contradicts(
     assert (code, err) == (0, "")
     assert _head(out)[4:] == [
         "  advice          -",
-        "  keeping         replaces 5 rows",
-        f'    {_OLD} "Deploys on Monday"',
-        f"    {_SECRET} a sensitive memory",
-        f'    {_PINNED} "Freeze\\non Friday"; kept beside it, flagged: pinned, locked or a '
+        "  keeping         5 rows under its base key",
+        f'    replaces {_OLD} "Deploys on Monday"',
+        f"    replaces {_SECRET} a sensitive memory",
+        f'    leaves {_PINNED} "Freeze\\non Friday" beside it, flagged: pinned, locked or a '
         "definition",
         "    and 2 more",
         # The rows a keep supersedes are not contradicted: the flagged ones are.
@@ -996,8 +996,9 @@ def test_a_keep_that_flags_nothing_prints_no_contradiction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `show` prints a contradiction for a session memory whose keep only
-    replaces its writer's rows, or counts other than the server's `flagged_total`, also
-    when the ids left would name more rows."""
+    replaces its writer's rows, counts other than the server's `flagged_total`, or names
+    ids that are not the flagged rows: a peer retired since, a replaced row `replaces`
+    does not name, or the retired version of a row a keep leaves beside it."""
     monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
     only_mine = _capture(
         "deploy_day",
@@ -1009,15 +1010,48 @@ def test_a_keep_that_flags_nothing_prints_no_contradiction(
     shown = _head(cli_proposals.render_show(only_mine, _read("deploy_day")))
     assert shown[4:] == [
         "  advice          -",
-        "  keeping         replaces 1 row",
-        f'    {_OLD} "Deploys on Monday"',
+        "  keeping         1 row under its base key",
+        f'    replaces {_OLD} "Deploys on Monday"',
         "  checks          -",
         f"  content_sha256  {READ}",
     ]
-    # A peer retired since is no longer flagged: the line names no more rows than it counts.
+    # A peer retired since is not flagged, and the answer does not say which recorded id
+    # is the flagged one: the line counts the flagged row and names no id.
     retired = _proposal("standup", conflict_with=["mem-retired", _THEIRS], flagged_total=1)
     shown = _head(cli_proposals.render_show(retired, _read("standup")))
-    assert shown[5] == "  contradicts     1 row: mem-retired"
+    assert shown[5:] == [
+        "  contradicts     1 row",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    # A keep that replaces six rows names five: the sixth is not printed as contradicted.
+    old = [f"mem-old-{n}" for n in range(6)]
+    named = [ReplacedMemory(memory_id=i, value_preview="Deploys on Monday") for i in old[:5]]
+    six = _capture(
+        "deploy_day",
+        conflict_with=[*old, _THEIRS],
+        replaces=[r.model_dump() for r in named],
+        replaces_total=6,
+        flagged_total=1,
+    )
+    shown = _head(cli_proposals.render_show(six, _read("deploy_day")))
+    assert shown[-3:] == [
+        "  contradicts     1 row",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    assert "mem-old-5" not in "\n".join(shown)
+    # A pinned row the keep leaves beside it, recorded under the id of a version since
+    # replaced: the recorded id is not the flagged one, so neither is named.
+    chained = _capture(
+        "deploy_day",
+        conflict_with=["mem-pinned-before"],
+        replaces=[ReplacedMemory(memory_id=_PINNED, by_edit=True).model_dump()],
+        replaces_total=1,
+        flagged_total=1,
+    )
+    shown = _head(cli_proposals.render_show(chained, _read("deploy_day")))
+    assert shown[-3] == "  contradicts     1 row"
 
 
 def test_an_answer_without_flagged_total_counts_the_contradicted_ids(
