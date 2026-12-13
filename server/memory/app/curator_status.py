@@ -57,11 +57,7 @@ from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
-from server.knowledge.app.corrections import (
-    CorrectionLink,
-    every_replica_stores_corrections,
-    newest_for_reports,
-)
+from server.knowledge.app.corrections import CorrectionLink, newest_for_reports
 from server.knowledge.app.report_counts import open_report_counts, reported_targets
 from server.memory.api.models_curator import (
     CuratorBudget,
@@ -633,16 +629,13 @@ async def _corrections(
 ) -> dict[str, CorrectionLink] | None:
     """The newest correction on the report of each reported fact the `flagged` section
     lists, by report id: one statement for all of them. No read, and no link, for a
-    section that lists no reported fact, and while a live replica runs a build without
-    corrections. None when the read failed, which the section then says: a fact with no
-    link would read as one nobody prepared a correction for."""
+    section that lists no reported fact. None when the read failed, which the section
+    then says: a fact with no link would read as one nobody prepared a correction for."""
     listed = flagged.listed if flagged is not None else ()
     refs = [f.ref for f in listed if f.code == codes.PROBLEM_REPORTED and f.ref]
     if not refs:
         return {}
     try:
-        if not await every_replica_stores_corrections():
-            return {}
         return await newest_for_reports(org, ns, refs)
     except Exception as e:  # noqa: BLE001 — a failed correction read must not fail the status
         degradations.partial("curator.status", "corrections_unread", e)

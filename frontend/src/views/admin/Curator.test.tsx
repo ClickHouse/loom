@@ -1157,8 +1157,6 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(passCard().queryByText(/ago \(/)).toBeNull();
   });
 
-  // Fails when a state or an outcome a later server names breaks the tab or is shown as one
-  // this build knows.
   it("prints the last pass's correction counts", async () => {
     // Fails when the counts of the correction step are not printed with the server's
     // words in the order served, or when a pass that took up no reported fact, or a
@@ -1180,6 +1178,8 @@ describe("CuratorPanel's scheduled pass", () => {
     }
   });
 
+  // Fails when a state or an outcome a later server names breaks the tab or is shown as one
+  // this build knows.
   it("shows a state and an outcome it has no words for without guessing", async () => {
     await show({ ...FULL, mode: "assist", state: "paused", last_pass: lastPass({ outcome: "budget_spent" }) });
     expect(passCard().queryByText("On")).toBeNull();

@@ -678,8 +678,8 @@ def _store(
 
     monkeypatch.setattr(curator_status, "open_report_counts", open_report_counts)
     monkeypatch.setattr(curator_status, "reported_targets", reported_targets)
-    # No replica stores corrections, until a test says otherwise.
-    _correction_reads(monkeypatch, fleet=False)
+    # No correction names a report, until a test says otherwise.
+    _correction_reads(monkeypatch)
 
     async def rows_tagged(
         org: str, ns: str, tag: str, *, statuses: tuple[str, ...], limit: int, **_: Any
@@ -751,18 +751,12 @@ def _store(
 def _correction_reads(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    fleet: bool = True,
     links: dict[str, CorrectionLink] | Exception | None = None,
-) -> list[Any]:
-    """Answer the reads behind a reported fact's correction: `fleet` as whether every
-    live replica stores corrections, `links` as the newest correction on each report by
-    report id, or the error that read raises. Returns the reads made, in order:
-    `fleet`, then the list of report ids the correction read was asked for."""
-    made: list[Any] = []
-
-    async def every_replica_stores_corrections() -> bool:
-        made.append("fleet")
-        return fleet
+) -> list[list[str]]:
+    """Answer the read behind a reported fact's correction: `links` as the newest
+    correction on each report by report id, or the error the read raises. Returns the
+    report ids each read was asked for, in order."""
+    made: list[list[str]] = []
 
     async def newest_for_reports(org: str, ns: str, ids: list[str]) -> dict[str, CorrectionLink]:
         assert (org, ns) == (ORG, NS)
@@ -771,9 +765,6 @@ def _correction_reads(
             raise links
         return {i: link for i, link in (links or {}).items() if i in ids}
 
-    monkeypatch.setattr(
-        curator_status, "every_replica_stores_corrections", every_replica_stores_corrections
-    )
     monkeypatch.setattr(curator_status, "newest_for_reports", newest_for_reports)
     return made
 
@@ -2462,7 +2453,7 @@ async def test_a_reported_fact_carries_the_newest_correction_on_its_report(
     )
     flagged = (await _status(sections=["flagged"])).flagged
     assert flagged is not None and flagged.corrections_unavailable is False
-    assert made == ["fleet", ["r-1", "r-2", "r-3"]]
+    assert made == [["r-1", "r-2", "r-3"]]
     served = {
         i.memory_key: None if i.correction is None else i.correction.model_dump()
         for i in flagged.items
@@ -2476,14 +2467,38 @@ async def test_a_reported_fact_carries_the_newest_correction_on_its_report(
     }
 
 
-async def test_the_correction_read_is_skipped_without_a_reported_row_and_before_the_fleet_is_ready(
+async def test_a_fleet_that_cannot_be_read_hides_no_correction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a status that lists no reported fact reads the fleet or a correction,
-    when a correction is read while a replica runs a build without them, when a section
-    that was not asked for reads either, or when the scheduled pass's count of the
-    sections reads either."""
-    # A harmed fact and no reported one: neither read is made.
+    """Fails when the correction read waits on the live replicas' schema versions: a
+    fleet that cannot be read answers as not ready, and a link dropped there would read
+    as a fact nobody prepared a correction for."""
+    from server.auth import machines
+
+    async def unread(ch: Any, migration: int) -> bool:
+        return False
+
+    _store(
+        monkeypatch,
+        rows=[_row(1, "refund-window")],
+        open_reports=(0, 1, 0),
+        targets=[_reported("refund-window", 1, "r-1")],
+    )
+    made = _correction_reads(monkeypatch, links={"r-1": _prepared("c-1")})
+    monkeypatch.setattr(machines, "fleet_at", unread)
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.corrections_unavailable is False
+    assert [i.correction and i.correction.correction_id for i in flagged.items] == ["c-1"]
+    assert made == [["r-1"]]
+
+
+async def test_the_correction_read_is_skipped_without_a_reported_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a status that lists no reported fact reads a correction, when a
+    section that was not asked for reads one, or when the scheduled pass's count of the
+    sections reads one."""
+    # A harmed fact and no reported one: the read is not made.
     _store(monkeypatch, rows=[_row(1, "harmful")], harmed=[(1, 2)])
     made = _correction_reads(monkeypatch, links={"r-1": _prepared("c-1")})
     flagged = (await _status(sections=["flagged"])).flagged
@@ -2491,21 +2506,13 @@ async def test_the_correction_read_is_skipped_without_a_reported_row_and_before_
     assert flagged.items[0].correction is None and flagged.corrections_unavailable is False
     assert made == []
 
-    # A reported fact on a fleet with a replica that stores no correction: the fleet
-    # is read and the corrections are not.
-    reported = {
-        "rows": [_row(1, "refund-window")],
-        "open_reports": (0, 1, 0),
-        "targets": [_reported("refund-window", 1, "r-1")],
-    }
-    _store(monkeypatch, **reported)
-    made = _correction_reads(monkeypatch, fleet=False, links={"r-1": _prepared("c-1")})
-    flagged = (await _status(sections=["flagged"])).flagged
-    assert flagged is not None and [i.code for i in flagged.items] == ["problem_reported"]
-    assert flagged.items[0].correction is None and flagged.corrections_unavailable is False
-    assert made == ["fleet"]
-
-    # The other sections alone, and the pass's count of every section.
+    # A reported fact: the other sections alone, and the pass's count of every section.
+    _store(
+        monkeypatch,
+        rows=[_row(1, "refund-window")],
+        open_reports=(0, 1, 0),
+        targets=[_reported("refund-window", 1, "r-1")],
+    )
     made = _correction_reads(monkeypatch, links={"r-1": _prepared("c-1")})
     assert (await _status(sections=["stale", "pin"])).flagged is None
     counted = await curator_status.count_sections(ORG, NS, ("flagged",), 20)

@@ -212,7 +212,9 @@ async def newest_by_reports(
     """For each of `report_ids` a correction of the namespace names, the correction that
     changed last, then the higher id: one row a report, with the report's id, the
     correction's id, where it stands and who opened it. One statement over the
-    namespace's key range, with no JSON column; no statement for an empty list."""
+    namespace's key range, with no JSON column and with sequential consistency, so a
+    replica behind a decision does not answer with the state before it; no statement
+    for an empty list."""
     if not report_ids:
         return []
     rows = await (ch or _default_client()).query_all(
@@ -222,7 +224,7 @@ async def newest_by_reports(
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND hasAny(report_ids, {ids:Array(String)})"
         " ORDER BY updated_at DESC, correction_id DESC"
-        " LIMIT 1 BY report_id",
+        " LIMIT 1 BY report_id" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "ids": list(report_ids)},
     )
     return [dict(r) for r in rows]

@@ -178,9 +178,8 @@ class CuratorFinding(BaseModel):
     apply: TuneApply | None = None
     # For `problem_reported`, the correction that changed last among those that name
     # the report in `ref`, whoever opened it. Null when no correction names the report,
-    # when the corrections were not read (`flagged.corrections_unavailable`, or a
-    # deployment where a replica runs a build without corrections), and for every other
-    # code.
+    # when the corrections were not read (`flagged.corrections_unavailable`), and for
+    # every other code.
     correction: CuratorCorrectionLink | None = None
 
 
