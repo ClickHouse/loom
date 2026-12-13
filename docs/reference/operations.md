@@ -202,7 +202,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.context_pack`](operations/code.md#codecontext_pack) | Briefing at the START of a task, instead of exploring file by file. | viewer | read | yes |  |
 | [`code.context_packs`](operations/code.md#codecontext_packs) | List the stored per-PR context packs of a repository, optionally for one PR. | viewer | read | hidden |  |
 | [`code.conventions`](operations/code.md#codeconventions) | The repository's recurring maintainer checks as facts over one PR's diff: a setting added or re-defaulted without a SettingsChangesHistory entry; the same setting's docs mention; a new… | viewer | read | no |  |
-| [`code.coverage`](operations/code.md#codecoverage) | Report how much of a repository the index covers at its head: per language, per tier, and the gaps. | viewer | read | yes |  |
+| [`code.coverage`](operations/code.md#codecoverage) | What the index holds per language and how far it reads each: `tier` is `compiler`, `fast` or `text_search_only`. | viewer | read | yes |  |
 | [`code.coverage.unwatch`](operations/code.md#codecoverageunwatch) | Cancel a coverage watch on a commit. | viewer | idempotent | hidden |  |
 | [`code.coverage.watch`](operations/code.md#codecoveragewatch) | Ask for a task-inbox message when the index covers a commit, instead of polling for it. | viewer | idempotent | hidden |  |
 | [`code.coverage_claim`](operations/code.md#codecoverage_claim) | Is this already tested? | viewer | read | no |  |

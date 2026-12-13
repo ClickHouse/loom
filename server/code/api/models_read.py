@@ -43,15 +43,29 @@ class CodeReadInput(_CodeIdentity, _ResultLessons):
     start_line: _SourceLine | None = None
     # Inclusive last line, defaulting to start_line.
     end_line: _SourceLine | None = None
-    # A scope bundle: every indexed file under this path prefix ('' = the whole
-    # repository) as one reply; not with path or ranges.
-    prefix: str | None = Field(None, max_length=1024)
-    # The bundle's cap in estimated tokens: default 16000; over MCP at most 20000, filled
-    # to 85 % and never over 12000 so the reply stays under 48000 characters.
-    token_budget: int | None = Field(None, ge=MIN_BUDGET, le=HTTP_MAX)
-    # With prefix: estimated tokens per child directory and whether the scope fits whole,
-    # no source.
-    count_only: bool = False
+    prefix: str | None = Field(
+        None,
+        max_length=1024,
+        description=(
+            "Path prefix to read as one bundle ('' = whole repository); not with path or ranges."
+        ),
+    )
+    # The MCP clamp keeps the reply under 48000 characters.
+    token_budget: int | None = Field(
+        None,
+        ge=MIN_BUDGET,
+        le=HTTP_MAX,
+        description=(
+            "Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled "
+            "to 85% and never over 12000."
+        ),
+    )
+    count_only: bool = Field(
+        False,
+        description=(
+            "With prefix: token counts per child directory and whether the bundle fits, no source."
+        ),
+    )
 
 
 class CodeReadWindow(BaseModel):
