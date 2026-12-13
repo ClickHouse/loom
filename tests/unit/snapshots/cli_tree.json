@@ -24802,7 +24802,7 @@
     },
     {
      "dest": "install",
-     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux, Node 18 or newer), which answers whole-file reads and one-file symbol searches from the code index; for Cursor (Grok Build) it installs none until a recorded session confirms the output the hook prints for a call it lets run. `--remove` takes out what it added. Restart the client afterwards.",
+     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux; Node 18 or newer for GitHub Copilot CLI and Gemini CLI), which answers whole-file reads and one-file symbol searches from the code index; for Cursor (Grok Build) it installs none until a recorded session confirms the output the hook prints for a call it lets run. `--remove` takes out what it added. Restart the client afterwards.",
      "metavar": "install"
     },
     {

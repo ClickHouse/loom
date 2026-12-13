@@ -84,9 +84,10 @@ _TOOL_CALL = {
 _READ_CURSOR_ALLOW = (
     "const m = await import(process.argv[1]); process.stdout.write(m.ALLOW_BY_CLIENT.cursor)"
 )
-# The recorded Cursor `Shell` payload (integrations/claude-code-plugin/tests/fixtures/
-# hook-payloads/cursor/shell.json) running `true`, which reads nothing: the hook lets it
-# run without judging it. The directory is filled in per run.
+# The adapter tests' Cursor `Shell` payload, in Cursor's documented hook input shape
+# (integrations/claude-code-plugin/tests/fixtures/hook-payloads/cursor/shell.json) running
+# `true`, which reads nothing: the hook lets it run without judging it. The directory is
+# filled in per run.
 _CURSOR_SELFTEST_PAYLOAD: dict[str, Any] = {
     "conversation_id": "loom-install-self-test",
     "generation_id": "loom-install-self-test",
@@ -398,6 +399,15 @@ def _installed(client: str) -> bool:
     code hook, or Cursor's transcript capture. A file that cannot be read counts as not."""
     try:
         return _OURS.search(_read(hook_config(client))) is not None
+    except HookInstallError:
+        return False
+
+
+def cursor_capture_installed() -> bool:
+    """Whether ~/.cursor/hooks.json runs Loom's transcript capture. A file that cannot be
+    read counts as not."""
+    try:
+        return bool(_wrappers(_read(hook_config("cursor"))))
     except HookInstallError:
         return False
 

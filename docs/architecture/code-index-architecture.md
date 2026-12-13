@@ -1711,8 +1711,9 @@ and `--remove` deletes only an entry that carries it, since no other writer adds
 Cursor blocks a call whose hook output does not match its schema, so
 `HookClient.allow_verified` (`server/code/domain/clients.py`) gates its entries: until a
 recorded Cursor session confirms `CURSOR_ALLOW`, install writes none. Once it is set,
-install first runs the installed hook on a recorded allowed `Shell` payload and writes
-`hooks.json` only when the hook exits 0 printing exactly the bundle's `CURSOR_ALLOW`.
+install first runs the installed hook on an allowed `Shell` payload in Cursor's documented
+shape and writes `hooks.json` only when the hook exits 0 printing exactly the bundle's
+`CURSOR_ALLOW`.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor

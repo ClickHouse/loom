@@ -703,6 +703,29 @@ def test_record_sessions_for_a_cursor_without_its_hook_says_how_to_install_captu
     assert "loom" in json.loads((home / ".cursor" / "mcp.json").read_text())["mcpServers"]
 
 
+@pytest.mark.parametrize(
+    "argv", [[], ["--client", "cursor", "--no-hook"]], ids=["auto-detect", "no-hook"]
+)
+def test_no_record_sessions_for_a_cursor_without_its_hook_says_capture_stays_on(
+    home: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    line = (
+        "cursor: transcript capture stays on; loom install --client cursor "
+        "--no-record-sessions takes it out\n"
+    )
+    (home / ".cursor").mkdir()
+    assert _install(*argv, "--no-record-sessions") == 0
+    assert line not in capsys.readouterr().out
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    hooks_json = home / ".cursor" / "hooks.json"
+    written = hooks_json.read_bytes()
+    capsys.readouterr()
+    assert _install(*argv, "--no-record-sessions") == 0
+    assert line in capsys.readouterr().out
+    assert hooks_json.read_bytes() == written
+    assert "sessionEnd" in json.loads(written)["hooks"]
+
+
 def test_a_users_own_session_hook_is_not_taken_for_loom_capture(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

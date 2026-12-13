@@ -590,10 +590,10 @@ _INSTALL_HELP = (
     "GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already "
     "there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp "
     "add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook "
-    "(macOS and Linux, Node 18 or newer), which answers whole-file reads and one-file symbol "
-    "searches from the code index; for Cursor (Grok Build) it installs none until a recorded "
-    "session confirms the output the hook prints for a call it lets run. `--remove` takes out "
-    "what it added. Restart the client afterwards."
+    "(macOS and Linux; Node 18 or newer for GitHub Copilot CLI and Gemini CLI), which answers "
+    "whole-file reads and one-file symbol searches from the code index; for Cursor (Grok "
+    "Build) it installs none until a recorded session confirms the output the hook prints for "
+    "a call it lets run. `--remove` takes out what it added. Restart the client afterwards."
 )
 
 # How to remove Loom from a client `loom install --remove` does not cover.
@@ -759,17 +759,23 @@ def _cmd_install(args: argparse.Namespace) -> int:
         clients, named=bool(args.client), hook=hook, dry_run=args.dry_run
     )
     # Cursor's capture is an entry in its hooks.json, which only a run that installs its
-    # hook writes; on Windows neither installs.
+    # hook writes or removes; on Windows neither installs.
     if (
-        record_sessions
+        record_sessions is not None
         and "cursor" in clients
         and "cursor" not in chosen
         and sys.platform != "win32"
     ):
-        print(
-            "cursor: transcript capture installs with "
-            "loom install --client cursor --record-sessions"
-        )
+        if record_sessions:
+            print(
+                "cursor: transcript capture installs with "
+                "loom install --client cursor --record-sessions"
+            )
+        elif install_hooks.cursor_capture_installed():
+            print(
+                "cursor: transcript capture stays on; "
+                "loom install --client cursor --no-record-sessions takes it out"
+            )
     # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
     sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
     # Codex's capture plugin reads ~/.loom/config.json.

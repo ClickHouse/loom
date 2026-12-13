@@ -20,9 +20,10 @@ Cursor gets Loom in three pieces:
 
 The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-code` and
 `loom-status` skills, and has no hooks. The code hook, which answers whole-file reads and
-one-file symbol searches from the code index, installs with `loom install --client cursor`
-once a recorded Cursor session confirms the output it prints for a call it lets run; until
-then that command writes the MCP entry and transcript capture only
+one-file symbol searches from the code index, is not installed yet: Cursor blocks a call
+whose hook output does not match its schema, and no recorded Cursor session has confirmed
+the output the hook prints for a call it lets run, so `loom install --client cursor`
+writes the MCP entry and transcript capture only
 ([code hook in other clients](../../guides/code-hook-in-other-clients.md#cursor-grok-build)).
 Its checked version and the tools it would refuse or only observe are in the
 [client table](../code-index/agent-use.md#clients-with-a-code-hook). Capture of tool
