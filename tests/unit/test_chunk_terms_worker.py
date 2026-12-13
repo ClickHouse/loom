@@ -749,9 +749,9 @@ async def test_a_fill_statement_that_starts_after_its_deadline_writes_nothing(
     """The fill refuses to start after the time it is given, on ClickHouse's clock, and
     the worker gives it the clock it read before the row that records the fill's start,
     plus the slack: an erasure waits the fence from that row's time. Fails when a fill
-    the client sends again after a network error, or one held behind other statements,
-    still writes (its rows could land after the erasure's delete), or when the deadline
-    is counted from a clock read after the row was written."""
+    that starts after its deadline, sent again after a network error or held behind
+    other statements, still writes (its rows could land after the erasure's delete), or
+    when the deadline is counted from a clock read after the row was written."""
     ch = _db(tmp_path, before=DOCS)
     fill = {"model": MODEL, "after": store.START, "upto": ("notes", 0)}
     now = await store.clock_ms(ch=ch)  # type: ignore[arg-type]

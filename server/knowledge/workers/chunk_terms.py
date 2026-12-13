@@ -206,8 +206,8 @@ async def _fill(
     """Record the fill's start in the `terms` row, then fill the batch. An erasure
     waits `FENCE_SECONDS` from that start, so the statement refuses to start more than
     `START_SLACK_SECONDS` after ClickHouse's clock as it was before the row's write: one
-    held behind other statements, or sent again after a network error, writes nothing,
-    and the next pass fills the batch from the cursor."""
+    that would start later, held behind other statements or sent again after a network
+    error, writes nothing, and the next pass fills the batch from the cursor."""
     start_by_ms = await store.clock_ms(ch=ch) + round(START_SLACK_SECONDS * 1000)
     await _write(state, FILLING, detail, stamp=[FILL_STARTED_AT], ch=ch)
     await store.fill(

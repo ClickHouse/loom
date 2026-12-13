@@ -1871,9 +1871,9 @@ org for a user, and waits what is left of 130 s since then before it deletes: th
 statement's 120 s limit, 5 s between the row's write and the statement's start, and 5 s
 for ClickHouse to stop the statement. The statement holds itself to that start: it
 carries ClickHouse's clock as the worker read it before it wrote the row, plus 5 s, and
-refuses to start later. One the client sends again after a network error, or one held
-behind other statements, therefore writes nothing, and the next pass fills the batch
-from the cursor. A fill
+refuses to start later. One that would start later, sent again after a network error or
+held behind other statements, writes nothing, and the next pass fills the batch from the
+cursor. A fill
 statement that starts after `chunks.supersede` ended reads no erased chunk: its select
 skips a stamped chunk as the view does. `tests/integration/test_chunk_terms_worker_ch.py`
 runs an erasure against a fill whose rows land late.
