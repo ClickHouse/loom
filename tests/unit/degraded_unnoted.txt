@@ -257,13 +257,13 @@ server/memory/app/bulk_set.py::_bulk_audit::1                                   
 server/memory/app/bulk_set.py::_bulk_follow_row_supersessions::1                       write
 server/memory/app/bulk_set.py::_bulk_intra_batch_pairs::1                              write
 server/memory/app/bulk_set.py::_bulk_mark_same_key::1                                  write
+server/memory/app/bulk_set.py::_bulk_namespace_row::1                                  cache_fallback
 server/memory/app/bulk_set.py::_bulk_post_insert_links::1                              write
 server/memory/app/bulk_set.py::_bulk_record_write_metrics::1                           telemetry
 server/memory/app/bulk_set.py::_bulk_resolve_entities::1                               write
 server/memory/app/bulk_set.py::_bulk_run_projections._projection._run::1               write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::1                                write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::2                                write
-server/memory/app/bulk_set.py::_bulk_verdicts::1                                       cache_fallback
 server/memory/app/bulk_set.py::_close_overtaken_edges::1                               write
 server/memory/app/bulk_set.py::_record_evidence::1                                     write
 server/memory/app/bulk_set.py::_type_floor::1                                          cache_fallback
@@ -442,6 +442,7 @@ server/memory/app/recall_credit.py::consumer_closed_loop::1                     
 server/memory/app/reextract.py::replay.one::1                                          logged_only_nonanswer
 server/memory/app/reminders.py::run::1                                                 logged_only_nonanswer  # the reminder worker's pass: the namespace gets no reminder in this pass, its failure is noted on the pass and counted in the pass's outcome
 server/memory/app/rerank.py::_host_of::1                                               telemetry
+server/memory/app/restates.py::_mark_locked::1                                         write  # flags restaters in a task after the response: a failure is logged and recorded as a drop
 server/memory/app/restore.py::_insert_restore::1                                       write
 server/memory/app/restore.py::_mirror_landed::1                                        write
 server/memory/app/restore.py::_restore_landed::1                                       write
