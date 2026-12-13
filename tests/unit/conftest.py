@@ -88,19 +88,6 @@ def no_blacklisted_values(monkeypatch):
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
 
 
-@pytest.fixture
-def org_over_its_memories_limit(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Org "o" holds three live memories under a limit of two, on the ClickHouse-only path."""
-    from server.core import org_quota, pg
-
-    org_quota.reset()
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    org_quota.set_limit("o", org_quota.MEMORIES, 2)
-    org_quota.record("o", org_quota.MEMORIES, 3)
-    yield
-    org_quota.reset()
-
-
 @pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
@@ -1275,7 +1262,7 @@ def _provider_clients_left_as_found() -> Iterator[None]:
     embedder._cached = emb_before[0]
     embedder._secondary.clear()
     embedder._secondary.update(emb_before[1])
-    embed_cache._cache._store.clear()
+    embed_cache._cache.clear()
     embed_cache._INFLIGHT.clear()
     if left:
         pytest.fail(
@@ -1412,17 +1399,24 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _request_repo_left_as_found() -> Iterator[None]:
-    """Start every test with no request repository or client, and put back what was
-    there: a sync test that publishes one writes the main thread's context, and every
-    later test's search, context.pack and for_file would then leave out what that
-    repository's instruction file carries."""
+    """Start every test with no request repository, client, lineage or branch, and put
+    back what was there: a sync test that publishes one writes the main thread's context,
+    and every later test's search, context.pack and for_file would then leave out what
+    that repository's instruction file carries, or serve another line's scoped rows."""
     from server.memory.domain import request_repo
 
-    repo_token = request_repo._REQUEST_REPO.set("")
-    client_token = request_repo._REQUEST_CLIENT.set("")
+    tokens = [
+        (var, var.set(""))
+        for var in (
+            request_repo._REQUEST_REPO,
+            request_repo._REQUEST_CLIENT,
+            request_repo._REQUEST_LINEAGE,
+            request_repo._REQUEST_BRANCH,
+        )
+    ]
     yield
-    request_repo._REQUEST_CLIENT.reset(client_token)
-    request_repo._REQUEST_REPO.reset(repo_token)
+    for var, token in reversed(tokens):
+        var.reset(token)
 
 
 @pytest.fixture(autouse=True)

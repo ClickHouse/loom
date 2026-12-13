@@ -14,8 +14,9 @@ existing tables scoped to (org, namespace). No mutation, no new storage. A check
 to run is reported in `skipped` and the rest still return. Samples carry keys and counts
 only, never a value. Under Postgres the checks start once ClickHouse holds what the
 namespace committed (`pg_validation.published_reads`; as for a search, the wait may publish
-another writer's lapsed deliveries), and a sample is cited only while the authority serves
-its row at the version read.
+another writer's lapsed deliveries), a sample read from the memory tables is listed only
+while the authority holds a head under its key (`drop_unheld_samples`), and a sample is
+cited only while the authority serves its row at the version read.
 
 There is no query-shape check: the ledger keeps no query text
 (`server/observability/event_args.py` replaces every free-text argument with
@@ -47,6 +48,7 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.app.namespace_summary import state_change_ops
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
 from server.memory.app import scan_ceiling
+from server.memory.app.finding_evidence import keys_held
 from server.memory.app.search import pg_validation
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -246,8 +248,10 @@ _TEXT: dict[str, tuple[str, str]] = {
         "Searchable rows the embedding worker gave up on (no vector, an embed error of the "
         "row's own): "
         "invisible to memory.search however well the key is chosen.",
-        "Shorten or split the value (`knowledge.upsert` for documents), then memory.set "
-        "the row again; `namespace.validate` lists them among its `unembedded` rows.",
+        "An admin's `memory.reindex` on the namespace re-embeds them from their stored "
+        "values; one still refused needs its value shortened or split (`knowledge.upsert` "
+        "for documents) and memory.set again. `namespace.validate` lists them among its "
+        "`unembedded` rows.",
     ),
     "hash_keys": (
         "Live keys whose last segment is 24+ hex chars, or any segment a 40+ hex sha: "
@@ -1092,6 +1096,37 @@ class _Audit:
 _SUMMARY_STEPS: tuple[str, ...] = ("summary_live", "summary_embeddings", "summary_ledger")
 
 
+# The sample read's name in the report's skipped lines.
+SAMPLES = "samples"
+# The checks whose samples are the keys callers read, taken from the call ledger: such a
+# sample names no stored row, so the authority does not judge it.
+_LEDGER_SAMPLED = frozenset({"exact_key_store"})
+
+
+async def drop_unheld_samples(audit: _Audit) -> None:
+    """Under the Postgres authority, leave out each sample read from the memory tables
+    whose key the authority holds no head under, live or deleted: one statement judges
+    the samples of every finding. A finding that loses a sample keeps its count, which is
+    ClickHouse's, and says its samples do not list every match. A judgement that cannot
+    be read leaves out every such sample and is recorded as skipped."""
+    judged = [f for f in audit.findings if f.code not in _LEDGER_SAMPLED]
+    keys = {str(s["memory_key"]) for f in judged for s in f.samples if "memory_key" in s}
+    if not keys:
+        return
+    try:
+        held = await keys_held(audit.inp.org, audit.inp.namespace, keys)
+    except Exception as exc:  # noqa: BLE001 — advisory report; a finding with no samples is still a finding
+        log.warning("namespace.audit samples skipped: %s", type(exc).__name__)
+        audit.rules.skip(SAMPLES, type(exc).__name__)
+        held = set()
+    if held is None:
+        return
+    for f in judged:
+        kept = [s for s in f.samples if "memory_key" not in s or str(s["memory_key"]) in held]
+        if len(kept) < len(f.samples):
+            f.samples, f.samples_complete = kept, False
+
+
 def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
     """One report in progress over `ch` (the per-call client when omitted);
     `run_checks` fills it."""
@@ -1129,6 +1164,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
     )
     async with published:
         await run_checks(audit, audit.codes())
+        await drop_unheld_samples(audit)
         await attach_evidence(input.org, input.namespace, audit.findings, audit.rules, ch=audit.ch)
 
     criticals = sum(1 for f in audit.findings if f.severity == "critical")

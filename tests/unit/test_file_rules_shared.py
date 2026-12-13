@@ -1873,6 +1873,7 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(plane: Any
         "namespace": "code-loom",
         "primary_namespace": "code-loom",
         "tier_health": [],  # always returned
+        "groups": [],  # always returned
     }
 
 

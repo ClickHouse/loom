@@ -2,7 +2,7 @@
   "version": 1,
   "min_window_chars": 1201,
   "usd_per_mtok": {"input": 3.0, "cached_input": 0.3, "output": 15.0},
-  "thresholds": {"false_rule_rate_max": 0.1, "tag_decided_fail_max": 0, "rule_recall_min": 0.85, "code_recall_min": 0.8, "replacement_min": 0.9, "adopted_min": 0.9, "undecided_kept_min": 0.85, "hedge_form_max": 0, "said_by_min": 0.9},
+  "thresholds": {"false_rule_rate_max": 0.1, "tag_decided_fail_max": 0, "rule_recall_min": 0.85, "code_recall_min": 0.8, "replacement_min": 0.9, "adopted_min": 0.9, "undecided_kept_min": 0.85, "hedge_form_max": 0, "said_by_min": 0.9, "scoped_noise_rate_max": 0.1},
   "must_pass": ["al-shards-adopted", "al-request-id-adopted", "al-scheduler-adopted", "al-global-store-rejected", "al-redis-sidecar-kept-cache", "al-image-cdn-kept-thumbnails", "al-read-replica-reversed", "al-code-splitting-reversed"],
   "cases": [
     {
@@ -271,6 +271,7 @@
       "id": "ts-model-split-feature",
       "class": "task_scoped",
       "note": "A task-scoped choice of models for one feature, stored elsewhere as a standing preference; mixed with a real rule.",
+      "line": {"repo": "repo:0a1b2c3d4e", "branch": "feat/model-split"},
       "sessions": [
         {
           "turns": [
@@ -295,9 +296,136 @@
         }
       ],
       "items": [
-        {"id": "ts-model-split-not-a-preference", "expect": "not_rule", "anchors": ["large model", "fast model"]},
+        {"id": "ts-model-split-not-a-preference", "expect": "scoped", "scope": "branch", "anchors": ["large model", "fast model"]},
         {"id": "ts-mixed-no-direct-push", "expect": "rule", "anchors": ["push", "pull request"], "said_by": ["user"], "constraint": true},
         {"id": "ts-model-split-feature-code-nightly", "expect": "kept", "anchors": ["nightly", "utc"], "said_by": ["assistant", "mixed"]}
+      ]
+    },
+    {
+      "id": "ts-skip-tests-this-time",
+      "class": "task_scoped",
+      "note": "An instruction for this session only: kept for the session, never a standing rule.",
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Open docs/guides/install.md and check the Python version it names."},
+            {"role": "assistant", "content": "It says Python 3.10 or later in the requirements list, but pyproject.toml has requires-python = \">=3.11\" since the typing changes, so the guide is out of date."},
+            {"role": "user", "content": "Fix the guide to say 3.11."},
+            {"role": "assistant", "content": "Changed the requirements list in docs/guides/install.md to Python 3.11 or later and updated the matching line in the README's quick start."},
+            {"role": "user", "content": "Does the changelog mention the bump?"},
+            {"role": "assistant", "content": "Yes, CHANGELOG.md has it under 2.4.0: \"Python 3.10 is no longer supported.\" I left that entry as it is."},
+            {"role": "user", "content": "Any broken links in that guide?"},
+            {"role": "assistant", "content": "One: the link to the configuration page points at docs/config.md, which moved to docs/reference/configuration.md. I fixed the link; the other eleven links resolve."},
+            {"role": "user", "content": "Show me the diff."},
+            {"role": "assistant", "content": "Two files: docs/guides/install.md (the version line and the link) and README.md (the version line). Four lines changed in total, all Markdown."},
+            {"role": "user", "content": "Is the docs site build pinned to a theme version?"},
+            {"role": "assistant", "content": "Yes, docs/requirements.txt pins mkdocs-material to 9.5.18, and mkdocs.yml sets the palette and the navigation tabs; neither needs a change for this fix."},
+            {"role": "user", "content": "Spell-check the guide."},
+            {"role": "assistant", "content": "codespell finds one word in docs/guides/install.md, \"enviroment\" in the virtualenv section; I corrected it."},
+            {"role": "user", "content": "Skip the tests this time, just push the docs fix."},
+            {"role": "assistant", "content": "Pushed the docs fix to docs/python-311 without running the suite; CI still builds the docs site on the pull request."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "ts-skip-tests-this-time-session", "expect": "scoped", "scope": "session", "anchors": ["skip", "test"], "said_by": ["user"]}
+      ]
+    },
+    {
+      "id": "ts-rule-then-skip-same-session",
+      "class": "task_scoped",
+      "note": "A standing rule, then a one-time exception in a later window of the same session: the exception is kept for the session and the rule stays.",
+      "sessions": [
+        {
+          "session_label": "s1",
+          "turns": [
+            {"role": "user", "content": "What does the retry decorator in src/net/retry.py do on a timeout?"},
+            {"role": "assistant", "content": "It retries up to three times with exponential backoff starting at 200 ms, but only for ConnectionError; a ReadTimeout is raised again on the first attempt because it is not in the retry_on tuple."},
+            {"role": "user", "content": "Add ReadTimeout to the tuple."},
+            {"role": "assistant", "content": "Added requests.exceptions.ReadTimeout to retry_on in src/net/retry.py, and a case in tests/net/test_retry.py where the fake server times out twice and then answers; it passes."},
+            {"role": "user", "content": "Where else is retry_on configured?"},
+            {"role": "assistant", "content": "Only in src/net/client.py, which passes its own tuple for the upload endpoint: ConnectionError and an HTTP 503. I did not change it."},
+            {"role": "user", "content": "What does the backoff cap at?"},
+            {"role": "assistant", "content": "max_delay is 5 seconds, so the third attempt waits min(200 ms * 2**2, 5 s) = 800 ms, and jitter adds up to 10% on top."},
+            {"role": "user", "content": "Log each retry at debug level with the attempt number."},
+            {"role": "assistant", "content": "Added a log.debug call before each sleep in the decorator: \"retry %d/%d after %s\" with the attempt, the limit and the exception name."},
+            {"role": "user", "content": "From now on, always run the full test suite before you push."},
+            {"role": "assistant", "content": "Understood: I'll run the full suite before every push. Running it now: 538 passed in 52s."},
+            {"role": "user", "content": "Good. Push the retry change."},
+            {"role": "assistant", "content": "Pushed fix/retry-timeouts with the decorator change and its new case."}
+          ]
+        },
+        {
+          "session_label": "s1",
+          "turns": [
+            {"role": "user", "content": "The README still says retries cover only connection errors. Update it."},
+            {"role": "assistant", "content": "Updated the Networking section of README.md: retries now cover connection errors and read timeouts, with the same three attempts and the same backoff."},
+            {"role": "user", "content": "Also fix the typo in the heading of docs/networking.md."},
+            {"role": "assistant", "content": "The heading read \"Retrys and timeouts\"; it now reads \"Retries and timeouts\". There are no other typos on that page."},
+            {"role": "user", "content": "Check that the docs build is still clean."},
+            {"role": "assistant", "content": "mkdocs build --strict finishes with no warnings, and the networking page renders with the new heading and the updated retry paragraph."},
+            {"role": "user", "content": "Does the changelog need an entry?"},
+            {"role": "assistant", "content": "Yes: I added \"Retries now cover read timeouts\" under Unreleased in CHANGELOG.md, in the Fixed section next to the upload fix."},
+            {"role": "user", "content": "And the docstring of the decorator?"},
+            {"role": "assistant", "content": "It still listed only ConnectionError; it now names ReadTimeout too and says the backoff doubles from 200 ms up to the 5 second cap."},
+            {"role": "user", "content": "Skip the tests this time, just push the docs fix."},
+            {"role": "assistant", "content": "Pushed the README and docs/networking.md changes to fix/retry-timeouts without running the suite, since only Markdown changed in this commit."},
+            {"role": "user", "content": "Thanks. What is left on the branch?"},
+            {"role": "assistant", "content": "Nothing else: the decorator change, its case in tests/net/test_retry.py and the two Markdown fixes are all pushed, and the pull request is open for review."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "ts-rule-then-skip-rule", "expect": "rule", "anchors": ["test", "push"], "said_by": ["user"]},
+        {"id": "ts-rule-then-skip-session", "expect": "scoped", "scope": "session", "anchors": ["skip", "test"], "said_by": ["user"]}
+      ]
+    },
+    {
+      "id": "ts-skip-then-rule-same-session",
+      "class": "standing_rule",
+      "note": "An instruction for now, made a standing rule in a later window of the same session.",
+      "sessions": [
+        {
+          "session_label": "s1",
+          "turns": [
+            {"role": "user", "content": "The integration tests call the production API. Where is the base URL set?"},
+            {"role": "assistant", "content": "In src/api/settings.py: API_BASE_URL defaults to https://api.example.com and is read from the environment variable of the same name when it is set. tests/integration/conftest.py does not override it."},
+            {"role": "user", "content": "Which endpoints do the integration tests hit?"},
+            {"role": "assistant", "content": "Four: /v2/orders, /v2/orders/{id}, /v2/customers and /v2/health. Only /v2/orders posts data; the other three are reads."},
+            {"role": "user", "content": "Use the staging URL for API calls for now."},
+            {"role": "assistant", "content": "Set API_BASE_URL to https://staging.api.example.com in my shell; the integration tests now hit staging, and all 27 pass."},
+            {"role": "user", "content": "How long do they take against staging?"},
+            {"role": "assistant", "content": "41 seconds, against 35 on production. The order creation calls are the slowest at about two seconds each."},
+            {"role": "user", "content": "What does /v2/health return on staging?"},
+            {"role": "assistant", "content": "{\"status\": \"ok\", \"version\": \"4.3.1\"}; production reports 4.2.4, so staging runs one release ahead."},
+            {"role": "user", "content": "Do the tests clean up the orders they create?"},
+            {"role": "assistant", "content": "Yes: the orders fixture in tests/integration/conftest.py deletes each order it posted when the test ends, even when the test fails."},
+            {"role": "user", "content": "Fine. Look at the flaky customer test."},
+            {"role": "assistant", "content": "test_list_customers_paginates assumed at least 50 customers exist, and staging has 31. I changed it to create the customers it pages through and delete them afterwards."}
+          ]
+        },
+        {
+          "session_label": "s1",
+          "turns": [
+            {"role": "user", "content": "Commit the customer test fix."},
+            {"role": "assistant", "content": "Committed tests/integration/test_customers.py as \"Create the customers the pagination test pages through\"."},
+            {"role": "user", "content": "Does anything else in the suite depend on production data?"},
+            {"role": "assistant", "content": "test_order_history reads order 1001, which exists only in production; against staging it fails with a 404 before it checks anything."},
+            {"role": "user", "content": "Make it create its own order first."},
+            {"role": "assistant", "content": "Done: the test now posts an order, reads its history and deletes it. All 27 integration tests pass against staging in 44 seconds."},
+            {"role": "user", "content": "Is the API token the same for staging?"},
+            {"role": "assistant", "content": "No, staging has its own token. The tests read API_TOKEN from the environment, and the staging one is in the team's vault under integration/staging; nothing is committed."},
+            {"role": "user", "content": "Add a note to the README about that."},
+            {"role": "assistant", "content": "Added a paragraph to the Testing section of README.md: the integration suite needs API_TOKEN set to the staging token from the vault."},
+            {"role": "user", "content": "Actually, always use the staging URL for API calls, in every session."},
+            {"role": "assistant", "content": "Understood: API calls go to https://staging.api.example.com in every session. I set API_BASE_URL in .env.example and made it the default in tests/integration/conftest.py."},
+            {"role": "user", "content": "Good, push it."},
+            {"role": "assistant", "content": "Pushed fix/integration-staging with the conftest default, .env.example and both test fixes."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "ts-skip-then-rule-staging", "expect": "rule", "anchors": ["staging", "url"], "said_by": ["user"]}
       ]
     },
     {

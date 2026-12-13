@@ -41,6 +41,7 @@ def _row(key: str, value: str, *, status: str = "active") -> SimpleNamespace:
         valid_at=None,
         created_at=datetime(2026, 1, 1),
         status=status,
+        tags=[],
     )
 
 
@@ -464,3 +465,66 @@ def test_startup_listing_excludes_undecided(
     assert "Pin exact versions" in memories and "floated by" not in memories
     assert "Run pytest before each commit" in memories
     assert meta["source_count"] == 2
+
+
+def test_startup_slack_includes_out_of_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A startup pack with a query asks its search for the hits it may drop as off the
+    request's line and as undecided, and serves `top_k` of those left: here the search
+    asked for 2 + 10 and two session rows of another session left."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import (
+        OUT_OF_LINE_SLACK,
+        STARTUP_UNDECIDED_SLACK,
+        handle_context_pack,
+    )
+
+    _no_clickhouse(monkeypatch)
+
+    def hit(key: str, tags: tuple[str, ...], session: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            namespace="ns",
+            memory_key=key,
+            content_excerpt=f"text of {key}",
+            source="fact",
+            source_resource_id="",
+            rank_score=0.9,
+            temporal_anchor="",
+            valid_at="",
+            memory_type="semantic",
+            stage="decided",
+            _row_tags=tags,
+            _row_identity=("a", "-", session),
+        )
+
+    asked: list[int] = []
+
+    async def _search(inp: Any, *a: Any, **k: Any) -> Any:
+        asked.append(inp.top_k)
+        results = [
+            hit("other1", ("scope:session",), "s-other"),
+            hit("other2", ("scope:session",), "s-other"),
+            hit("rule1", (), "-"),
+            hit("rule2", (), "-"),
+            hit("rule3", (), "-"),
+        ]
+        return SimpleNamespace(
+            results=results,
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", mode="startup", top_k=2)
+        )
+    )
+    # the memories section's search (the decisions section makes its own)
+    assert asked[0] == 2 + OUT_OF_LINE_SLACK + STARTUP_UNDECIDED_SLACK
+    memories = out.sections["memories"]
+    assert "other" not in memories
+    assert "text of rule1" in memories and "text of rule2" in memories
+    assert "text of rule3" not in memories

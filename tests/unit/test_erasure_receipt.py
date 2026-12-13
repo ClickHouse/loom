@@ -202,15 +202,16 @@ def test_the_re_verify_of_an_older_namespace_list_row_takes_the_purge_it_ran(
 
 
 def test_the_read_window_ends_a_day_before_the_ledger_ttl() -> None:
-    """LIVE_LEDGER must stop reading before the TTL drops a saga's rows part by part."""
+    """LIVE_LEDGER must stop reading before the TTL drops a saga's rows part by part: every
+    saga's rule (90 days) and a session saga's (7)."""
     import re
     from pathlib import Path
 
     schema = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_text()
     table = schema[schema.index("CREATE TABLE IF NOT EXISTS loom.erasure_requests") :]
-    (ttl_days,) = re.findall(r"TTL requested_at \+ toIntervalDay\((\d+)\)", table.split(";")[0])
-    (window_days,) = re.findall(r"INTERVAL (\d+) DAY", ledger.LIVE_LEDGER)
-    assert int(window_days) == int(ttl_days) - 1
+    ttl_days = re.findall(r"requested_at \+ toIntervalDay\((\d+)\)", table.split(";")[0])
+    window_days = re.findall(r"INTERVAL (\d+) DAY", ledger.LIVE_LEDGER)
+    assert [int(d) for d in window_days] == [int(d) - 1 for d in ttl_days] == [89, 6]
 
 
 async def test_a_step_checkpoint_carries_no_census(monkeypatch: pytest.MonkeyPatch) -> None:

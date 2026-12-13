@@ -3,7 +3,9 @@ how each entered memory."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -18,10 +20,14 @@ from server.memory.api.models_lifecycle import (
     MemoryProvenanceLink,
     MemoryProvenanceOutput,
 )
+from server.memory.app import evidence_turns
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import classify_trace
 from server.observability import audit as _audit
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+
+log = logging.getLogger(__name__)
 
 # What `memory.provenance` calls each kind of source; an `app` trace and one of no
 # convention are labelled from their own text.
@@ -93,7 +99,7 @@ async def _belief_links(
     return links
 
 
-# Its own function: handle_memory_evidence is at the function-length gate's 50 statements.
+# Its own function, so handle_memory_evidence stays under the function-length gate.
 async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> None:
     """The `memory.sensitive_read` audit row, noted as the "audited" budget shape."""
     note_budget_shape("audited")
@@ -109,9 +115,10 @@ async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> N
 async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOutput:
     """The turns a memory was extracted from, with spans and link scope.
 
-    Two reads, no join under FINAL: the belief-source links for the key, then
-    the evidence rows they point at. Identity-scoped like `memory.provenance`;
-    a key outside the caller's namespace is `found=False`."""
+    No join under FINAL: the belief-source links for the key, the evidence rows
+    they point at, then the live recorded turns of those rows' sessions.
+    Identity-scoped like `memory.provenance`; a key outside the caller's
+    namespace is `found=False`."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client as _get_client
 
@@ -165,23 +172,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     page = scoped[: int(input.limit)]
     ids = [str(link["eid"]) for link, sc in page if sc != "derived"]
     src_ids = [str(link["eid"]) for link, sc in page if sc == "derived"]
-    ev_by_id: dict[str, dict[str, Any]] = {}
-    if ids:
-        # Versioned, not FINAL: latest row per id.
-        ev_params: dict[str, Any] = {"o": input.org, "n": input.namespace, "ids": ids}
-        ev_rows = await ch.query_all(
-            "SELECT toString(evidence_id) AS eid, argMax(role, created_at) AS role, "
-            "argMax(observed_at, created_at) AS observed_at, "
-            "argMax(content, created_at) AS content, "
-            "argMax(tombstoned_at, created_at) AS tomb_latest "
-            "FROM loom.memory_evidence "
-            "WHERE org = {o:String} AND namespace = {n:String} "
-            "AND evidence_id IN {ids:Array(UUID)}"
-            + scope_and(scope, ev_params)
-            + " GROUP BY evidence_id HAVING tomb_latest IS NULL",
-            ev_params,
-        )
-        ev_by_id = {str(r.get("eid")): r for r in ev_rows}
+    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope)
     if src_ids:
         # A derived row (consolidation) cites the memories it compressed; the "evidence" is
         # their text, which is what a drift audit of the derived row compares against.
@@ -220,6 +211,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
                 char_start=cs,
                 char_end=ce,
                 span=span,
+                **evidence_turns.item_fields(ev),
             )
         )
     items.sort(
@@ -242,6 +234,34 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         window=counts["window"],
         derived=counts["derived"],
     )
+
+
+async def _live_thread(
+    input: MemoryProvenanceInput, thread_id: str, scope: ReadFilters
+) -> tuple[bool, str]:
+    """Whether the source conversation is live for the caller, and its title. A deleted or
+    erased conversation is not retained, and one outside the caller's read scope or session
+    reach is not the caller's to open: neither makes the link live nor hands back the
+    title. A failed directory or thread read makes no link live either, and `degraded`
+    names it."""
+    from server.core.ch import get_client as _get_client
+
+    if not thread_id:
+        return False, ""
+    try:
+        if not await readable_threads(input.org, input.namespace, [thread_id], scope):
+            return False, ""
+        tt = await _get_client().query_one(
+            "SELECT title FROM loom.conversation_threads FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} "
+            "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
+            {"o": input.org, "n": input.namespace, "t": thread_id},
+        )
+    except Exception as e:  # noqa: BLE001 — a thread link is a hint; the rest of the answer is served
+        log.warning("memory.provenance: thread unread: %s: %s", type(e).__name__, e)
+        degradations.partial("memory.provenance", "thread_unread", e)
+        return False, ""
+    return True, (tt or {}).get("title", "") or ""
 
 
 async def handle_memory_provenance(
@@ -274,32 +294,29 @@ async def handle_memory_provenance(
     source = classify_trace(source_trace)
     thread_id = source.refs[0] if source.kind == "conversation" and source.refs else ""
 
-    thread_exists = False
-    thread_title = ""
-    if thread_id:
-        # A deleted or erased conversation is not retained, and one outside the caller's
-        # read scope is not the caller's to open: neither makes the link live nor hands
-        # back the title.
-        thread_exists = bool(await readable_threads(input.org, input.namespace, [thread_id], scope))
-        if thread_exists:
-            tt = await _get_client().query_one(
-                "SELECT title FROM loom.conversation_threads FINAL "
-                "WHERE org = {o:String} AND namespace = {n:String} "
-                "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
-                {"o": input.org, "n": input.namespace, "t": thread_id},
-            )
-            thread_title = (tt or {}).get("title", "") or ""
-
-    # Authored derivation edges (memory.link → loom.operator_edges), both ways.
+    # The thread check and the two key reads are independent: read side by side.
     ch2 = _get_client()
-    edge_rows = await ch2.query_all(
-        "SELECT from_key, to_key, relation, label, explanation, evidence, "
-        "confidence, author, run_id FROM loom.operator_edges FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} "
-        "AND (from_key = {k:String} OR to_key = {k:String}) "
-        "AND tombstoned_at IS NULL "
-        "ORDER BY created_at DESC LIMIT 50",
-        {"o": input.org, "n": input.namespace, "k": input.memory_key},
+    (thread_exists, thread_title), edge_rows, emb = await asyncio.gather(
+        _live_thread(input, thread_id, scope),
+        # Authored derivation edges (memory.link → loom.operator_edges), both ways.
+        ch2.query_all(
+            "SELECT from_key, to_key, relation, label, explanation, evidence, "
+            "confidence, author, run_id FROM loom.operator_edges FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} "
+            "AND (from_key = {k:String} OR to_key = {k:String}) "
+            "AND tombstoned_at IS NULL "
+            "ORDER BY created_at DESC LIMIT 50",
+            {"o": input.org, "n": input.namespace, "k": input.memory_key},
+        ),
+        # source_resource_id lives on the embedding row (bloom-indexed), not on
+        # loom.memory — read the latest non-empty one for the key.
+        ch2.query_one(
+            "SELECT source_resource_id FROM loom.memory_embeddings FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} "
+            "AND memory_key = {k:String} AND source_resource_id != '' "
+            "AND tombstoned_at IS NULL ORDER BY version DESC LIMIT 1",
+            {"o": input.org, "n": input.namespace, "k": input.memory_key},
+        ),
     )
     links = [
         MemoryProvenanceLink(
@@ -322,15 +339,6 @@ async def handle_memory_provenance(
         for r in edge_rows
     ]
 
-    # source_resource_id lives on the embedding row (bloom-indexed), not on
-    # loom.memory — read the latest non-empty one for the key.
-    emb = await ch2.query_one(
-        "SELECT source_resource_id FROM loom.memory_embeddings FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} "
-        "AND memory_key = {k:String} AND source_resource_id != '' "
-        "AND tombstoned_at IS NULL ORDER BY version DESC LIMIT 1",
-        {"o": input.org, "n": input.namespace, "k": input.memory_key},
-    )
     source_resource_id = (emb or {}).get("source_resource_id", "") or ""
 
     return MemoryProvenanceOutput(

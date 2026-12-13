@@ -177,7 +177,7 @@ async def test_the_review_policy_stage_passes_and_lists_the_rules_enforced_by_th
     assert json.loads(printed.out) == result
     said = printed.err.splitlines()
     assert "  review-policy: independent, 3 rules enforced" in said
-    assert said[-1] == "15 of 26 coverage entries exercised; qualified: true"
+    assert said[-1] == "16 of 28 coverage entries exercised; qualified: true"
     assert result["stages_selected"] == [STAGE]
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     entry = stage(result, STAGE)

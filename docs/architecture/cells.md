@@ -1496,6 +1496,10 @@ suspended is refused ([with no router](#with-no-router)).
   an erasure its writer asked for runs for a suspended org too. Workers that walk a cursor
   step past a refused org's rows rather than hold the cursor for it, and hold the cursor
   when their gate is shut.
+- **Calls too.** A call admitted before a stop may still run. Its writes start only before
+  its write deadline, 600 s after the check that admitted it, and land within the insert
+  bound; its reads go on, and an erasure it runs stops before the deadline and is left to
+  the recovery worker ([the write deadline](failure-and-recovery.md#the-write-deadline)).
 
 A build ships the gate one release before anything writes a state other than `active` to
 `loom.orgs`: an active row and a missing row admit the same calls on a build with no gate,
@@ -1778,10 +1782,10 @@ refuses it with no router), the first cell, or with no router every process, ser
 sign-up of its own (`server/identity/app/org_signup.py`). It mints no token and makes no
 account, so it skips self-signup's gate and is served under both sign-in methods, whatever
 `LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's redeem. Its routes
-answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and 503
-`ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
+answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and under the Postgres
+authority 503 `ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
 `LOOM_ORG_DEFAULT_MAX_DOCUMENTS` are set, so every signed-up org is held to a limit
-([org quotas](org-quotas.md)).
+([org quotas](org-quotas.md)); a ClickHouse-only deployment holds no org to one.
 
 - `POST /v1/auth/org-signup` names an org, a display name and an email. The cell checks the
   name rule and the reserved names, answers `ORG_EXISTS` for a name already placed, and mails

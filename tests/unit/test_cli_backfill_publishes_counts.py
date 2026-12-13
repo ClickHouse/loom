@@ -160,7 +160,6 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(code_backfill, "_record_manual_pass", nothing)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", nothing)
     monkeypatch.setattr(code_backfill, "connect_code_plane", declare)
-    monkeypatch.setattr("server.code.store.index.status._COUNTS_CACHE", {})
     return out
 
 
@@ -325,8 +324,10 @@ def _index(
     async def head(*_a: Any) -> str:
         return commit
 
-    async def paths(*_a: Any) -> tuple[list[str], list[str] | None]:
-        return ["a.py"], None if paths_file else ["a.py"]
+    async def paths(
+        _cfg: Any, args: argparse.Namespace, _head: str
+    ) -> tuple[list[str], list[str] | None]:
+        return ["a.py"], None if args.paths_file else ["a.py"]
 
     async def batch(*_a: Any, **_k: Any) -> str:
         return held

@@ -23,7 +23,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { ListState } from "../../components/ui/ListState";
 import { ApiError } from "../../lib/errors";
 import { ListTime } from "../../components/ui/ListTime";
-import { parseChTime } from "../../lib/format";
+import { parseChTime } from "../../lib/chTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";

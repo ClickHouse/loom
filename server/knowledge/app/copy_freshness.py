@@ -36,6 +36,7 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
+from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address, withheld_sql
 from server.knowledge.domain.sources import json_object
@@ -48,8 +49,6 @@ log = logging.getLogger(__name__)
 # How long a process answers from the stamps it read: what a verified source waits on a
 # replica that did not take its worker's commit.
 STAMP_CACHE_SECONDS = 30.0  # not a setting: bounds how stale a kept stamp is
-# Namespaces whose stamps a process keeps; the oldest entry goes first.
-STAMP_CACHE_NAMESPACES = 10_000  # not a setting: bounds the cache's memory
 # Assigned sources one read returns; a read that finds more is a failed read.
 STAMP_READ_ROWS = 10_000  # not a setting: a bound on one statement
 
@@ -102,9 +101,10 @@ def times(stamp: datetime) -> CopyTimes:
 
 
 _Stamps = dict[str, tuple[SourceStamp, ...]]
-# Each namespace's stamps with this process's monotonic time before their read began,
-# oldest read first.
-_cache: dict[tuple[str, str], tuple[float, tuple[SourceStamp, ...]]] = {}
+# Each namespace's stamps, kept STAMP_CACHE_SECONDS from the start of their read.
+_cache: TtlCache[tuple[str, str], tuple[SourceStamp, ...]] = TtlCache(
+    STAMP_CACHE_SECONDS, name="knowledge.copy_stamps", maxsize=10_000
+)
 # The read under way for each namespace that missed: a second request waits for it.
 _reading: dict[tuple[str, str], asyncio.Task[_Stamps]] = {}
 
@@ -149,10 +149,7 @@ async def _read_and_keep(org: str, namespaces: list[str], ch: Any) -> _Stamps:
         found = await _read(org, namespaces, ch)
         for namespace in namespaces:
             if _reading.get((org, namespace)) is mine:
-                _cache.pop((org, namespace), None)
-                _cache[(org, namespace)] = (began, found[namespace])
-        while len(_cache) > STAMP_CACHE_NAMESPACES:
-            del _cache[next(iter(_cache))]
+                _cache.put((org, namespace), found[namespace], started=began)
         return found
     finally:
         for namespace in namespaces:
@@ -176,14 +173,13 @@ async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Sta
     out: _Stamps = {}
     waits: dict[str, asyncio.Task[_Stamps]] = {}
     missed: list[str] = []
-    now = time.monotonic()
     for namespace in dict.fromkeys(namespaces):
         if is_reserved_name(namespace):
             out[namespace] = ()
             continue
         kept = _cache.get((org, namespace))
-        if kept is not None and now - kept[0] <= STAMP_CACHE_SECONDS:
-            out[namespace] = kept[1]
+        if kept is not None:
+            out[namespace] = kept
             continue
         under_way = _reading.get((org, namespace))
         if under_way is not None:

@@ -43,6 +43,7 @@ _SKIP = {
     "code.reindex",
     "code.calibrate",
     "code.outcome",
+    "code.hook_events",
     # Adding a repository / branch is a write (org-level or
     # ADMIN-gated); nothing of a restricted index can come back from it
     "code.repo.add",
@@ -287,6 +288,8 @@ def _hints(seed: _Seed) -> dict[str, Any]:
         "name": seed.symbol,
         "symbol_id": "",
         "path": seed.path,
+        # A commit is 40 lower-case hex characters.
+        "base_commit": "a" * 40,
         "paths": [seed.path],
         "files": [seed.path],
         "numbers": [],

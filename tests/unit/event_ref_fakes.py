@@ -4,7 +4,8 @@
 (`server.memory.store.code_links._HEADS`), which `marked_memories` publishes to its
 callers: `test_event_ref_reads.py::test_marked_head_keys` holds the two to each other, so
 a stubbed head cannot carry a key the real statement lacks. `repo_entry` is a configured
-repository of org `o`, and `marked` an out-of-date memory as `marked_memories` gives it."""
+repository of org `o`, `marked` an out-of-date memory as `marked_memories` gives it, and
+`pr_12_merged` the world in which the real `guidance_event_flags` marks a served row."""
 
 from __future__ import annotations
 
@@ -13,6 +14,10 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
+from server.code.domain.index import repos
+from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RepoConfig
 from server.memory.app.event_ref_reads import Marked
 from server.memory.domain.event_refs import EventFlag
@@ -118,3 +123,66 @@ def marked(n: int) -> Marked:
         cue="waiting",
     )
     return Marked({}, head, flag)
+
+
+WIDGETS = "https://github.com/acme/widgets.git"
+WIDGETS_TAG = repo_tag(WIDGETS)
+MERGED_AT = datetime(2026, 12, 9, 10, 0)
+
+
+def pr_12_merged(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], *, cns: str = "code-widgets"
+) -> None:
+    """The world in which the real `guidance_event_flags` reads `rows` (served rows
+    tagged `WIDGETS_TAG`, with `namespace`, `memory_id`, `content_sha256`, `files` and
+    `user_id`): `acme/widgets` indexed into `cns`, a `waiting` ref on PR #12 from each
+    row's current text written on 1 December, and the PR merged at `MERGED_AT`. The
+    caller may read every namespace."""
+    from server.auth import authz
+    from server.code.app import memory_links
+    from server.core.hashing import hash_text
+    from server.memory.app.code_link_reads import inputs_hash
+    from server.memory.store import event_refs
+    from server.settings import settings
+
+    refs = [
+        {
+            "namespace": r["namespace"],
+            "memory_id": r["memory_id"],
+            "code_namespace": cns,
+            "ref": "12",
+            "cue": "waiting",
+            "inputs_hash": inputs_hash(
+                hash_text(r["content_sha256"]), list(r["files"]), cns, r["user_id"]
+            ),
+            "written_at": datetime(2026, 12, 1, 9, 0),
+        }
+        for r in rows
+    ]
+    merged = {
+        "src": "gh",
+        "is_pr": True,
+        "state": "closed",
+        "state_reason": "",
+        "title": "Auth refactor",
+        "opened_at": datetime(2026, 11, 20, 9, 0),
+        "closed_at": MERGED_AT,
+        "merged_at": MERGED_AT,
+    }
+
+    async def cued(_org: str, keys: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        return [dict(r) for r in refs if (r["namespace"], r["memory_id"]) in keys]
+
+    async def items(_org: str, _ns: str, numbers: list[int]) -> dict[int, list[dict]]:
+        return {12: [merged]} if 12 in numbers else {}
+
+    async def readable(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    for name in ("_registry_repos", "_registry_namespaces", "_page_namespaces", "_registry_loaded"):
+        monkeypatch.setattr(repos, name, getattr(repos, name))  # restored after the test
+    repos.set_registry_repos([repo_entry(WIDGETS, cns, "acme/widgets")], frozenset())
+    monkeypatch.setattr(event_refs, "cued_for_memories", cued)
+    monkeypatch.setattr(memory_links, "item_states", items)
+    monkeypatch.setattr(authz, "row_reach", readable)

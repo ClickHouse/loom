@@ -675,14 +675,15 @@ async def test_a_run_of_another_case_reads_the_loop_entries_not_exercised_and_qu
     assert any(e.get("needs") == "--case correction" for e in result["coverage"].values())
     assert result["qualified"] is None and kf.qualified({**result, "status": "passed"}) is None
     *_, counted, said = capsys.readouterr().err.splitlines()
-    assert counted == "2 of 26 coverage entries exercised"
+    assert counted == "2 of 28 coverage entries exercised"
     assert said == f"case two-source: {ended}; qualified is read from a default run"
 
 
 def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     kf: ModuleType,
 ) -> None:
-    flags = {f"--case {name}" for name in kf.CASES} | {f"--transport {kf.MCP}"}
+    # A case, the MCP transport, the agent command, or an opt-in stage.
+    flags = {f"--case {name}" for name in kf.CASES} | {f"--transport {kf.MCP}", kf.AGENT_FLAG}
     flags |= {f"--stage {stage}" for stage, _, _ in kf.CASES[kf.DEFAULT_CASE].opt_in}
     # An opt-in stage of another case than the loop is named with its case.
     others = {name: case for name, case in kf.CASES.items() if name != kf.DEFAULT_CASE}

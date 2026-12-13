@@ -75,6 +75,7 @@ are on `agent.account` and `agent.deployment`.
 | Dashboard                         | `loom call`                                                                                                                                                                                                                      | SDK (`agent = loom.Agent(org, namespace, name)`)                                                                                                         |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Memories: search, browse, edit    | `memory.search`, `memory.list`, `memory.set`, `memory.update_by_id`, `memory.delete`                                                                                                                                             | `agent.memory.search(...)`, `.list(...)`, `.set(...)`                                                                                                    |
+| Memories: apply everywhere        | `loom memory apply-everywhere <key or phrase> --namespace <ns>`, `--undo <key>`; `memory.apply_everywhere` ([scoped memories](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person))              | `agent.client.memory.apply_everywhere(...)`                                                                                                              |
 | Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                                                                                                   | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                                           |
 | Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                                                                                                        | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                        |
 | Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                                                                                                      | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                                              |
@@ -98,7 +99,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's scope: `memory.get`, then `memory.set` with its `applies_to`; a correction: `knowledge.reports.submit` with the claim's key, version and content hash   | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                                                                                                         | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it                                                                             | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
-| Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))                                                                                    | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
+| Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([rewrite](#rewrite-a-drafted-answer)), then `knowledge.reports.update` for a report's draft ([each call](#accept-a-drafted-answer-to-a-report))   | `agent.learnings.list(...)`, `.review(..., approved_sha256=..., value=...)`, as a signed-in person; `agent.client.knowledge.reports_update(...)`         |
 | Bulk change, protected rows       | `loom memory apply ... --out <file>`, then `loom memory apply --from <file> --apply` ([a reviewed bulk change](#apply-a-reviewed-bulk-change))                                                                                   | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))   |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules), [every action](../features/namespaces-and-sharing.md#every-action-on-every-surface)) | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule), [every action](../features/namespaces-and-sharing.md#every-action-on-every-surface))               | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
@@ -354,6 +355,41 @@ the `abstain_code` the answer carried
 The states, the actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
+## Accept a drafted answer to a report
+
+A person who administers the namespace accepts a [drafted answer](../architecture/curator.md#drafted-answers)
+by the hash `learnings.list` served for it. Accepting a draft that answers a
+missing-knowledge report leaves the report open; a second call resolves it with the
+accepted fact:
+
+```console
+$ loom call learnings.review candidate_id=<id> decision=promote approved_sha256=<hash>
+$ loom call knowledge.reports.update report_id=<report_id> action=resolve resolution_kind=memory resolution_key=<memory_key> resolution_agent=<agent>
+```
+
+`report_id` is in the first call's answer, and `memory_key` and `agent` are the ones
+`learnings.list` serves for the draft. The server reads the fact's revision, so the
+second call names none. After a rewrite the same second call resolves the report with
+the reviewer's fact. It is refused with a `reason` when the fact is not served to the
+whole namespace as accepted, and the report then stays as it was
+([resolving a report with no target](../architecture/knowledge-reports.md#resolving-a-report-with-no-target)).
+
+## Rewrite a drafted answer
+
+The same person stores their own text in place of a draft's with `decision` `rewrite`,
+the text as `value` and the hash `learnings.list` served for the draft:
+
+```console
+$ cat rewrite.json
+{"candidate_id": "<id>", "decision": "rewrite", "approved_sha256": "<hash>", "value": "Annual plans are refunded in full for thirty days."}
+$ loom call learnings.review --namespace <ns> --data @rewrite.json
+```
+
+The answer's `decision` is `rewritten` and its `memory_id` is the fact, which cites the
+draft's document with the reviewer as its `actor`. The draft is closed and reads
+`rewritten` in `learnings.list` with `status=rejected`; its own text is never served
+([one decision](../architecture/curator.md#one-decision)).
+
 ## What a namespace needs from a person
 
 `loom curator status` reports, for a namespace you administer, whether the curator's
@@ -366,6 +402,7 @@ $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
 last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
+  decided: 1 accepted, 1 rejected in the last 7 days; 8 accepted, 30 rejected in the last 30 days; 1 against the model's opinion since 2027-01-02T07:59:00.000Z
 flagged: 2
   Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
   Reported harmful (4): refund-window  fix with memory.update_by_id
@@ -403,7 +440,8 @@ that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
-pass, with how many of the questions people keep asking a shared document could answer,
+pass, with how many of its questions (the questions people keep asking and the open
+missing-knowledge reports) a shared document could answer,
 how many the pass drafted an answer to and why not the others, and then a budget line:
 
 ```console
@@ -429,6 +467,14 @@ Waiting for 2 questions recorded before this rule to expire.
 ```
 
 `--json` prints every entry, met or not, under `setup`.
+
+Under the proposals line, the `decided` line says how many proposals were accepted and
+rejected in the last 7 and the last 30 days. Its last clause counts the decisions of the
+last 30 days that a person made against the model's stored opinion: an acceptance of a
+proposal the model said does not fit the guide, or a rejection of one it said fits. The
+clause ends with a time when the stored opinions reach back less than 30 days, and the
+count starts there. A namespace with no stored opinion prints no such clause
+([decisions against an opinion](../architecture/curator.md#decisions-against-an-opinion)).
 
 Then it prints one line per section and one per finding: why the fact is listed, its key and
 the operation that fixes it. No fact's value is printed. `--json` prints the
@@ -458,16 +504,23 @@ weekly reminder. It reads `off` when the namespace named none, and
 the namespace owns. Under it is the newest reminder, with its week and its status.
 
 A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its key, whether its question is still kept and
-the quote check's verdict, with the reason of one that is not `found`:
+`drafts` line and one line per draft: its key, whether its question is still kept, or
+the id of the missing-knowledge report it answers, and the quote check's verdict, with
+the reason of one that is not `found`. A `decided` line under the `drafts` line says
+how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
+days. A namespace where no draft waits prints the two lines when a draft was decided in
+that time, in every curator mode:
 
 ```console
-drafts: 2 of 20 waiting for review
+drafts: 3 of 20 waiting for review
+  decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days
   curator/gap/3f9a1c0b7d2e: question current, evidence found
   curator/gap/a81b22c94f10: question expired, evidence unchecked (superseded)
+  curator/report/7c1d0a9e44b2: report 0d4c6f0e5b7a4c1e9a3f2b8d6e1c7a90, evidence found
 ```
 
-No question, drafted answer or passage is printed. `--json` prints the
+No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
+reads the report a draft answers. `--json` prints the
 [`drafts` section](../architecture/curator.md#drafts), with each draft's question and
 the passage around its quotes, and `learnings.list` serves the drafted answer and its
 hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
@@ -530,9 +583,16 @@ request curq-1799999940: done, 2 of 2 answered, $0.0026
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
 reports and calls no model, or `assist`, under which it also asks a model whether each
-pending proposal fits the namespace's guide. In `assist` mode the curator sends content
-of this namespace to the deployment's model provider: the guide and the text of each
-pending proposal of its shared scope that is not marked `high`
+pending proposal fits the namespace's guide and drafts an answer to a question people
+keep asking, or to an open missing-knowledge report, from a shared document, and
+prepares a correction plan for a reported fact that a shared document contradicts,
+which changes nothing until a person accepts it. In `assist`
+mode the curator sends content of this namespace to the deployment's model provider:
+the guide, the text of each pending proposal of its shared scope that is not marked
+`high`, the questions people keep asking, the text of open missing-knowledge reports,
+cut to 600 characters, the passages of its shared documents that answer them, and each
+reported fact of its shared scope that is not marked `high`, with the words of the
+report about it and the passages of its shared documents on the subject
 ([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
 The command reads the namespace, prints the row it would send and sends nothing until
 you add `--apply`:
@@ -590,7 +650,7 @@ review: 2 waiting, settled by writer (stewardship.review)
 proposal: 3 waiting, settled by writer (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. An admin of the namespace decides it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
 curator_draft: 2 waiting, settled by admin (learnings.review)
-  The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
+  The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)

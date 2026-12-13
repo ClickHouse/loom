@@ -5,18 +5,22 @@ In a namespace that is the caller's own, or whose Record conversations switch is
 session. Elsewhere only the turns whose `writer` is in the caller's writer list: the
 caller's `session_owner()` and, for a person, the general tokens they made that read
 through their grants. A turn with no writer ('', written before writers were recorded) is
-nobody's. Pure: `server.knowledge.app.session_reach` reads the directory rows and the
-writer list.
+nobody's. The same writer list decides who may delete a session (`delete_verdict`). Pure:
+`server.knowledge.app.session_reach` reads the directory rows and the writer list.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 _DAY_S = 86_400  # not a setting: the seconds in a day
+
+# Whether a caller may delete a session: "allowed", "part" (they wrote some of it, not all)
+# or "none" (they wrote none of it, or it has no rows).
+DeleteVerdict = Literal["allowed", "part", "none"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,3 +130,20 @@ def reach_sql(
     params["reach_floor_ns"] = list(floors)
     params["reach_floor_s"] = list(floors.values())
     return _REACH_SQL + _RETENTION_SQL.replace("{column}", time_column)
+
+
+def delete_verdict(
+    writers: Collection[str], mine: Collection[str], *, admin: bool
+) -> DeleteVerdict:
+    """Whether a caller may delete a session whose rows were written by `writers`: an admin
+    of its namespace may, and so may a caller every one of whose writers is in their writer
+    list `mine`. A row with no writer ('', written before writers were recorded) is in no
+    list, so only an admin deletes a session that holds one. "part" when the caller wrote
+    some of the session but not all of it, "none" when they wrote none of it or it has no
+    rows."""
+    held, ours = set(writers), set(mine) - {""}
+    if not held:
+        return "none"
+    if admin or held <= ours:
+        return "allowed"
+    return "part" if held & ours else "none"

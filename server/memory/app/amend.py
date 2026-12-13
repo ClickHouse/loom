@@ -198,7 +198,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     if not candidates:
         return _not_found(input)
     if len(candidates) > 1:
-        raise ambiguous_key(input.memory_key, input.namespace, candidates, by_id=False)
+        raise ambiguous_key(input.memory_key, input.namespace, candidates, other="")
     memory_id = str(candidates[0]["memory_id"])
     head = await memory_repo.get_by_id(
         memory_id,

@@ -18,11 +18,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   agentMode,
   claudeEntryInUse,
   envSwitch,
-  hookClient,
   loomConfigPath,
   loomTokenPath,
   MODES,
@@ -123,10 +123,10 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 /** The SessionStart hook saves, for the status and setup scripts, what the
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
- *  prompt's context off leaves the answer as it is), the `prompt_context` and
- *  `prompt_recall` options as written, and whether Claude Code ran the hook as
- *  its plugin's. A session whose Claude entry is not in use removes a stale
- *  file. */
+ *  prompt's context off leaves the answer as it is), the `prompt_context`,
+ *  `prompt_recall`, `native_memory` and `capture_review` options as written,
+ *  and whether Claude Code ran the hook as its plugin's. A session whose
+ *  Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
   if (!claudeEntryInUse(env)) {
@@ -148,6 +148,8 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     pointers: promptPointersSetting(env),
     context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
+    native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
+    review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
   });
 }
 
@@ -196,6 +198,26 @@ export function installContext({ tmp } = {}) {
 /** The saved `prompt_recall` option, "" when no session saved one. */
 export function installRecall({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).recall || "");
+}
+
+/** The saved `native_memory` option, "" when no session saved one. */
+export function installNative({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).native || "");
+}
+
+/** The saved `capture_review` option, "" when no session saved one. */
+function installCaptureReview({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).review || "");
+}
+
+/** The environment a script in the agent's shell reads capture review's
+ *  switch from: the shell's, with the option the last session saved standing
+ *  in for the one that reaches hooks alone. */
+export function captureReviewEnv(env = process.env, { tmp } = {}) {
+  return {
+    ...env,
+    CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW: env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || installCaptureReview({ tmp }),
+  };
 }
 
 /** Whether Claude Code ran the last SessionStart hook as its plugin's. */

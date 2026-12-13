@@ -2,7 +2,8 @@
 // opened, and when someone saved in between, their text is shown beside the person's to
 // merge before saving again on top of it. A save stores a draft that waits for review:
 // nothing is published. A revision that names what it was built from shows those entries:
-// a save keeps the ones left checked, and the dialog says which ones it cannot carry.
+// a save keeps the ones left checked, and the dialog says which ones it cannot carry. A new
+// skill started from memories opens on the text built from them, with them as its evidence.
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -31,6 +32,7 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, CheckLists, MAX_FILE_CHARS } from "./CheckFolder";
 import { entriesCount, isAvailable, kindLabel, withheldCount } from "./EvidencePanel";
+import type { SkillSeed } from "./fromMemories";
 import { lowerFirst, reviewLine, revisionLine } from "./revision";
 import { CheckedListing } from "./SessionListing";
 
@@ -49,10 +51,11 @@ description:
 
 /** What a revision names as what it was built from, as its read answered it: the
  *  revision, the entries in namespaces the reader may read, how many entries the revision
- *  names in all, and whether an entry was left out of the answer. */
+ *  names in all, and whether an entry was left out of the answer. An entry of a new skill
+ *  started from memories carries its memory's key. */
 interface Cited {
   revision: number;
-  entries: SkillEvidenceEntry[];
+  entries: (SkillEvidenceEntry & { memoryKey?: string })[];
   count: number;
   withheld: boolean;
 }
@@ -80,6 +83,33 @@ const NEW: Base = {
   files: [],
   cited: { revision: 0, entries: [], count: 0, withheld: false },
 };
+
+/** A new skill started from memories: the text built from them, and each as an entry the
+ *  save names. The server read every one of them to build the text, so each exists. */
+function seeded(seed: SkillSeed): Base {
+  const entries = seed.entries.map((e, i) => ({ ...e, position: i + 1, available: true }));
+  return { ...NEW, content: seed.text, cited: { revision: 0, entries, count: entries.length, withheld: false } };
+}
+
+/** What a seeded editor says under its first line: how many memories the text was built
+ *  from, the ones left out, and whose copy the text is. */
+function SeedNote({ seed, namespace }: { seed: SkillSeed; namespace: string }) {
+  const one = seed.entries.length === 1;
+  return (
+    <div className="space-y-1 text-xs text-text-muted wrap-anywhere">
+      <p className="m-0">
+        {one
+          ? `Started from 1 memory of ${namespace}. It is named as the draft's evidence.`
+          : `Started from ${seed.entries.length} memories of ${namespace}. They are named as the draft's evidence.`}
+      </p>
+      {seed.leftOut && <p className="m-0">{seed.leftOut}</p>}
+      <p className="m-0">
+        The draft's text is a copy that {namespace} owns. Erasing a memory it was built from blocks the draft until it
+        is saved again, and does not change the text.
+      </p>
+    </div>
+  );
+}
 
 function baseOf(detail: SkillDetail): Base {
   const { content, files } = revisionText(detail);
@@ -116,25 +146,31 @@ type Checked = { text: string; base: Base } & ({ report: SkillCheckResponse } | 
 
 /**
  * The editor dialog. With a `name` it opens the latest revision of that skill; with none
- * it starts a new one. `onClose` gets whether the page is to read again: a draft was
- * saved, a conflict named a revision the page has not read, or the save answered a
- * revision the editor did not open.
+ * it starts a new one, from the starter text or, with a `seed`, from the text built from
+ * memories, which the save names as the draft's evidence. `onClose` gets whether the page
+ * is to read again: a draft was saved, a conflict named a revision the page has not read,
+ * or the save answered a revision the editor did not open.
  */
 export function SkillEditor({
   namespace,
   name,
+  seed,
   onClose,
 }: {
   namespace: string;
   name: string | null;
+  seed?: SkillSeed;
   onClose: (saved: boolean) => void;
 }) {
   const { org } = useIdentity();
   const whoami = useStore((s) => s.whoami);
-  const [base, setBase] = useState<Base | null>(name === null ? NEW : null);
-  const [text, setText] = useState(name === null ? STARTER : "");
+  // A seed starts a new skill only: an existing one opens on its latest revision.
+  const from = name === null ? seed : undefined;
+  const [start] = useState<Base | null>(() => (name !== null ? null : from ? seeded(from) : NEW));
+  const [base, setBase] = useState<Base | null>(start);
+  const [text, setText] = useState(start?.content ?? "");
   // The text the editor opened with: anything else is unsent work.
-  const [opened, setOpened] = useState(name === null ? STARTER : "");
+  const [opened, setOpened] = useState(start?.content ?? "");
   // The positions of the cited entries the person unchecked: the next save leaves them out.
   const [dropped, setDropped] = useState<ReadonlySet<number>>(new Set());
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -143,6 +179,9 @@ export function SkillEditor({
   // After a conflict: the skill the save named. `base` is then its latest revision, shown
   // beside the text, or revision 0 when the namespace holds no such skill.
   const [conflict, setConflict] = useState<string | null>(null);
+  // After a seeded draft's conflict: how many entries the revision that holds the name
+  // cites. The next save names the seed's memories and none of them.
+  const [heldCites, setHeldCites] = useState(0);
   // A conflict named a revision the page has not read, whether or not it was read here.
   const stale = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -257,7 +296,14 @@ export function SkillEditor({
           { revision: latest, history: true, includeFiles: true, includeEvidence: true },
         );
         if (!mounted.current) return;
-        if (newer.found) {
+        if (newer.found && from) {
+          // The text is still the one built from the memories: the next save names them,
+          // and the dialog says how many entries of the held revision it leaves out.
+          const held = baseOf(newer);
+          setBase({ ...held, cited: base.cited });
+          setHeldCites(held.cited.count);
+          setConflict(answer.name);
+        } else if (newer.found) {
           // The entries shown are the newer revision's: the selection starts again from them.
           setBase(baseOf(newer));
           setDropped(new Set());
@@ -315,6 +361,7 @@ export function SkillEditor({
               {base.files.length > 0 &&
                 ` ${base.files.length === 1 ? "1 other file is" : `${base.files.length} other files are`} saved with it, unchanged. To change one, import the folder.`}
             </p>
+            {from && <SeedNote seed={from} namespace={namespace} />}
             {conflict !== null && base.revision === 0 && (
               <Alert
                 role="alert"
@@ -329,6 +376,12 @@ export function SkillEditor({
                   state="warning"
                   text={`The latest revision of ${conflict} is ${lowerFirst(revisionLine(base.revision, base.author, base.savedAt))}. Merge it into your text, then save again.`}
                 />
+                {heldCites > 0 && (
+                  <p className="m-0 text-xs text-text-muted">
+                    Revision {base.revision} cites {entriesCount(heldCites)}; a draft started from memories cites those
+                    memories instead.
+                  </p>
+                )}
                 <section
                   aria-label={`Revision ${base.revision}`}
                   // biome-ignore lint/a11y/noNoninteractiveTabindex: the text scrolls in this box, and the keyboard scrolls it only once it has focus
@@ -452,10 +505,11 @@ function CitedEvidence({
               disabled={disabled || !isAvailable(entry)}
               onCheckedChange={(c) => onToggle(entry.position, c === true)}
               // The control's name is the label's words: Click UI names it from a string label only.
-              aria-label={`${kindLabel(entry.kind)} ${entry.namespace} ${entry.id}${isAvailable(entry) ? "" : GONE_REASON}`}
+              aria-label={`${kindLabel(entry.kind)} ${entry.namespace} ${entry.memoryKey ? `${entry.memoryKey} ` : ""}${entry.id}${isAvailable(entry) ? "" : GONE_REASON}`}
               label={
                 <span className="wrap-anywhere">
                   {kindLabel(entry.kind)} <span className="font-mono text-xs">{entry.namespace}</span>{" "}
+                  {entry.memoryKey && <span className="font-mono text-xs">{entry.memoryKey} </span>}
                   <span className="font-mono text-xs">{entry.id}</span>
                   {!isAvailable(entry) && <span className="text-text-muted">{GONE_REASON}</span>}
                 </span>

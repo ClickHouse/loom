@@ -325,10 +325,10 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     the target cannot store or a merge would lose the expiry action of
     (`_landing_problem`), a document whose address the Postgres authority cannot store,
     an original missing from the bundle or changed since the export, a document past the
-    chunks one source may hold, more live memories or documents than a target org's
-    limit leaves room for, or, on a ClickHouse-only deployment, created namespaces whose
-    own retention would render a table's TTL past max_query_size
-    (`_retention_problems`). Each is added as a problem."""
+    chunks one source may hold, under the Postgres authority more live memories or
+    documents than a target org's limit leaves room for, or, on a ClickHouse-only
+    deployment, created namespaces whose own retention would render a table's TTL past
+    max_query_size (`_retention_problems`). Each is added as a problem."""
     from pydantic import ValidationError as ModelError
 
     from server.core import org_quota
@@ -437,20 +437,14 @@ async def _document_problems(
 
 
 async def _quota_problems(p: Plan, landing: Counter[tuple[str, str]]) -> None:
-    """A target org the import would take past its memories or documents limit, or, under
-    the ClickHouse authority, whose usage is unknown: no count was read yet. Under the
-    Postgres authority the org's count is read; an org not counted yet is not checked,
-    as its commits are not."""
+    """A target org the import would take past its memories or documents limit, by the
+    org's count under the Postgres authority. An org not counted yet is not checked, as
+    its commits are not, and a ClickHouse-only deployment checks none."""
     from server.core import org_quota
 
     for (org, unit), n in sorted(landing.items()):
         room = await org_quota.room(org, unit, read=True)
-        if room is not None and org_quota.measure_mode() and not org_quota.measured():
-            p.problems.append(
-                f"{org}: the org's live {unit} are not counted yet, so its limit cannot be "
-                "checked: plan again once the org_usage_measure worker has run"
-            )
-        elif room is not None and n > room:
+        if room is not None and n > room:
             p.problems.append(
                 f"{org}: the import writes {n} live {unit}, past the {max(room, 0)} the org's "
                 "limit leaves: a platform admin raises it (/v1/admin/tenant_quota.set) first"
@@ -531,6 +525,8 @@ async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None
     if d.action == "merge":
         if not _live(row, now):
             return None  # left out
+        # The entry holds the parsed value: a text no read parses is refused first.
+        snap.refuse_unreadable_value(row.value, memory_id=row.memory_id, memory_key=row.memory_key)
         _BulkSetEntry.model_validate(entry := _bulk_entry(row))
         # memory.bulk_set takes no expiry action. It gives the row the target's action
         # for the sensitivity level it grades the row at: a source action other than

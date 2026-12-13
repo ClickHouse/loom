@@ -88,10 +88,26 @@ SERVED: dict[str, dict[str, Served]] = {
                     " by pinning it.",
                     "The user decides it\n  by pinning it.",
                 ),
+                (  # capture review holds what the plugin's session capture writes
+                    '- Memories waiting for review (capture review): "Review" in reference.md.\n',
+                    "",
+                ),
+                (
+                    "when a task ends, and to review or hold Loom memories.",
+                    "and when a task ends.",
+                ),
+                (  # the `loom:` switches are read by the plugin's prompt hook
+                    "If the user asks you not to remember something or not to use memory, give\n"
+                    "them the switches to type: `loom: off-record` keeps the rest of the session\n"
+                    "out of Loom (`loom: on-record` resumes); `loom: no-recall` skips memory for\n"
+                    "one prompt. You cannot switch it yourself; it is off only when a line\n"
+                    'starting "Loom: off the record" says so.\n\n',
+                    "",
+                ),
             ),
         ),
         "reference.md": Served(
-            drop_sections=("## Team file rules",),
+            drop_sections=("## Team file rules", "## Review: memories waiting for review"),
             replace=(
                 (
                     "run `namespace.audit` and the\n"
@@ -168,16 +184,27 @@ SERVED: dict[str, dict[str, Served]] = {
             replace=(
                 (
                     "\n> When this plugin is installed, the `loom-code-shunt` PreToolUse hook "
-                    "enforces\n"
-                    "> the substitutions below mechanically: a whole-file `Read` (> 350 lines), a\n"
-                    "> tree-wide `Grep`, or a bulk `cat`/`rg` inside an indexed repo is denied "
-                    "with a\n"
-                    "> reason naming the op to call. Targeted reads (`offset`/`limit`, a single "
-                    "file)\n"
-                    "> and your own modified files always pass. `LOOM_CODE_SHUNT=off` disables "
-                    "it.\n\n",
+                    "answers\n"
+                    "> two kinds of call from the index inside an indexed repo by default: a "
+                    "whole-file read\n"
+                    "> of a file over 800 lines (`Read`, or `cat` in Codex's shell) is refused "
+                    "with\n"
+                    "> the file's declarations, and a one-file grep for a symbol with its "
+                    "definition,\n"
+                    "> once per symbol per session. It answers only for files unchanged since "
+                    "the\n"
+                    "> indexed commit: files your checkout changed, targeted reads, tree-wide "
+                    "greps and\n"
+                    "> anything the index does not answer in full run. The refusal is the "
+                    "result, not an\n"
+                    "> error; the identical call again runs. With\n"
+                    "> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused "
+                    "with the\n"
+                    "> declarations in its span, at most twice per file per session.\n"
+                    "> `LOOM_CODE_SHUNT=off` or `git config loom.codeShunt off` turns it off.\n\n",
                     "",
                 ),
+                (" The code hook answers\n  only for files unchanged since `as_of`.", ""),
             ),
         ),
     },

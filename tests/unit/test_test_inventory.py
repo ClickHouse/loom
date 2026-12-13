@@ -108,7 +108,7 @@ def test_gap_entries_are_sorted() -> None:
 
 def test_a_new_fixture_language_has_no_workflow_until_claimed() -> None:
     assert build.workflow_of("tests/fixtures/code_lanes/go/app/main.go") == "fixtures-go"
-    assert build.workflow_of("tests/fixtures/code_lanes/kotlin/Main.kt") is None
+    assert build.workflow_of("tests/fixtures/code_lanes/dart/main.dart") is None
 
 
 def test_star_crosses_directories() -> None:

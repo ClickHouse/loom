@@ -203,11 +203,17 @@ def test_every_mapped_code_is_actually_raised_by_the_handler() -> None:
 
     from server.memory.app import blacklist_guard as bl
 
-    # BLACKLISTED is raised by `enforce_on_insert`, which the handler awaits —
-    # so the set of reachable codes spans both modules, not only the handler.
+    # BLACKLISTED is raised by `enforce_on_insert`, which the handler awaits, and
+    # PRECONDITION_FAILED by `stale_hash_refusal`, which it raises: the set of
+    # reachable codes spans those too, not only the handler.
     from server.memory.app import write as _memory_write
+    from server.memory.domain.resolved_head import stale_hash_refusal
 
-    src = inspect.getsource(_memory_write) + inspect.getsource(bl)
+    src = (
+        inspect.getsource(_memory_write)
+        + inspect.getsource(bl)
+        + inspect.getsource(stale_hash_refusal)
+    )
     raised = set(re.findall(r'"code":\s*"([A-Z_]+)"', src))
     mapped = set(_mw._WRITE_OUTCOME_BY_ERROR_CODE)
 

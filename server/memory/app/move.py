@@ -36,6 +36,7 @@ from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.rows import version_over
 from server.observability.budget_shape import note_budget_shape
@@ -86,12 +87,7 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
     if input.if_match_sha256:
         current = served_content_sha256(source.value)
         if current != input.if_match_sha256:
-            raise _refuse(
-                409,
-                "PRECONDITION_FAILED",
-                f"if_match_sha256 does not match current row (current_sha256={current!r})",
-                current_sha256=current,
-            )
+            raise stale_hash_refusal(source, current)
     return source
 
 

@@ -4,7 +4,8 @@ namespace only its handler can authorize (`extraction_policy.get`).
 
 `memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`
 and `blacklist.remove` carry no `namespace` field: the id names the row, and
-the handler finds the row's namespace and checks it (`row_in_scope`). The
+the handler finds the row's namespace and checks it (`row_in_scope`);
+`memory.apply_everywhere` reads its `namespace` only with a key. The
 transport's gate must not answer a scoped (ns_roles) token
 IDENTITY_INCOMPLETE before the handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
@@ -43,6 +44,7 @@ _ROW_SCOPED = [
     "erasure.status",
     "extraction_policy.get",
     "knowledge.source.worker.claim",
+    "memory.apply_everywhere",
     "memory.get_by_id",
     "memory.instructions_plan",
     "memory.instructions_sync",
@@ -55,6 +57,9 @@ _ROW_SCOPED = [
 # check, and without `row_scoped` a scoped token would be answered IDENTITY_INCOMPLETE
 # before the handler, which authorizes the namespace, runs.
 _SCOPE_FIELD_DECIDES = {"extraction_policy.get"}
+# Row-scoped ops that name a row by id or by namespace and key: the transport authorizes a
+# named namespace as it does any op's, and the handler the namespace of the row an id names.
+_ID_OR_KEY = {"memory.apply_everywhere"}
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]
@@ -133,6 +138,9 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
         if name in _SCOPE_FIELD_DECIDES:
             assert {"scope", "namespace"} <= op.input_model.model_fields.keys(), name
             assert op.skip_namespace_authz, name
+        elif name in _ID_OR_KEY:
+            assert {"memory_id", "namespace", "memory_key"} <= op.input_model.model_fields.keys()
+            assert not op.skip_namespace_authz, name
         else:
             assert "namespace" not in op.input_model.model_fields, name
         assert not op.deployment_scoped, name
@@ -161,8 +169,12 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "_sync_namespaces",
         "resolve_namespaces",
     )
+    # memory.apply_everywhere authorizes where it resolves the head it revises.
+    from server.memory.app import apply_everywhere
+
+    gated_in = {"memory.apply_everywhere": apply_everywhere._resolve}
     for name in _ROW_SCOPED:
-        src = inspect.getsource(_op(name).handler)
+        src = inspect.getsource(gated_in.get(name, _op(name).handler))
         assert any(g in src for g in gates), name
 
 

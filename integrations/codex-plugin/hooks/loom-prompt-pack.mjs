@@ -20,12 +20,14 @@
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
-// and module-level code do not; a unit of any other file passes whatever its
-// kind. Module-level code passes as the first result of an answer the pick
-// model worded `high` or `medium` (below): the model read the prompt against
-// its candidates and put that unit first. A test or a file of a test data
-// directory passes when the prompt asks
-// for tests or names its file, a document when the prompt asks for
+// and module-level code do not. In C#, PHP, Kotlin and Swift source every unit
+// passes but the leading comments and imports: their parsers write a class's
+// fields and properties outside any definition. A unit of any other file
+// passes whatever its kind. Module-level code passes as the first result of
+// an answer the pick model worded `high` or `medium` (below): the model read
+// the prompt against its candidates and put that unit first. A test or a
+// file of a test data directory passes when the prompt asks for tests or
+// names its file, a document when the prompt asks for
 // documentation or names its file, and a numbered Python migration, a C or
 // C++ file in a directory below a directory named `external`, a top-level
 // `extern` or `release` directory, a packaging script and the top-level
@@ -118,6 +120,7 @@ import {
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
 
 // `auto`, `on` or `off`; off too in a mode without the code plane.
 const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
@@ -229,8 +232,15 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // Off the record or under `loom: no-recall`: no lookup.
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) {
+    scheduleExit(0);
+    return;
+  }
   const started = Date.now();
-  const prompt = String(payload.prompt || "");
+  // Under Codex and the generic wiring the payload still holds the switch line.
+  const prompt = stripSwitch(String(payload.prompt || ""));
   const lookup = codeLookup(prompt, token);
   if (!lookup) {
     scheduleExit(0);

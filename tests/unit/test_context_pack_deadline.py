@@ -13,6 +13,7 @@ from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack
 from server.memory.app.context_pack import handle_context_pack
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
 
@@ -169,15 +170,18 @@ async def test_a_cut_memories_section_names_the_taken_up_section(
     # The search answered and the read of the home hit's writers never does: the
     # taken-up section is left out with the memories section it is named beside.
     def _hit(namespace: str, key: str, text: str) -> _MemorySearchHit:
-        return _MemorySearchHit(
-            namespace=namespace,
-            memory_key=key,
-            memory_type="semantic",
-            content_excerpt=text,
-            distance=0.1,
-            similarity=0.9,
-            rank_score=0.9,
-            author="" if namespace == "ns" else "human:lee",
+        return stamp_row_tags(
+            _MemorySearchHit(
+                namespace=namespace,
+                memory_key=key,
+                memory_type="semantic",
+                content_excerpt=text,
+                distance=0.1,
+                similarity=0.9,
+                rank_score=0.9,
+                author="" if namespace == "ns" else "human:lee",
+            ),
+            (),
         )
 
     async def _answers(input: Any) -> MemorySearchOutput:

@@ -142,7 +142,6 @@ def _capture_inserts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         *,
         admission,
         over=0,
-        sources_added=0,
         retire_older=False,
         built_from="",
         chunked=False,
@@ -155,7 +154,6 @@ def _capture_inserts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         *,
         admission,
         over=None,
-        sources_added=0,
         retire_older=frozenset(),
         built_from=(),
         chunked=False,
@@ -412,9 +410,7 @@ def test_a_delete_retires_older_chunks_even_when_its_count_saw_none(monkeypatch)
 
     seen: list[bool] = []
 
-    async def _one(
-        row, *, admission, over=0, sources_added=0, retire_older=False, built_from="", ch=None
-    ):
+    async def _one(row, *, admission, over=0, retire_older=False, built_from="", ch=None):
         seen.append(retire_older)
 
     async def _zero(*a, **kw):

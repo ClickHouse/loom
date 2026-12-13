@@ -287,6 +287,10 @@ class KnowledgeSourceWorker(BaseModel):
     status: str | None = None
     last_synced_at: str | None = None
     requested_at: str | None = None
+    # When a turn last read a resource early because its server said it had changed,
+    # ISO UTC. None unless the caller is its owner with the writer role or a namespace
+    # administrator; '' to them when no turn did.
+    hinted_at: str | None = None
     # The selected resource ids in stored order, on inspect alone; None on the list and
     # unless the caller is its owner with the writer role.
     resources: list[str] | None = None

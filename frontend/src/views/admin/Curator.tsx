@@ -21,7 +21,8 @@ import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { errorLine } from "../../lib/errorWords";
-import { fmtInt, listTimeTitle, parseChTime, relativeTime } from "../../lib/format";
+import { fmtInt, listTimeTitle, relativeTime, utcDay } from "../../lib/format";
+import { parseChTime } from "../../lib/chTime";
 import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -30,6 +31,7 @@ import { stateLabel } from "../../lib/stewardship";
 import { isTaskStatus, STATUS_META } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
+import { useFindingsDraftStart, usePinnedDraftStart, type DraftStart } from "../skills/StartDraft";
 
 /** Why a section lists nothing, by the server's code. */
 const UNAVAILABLE: Record<string, string> = {
@@ -260,6 +262,40 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
   );
 }
 
+/** The days the decided proposals and drafts are counted over, and the decisions against
+ *  the model's opinion: the server's window. */
+const DECISION_WINDOW_DAYS = 30;
+
+/** What the Proposals card says of the decisions people made against the model's opinion:
+ *  how many, and since when if the stored opinions reach back less than the window before
+ *  `now`; why they were not counted; "" for a namespace with no stored opinion. */
+function overriddenLine(proposals: CuratorProposals, now: number): string {
+  if (proposals.overridden_unavailable)
+    return proposals.overridden_unavailable === "too_large"
+      ? "Decisions against the model's opinion are not counted: there are too many to read."
+      : "Decisions against the model's opinion are not available.";
+  const against = proposals.overridden_30d ?? 0;
+  if (!proposals.overridden_since && against <= 0) return "";
+  const said = `People decided against the model's opinion ${fmtInt(against)} ${against === 1 ? "time" : "times"}`;
+  const since = parseChTime(proposals.overridden_since);
+  if (!since || since.getTime() <= now - DECISION_WINDOW_DAYS * 86_400_000) return `${said}.`;
+  return `${said} since ${utcDay(proposals.overridden_since ?? "")}, as far back as the stored opinions reach.`;
+}
+
+/** Under the queue's figures: what was accepted and rejected over 7 and 30 days, then the
+ *  decisions against the model's opinion. Nothing for a server that sends no such counts. */
+function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
+  if (typeof proposals.accepted_30d !== "number") return null;
+  const against = overriddenLine(proposals, Date.now());
+  return (
+    <Line>
+      Last 7 days: {fmtInt(proposals.accepted_7d)} accepted, {fmtInt(proposals.rejected_7d)} rejected. Last{" "}
+      {DECISION_WINDOW_DAYS} days: {fmtInt(proposals.accepted_30d)} accepted, {fmtInt(proposals.rejected_30d)} rejected.
+      {against && ` ${against}`}
+    </Line>
+  );
+}
+
 /** The proposal queue in counts, with the way to the tab that decides them. */
 function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
   const navigate = useStore((s) => s.navigate);
@@ -280,14 +316,32 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
       {proposals.unavailable ? (
         <Line>{reasonOf(proposals.unavailable)}</Line>
       ) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Stat label="Pending" value={fmtInt(proposals.pending)} />
-          <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
-          <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-          <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Stat label="Pending" value={fmtInt(proposals.pending)} />
+            <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
+            <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+            <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+          </div>
+          <DecidedLine proposals={proposals} />
         </div>
       )}
     </Card>
+  );
+}
+
+/** Under what the Drafted answers card shows: the drafts decided in the window. Nothing for
+ *  a server that sends no such counts, and nothing beside drafts that could not be read
+ *  unless a draft was decided: the counts of a failed read are zeros. */
+function DraftsDecidedLine({ drafts }: { drafts: CuratorDrafts }) {
+  if (typeof drafts.accepted_30d !== "number") return null;
+  const [accepted, rejected, rewritten] = [drafts.accepted_30d, drafts.rejected_30d ?? 0, drafts.rewritten_30d ?? 0];
+  if (drafts.unavailable && accepted + rejected + rewritten === 0) return null;
+  return (
+    <Line>
+      Last {DECISION_WINDOW_DAYS} days: {fmtInt(accepted)} accepted, {fmtInt(rejected)} rejected, {fmtInt(rewritten)}{" "}
+      rewritten.
+    </Line>
   );
 }
 
@@ -349,6 +403,7 @@ function DraftedAnswersCard({
             </ul>
           </div>
         )}
+        <DraftsDecidedLine drafts={drafts} />
         {mirrored && <Line>{mirrored.note}</Line>}
         {mirrored && mirrored.waiting > 0 && (
           <Line>
@@ -466,12 +521,16 @@ function Meter({ label, text, used, budget }: { label: string; text: string; use
   );
 }
 
-/** The guide and the pinned facts, each against the startup budget it spends. */
+/** The guide and the pinned facts, each against the startup budget it spends. Its action
+ *  starts a skill draft from the pinned facts: a pinned rule is read by every session, the
+ *  same rule in a skill only by a session whose task fits. */
 function PrimerCard({ primer }: { primer: CuratorPrimer }) {
   const tokens = (used: number, budget: number) => `${fmtInt(used)} of ${fmtInt(budget)} tokens`;
   const facts = `${fmtInt(primer.pinned)} ${primer.pinned === 1 ? "fact" : "facts"}`;
+  const draft = usePinnedDraftStart(useIdentity(), primer.unavailable ? null : primer.pinned);
   return (
-    <Card title="Startup budget">
+    <Card title="Startup budget" actions={draft.control}>
+      {draft.notice}
       <div className="space-y-3">
         {primer.over && <Badge text="Over budget" state="warning" size="sm" />}
         <Meter
@@ -637,7 +696,8 @@ function ReportsLine({ reports }: { reports: CuratorReports }) {
  *  passes: its reported documents and its line are drawn under the findings, also when the
  *  section itself lists nothing. `onServed`, which that card alone passes too, puts
  *  "Served revisions" under each key: it opens the fact on the runs its revisions were served to.
- *  `note` is drawn under the list. A section the answer does not hold draws nothing. */
+ *  `note` is drawn under the list. `draft`, which the "Pins to remove" card alone passes, is
+ *  the card's action and what that action says. A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
   section,
@@ -646,6 +706,7 @@ function FindingsCard({
   unopened,
   note,
   reports,
+  draft,
 }: {
   title: string;
   section: CuratorFindings | null | undefined;
@@ -654,10 +715,12 @@ function FindingsCard({
   unopened: Unopened | null;
   note?: ReactNode;
   reports?: CuratorReports | null;
+  draft?: DraftStart;
 }) {
   if (!section) return null;
   return (
-    <Card title={title}>
+    <Card title={title} actions={draft?.control}>
+      {draft?.notice}
       {/* What a listed section leaves out, in the server's words. */}
       {section.partial && !section.unavailable && (
         <div className="mb-2">
@@ -752,13 +815,20 @@ function FindingsCard({
   );
 }
 
+/** The pins worth removing, with the start of a skill draft from the facts listed. */
+function PinsToRemoveCard(props: Omit<Parameters<typeof FindingsCard>[0], "title" | "draft">) {
+  const draft = useFindingsDraftStart(useIdentity(), props.section);
+  return <FindingsCard title="Pins to remove" draft={draft} {...props} />;
+}
+
 /**
  * Curator: what in the namespace needs a person, one card per section of the report: the
  * proposal queue in counts, the drafted answers that wait for review, each with the way to
  * its review, the items under stewardship in counts with the weekly reminder,
  * the facts that need a second look, the facts out of date, the startup budget, and the
  * facts to pin or unpin. A finding's key opens the fact in the
- * memory drawer, where it is edited, pinned or unpinned; the panel writes nothing.
+ * memory drawer, where it is edited, pinned or unpinned; the panel changes no memory. The
+ * startup budget and the pins to remove each start a skill draft, which the skill editor saves.
  *
  * A key can be held by more than one agent, user or session, and the drawer reads and
  * writes one of them. So a finding opens by its id: the fact's holder is read first, and
@@ -897,7 +967,7 @@ export function CuratorPanel() {
       />
       {status.primer && <PrimerCard primer={status.primer} />}
       <FindingsCard title="Worth pinning" section={status.pin} {...list} />
-      <FindingsCard title="Pins to remove" section={status.unpin} {...list} />
+      <PinsToRemoveCard section={status.unpin} {...list} />
     </div>
   );
 }

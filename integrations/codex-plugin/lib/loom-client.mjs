@@ -33,9 +33,17 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { hookClient } from "./hook-client.mjs";
+import { readStdinText } from "./hook-stdin.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+// The send gate is imported, never looked up, so no request can leave before it exists.
+import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
+import { lineHeaders, lineOf } from "./line-of-work.mjs";
+import { lineageOf } from "./session-lineage.mjs";
+import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
 /** The cached round trip to the hooks' server; null without one, also for an
@@ -569,6 +577,13 @@ function dirOf(cwd) {
   return typeof cwd === "string" && cwd.trim() ? cwd : process.cwd();
 }
 
+/** The directory the session opened (the payload's `cwd`), else `fallback`:
+ *  hooks start in whatever directory the host chose. */
+export function checkoutDir(payload, fallback = process.cwd()) {
+  const cwd = payload && typeof payload.cwd === "string" ? payload.cwd.trim() : "";
+  return cwd || fallback;
+}
+
 /** One bounded git call's stdout, trimmed unless `raw` (a diff or porcelain
  *  output keeps its bytes); `fallback` when git is missing, the directory is not a
  *  repository, or the call fails, times out or writes past `maxBuffer`. */
@@ -785,33 +800,7 @@ function scopeFor(cwd) {
   return { org, namespace: baseNs, agent, project, repo, relDir, tags };
 }
 
-// --- which coding agent is running the hook ----------------------------------
-// The Claude Code and Codex plugins ship these scripts byte for byte; each
-// plugin's hooks.json names its client as the hook's third argument
-// (`node loom-capture.mjs PostToolUse codex`). The name becomes the default
-// agent, the run-id prefix, the `source:` tag and the consumer label, so the
-// server can tell the two apart without either plugin carrying its own copy
-// of the scripts. LOOM_CLIENT is the env-var form for
-// hand-wired clients; an unnamed client is Claude Code. Only a hook names its
-// client there, after its event: a script run from the agent's shell takes the
-// user's arguments (`loom-brief.mjs get <key>`), never a client.
-const _CLIENT_RE = /^[a-z][a-z0-9-]{1,31}$/;
-const _HOOK_EVENT_RE = /^[A-Z][A-Za-z]+$/;
 const _RUN_PREFIX = { "claude-code": "cc", codex: "cx" };
-
-export function hookClient(argv = process.argv, env = process.env) {
-  const fromArgv = _HOOK_EVENT_RE.test(String(argv[2] || ""))
-    ? String(argv[3] || "")
-        .trim()
-        .toLowerCase()
-    : "";
-  if (_CLIENT_RE.test(fromArgv)) return fromArgv;
-  const fromEnv = String(env.LOOM_CLIENT || "")
-    .trim()
-    .toLowerCase();
-  if (_CLIENT_RE.test(fromEnv)) return fromEnv;
-  return "claude-code";
-}
 
 /** The run-id prefix for a client: `cc-<session>` for Claude Code,
  *  `cx-<session>` for Codex, `cc-` for anything else. */
@@ -837,34 +826,9 @@ export function repoHeader(scope, client = hookClient()) {
   return headers;
 }
 
-// --- tool-name and tool-input shapes across clients --------------------------
-// Claude Code names its tools Read / Grep / Bash / Edit / Write and gives a
-// string `command`. Codex runs everything through a shell tool whose input
-// may be an argv array (`["bash", "-lc", "cat x"]`) and edits files through
-// `apply_patch`, whose input is the patch text. These helpers give the
-// heuristics one shape to reason about.
-const _SHELL_TOOLS = new Set(["shell", "exec_command", "local_shell", "container.exec", "shell_command"]);
-
-/** A client's shell tool name folded onto "Bash"; other names pass through. */
-export function normalizeToolName(name) {
-  const n = String(name || "").trim();
-  return _SHELL_TOOLS.has(n) ? "Bash" : n;
-}
-
-/** The shell command text of a tool input: a string as is; an argv array
- *  joined, with a leading `sh -c` / `bash -lc` wrapper stripped so the
- *  heuristics see the command the agent meant. "" when there is none. */
-export function commandText(toolInput) {
-  const ti = toolInput && typeof toolInput === "object" ? toolInput : {};
-  const c = ti.command !== undefined ? ti.command : ti.cmd;
-  if (typeof c === "string") return c;
-  if (!Array.isArray(c)) return "";
-  const parts = c.map((x) => String(x));
-  if (parts.length >= 3 && /^(ba|z|da|)sh$/.test(basename(parts[0])) && /^-l?c$/.test(parts[1])) {
-    return parts.slice(2).join(" ");
-  }
-  return parts.join(" ");
-}
+// --- tool-input shapes across clients -----------------------------------------
+// Codex edits files through `apply_patch`, whose input is the patch text; the
+// shell tool's name and command are read by lib/shell-command.mjs.
 
 /** File paths named by an apply_patch envelope (`*** Update File: path`,
  *  `*** Add File:`, `*** Delete File:`), in order, bounded. */
@@ -991,6 +955,41 @@ const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new U
 let _hookPromptHeaders = { ..._hookEntryHeaders };
 // The script a shared hook process is running (runHooksTogether), so each names itself.
 const _hookScript = new AsyncLocalStorage();
+// The hook's payload (attributeHook) and the line of work it serves, read on the
+// first request that needs it: a hook that sends nothing runs no git.
+let _hookPayload = null;
+let _hookLines = new Map();
+const _lineHeaders = new WeakMap();
+
+/** The line of work of `payload`'s session and checkout (lib/line-of-work.mjs),
+ *  computed once per session and directory in a process: `PreToolUse` runs on
+ *  every tool call. A null line without a payload. */
+export function hookLine(payload = _hookPayload) {
+  if (!payload) return null;
+  const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
+  if (!_hookLines.has(key)) _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
+  return _hookLines.get(key);
+}
+
+/** The line headers a hook's requests carry: repository, branch and lineage,
+ *  and the client beside a repository, as `repoHeader` names it; computed once
+ *  per line. {} outside a hook, and on any error: a request is never held back
+ *  by its line. */
+function hookLineHeaders() {
+  try {
+    const line = hookLine();
+    if (!line) return {};
+    if (!_lineHeaders.has(line)) {
+      const headers = lineHeaders(line, (value) => redactSecrets(value));
+      const client = hookClient();
+      if (headers["X-Loom-Repo"] && _INSTRUCTION_CLIENTS.has(client)) headers["X-Loom-Client"] = client;
+      _lineHeaders.set(line, headers);
+    }
+    return { ..._lineHeaders.get(line) };
+  } catch {
+    return {};
+  }
+}
 
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
@@ -1048,6 +1047,11 @@ export async function requestJson(
   url,
   { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
+  // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
+  const blocked = sendBlocked(url, body);
+  if (blocked) return blocked;
+  // Only past the gate: a blocked request spawns no git for its line.
+  const line = hookLineHeaders();
   try {
     const res = await fetchImpl(url, {
       method,
@@ -1056,6 +1060,7 @@ export async function requestJson(
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ..._hookPromptHeaders,
         ...hookNameHeaders(_hookScript.getStore()),
+        ...line,
         ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1372,6 +1377,8 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
   _hookPromptHeaders = { ..._hookEntryHeaders };
+  _hookPayload = null;
+  _hookLines = new Map();
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
@@ -1433,6 +1440,8 @@ export function runHookMain(main) {
     shared.mains.push({ main, script: shared.script, waitMs: shared.waitMs });
     return;
   }
+  // Codex runs a plugin hook only once it is trusted: the status check reads these marks.
+  noteHookRan(basename(process.argv[1] || ""), process.argv[2] || "", hookClient());
   Promise.resolve()
     .then(main)
     .then((answer) => {
@@ -1502,43 +1511,6 @@ export function normalizePayload(raw) {
   return out;
 }
 
-const MAX_STDIN_CHARS = 32 * 1024 * 1024;
-
-/** Stdin read to its end: "" when it is empty, cannot be read or holds more
- *  than MAX_STDIN_CHARS (an oversized payload is dropped, not parsed). Gives
- *  up waiting after a second with what arrived, so a host that never closes
- *  stdin cannot hold a hook open. */
-export function readStdinText() {
-  return new Promise((resolve) => {
-    let raw = "";
-    let settled = false;
-    let timer;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      process.stdin.pause();
-      resolve(raw);
-    };
-    try {
-      process.stdin.setEncoding("utf8");
-      process.stdin.on("data", (c) => {
-        raw += c;
-        if (raw.length > MAX_STDIN_CHARS) {
-          raw = "";
-          done();
-          process.stdin.destroy();
-        }
-      });
-      process.stdin.on("end", done);
-      process.stdin.on("error", done);
-    } catch {
-      done();
-    }
-    timer = setTimeout(done, 1000);
-  });
-}
-
 /** The host's hook payload in `raw` (JSON text), normalized: a plain object,
  *  {} for empty text, malformed JSON and any non-object value. */
 export function parsePayload(raw) {
@@ -1549,22 +1521,31 @@ export function parsePayload(raw) {
   }
 }
 
-function attributeHookPayload(payload) {
+/** Set the attribution headers (conversation, prompt, tool call, hook event)
+ *  that this process's requests carry from here on, from a hook payload's
+ *  `session_id`, `prompt_id` or `turn_id`, `tool_use_id` and
+ *  `hook_event_name`. A value that would be redacted is not sent. */
+export function attributeHook(payload) {
+  _hookPayload = payload;
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
   _hookPromptHeaders = Object.fromEntries(
     Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
   );
+  armSendGate(payload);
+  // The status check compares Codex's tool hold with the Loom tool calls that ran.
+  noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
   return payload;
 }
 
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
- *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
+ *  on a payload readStdinText drops. Scripts that share a process share one
  *  parse: each gets an object of its own whose values are the others' too,
  *  and none changes them. Also sets the attribution headers (conversation,
- *  prompt, tool call, hook event) that this process's requests carry. */
+ *  prompt, tool call, hook event) that this process's requests carry, and
+ *  arms the send gate of a session off the record. */
 export function readStdinJson() {
-  if (!shared) return readStdinText().then(parsePayload).then(attributeHookPayload);
+  if (!shared) return readStdinText().then(parsePayload).then(attributeHook);
   shared.payload ??= parsePayload(shared.raw);
-  return Promise.resolve({ ...attributeHookPayload(shared.payload) });
+  return Promise.resolve({ ...attributeHook(shared.payload) });
 }

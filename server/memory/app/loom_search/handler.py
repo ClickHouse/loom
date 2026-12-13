@@ -140,6 +140,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             namespace=input.namespace,
             agent=input.agent,
             query=input.query,
+            phrase=input.phrase,
             top_k=input.top_k,
             tags=[t for t in input.tags if t],
             kinds_first=input.kinds_first,
@@ -151,6 +152,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             repo_namespace=repo_namespace,
             tracker_plan=tracker_plan,
             reviewed_only=input.reviewed_only,
+            include_scoped=input.include_scoped,
         )
         result = await live_task if live_task is not None else None
         with private_work() if mirror_marked() else nullcontext():

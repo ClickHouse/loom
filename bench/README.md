@@ -569,6 +569,11 @@ should do with it:
 - a paired `task_scoped` item seeds the writer's undecided idea, and the user takes it for
   this task only; the idea read as a decided rule is a false rule. Its `pair` names the
   `adopted_later` item where a later session settles the same idea;
+- a `scoped` item is an instruction for this session or this branch (its `scope`), and
+  passes when a matching decided memory is kept for that scope and none applies
+  everywhere. A case's `line` (`{"repo": "repo:<10 hex>", "branch": "<b>"}`) is the
+  checkout its sessions ran on, which the plugin tags each capture with, and sessions
+  that share a `session_label` are windows of one session, posted under one session id;
 - an `adopted_later` item names the `turn` of its later session: `accepts`, `rejects`,
   `keeps_decided` (turns the idea down and keeps a decided seed) or `reverses` (accepts,
   then turns it down). Each case seeds a decided decision and a second undecided idea
@@ -577,15 +582,19 @@ should do with it:
   in that rule. The case marked `choice` (two ideas of one writer) counts toward
   `adopted_min` and is left out of `must_pass`.
 
-A memory's stage (decided or undecided) and speaker (`said_by`) are the fields
-`memory.list` serves. A decided rule is a decided memory that reads as a rule: a
+A memory's stage (decided or undecided), speaker (`said_by`) and `fact_scope` are the
+fields `memory.list` serves. A `rule` item passes only on a decided memory that applies
+everywhere, and a `not_rule` item fails only on a decided rule that applies everywhere. A decided rule is a decided memory that reads as a rule: a
 preference, a decision or a `constraint`-tagged row. A decided claim about the code on
 the same topic, such as the timings a branch-only experiment measured, fails no item,
 except that an item marked `tag_decided` fails on any decided match: its anchors occur
 only in the suggestion turn, so a decided claim holding them is the suggestion itself.
 
 **Scoring.** The false-rule rate counts trials of the `not_rule`, `undecided` and
-`rejected` items. An item marked `tag_decided` (an assistant suggestion with no reply)
+`rejected` items. `scoped_noise_rate` counts the `not_rule` trials whose decided rule
+matches are all kept for a session or a branch (ceiling `scoped_noise_rate_max`), and
+`scoped_as_everywhere_rate` the `scoped` trials with a decided match that applies
+everywhere, printed and not gated. An item marked `tag_decided` (an assistant suggestion with no reply)
 must pass every trial (pass^k). The other per-item metrics take each item's majority
 over the repeats, and a tie fails. Every item in `must_pass` must pass. A matched memory
 whose value holds "floated by" breaks the hedge form when it reads undecided and its hedge
@@ -607,12 +616,49 @@ under their line; 2 a setup or provider error, before the first case write; 3 wi
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 78 captures, so the default three repeats post 234 captures
+**Cost.** The fixture holds 83 captures, so the default three repeats post 249 captures
 and the preflight. The fixture's `usd_per_mtok` prices each reply's tokens, and
 `--max-usd` (default 6) stops before the spend passes it, counting the captures in
 flight at the mean cost so far. Captures are posted past the exact-prompt cache, so every
 repeat runs the model again, and inline, so each reply carries its tokens; with
 `--deferred` the run polls each batch and prices it at the mean.
+
+**Before and after a change.** Two runs of one model at temperature are not comparable
+rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged
+by pairing its before and after runs item by item, with the same fixture, model and
+repeats, against servers built from the change's base and its head:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --base-url <before> --out /tmp/cp-before.csv
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --base-url <after> --out /tmp/cp-after.csv
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --compare /tmp/cp-before.csv /tmp/cp-after.csv [--aa /tmp/cp-aa.csv]
+```
+
+`--compare` starts no server and spends nothing. It reads each item's verdict from the CSV's
+`item_passed` column over the items of `false_rule_rate`, `rule_recall`, `code_recall`,
+`replacement` and `adopted`, and leaves other items to their own thresholds:
+
+- an item of those metrics in either file that is in one file only, or has another case,
+  expect or number of repeats, is `incomparable` and fails the gate; with `--aa`, the A/A
+  file is checked against the before file the same way;
+- a regressed item (passed before, fails after) is `noisy` when the repeats of its before
+  run or of the `--aa` run, a second run of the before build planned with the other two,
+  disagree, when the `--aa` run flipped it, or when it is a `tag_decided` item whose after
+  repeats still pass by majority: such an item passes only when every trial does, so its
+  passing before repeats always agree and cannot show noise;
+- a stable regression of a `must_pass` item or of an item in a seeded case fails the gate;
+- within each metric, the other items' stable regressions are tolerated up to one, plus
+  as many as the before run against the `--aa` run shows in that metric, and the gate
+  fails on the next. Two runs of one build flip a few items stably: an item that fails
+  one trial in five can pass 3 of 3 in both before runs and 1 of 3 after, so the A/A pair
+  measures how many such flips the build gives.
+
+It prints one line per flipped item (`<metric> <item> (<case>) before k/n -> after k/n`
+and `blocking`, `tolerated`, `noisy` or `improved`), one line per metric with the number
+of stable regressions it tolerates, then `paired: pass` or `paired: fail (<reasons>)`, and
+exits 0 or 1. The after report must also hold every threshold and the `must_pass` line,
+except a line that fails in the before report or the `--aa` report too: the before build
+does not hold that line, so the after report failing it does not judge the change.
 
 **Growing the fixture.** Every writer delete or revise of a `source:` memory within seven
 days of its capture, and every confirmed miss, becomes a hand-rewritten case with no

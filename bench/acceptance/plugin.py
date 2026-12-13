@@ -74,7 +74,7 @@ const out = [];
 for (const c of fx.cases) {
   const ctx = { ...c.ctx, prefixes: fx.prefixes };
   const r = c.tool === 'Grep' ? m.classifyGrep(ctx) : m.classifyRead(ctx, fx.max_lines);
-  out.push({ id: c.id, reason: r.reason, deny: r.deny ? r.deny.slice(0, 80) : null });
+  out.push({ id: c.id, reason: r.reason });
 }
 process.stdout.write(JSON.stringify(out));
 """

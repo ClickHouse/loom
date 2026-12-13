@@ -5,8 +5,9 @@ A line Loom writes into `AGENTS.md` or `CLAUDE.md` ends with `<!-- loom:<12 hex>
 the first 12 hex digits of the memory's id (dashes removed) and the first 8 of its
 `content_sha256`. Written as text, the marker is `loom:3f2a9c1e7b4d.9e1c22ab`. Loom adds
 lines only to its learned section, which starts at the line `<!-- loom:learned -->`, and
-never edits a setup block (`<!-- loom:start … -->` to `<!-- loom:end -->`), a code fence or
-an HTML comment block. Pure functions, no I/O.
+never edits a setup block (`<!-- loom:start … -->` to `<!-- loom:end -->`), a code fence, an
+HTML comment block or a generated block (`<!-- loom-sync: generated from …` to
+`<!-- loom-sync: end -->`), whose lines the client still reads. Pure functions, no I/O.
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ HEADING = "## Rules learned in Loom sessions"
 # The block `loom setup` writes (integrations/claude-code-plugin/lib/agent-instructions.mjs).
 SETUP_START = "<!-- loom:start"
 SETUP_END = "<!-- loom:end -->"
+# The block `loom instructions sync` writes (sdk/python/loom/instruction_sync.py): a copy of
+# another instruction file, which the client reads and only that command rewrites.
+SYNC_START = "<!-- loom-sync: generated from"
+SYNC_END = "<!-- loom-sync: end -->"
 # The placeholder the plugins put where they removed a secret (`redactSecrets`). The server
 # never saw the real line, so it never replaces or marks one holding it.
 REDACTED = "[redacted"
@@ -122,7 +127,9 @@ class Doc:
     lines: tuple[str, ...]  # without their line ends
     ends: tuple[str, ...]  # each line's end: "\n", "\r\n", or "" for a last line without one
     blocked: frozenset[int]  # indexes inside a setup block, a code fence or a comment block
+    generated: frozenset[int]  # indexes inside a generated block: read, never edited
     section: tuple[int, int] | None  # [start, end) of the learned section; start is LEARNED
+    generated_start: int | None  # start of the last generated block
     trailing_setup: int | None  # start of a setup block followed only by blank lines
 
     @property
@@ -137,15 +144,19 @@ def parse(text: str) -> Doc:
     bom = text.startswith("﻿")
     lines, ends = _split(text.removeprefix("﻿"))
     eol = "\r\n" if ends.count("\r\n") > ends.count("\n") else "\n"
-    blocked, setups = _blocked(lines)
+    blocked, generated, spans = _blocked(lines)
+    # A span's start line joins its own set: `generated` for a generated block only.
+    copies = [start for start, _ in spans if start in generated]
     return Doc(
         bom=bom,
         eol=eol,
         lines=tuple(lines),
         ends=tuple(ends),
         blocked=frozenset(blocked),
-        section=_learned_section(lines, blocked, setups),
-        trailing_setup=_trailing_setup(lines, setups),
+        generated=frozenset(generated),
+        section=_learned_section(lines, blocked | generated, spans),
+        generated_start=copies[-1] if copies else None,
+        trailing_setup=_trailing_setup(lines, [s for s in spans if s[0] not in generated]),
     )
 
 
@@ -166,25 +177,40 @@ def _split(text: str) -> tuple[list[str], list[str]]:
     return lines, ends
 
 
-def _blocked(lines: list[str]) -> tuple[set[int], list[tuple[int, int]]]:
-    """The indexes inside a code fence, a setup block or an HTML comment block, and each
-    setup block's [start, end) span. A comment block starts at a line that begins with
-    `<!--` and does not close it, and runs through the next line holding `-->`: Claude Code
-    strips such a block, so none of its lines is read. An unterminated block or fence runs
-    to the end of the file: Loom never edits a block it did not see closed."""
+def _blocked(lines: list[str]) -> tuple[set[int], set[int], list[tuple[int, int]]]:
+    """The indexes inside a code fence, a setup block or an HTML comment block; the indexes
+    inside a generated block, from its header line through its end marker; and each setup
+    or generated block's [start, end) span. A comment block starts at a line that begins
+    with `<!--` and does not close it, and runs through the next line holding `-->`: Claude
+    Code strips such a block, so none of its lines is read. A generated block's lines are
+    read, its fences and comment blocks as anywhere else, but `loom instructions sync`
+    rewrites them from their source and reports any other edit. An unterminated block or
+    fence runs to the end of the file: Loom never edits a block it did not see closed."""
     blocked: set[int] = set()
-    setups: list[tuple[int, int]] = []
+    generated: set[int] = set()
+    spans: list[tuple[int, int]] = []
     fence = ""
     comment = False
-    setup_start: int | None = None
+    # The open setup or generated block: its start, its end marker, the set its lines join.
+    span: tuple[int, str, set[int]] | None = None
     for i, line in enumerate(lines):
         stripped = line.strip()
-        if setup_start is not None:
-            blocked.add(i)
-            if SETUP_END in line:
-                setups.append((setup_start, i + 1))
-                setup_start = None
-        elif fence:
+        if span is not None:
+            span[2].add(i)
+            if span[1] in line:
+                # A fence or comment block the copy left open ends with it.
+                spans.append((span[0], i + 1))
+                span, fence, comment = None, "", False
+                continue
+        elif not (fence or comment) and (SETUP_START in line or stripped.startswith(SYNC_START)):
+            end, into = (SETUP_END, blocked) if SETUP_START in line else (SYNC_END, generated)
+            into.add(i)
+            if end in line:
+                spans.append((i, i + 1))
+            else:
+                span = (i, end, into)
+            continue
+        if fence:
             blocked.add(i)
             mark = _FENCE.match(stripped)
             if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
@@ -192,38 +218,32 @@ def _blocked(lines: list[str]) -> tuple[set[int], list[tuple[int, int]]]:
         elif comment:
             blocked.add(i)
             comment = "-->" not in line
-        elif SETUP_START in line:
-            blocked.add(i)
-            if SETUP_END in line:
-                setups.append((i, i + 1))
-            else:
-                setup_start = i
         elif stripped.startswith("<!--") and "-->" not in stripped[4:]:
             blocked.add(i)
             comment = True
         elif mark := _FENCE.match(stripped):
             blocked.add(i)
             fence = mark.group(1)
-    if setup_start is not None:
-        setups.append((setup_start, len(lines)))
-    return blocked, setups
+    if span is not None:
+        spans.append((span[0], len(lines)))
+    return blocked, generated, spans
 
 
 def _learned_section(
-    lines: list[str], blocked: set[int], setups: list[tuple[int, int]]
+    lines: list[str], blocked: set[int], spans: list[tuple[int, int]]
 ) -> tuple[int, int] | None:
     """[start, end) of the learned section: from the first unblocked LEARNED line to the next
-    unblocked `#` or `##` heading, the next setup block, or the end. The first non-blank line
-    after LEARNED belongs to it when it is HEADING."""
+    unblocked `#` or `##` heading, the next setup or generated block, or the end. The first
+    non-blank line after LEARNED belongs to it when it is HEADING."""
     start = next(
         (i for i, line in enumerate(lines) if i not in blocked and line.strip() == LEARNED), None
     )
     if start is None:
         return None
-    setup_starts = {s for s, _ in setups}
+    span_starts = {s for s, _ in spans}
     first_text = next((i for i in range(start + 1, len(lines)) if lines[i].strip()), None)
     for i in range(start + 1, len(lines)):
-        if i in setup_starts:
+        if i in span_starts:
             return start, i
         if i == first_text and lines[i].strip() == HEADING:
             continue
@@ -340,7 +360,7 @@ def _imports(text: str, importer: str, target: str) -> bool:
     blocks hold no import) is `@<path>` naming `target`, the path read from the importer's
     folder."""
     lines = text.removeprefix("\ufeff").split("\n")
-    blocked, _ = _blocked(lines)
+    blocked, _, _ = _blocked(lines)
     folder = posixpath.dirname(importer)
     for i, line in enumerate(lines):
         if i not in blocked and (m := _IMPORT.match(line.strip())):
@@ -424,13 +444,16 @@ def apply(doc: Doc, edits: Edits) -> tuple[str, list[LineEdit]]:
 def _insertion(doc: Doc, adds: list[str]) -> tuple[int, list[str]]:
     """Where the added lines go and the lines to insert there: after the last unblocked
     non-blank line of the learned section; with none, a new section (LEARNED, HEADING, a
-    blank line, the rules) before a trailing setup block or at the end, set apart by blank
-    lines from the text around it."""
+    blank line, the rules) before the generated block, wherever it sits, as `loom
+    instructions sync` wants no lesson line below its copy, else before a trailing setup
+    block, else at the end, set apart by blank lines from the text around it."""
     if doc.section is not None:
         start, end = doc.section
         last = max(i for i in range(start, end) if i not in doc.blocked and doc.lines[i].strip())
         return last + 1, list(adds)
-    at = doc.trailing_setup if doc.trailing_setup is not None else len(doc.lines)
+    at = next(
+        (i for i in (doc.generated_start, doc.trailing_setup) if i is not None), len(doc.lines)
+    )
     block = [LEARNED, HEADING, "", *adds]
     if at > 0 and doc.lines[at - 1].strip():
         block.insert(0, "")

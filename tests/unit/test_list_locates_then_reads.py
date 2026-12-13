@@ -135,6 +135,42 @@ async def test_a_preview_page_locates_without_previews_then_reads_them_by_pairs(
 
 
 @pytest.mark.asyncio
+async def test_a_located_row_the_fetch_did_not_return_is_returned_marked_unread() -> None:
+    """The fetch omits a located pair when that version was merged away or erased after
+    the locate. The page keeps every located row, so a caller that pages by the rows read
+    stays on the located page, and marks the one row it holds no value of. A row read
+    with an empty stored value also has no value and is not marked. The mark is no part
+    of the head state a delete hashes for its recovery."""
+    from server.memory.store.delete_checks import checked_state_sha256
+    from server.memory.store.rows import memory_head_state
+
+    m3 = "00000000-0000-0000-0000-000000000003"
+    ch = _CH(
+        [
+            [_located("k3", 30, m3), _located("k2", 20, _M2), _located("k1", 10, _M1)],
+            [
+                {"memory_id": _M1, "version": 10, "value_preview": ""},
+                {"memory_id": m3, "version": 30, "value_preview": '"three"'},
+            ],
+        ]
+    )
+    ident = memory_repo.Identity(org="o", namespace="n", agent="*", user_id="*", session_id="*")
+    rows = await memory_repo.list_by_namespace(
+        ident, limit=100, preview=True, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    assert [(r.memory_key, r.value, r.value_unread) for r in rows] == [
+        ("k3", "three", False),
+        ("k2", None, True),
+        ("k1", None, False),
+    ]
+    unread = rows[1]
+    read = unread.model_copy(update={"value_unread": False})
+    assert memory_head_state(unread) == memory_head_state(read)
+    assert "value_unread" not in (memory_head_state(unread) or {})
+    assert checked_state_sha256(unread) == checked_state_sha256(read)
+
+
+@pytest.mark.asyncio
 async def test_an_empty_page_is_one_statement_and_a_full_value_page_is_unchanged() -> None:
     ch = _CH([[]])
     ident = memory_repo.Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")

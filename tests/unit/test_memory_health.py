@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -142,24 +143,57 @@ def test_a_recall_credit_counts_for_its_own_row_only() -> None:
 WIDGETS = "https://github.com/acme/widgets.git"
 
 
-class _NoRows:
-    """A ClickHouse client whose every read answers no rows; the statements it was asked."""
+# What ClickHouse answers the store-write totals over no run: one row, a zero count and
+# null sums.
+NO_TOTALS = {
+    "sessions": 0,
+    "loom": None,
+    "native": None,
+    "harness": None,
+    "loom_paired": None,
+    "native_paired": None,
+}
 
-    def __init__(self) -> None:
+
+class _NoRows:
+    """A ClickHouse client whose every read answers no rows, but the store-write totals
+    `totals` (NO_TOTALS by default, none when they raise `fails`); the statements it was
+    asked and their parameters."""
+
+    def __init__(self, totals: dict | None = None, fails: Exception | None = None) -> None:
         self.sqls: list[str] = []
+        self.params: list[object] = []
+        self.totals = totals or NO_TOTALS
+        self.fails = fails
 
     async def query_all(self, sql: str, params: object = None) -> list[dict]:
         self.sqls.append(sql)
+        self.params.append(params)
         return []
 
+    async def query_one(self, sql: str, params: object = None) -> dict:
+        self.sqls.append(sql)
+        self.params.append(params)
+        if self.fails is not None:
+            raise self.fails
+        return self.totals
 
-async def _health(monkeypatch, *, events_only: bool = True, repo: str = ""):
+
+async def _health(
+    monkeypatch,
+    *,
+    events_only: bool = True,
+    repo: str = "",
+    totals: dict | None = None,
+    fails: Exception | None = None,
+):
     from server.memory.api.models_admin import MemoryHealthInput
     from server.memory.app import health
     from server.memory.domain import request_repo
 
-    ch = _NoRows()
+    ch = _NoRows(totals, fails)
     monkeypatch.setattr(health, "get_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.store_writes._default_client", lambda: ch)
     token = request_repo.set_request_repo(repo)
     try:
         out = await health.handle_memory_health(
@@ -215,7 +249,7 @@ async def test_event_fields_ride_the_staleness_section(monkeypatch) -> None:
     assert [(c.repo, c.repo_tag, c.state) for c in s.event_coverage] == [
         ("github.com/acme/widgets", repo_tag(WIDGETS), "on")
     ]
-    assert len(ch.sqls) == 1  # the live-row scan ran beside them
+    assert len(ch.sqls) == 2  # the live-row scan and the store-write totals ran beside them
 
 
 @pytest.mark.asyncio
@@ -256,3 +290,96 @@ async def test_event_coverage_without_any_repository(monkeypatch) -> None:
     out, _ = await _health(monkeypatch, repo=tag)
     assert out.staleness.event_coverage == [await event_coverage("o", tag, cfg=None)]
     assert out.staleness.event_coverage[0].cause == "repo_not_indexed"
+
+
+@pytest.fixture
+def review_counts() -> Iterator[None]:
+    """The Review queue's cached counts, empty before the test and after it, pass or fail."""
+    from server.memory.app import conflicts_ops
+
+    conflicts_ops.reset_conflicts_count_cache()
+    yield
+    conflicts_ops.reset_conflicts_count_cache()
+
+
+@pytest.mark.asyncio
+async def test_health_reports_conflicted_from_the_review_count(monkeypatch, review_counts) -> None:
+    """The count the Review queue badge reads, from its cache: a second call reads none."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    reads: list[tuple[str, str]] = []
+
+    async def count_review(org: str, namespace: str, **_: object) -> tuple[int, int]:
+        reads.append((org, namespace))
+        return 4, 2
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    out, _ = await _health(monkeypatch)
+    assert out.conflicted == 4
+    assert (await _health(monkeypatch))[0].conflicted == 4 and reads == [("o", "personal")]
+
+
+@pytest.mark.asyncio
+async def test_health_answers_without_conflicted_when_the_count_fails(
+    monkeypatch, review_counts
+) -> None:
+    from server.memory.store import conflicts as conflicts_repo
+    from server.observability import degradations
+
+    async def count_review(*_: object, **__: object) -> tuple[int, int]:
+        raise ConnectionError("ClickHouse is down")
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    degradations.begin()
+    out, _ = await _health(monkeypatch)
+    assert out.conflicted is None
+    assert any(n.startswith("memory.health: conflicted_unread") for n in degradations.current())
+
+
+# --- where the coding agents saved (`store_writes`) -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_store_writes_totals_and_native_share(monkeypatch) -> None:
+    """The totals of the window's sessions, and the native share over the sessions that
+    measured both counts: 2 of 2 + 6 agent saves went to native memory."""
+    from server.memory.api.models_admin import MemoryHealthStoreWrites
+    from server.memory.app import health
+    from server.memory.store.store_writes import STORE_WRITE_TOTALS_SQL
+
+    monkeypatch.setattr(health, "naive_utc_now", lambda: datetime(2026, 9, 11, 15, 30))
+    totals = {"sessions": 4, "loom": 9, "native": 3, "harness": None}
+    out, ch = await _health(
+        monkeypatch, events_only=False, totals={**totals, "loom_paired": 6, "native_paired": 2}
+    )
+    assert out.store_writes == MemoryHealthStoreWrites(**totals, native_share=0.25)
+    (params,) = [
+        p for sql, p in zip(ch.sqls, ch.params, strict=True) if sql == STORE_WRITE_TOTALS_SQL
+    ]
+    # The report's window: the served rows' cutoff date, from 00:00 UTC.
+    assert params == {"org": "o", "ns": "personal", "since": datetime(2026, 8, 12)}
+
+
+@pytest.mark.asyncio
+async def test_store_writes_null_without_sessions(monkeypatch) -> None:
+    """No counted session in the window is no data, as is a share with nothing to
+    divide; `events_only` reads no totals."""
+    out, _ = await _health(monkeypatch, events_only=False, totals=NO_TOTALS)
+    assert out.store_writes is None
+    measured = {**NO_TOTALS, "sessions": 2, "loom_paired": 0, "native_paired": 0}
+    out, _ = await _health(monkeypatch, events_only=False, totals=measured)
+    assert out.store_writes is not None
+    assert (out.store_writes.sessions, out.store_writes.native_share) == (2, None)
+    out, ch = await _health(monkeypatch, totals=measured)
+    assert out.store_writes is None and ch.sqls == []
+
+
+@pytest.mark.asyncio
+async def test_store_writes_read_failure_is_null(monkeypatch) -> None:
+    """A failed read leaves the rest of the report and says so."""
+    from server.observability import degradations
+
+    degradations.begin()
+    out, _ = await _health(monkeypatch, events_only=False, fails=RuntimeError("down"))
+    assert out.store_writes is None
+    assert any(n.startswith("memory.health: store_writes_unread") for n in degradations.current())
