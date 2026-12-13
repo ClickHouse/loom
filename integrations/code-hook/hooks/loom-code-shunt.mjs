@@ -129,7 +129,8 @@ async function main() {
   if (!judged && (client !== "codex" || !(await import("../lib/repo-due.mjs")).lookupDue(call.cwd)))
     return finish(adapter.ALLOW_OUTPUT);
   const { noRecallNow, offView } = await import("../lib/session-switches.mjs");
-  const view = offView(payload);
+  // The session is the adapter's: Cursor names it conversation_id, Copilot CLI sessionId.
+  const view = offView({ ...payload, session_id: call.session_id });
   if (view.off || noRecallNow(payload, view, "PreToolUse")) return finish(adapter.ALLOW_OUTPUT);
   if (judged && !(await claimCall(call))) return finish(adapter.ALLOW_OUTPUT);
   if (search) {

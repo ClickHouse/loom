@@ -19,6 +19,8 @@ import {
   sessionOf,
 } from "../lib/adapters/cursor.mjs";
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import {
   DENYING_POLICY,
@@ -279,6 +281,27 @@ test("in an indexed checkout a Cursor Read and a Shell read with no cwd are obse
       [post.body.client, post.body.session_id, post.body.events.map((e) => e.event_id)],
       ["cursor", "668320d2-cu01", lines.map((l) => l.ev.event_id)],
     );
+  } finally {
+    session.close();
+  }
+});
+
+test("a Cursor conversation off the record is neither judged nor recorded", async () => {
+  const session = await indexedSession({ "/v1/code.outline": outlineAt });
+  try {
+    const { dir, tmp } = session;
+    const shell = payload("cursor", "shell", dir);
+    // The record is keyed by the conversation: Cursor's preToolUse payload has no session_id.
+    assert.equal(shell.session_id, undefined);
+    writeDurable(durablePath("sessions", shell.conversation_id, { env: { HOME: tmp } }), {
+      ...newRecord({ session_id: shell.conversation_id }, 1, "cursor"),
+      off: true,
+      ever_off: true,
+      spans: [[1, null]],
+    });
+    const r = await session.run(["PreToolUse", "cursor"], shell);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, `${CURSOR_ALLOW}\n`, ""]);
+    assert.deepEqual([session.seen, session.spooled()], [[], []], "the index is not asked and nothing is recorded");
   } finally {
     session.close();
   }
