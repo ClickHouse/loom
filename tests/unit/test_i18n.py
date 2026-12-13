@@ -43,12 +43,12 @@ class _Span(NamedTuple):
     code: str
 
 
-def _code(span: str, depth: int = 0) -> str:
+def _code(code: str, depth: int = 0) -> str:
     # Whitespace collapsed, as the translation check compares code. markdown-it drops up to
     # `depth` block-quote markers, at any indent, from a span's later lines, and in a table
     # cell takes a backslash off any run before a pipe: both sides drop the whole run.
-    span = re.sub(rf"\n(?:[ \t]*>[ \t]?){{0,{depth}}}", "\n", span)
-    return " ".join(re.sub(r"\\+\|", "|", span).split())
+    code = re.sub(rf"\n(?:[ \t]*>[ \t]?){{0,{depth}}}", "\n", code)
+    return " ".join(re.sub(r"\\+\|", "|", code).split())
 
 
 def _expected_spans(tokens: list[Token], lines: list[str]) -> list[_Span]:
@@ -198,8 +198,8 @@ def test_backticks_pair_as_markdown_reads_them(source: str) -> None:
         "line starting a list item, heading, block quote or HTML; an unescaped | in code in a "
         "table cell (write \\|); an indented code block holding a backtick (fence it); a line "
         "starting with ``` or ~~~ that opens no fence; and backticks in a link target or title, "
-        "a reference definition or a table cell past the header's column count. In a generated "
-        "reference, fix the source."
+        "an autolink, a reference definition or a table cell past the header's column count. "
+        "In a generated reference, fix the source."
     )
 
 
