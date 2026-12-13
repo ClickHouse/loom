@@ -97,10 +97,10 @@ async def test_fake_llm_reports_correction(fake: None) -> None:
         {"role": "assistant", "content": "We could also pin every dependency."},
         {"role": "user", "content": "no, not now"},
     ]
-    items, used = await app.ask(_state(turns))
+    found = await app.find_corrections(_state(turns))
     # A bare refusal says nothing about what is right: no correction.
-    assert items is not None and used is not None
-    (item,) = items
+    assert found.items is not None and found.usage is not None
+    (item,) = found.items
     assert item["turn"] == 1 and item["subject"] == "use_pnpm_not"
     assert item["instruction"] == "use pnpm not npm"
 
@@ -118,9 +118,11 @@ async def test_fake_llm_names_contradicted_memory(fake: None) -> None:
         "value": "Deploy with the fabric script",
         "scope": "s|x",
     }
-    items, _ = await app.ask(_state(turns, existing_memories=[nearest], served_heads=[head]))
-    assert items is not None
-    assert [i["contradicts"] for i in items] == [1]
-    items, _ = await app.ask(_state(turns, existing_memories=[nearest]))
-    assert items is not None
-    assert [i["contradicts"] for i in items] == [None]
+    found = await app.find_corrections(
+        _state(turns, existing_memories=[nearest], served_heads=[head])
+    )
+    assert found.items is not None
+    assert [i["contradicts"] for i in found.items] == [1]
+    found = await app.find_corrections(_state(turns, existing_memories=[nearest]))
+    assert found.items is not None
+    assert [i["contradicts"] for i in found.items] == [None]

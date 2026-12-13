@@ -1,7 +1,8 @@
 """The recorder (`user_corrections.record`): a session capture asked for user corrections
-(`user_corrections.asked`) writes one row per user turn it examined and one per correction
-that holds, through the refusal fence; every gate that says no, and a corrections call left
-unanswered, writes nothing, and no failure fails the capture. CH-free."""
+(`user_corrections.should_ask`) writes one row per user turn it examined and one per
+correction that holds, through the refusal fence; every gate that says no, and a
+corrections call left unanswered, writes nothing, and no failure fails the capture.
+CH-free."""
 
 from __future__ import annotations
 
@@ -125,7 +126,7 @@ async def _record(
 ) -> None:
     """The fetch step's decision, then the recorder, as a capture runs them."""
     state = state or _state()
-    state.ask_user_corrections = await app.asked(state)
+    state.ask_user_corrections = await app.should_ask(state)
     await app.record(state, msgs, evidence or [])
 
 
@@ -151,8 +152,7 @@ async def test_capture_writes_turns_and_the_correction(rec: _Recorder) -> None:
 
 async def _fake_items(msgs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     """What the corrections call, answered by the fake model, lists for `msgs`."""
-    items, _ = await app.ask(_state(messages=msgs, ask_user_corrections=True))
-    return items
+    return (await app.find_corrections(_state(messages=msgs, ask_user_corrections=True))).items
 
 
 @pytest.fixture
@@ -210,7 +210,7 @@ async def test_sdk_caller_writes_nothing(
 
 
 async def test_unanswered_call_writes_nothing(rec: _Recorder) -> None:
-    """A corrections call that failed or listed nothing parseable (`ask` notes it) leaves
+    """A corrections call that failed or listed nothing parseable (`find_corrections` notes it) leaves
     the window unexamined: no turn row reads as a turn without a correction."""
     state = _state()
     state.user_corrections = None
@@ -237,7 +237,7 @@ async def test_namespace_read_failure_writes_nothing(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(namespaces, "user_corrections_switch", broken)
     assert await switch.counting("o", "n") is False
     # Not asked, so no served heads either.
-    assert await app.asked(_state()) is False
+    assert await app.should_ask(_state()) is False
 
 
 async def test_namespace_off_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -382,11 +382,22 @@ async def test_author_is_session_owner_on_replay(rec: _Recorder) -> None:
     assert {r["author"] for r in rec.rows} == {"human:dana@example.com"}
 
 
-async def test_recorder_error_never_fails_capture(rec: _Recorder) -> None:
-    rec.insert_error = RuntimeError("ClickHouse down")
+@pytest.mark.parametrize("fails", ["insert", "blacklist read"])
+async def test_recorder_error_never_fails_capture(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    if fails == "insert":
+        rec.insert_error = RuntimeError("ClickHouse down")
+    else:
+
+        async def unread(**kw: Any) -> object:
+            raise TimeoutError("blacklist unread")
+
+        monkeypatch.setattr(app, "find_match", unread)
     await _record()  # raises nothing
-    # Its own name: a lost write is no rollout in progress (`user_corrections_unrecorded`).
-    assert rec.partials == ["user_corrections_write_failed"]
+    # A read the rows need loses them as a failed write does. Its own name: a lost record
+    # is no rollout in progress (`user_corrections_unrecorded`).
+    assert rec.rows == [] and rec.partials == ["user_corrections_record_failed"]
 
 
 async def test_insert_goes_through_content_fence(monkeypatch: pytest.MonkeyPatch) -> None:

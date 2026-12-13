@@ -1729,7 +1729,9 @@ class LiveRun:
         self, scope: Mapping[str, str]
     ) -> tuple[tuple[Mapping[str, Any], ...] | None, int | None]:
         """The user-correction events the case's captures recorded and the user turns they
-        examined; (None, None) from a server without the op."""
+        examined; (None, None) from a server without the op. A token that does not
+        administer the case namespace is answered totals only, which would score no event:
+        SetupError."""
         try:
             listed = await self.post(
                 "/v1/memory.user_corrections.list",
@@ -1745,6 +1747,11 @@ class LiveRun:
             if e.response.status_code == 404:
                 return None, None
             raise
+        if listed.get("shown") != "all":
+            raise SetupError(
+                "capture-precision: memory.user_corrections.list answered totals only; "
+                "the bench token must administer the case namespaces"
+            )
         return tuple(listed.get("events") or ()), int(listed.get("turns") or 0)
 
     async def _capture(

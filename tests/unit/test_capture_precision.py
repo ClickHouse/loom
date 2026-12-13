@@ -1965,3 +1965,20 @@ async def test_live_run_reads_correction_events(
     await run_live(tmp_path, StubServer(), "--repeats", "1", fixture=path)
     lines = _lines(capsys.readouterr().out)
     assert all(lines[label].endswith(" n/a") for label in cp.CORRECTION_LINES)
+
+
+async def test_totals_only_events_withhold_the_run(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A token that does not administer the case namespaces reads totals and no event, which
+    would pass the correction gates on nothing: the run is withheld, naming the token."""
+    path = tmp_path / "corrections.json"
+    path.write_text(json.dumps(correction_fixture()))
+    server = StubServer()
+    server.corrections = lambda body: httpx.Response(
+        200, json={"counting": True, "shown": "totals", "corrections": 1, "turns": 3, "events": []}
+    )
+    assert await run_live(tmp_path, server, "--repeats", "1", fixture=path) == cp.EXIT_WITHHELD
+    out = capsys.readouterr().out
+    assert "memory.user_corrections.list answered totals only" in _withheld_line(out)
+    assert "correction_precision" not in out

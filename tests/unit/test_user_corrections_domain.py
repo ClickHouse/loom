@@ -90,6 +90,17 @@ def test_validate_reads_switch_turns_and_clips_text() -> None:
     assert c.instruction == "Use pnpm now" and c.subject == "package_manager"
 
 
+def test_validate_drops_stray_underscores_from_the_subject() -> None:
+    """A subject with doubled, leading or trailing underscores is stored and grouped as the
+    same words without them; one with no word left is dropped."""
+    items = [_item(subject="_package__manager_"), _item(turn=3, subject="___")]
+    found, drops = uc.validate(items, [ASSISTANT, USER, ASSISTANT, USER], [], EXISTING)
+    assert [c.subject for c in found] == ["package_manager"] and drops == {"subject": 1}
+    assert uc.group_key("r", "", "", found[0].subject) == uc.group_key(
+        "r", "", "", "manager_package"
+    )
+
+
 def test_turn_zero_reads_last_messages() -> None:
     found, drops = uc.validate([_item(turn=0)], [USER], [ASSISTANT], EXISTING)
     assert [c.turn for c in found] == [0] and not drops

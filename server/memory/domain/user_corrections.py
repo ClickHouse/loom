@@ -34,8 +34,8 @@ CONTEXT_CHARS: Final = 800
 TEXT_CHARS: Final = 80
 # The turn's text an event keeps for its author (only while the namespace records).
 EXCERPT_CHARS: Final = 400
-# The served memories one extraction is shown beside its nearest rows, and the keys read
-# per source (the plugin's stash, the run's read receipts).
+# The served memories the corrections call is shown beside the nearest rows, and the keys
+# read per source (the plugin's stash, the run's read receipts).
 SERVED_HEADS: Final = 8
 SERVED_READ: Final = 32
 SUBJECT_RE: Final = re.compile(r"^[a-z0-9_]{3,80}$")
@@ -165,7 +165,9 @@ def validate(
     for item in items:
         turn = _index(item.get("turn"), len(msgs))
         before = msgs[turn - 1] if turn else (last_messages[-1] if last_messages else None)
-        subject = str(item.get("subject") or "").strip().lower()
+        # Stray underscores dropped, so `package__manager_` groups with `package_manager`.
+        said = str(item.get("subject") or "").strip().lower()
+        subject = "_".join(w for w in said.split("_") if w)
         instruction = _one_line(item.get("instruction"))
         if (
             turn is None
@@ -286,8 +288,8 @@ def event_id(org: str, namespace: str, session_id: str, turn: str, kind: str) ->
 
 
 def canonical_subject(subject: str) -> str:
-    """The subject's words in one order, so `manager_package` groups with
-    `package_manager`."""
+    """The words of a subject that passed `validate` in one order, so `manager_package`
+    groups with `package_manager`."""
     return "_".join(sorted(set(subject.split("_"))))
 
 

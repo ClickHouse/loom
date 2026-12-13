@@ -51,14 +51,15 @@ def forget(org: str, namespace: str) -> None:
 async def admit_user_corrections_change(
     input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
 ) -> None:
-    """Refuse a change of the namespace's `user_corrections` switch until every live replica
-    runs the migration that adds the column: an older build's rewrite of the row would
-    reset it. The caller has passed the admin check of an existing namespace."""
+    """Refuse turning the namespace's `user_corrections` switch off until every live replica
+    runs the migration that adds the column: an older build's rewrite of the row resets it
+    to NULL, which counts. A `true` is taken at once, as that reset keeps it. The caller
+    has passed the admin check of an existing namespace."""
     from server.auth.machines import fleet_at
     from server.core.errors import OverloadedError
 
-    sent = input.user_corrections
-    if sent is None or sent == (existing or {}).get("user_corrections"):
+    stored = (existing or {}).get("user_corrections")
+    if input.user_corrections is not False or (stored is not None and not stored):
         return
     if not await fleet_at(ch, MIGRATION):
         raise OverloadedError(

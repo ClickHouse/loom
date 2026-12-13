@@ -842,8 +842,11 @@ __all__ = [
 
 
 def _extract_request_pins(input: Any) -> dict[str, Any]:
-    """The per-call A/B pins the pipeline state carries: the coverage sweep and the
-    extractor's response cache; None = the namespace's or the deployment's setting."""
+    """The per-call request fields the pipeline state carries: the A/B pins of the coverage
+    sweep and the extractor's response cache (None = the namespace's or the deployment's
+    setting), what the session's Loom calls carried, its changed files, and whether it
+    counts user corrections with the keys it was served."""
+    declared = bool(getattr(input, "count_user_corrections", False))
     return {
         "coverage_sweep": getattr(input, "coverage_sweep", None),
         "llm_cache": getattr(input, "llm_cache", None),
@@ -852,12 +855,9 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v
         ][:100],
         "changed_files": _changed_files(input),
-        # Whether a capture counts user corrections, and the keys its session was served;
-        # neither for any other caller.
-        "count_user_corrections": bool(getattr(input, "count_user_corrections", False)),
-        "served_keys": (
-            list(input.served_keys) if getattr(input, "count_user_corrections", False) else []
-        ),
+        # The served keys only for a capture that counts user corrections.
+        "count_user_corrections": declared,
+        "served_keys": list(getattr(input, "served_keys", [])) if declared else [],
     }
 
 

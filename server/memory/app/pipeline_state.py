@@ -46,7 +46,7 @@ class WorkflowState:
     # Whether the capture declared that it counts user corrections (`count_user_corrections`).
     count_user_corrections: bool = False
     # Whether it is asked for them: declared, and every switch open (the fetch step
-    # decides, `user_corrections.asked`). Only then are heads read, the corrections call
+    # decides, `user_corrections.should_ask`). Only then are heads read, the corrections call
     # made and events written.
     ask_user_corrections: bool = False
     # The memory keys the session was served: the plugin's stash, then (fetch step) the run's

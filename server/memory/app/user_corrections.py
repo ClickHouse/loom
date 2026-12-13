@@ -1,11 +1,12 @@
 """User corrections in a session capture (docs/features/memory/user-corrections.md): the
 served memories a correction can name (`served_context`), the model call of their own
-that finds them beside the fact call (`ask`), and the recorder that writes the user turns
-a capture examined and the corrections found in them (`record`)."""
+that finds them beside the fact call (`find_corrections`), and the recorder that writes the
+user turns a capture examined and the corrections found in them (`record`)."""
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 import server.memory.store as memory_repo
@@ -19,7 +20,7 @@ from server.llm import customer
 from server.llm.client import LLMResult
 from server.memory.app.blacklist_guard import find_match
 from server.memory.app.chunk_projection import message_index_to_evidence_id
-from server.memory.app.extract.client import _extractor_client
+from server.memory.app.extract.client import _client_cache_counts, _extractor_client
 from server.memory.app.extract.line_isolation import capture_line, in_line_rows
 from server.memory.app.extract.models import ExtractionError
 from server.memory.app.extract.parse import reply_payload
@@ -58,11 +59,11 @@ async def counts_now(org: str, namespace: str) -> bool:
     return await _switched_on(org, namespace) and every_live_replica_at(uc.MIGRATION)
 
 
-async def asked(state: WorkflowState) -> bool:
-    """Whether the capture is asked for user corrections (its served heads, `ask` and
-    `record`): it declared that it counts them, it is a coding plugin's session capture,
-    and its namespace counts them now (`counts_now`). A declared capture that only an older
-    live replica holds back notes `user_corrections_unrecorded`."""
+async def should_ask(state: WorkflowState) -> bool:
+    """Whether the capture is asked for user corrections (its served heads,
+    `find_corrections` and `record`): it declared that it counts them, it is a coding
+    plugin's session capture, and its namespace counts them now (`counts_now`). A declared
+    capture that only an older live replica holds back notes `user_corrections_unrecorded`."""
     if not (state.count_user_corrections and memory_stage.is_coding_capture(state.extra_tags)):
         return False
     if not await _switched_on(state.org, state.namespace):
@@ -134,19 +135,30 @@ def _head(row: Any) -> dict[str, str]:
     }
 
 
-async def ask(state: WorkflowState) -> tuple[list[dict[str, Any]] | None, LLMResult | None]:
+@dataclass(frozen=True, slots=True)
+class Found:
+    """What the corrections call gave: the items its reply lists (None: the turns were not
+    examined), its usage (None: no call) and its response cache's hits and misses."""
+
+    items: list[dict[str, Any]] | None = None
+    usage: LLMResult | None = None
+    llm_cache_hits: int = 0
+    llm_cache_misses: int = 0
+
+
+async def find_corrections(state: WorkflowState) -> Found:
     """The user corrections of a capture asked for them, from a model call of their own
     beside the fact call, whose prompt and input stay as they are: the items the reply
-    lists (unchecked: `record` validates them) and the call's usage. Its system prompt ends
-    with the operator's extraction policy, as the fact call's does. No call for any other
-    capture (None), nor for a window where no user turn answers an assistant turn ([]: no
-    turn there can be one). Fail-open: a failed call or a reply without the list notes
-    `user_corrections_unread` and gives None, so the window records nothing."""
+    lists (unchecked: `record` validates them). Its system prompt ends with the operator's
+    extraction policy, as the fact call's does. No call for any other capture (items None),
+    nor for a window where no user turn answers an assistant turn ([]: no turn there can be
+    one). Fail-open: a failed call or a reply without the list notes
+    `user_corrections_unread` and gives items None, so the window records nothing."""
     if not state.ask_user_corrections:
-        return None, None
+        return Found()
     answered = uc.answered_turns(state.messages, state.last_messages)
     if not answered:
-        return [], None
+        return Found(items=[])
     lines = ["user_turns (each after the end of the assistant turn it answers):"]
     for i, told in answered:
         lines += [f"[assistant] {told}", f"[{i}:user] {str(state.messages[i]['content']).strip()}"]
@@ -155,6 +167,7 @@ async def ask(state: WorkflowState) -> tuple[list[dict[str, Any]] | None, LLMRes
         lines = [heading, *existing_memory_lines(memories), "---", *lines]
     client = _extractor_client(org=state.org, namespace=state.namespace, llm_cache=state.llm_cache)
     reply: LLMResult | None = None
+    kept: list[dict[str, Any]] | None = None
     try:
         with llm_stage("extract_user_corrections"):
             reply = await client.complete(
@@ -166,19 +179,26 @@ async def ask(state: WorkflowState) -> tuple[list[dict[str, Any]] | None, LLMRes
         items = reply_payload(reply.text).get("user_corrections")
         if not isinstance(items, list):
             raise ExtractionError(f"no user_corrections list in the reply: {reply.text[:200]!r}")
+        kept = [i for i in items if isinstance(i, dict)][: uc.MAX_ITEMS]
     except customer.HOLDS:
         raise  # a held call is not a provider failure: the capture waits, as for its facts
     except Exception as e:  # noqa: BLE001 — the capture's facts stand without its corrections
         degradations.partial(_OP, "user_corrections_unread", e)
-        return None, reply
-    return [i for i in items if isinstance(i, dict)][: uc.MAX_ITEMS], reply
+    cache = _client_cache_counts(client)
+    return Found(
+        items=kept,
+        usage=reply,
+        llm_cache_hits=cache["llm_cache_hits"],
+        llm_cache_misses=cache["llm_cache_misses"],
+    )
 
 
 async def record(state: WorkflowState, msgs: list[dict[str, Any]], evidence_ids: list[str]) -> None:
     """Write the user turns of a capture asked for user corrections and the corrections the
     call found in them, through the refusal fence; nothing when the call was not answered
-    (`ask`). An error is logged and noted as `user_corrections_write_failed`, never raised:
-    the capture stands."""
+    (`find_corrections`). An error, in a read the rows need (the served probe, the
+    recording switch, the blacklist, the forgotten values) or in their write, is logged and
+    noted as `user_corrections_record_failed`, never raised: the capture stands."""
     if not state.ask_user_corrections or state.user_corrections is None:
         return
     set_query_tag("memory.user_corrections.record")
@@ -186,7 +206,7 @@ async def record(state: WorkflowState, msgs: list[dict[str, Any]], evidence_ids:
         await _record(state, state.user_corrections, msgs, evidence_ids)
     except Exception as e:  # noqa: BLE001 — a user correction event must not fail the capture
         log.warning("user corrections of %s/%s not recorded: %s", state.org, state.namespace, e)
-        degradations.partial(_OP, "user_corrections_write_failed", e)
+        degradations.partial(_OP, "user_corrections_record_failed", e)
 
 
 async def _record(

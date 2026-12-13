@@ -1,7 +1,7 @@
 """A namespace's `user_corrections` switch on the registry row: `namespace.register` keeps
-the stored value when the call omits it and takes a change only once every live replica
-runs the migration that adds the column, `namespace.get` and `namespace.list` serve it,
-and the fleet constant names that migration."""
+the stored value when the call omits it and turns it off only once every live replica runs
+the migration that adds the column, `namespace.get` and `namespace.list` serve it, and the
+fleet constant names that migration."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from server.identity.api.models import (
     NamespaceRegisterInput,
 )
 from server.identity.app import namespace as h
+from server.identity.app import user_corrections_switch as switch
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.memory.domain import user_corrections as uc
 from tests.unit.test_namespace_curator_mode import _Reads, _stored
@@ -98,6 +99,30 @@ async def test_register_refuses_until_fleet_at(
     [(_, [kept])] = (await _register(monkeypatch, off)).inserts
     [(_, [same])] = (await _register(monkeypatch, off, user_corrections=False)).inserts
     assert kept["user_corrections"] is same["user_corrections"] is False and fleet.asked == []
+
+
+@pytest.mark.parametrize("stored", [None, False, True])
+async def test_register_turns_counting_on_mid_rollout(
+    monkeypatch: pytest.MonkeyPatch, fleet: _Fleet, stored: bool | None
+) -> None:
+    """An older build's rewrite resets the column to NULL, which counts: a `true` it cannot
+    undo is written at once, over any stored value."""
+    row = _existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG], user_corrections=stored)
+    [(_, [written])] = (await _register(monkeypatch, row, user_corrections=True)).inserts
+    assert written["user_corrections"] is True and fleet.asked == []
+
+
+async def test_a_created_namespace_waits_only_to_turn_counting_off(fleet: _Fleet) -> None:
+    def sent(on: bool) -> NamespaceRegisterInput:
+        return NamespaceRegisterInput(
+            org="o", namespace="n", owner_email="o@x", user_corrections=on
+        )
+
+    await switch.admit_user_corrections_change(sent(True), None, ch=None)
+    assert fleet.asked == []
+    with pytest.raises(OverloadedError, match="user_corrections"):
+        await switch.admit_user_corrections_change(sent(False), None, ch=None)
+    assert fleet.asked == [uc.MIGRATION]
 
 
 async def test_non_admin_cannot_change(monkeypatch: pytest.MonkeyPatch, fleet: _Fleet) -> None:

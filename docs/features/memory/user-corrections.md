@@ -36,7 +36,10 @@ turn, a `subject` in snake_case (`package_manager`), what was wrong and what to 
 (each at most 80 characters, one line), and, by index into the memories it was shown, the
 memory it contradicts and a memory that already states the instruction. A window with no
 user turn after an assistant turn makes no call: no turn in it can be a correction. Its
-tokens count in the capture's `tokens_in` and `tokens_out`.
+tokens count in the capture's `tokens_in` and `tokens_out`, and its response-cache hits and
+misses in `llm_cache_hits` and `llm_cache_misses`. A call that raises stops the other:
+when the corrections call is held the fact call stops too and the capture waits whole, and
+when the fact call fails the corrections call stops with it.
 
 The server checks each item before it records anything:
 
@@ -45,7 +48,7 @@ The server checks each item before it records anything:
 | The turn is a user turn of the window, not empty                              | `turn`              |
 | It answers an assistant turn (the last of `last_messages` for the first turn) | `no_assistant_turn` |
 | It does not start with `loom:` (a plugin switch line)                         | `switch_turn`       |
-| The subject is 3 to 80 characters of `a-z`, `0-9` and `_`                     | `subject`           |
+| The subject, stray `_` dropped, is 3 to 80 characters of `a-z`, `0-9`, `_`    | `subject`           |
 | It says what to do instead                                                    | `instruction`       |
 | No earlier item of the reply names the same turn                              | `second_item`       |
 
@@ -59,9 +62,11 @@ A capture writes two kinds of rows to `loom.memory_user_corrections`:
 The turn rows are the denominator of a correction rate. A corrections call that fails,
 times out or answers without a `user_corrections` list writes no row at all, so the window
 reads as "no data" rather than as a window with no correction; the capture notes the
-degradation `user_corrections_unread` and writes its facts as usual. A write of the rows
-that fails, or that the refusal fence refuses after an erasure of their scope, notes
-`user_corrections_write_failed`, and the capture stands.
+degradation `user_corrections_unread` and writes its facts as usual. A failure to record
+the rows notes `user_corrections_record_failed`, and the capture stands: a read the rows
+need (which memories the session was served, whether the namespace records, the
+blacklist, the deleted values) that fails, or a write that fails or that the refusal
+fence refuses after an erasure of their scope.
 
 An event carries the identity tuple of the capture, its session (which is also the
 session's [Conversations](../conversations-and-sessions.md) thread) and the turn's `msg_id` and evidence

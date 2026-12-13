@@ -4730,8 +4730,9 @@ full stop covers it.
      declared capture makes no corrections call and notes the degradation
      `user_corrections_unrecorded`. N-1's
      `namespace.register` rewrites a registry row without the `user_corrections` column,
-     which resets a stored `false` to `NULL` (counting on), so N refuses a change of the
-     switch with 503 `OVERLOADED` until `fleet_at` says every replica runs the migration.
+     which resets a stored `false` to `NULL` (counting on), so N refuses turning the switch
+     off with 503 `OVERLOADED` until `fleet_at` says every replica runs the migration; a
+     `true` it takes at once, as such a reset keeps counting on.
      N-1 serves no `memory.user_corrections.list` (unknown op) and no `user_corrections` on
      `namespace.get` or `namespace.list`. A rollback to N-1 once rows exist leaves them in
      place: N-1 never reads them, and a user, session or namespace erasure N-1 runs

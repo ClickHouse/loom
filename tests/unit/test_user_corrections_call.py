@@ -1,8 +1,8 @@
-"""The user-corrections call (`user_corrections.ask`): a model call of its own beside the
-fact call, for a capture asked for user corrections only. The fact call's prompt and input
-are the same whether or not the capture declared it, pinned byte for byte against a golden
-file whose bytes a build without user corrections sends. Regenerate the golden with
-`python -m tests.unit.test_user_corrections_call --capture` ONLY when the extraction
+"""The user-corrections call (`user_corrections.find_corrections`): a model call of its own
+beside the fact call, for a capture asked for user corrections only. The fact call's prompt
+and input are the same whether or not the capture declared it, pinned byte for byte against
+a golden file whose bytes a build without user corrections sends. Regenerate the golden
+with `python -m tests.unit.test_user_corrections_call --capture` ONLY when the extraction
 prompt changes on purpose. CH-free."""
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from server.llm import customer
 from server.llm.client import LLMResult
 from server.memory.app import pipeline
 from server.memory.app import user_corrections as app
+from server.memory.app.extract.models import ExtractionError
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import user_corrections as uc
 from server.memory.domain.extraction_policy import policy_block
@@ -257,13 +258,77 @@ async def test_held_call_holds_the_capture(monkeypatch: pytest.MonkeyPatch) -> N
         await pipeline._step_llm_extract(_declared("short_window"), {})
 
 
+class _OneFails(_Routed):
+    """A client whose `failing` call raises `error` once the other call is in flight, and
+    whose other call waits until it is cancelled, which it keeps."""
+
+    def __init__(self, failing: str, error: BaseException) -> None:
+        super().__init__()
+        self.failing = failing
+        self.error = error
+        self.waiting = asyncio.Event()
+        self.cancelled: list[str] = []
+
+    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+        call = "corrections" if _is_corrections(system) else "facts"
+        if call == self.failing:
+            await self.waiting.wait()
+            raise self.error
+        self.waiting.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled.append(call)
+            raise
+        raise AssertionError("the waiting call was never cancelled")
+
+
+@pytest.mark.parametrize(
+    ("failing", "error"),
+    [
+        ("corrections", customer.HOLDS[0]("no customer named")),
+        ("facts", ExtractionError("provider failed")),
+    ],
+)
+async def test_a_call_that_raises_stops_the_other(
+    monkeypatch: pytest.MonkeyPatch, failing: str, error: BaseException
+) -> None:
+    """A held corrections call stops the fact call, and a failed fact call stops the
+    corrections call: the capture is replayed or refused whole, so nothing spends on it
+    meanwhile, and the error reaches the handler as it was raised."""
+    llm = _OneFails(failing, error)
+    _install(monkeypatch, llm)
+    with pytest.raises(type(error)) as raised:
+        await pipeline._step_llm_extract(_declared("short_window"), {})
+    assert raised.value is error
+    assert llm.cancelled == ["facts" if failing == "corrections" else "corrections"]
+
+
+async def test_cache_counts_include_the_corrections_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The corrections call's wrapper counts its cache hits and misses apart from the fact
+    call's; the capture answers both, as it does their tokens."""
+
+    class _Cached(_Routed):
+        hits, misses = 1, 2  # as `CachedLLMClient` counts them
+
+    _install(monkeypatch, _Routed())
+    monkeypatch.setattr(app, "_extractor_client", lambda **_: _Cached())
+    state = _declared("short_window")
+    await pipeline._step_llm_extract(state, {})
+    assert (state.llm_cache_hits, state.llm_cache_misses) == (1, 2)
+    assert state.tokens_in == 1100
+
+
 async def test_items_are_capped_and_kept_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
     item = {"turn": 1, "subject": "package_manager", "instruction": "use pnpm"}
     reply = json.dumps({"user_corrections": ["x", 3, *[item] * (uc.MAX_ITEMS + 2)]})
     llm = _Routed(corrections="```json\n" + reply + "\n```")
     _install(monkeypatch, llm)
-    items, used = await app.ask(_declared("short_window"))
-    assert items == [item] * uc.MAX_ITEMS and used is not None and used.tokens_in == 100
+    found = await app.find_corrections(_declared("short_window"))
+    assert found.items == [item] * uc.MAX_ITEMS
+    assert found.usage is not None and found.usage.tokens_in == 100
 
 
 async def _capture() -> dict[str, list[dict[str, str]]]:
