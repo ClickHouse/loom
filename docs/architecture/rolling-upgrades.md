@@ -4505,10 +4505,11 @@ full stop covers it.
      and neither does a restore it writes. A rollback under the ClickHouse authority
      needs no step: N-1 never reads the columns. Under the Postgres authority a rollback
      loses the times N set: N-1's next version of such a row drops both columns from the
-     head, N refuses to write such a row while N-1 serves, and an N-1 delivery worker
-     cannot publish a head N stored with either column (its insert check refuses the two
-     columns it does not know), so such a delivery parks; once N serves again, retry the
-     parked deliveries
+     head; an N process that has not yet seen every live process keep the columns
+     refuses to write such a row while N-1 serves, and one that has keeps writing times
+     the rollback loses; an N-1 delivery worker cannot publish a head N stored with
+     either column (its insert check refuses the two columns it does not know), so such
+     a delivery parks. Once N serves again, retry the parked deliveries
      ([Postgres operations](../operations/postgres.md#what-the-boot-checks)) and set the
      lost times again.
      `tests/unit/test_memory_recheck.py` and `tests/integration/test_memory_recheck.py`

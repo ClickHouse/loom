@@ -317,6 +317,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     reason="not_found". Several rows → 409 AMBIGUOUS_KEY listing them.
     """
     import server.memory.store as memory_repo
+    from server.memory.store import pg_publish
 
     ch = get_client()
     candidates = await live_rows_for_key(input, ch)
@@ -339,7 +340,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
-        except ContendedBeforeCommitError as e:
+        except (ContendedBeforeCommitError, pg_publish.RecheckRolloutRefused) as e:
             # No version is in and nothing above this point writes (the handler has only
             # read the key's rows), so the same call can be sent again.
             e.extra["retryable"] = True

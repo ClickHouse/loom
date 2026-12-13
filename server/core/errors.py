@@ -776,9 +776,10 @@ class OverloadedError(LoomServerError):
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
     unfinished (`retry_after_s` 60); a commit of a memory row with a recheck time under the
-    Postgres authority while a live process lacks the recheck columns, or when the live
-    processes could not be read (`retry_after_s` 30). Safe to resend on an idempotent op,
-    or when it came before the handler ran; `retry_after_s` is the wait."""
+    Postgres authority while a live process lacks the recheck columns, or when no live
+    process was read (ClickHouse did not answer, or no server runs) (`retry_after_s` 30).
+    Safe to resend on an idempotent op, or when it came before the handler ran;
+    `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503

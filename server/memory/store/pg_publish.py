@@ -95,6 +95,12 @@ def _request_id() -> str:
     return request_id_var.get() or ""
 
 
+class RecheckRolloutRefused(OverloadedError):
+    """503 — a commit of a row with a recheck time, refused before it wrote anything, while
+    a live process may drop the time (`refuse_recheck_before_rollout`). An op that wrote
+    nothing before its commit can mark it retryable."""
+
+
 # Set once this process read every live process keeping recheck times; one below that
 # afterwards is a rollback, which rule 230 says loses the times.
 _recheck_kept_everywhere = False
@@ -115,8 +121,9 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
     worker's version (docs/architecture/rolling-upgrades.md, rule 230). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
-    `.env` has none); a read that fails or finds no live process refuses too. Once a
-    process has seen every live process keep the columns it checks no more."""
+    `.env` has none); a read that fails, or finds no live process because none runs,
+    refuses too. Once a process has seen every live process keep the columns it checks no
+    more."""
     global _recheck_kept_everywhere
     if _recheck_kept_everywhere or not any(_holds_recheck_time(r) for r in rows):
         return
@@ -126,13 +133,14 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
         log.warning("recheck rollout check: the live processes were not read: %s", e)
         live = []
     if not live:
-        raise OverloadedError(
-            "no live Loom process could be read, so whether every one keeps recheck "
-            "times is unknown; retry once ClickHouse answers",
+        raise RecheckRolloutRefused(
+            "no live Loom process was read (ClickHouse did not answer, or no server is "
+            "running), so whether every one keeps recheck times is unknown; retry once a "
+            "server of this build runs and ClickHouse answers",
             retry_after_s=30,
         )
     if any(int(r["schema_version"] or 0) < recheck.MIGRATION for r in live):
-        raise OverloadedError(
+        raise RecheckRolloutRefused(
             "a live process of a build that does not keep recheck times still serves; "
             "retry once the rollout is done",
             retry_after_s=30,

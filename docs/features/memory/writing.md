@@ -552,7 +552,9 @@ or past its expiry or its `valid_to`. Whether a row is due is a question about n
 answer for another time (`known_as_of`, `as_of`) says nothing of it, so `memory.get` and
 `memory.get_by_id` answer `recheck_due: false` there and a search hit carries none.
 Accepting a proposal attests its text, so it confirms the row as `memory.verify` does; a
-writer keeping its own capture attests nothing and keeps the time, as a reopen does.
+writer keeping its own capture attests nothing and keeps the time, as a reopen does. A
+kept capture that replaces another row of the same writer starts with the capture's own
+recheck time, none unless the capture set one: the replaced row's time ends with it.
 `memory.copy_to`, `memory.cross_promote` and a copy rule carry the source's recheck time to
 the copy, and a confirmation of a cadence never brings the date the writer set forward. A
 `memory.set` whose value the store already holds under another key writes nothing there

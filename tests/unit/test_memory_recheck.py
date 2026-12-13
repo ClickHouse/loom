@@ -1018,6 +1018,38 @@ async def test_every_postgres_commit_a_restore_included_waits_for_the_rollout(
         await snapshot_rows.insert_version_rows([_timed()], ch=None)
 
 
+@pytest.mark.asyncio
+async def test_memory_update_answers_the_rollout_refusal_as_a_retryable_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.update, which is not idempotent, answers a refusal that stored
+    nothing (its commit refused the recheck time) as a 503 its caller must not send again."""
+    from server.memory.api.ops_crud import memory_update
+    from server.memory.store import pg_publish
+    from tests.unit.test_procedure_contention import _answered
+
+    async def keyed(input: Any, ch: Any) -> list[dict[str, Any]]:
+        return [{"memory_id": str(_row().memory_id)}]
+
+    async def head(memory_id: str, **kw: Any) -> Any:
+        return _row()
+
+    async def refused(*args: Any, **kw: Any) -> Any:
+        raise pg_publish.RecheckRolloutRefused("an older process serves", retry_after_s=30)
+
+    monkeypatch.setattr(mu, "get_client", lambda: None)
+    monkeypatch.setattr(mu, "live_rows_for_key", keyed)
+    monkeypatch.setattr("server.memory.store.get_by_id", head)
+    monkeypatch.setattr(mu, "assert_own_row", lambda *a, **kw: None)
+    monkeypatch.setattr(mu, "_update_live_row", refused)
+    update = MemoryUpdateInput(org="o", namespace="ns", memory_key="k", recheck_after_seconds=_WEEK)
+    with pytest.raises(pg_publish.RecheckRolloutRefused) as raised:
+        await mu.handle_memory_update(update)
+    status, body = _answered(raised.value, memory_update)
+    assert (status, body["code"]) == (503, "OVERLOADED")
+    assert body["retryable"] is True and body["retry_after_s"] == 30
+
+
 def test_a_row_that_is_not_current_reads_as_having_no_recheck_time() -> None:
     passed = _NOW - timedelta(days=1)
     for over in ({"redacted_at": passed}, {"expires_at": passed}, {"valid_to": passed}):
