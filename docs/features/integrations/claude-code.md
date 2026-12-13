@@ -1400,7 +1400,8 @@ serves the other namespaces' section on top of it, loses only the section's size
 | `unavailable: out-of-date checks — …` or `partial: out-of-date checks (merged PRs only) — …`                                          | nothing is out of date, the checks are off or partial for the repository, its operator can fix that, and a memory here already names one of its items      | once a week; once per cause where no memory can be checked yet                               |
 
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
-of the repository's rules.
+of the repository's rules. Whenever it runs, `loom-status` shows every session search gap
+the server reports, each on a `session search` row.
 
 After an offer's line the section adds one line that names the ops the agent answers an
 offer with (`memory.user_corrections.accept` on yes, `.decline` on no) and asks it to check

@@ -24,6 +24,7 @@ import {
   questionAsked,
   resetShown,
   serverGaps,
+  sessionSearchGaps,
   tokensOf,
   weeklyShownAt,
 } from "../lib/attention.mjs";
@@ -392,6 +393,20 @@ test("gap weekly: one unavailable line naming the operator's setting, none for a
   assert.deepEqual(run({ items: extraction, now: NOW + WEEK_MS }).printed, ["gap-extraction"]);
   assert.equal(gapLine("f", "c", "x"), "unavailable: f — c; x");
   assert.equal(partialLine("f", "c", "x"), "partial: f — c; x");
+});
+
+test("sessionSearchGaps lists every gap, the extraction worker's first, and serverGaps keeps that one", () => {
+  const both = { extraction_queue_enabled: false, fake_embedding: true };
+  const gaps = sessionSearchGaps(both);
+  assert.deepEqual(
+    gaps.map((gap) => gap.key),
+    ["gap-extraction", "gap-embedder"],
+  );
+  assert.equal(gaps[1].line, serverGaps({ fake_embedding: true })[0].line);
+  assert.deepEqual(serverGaps(both), [{ slot: 6, ...gaps[0], noun: ["operator gap", "operator gaps"], weekly: true }]);
+  for (const body of [{ fake_llm: true, extraction_queue_enabled: true, fake_embedding: false }, {}, null]) {
+    assert.deepEqual(sessionSearchGaps(body), [], JSON.stringify(body));
+  }
 });
 
 test("one operator gap per section: the first slot-6 line prints, a second is counted and not marked", (t) => {
