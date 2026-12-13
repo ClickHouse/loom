@@ -47,8 +47,9 @@ classified, and either one makes the answer a lower bound:
                                          bound by a graph
                  cross_repo_not_searched:<group>
                                          a call without `repo_group` whose namespace
-                                         the group holds, on a target that carries a
-                                         contract key: its other repositories may call it
+                                         the group holds beside another repository, on
+                                         a target that carries a contract key: its
+                                         other repositories may call it
 
 The `cross_repo` block itself also carries deployment_unknown (gateways and rewrites
 are not seen), calls_not_extracted:<namespace> (a member holding no contract fact),

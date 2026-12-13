@@ -224,11 +224,8 @@ async def world(ch_client: Any, tmp_path: Path, monkeypatch: Any) -> _World:
 
 async def _callers(world: _World, ns: str, **kw: Any) -> Any:
     from server.code.api.models_symbol import CodeCallersInput
-    from server.code.app import cross_repo
     from server.code.app.symbol.graph import handle_code_callers
 
-    # each step reads the facts the step before it wrote
-    cross_repo._COVERAGE.clear()
     return await handle_code_callers(
         CodeCallersInput(org=world.org, namespace=ns, name="get_order", **kw)
     )

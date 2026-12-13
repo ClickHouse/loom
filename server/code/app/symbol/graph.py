@@ -174,7 +174,7 @@ async def _hop(
             min_confidence=min_conf,
         )
         if widen
-        else asyncio.sleep(0, None),
+        else _no_candidates(),
     )
     trace_run_id = _trace(
         ids=_far_ends(edges_out, direction),
@@ -472,6 +472,11 @@ async def _spanned_candidates(
         )
         span_attrs(sp, results=block.returned)
     return block
+
+
+async def _no_candidates() -> None:
+    """The candidate-sites block of a walk that is not widened: none."""
+    return None
 
 
 async def _floor_reads(

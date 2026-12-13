@@ -82,7 +82,8 @@ jq -n --rawfile diff change.diff \
 A change inside a protobuf, Thrift or GraphQL message, enum or service lists the
 references to it in the other repositories' code that uses its generated stubs (the stubs
 themselves are not read). `cross_repo.per_member` counts the rows shown for each other
-repository, zero included, so a repository at 0 holds no site the index matched.
+repository, zero included, so a repository at 0 holds no site the index matched unless
+`truncated` says a cap left some targets or keys out.
 
 ## Read the answer
 
@@ -92,26 +93,27 @@ repository, zero included, so a repository at 0 holds no site the index matched.
   repository, runs no lookup: its `note` says which.
 - When the target has a contract, the whole answer is `lower_bound` and its `causes` end
   with `contract_match`.
-- At most 10 sites per repository and 50 in all are shown; `truncated` says when more
-  matched.
+- At most 10 sites per repository and 50 in all are shown, and at most 40 targets, 40
+  changed IDL files and 400 contract keys are looked up; `truncated` says when more
+  matched or some were left out.
 - A repository indexed as another branch of the call's repository is not searched.
-- Without `repo_group`, a call on a target with a contract, in a namespace a group holds,
-  ends its `causes` with `cross_repo_not_searched:<group>`, and `cross_repo.note` names
-  the call to make.
+- Without `repo_group`, a call on a target with a contract, in a namespace a group holds
+  beside another indexed repository, ends its `causes` with
+  `cross_repo_not_searched:<group>`, and `cross_repo.note` names the call to make.
 
 The fields, causes and limits are in
 [repository groups](../features/code-index/repository-groups.md#callers-in-other-repositories).
 
 ## Troubleshooting
 
-| Answer                                      | Cause                                                                          | Fix                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `calls_not_extracted:<namespace>` in causes | that repository's index holds no extracted call, reference or import           | if it was indexed before contract facts were extracted, run `loom code backfill --contract-facets --org <org> --namespace <namespace>`; a repository with no TypeScript, JavaScript, Python, Go, protobuf, Thrift or GraphQL code, or that calls no route, IDL type or package, stays named |
-| `cross_repo.keys` is 0                      | the target serves no route, defines no IDL type and is in no published package | call it on the handler, the message or the exported symbol itself                                                                                                                                                                                                                           |
-| `deadline` in `cross_repo.causes`           | the lookup ran past 1.5 seconds                                                | call again; the rest of the answer is whole                                                                                                                                                                                                                                                 |
-| 422 "is not a member of repository group"   | `namespace` is not a member                                                    | set the namespace of the target's repository                                                                                                                                                                                                                                                |
-| 422 on `code.callees`                       | `code.callees` takes no group                                                  | call `code.callers` or `code.impact`                                                                                                                                                                                                                                                        |
-| 403 "has members you cannot read"           | you cannot read a member of the group                                          | **Request access** on each member it names, or call again without the group                                                                                                                                                                                                                 |
+| Answer                                      | Cause                                                                          | Fix                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `calls_not_extracted:<namespace>` in causes | that repository's index holds no extracted call, reference or import           | if it was indexed before contract facts were extracted, run `loom code backfill --contract-facets --org <org> --namespace <namespace>`, and the cause clears within a minute; a repository with no TypeScript, JavaScript, Python, Go, protobuf, Thrift or GraphQL code, or that calls no route, IDL type or package, stays named |
+| `cross_repo.keys` is 0                      | the target serves no route, defines no IDL type and is in no published package | call it on the handler, the message or the exported symbol itself                                                                                                                                                                                                                                                                 |
+| `deadline` in `cross_repo.causes`           | the lookup ran past 1.5 seconds                                                | call again; the rest of the answer is whole                                                                                                                                                                                                                                                                                       |
+| 422 "is not a member of repository group"   | `namespace` is not a member                                                    | set the namespace of the target's repository                                                                                                                                                                                                                                                                                      |
+| 422 on `code.callees`                       | `code.callees` takes no group                                                  | call `code.callers` or `code.impact`                                                                                                                                                                                                                                                                                              |
+| 403 "has members you cannot read"           | you cannot read a member of the group                                          | **Request access** on each member it names, or call again without the group                                                                                                                                                                                                                                                       |
 
 ## Related
 

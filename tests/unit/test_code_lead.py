@@ -1638,14 +1638,14 @@ def test_the_callers_leg_names_no_repository_group_it_did_not_search(monkeypatch
     from server.code.app import cross_repo
     from server.code.app.symbol import handle_code_callers
 
-    async def holding(org: str, ns: str) -> list[str]:
+    async def searchable(org: str, ns: str) -> list[str]:
         return ["orders"]
 
     route = {"path": _DEF["path"], "facet_kind": "http_route", "name": "GET /v1/foo", "line": 12}
     driver = real_client(
         lambda sql: [route] if "FROM loom.code_test_facets" in sql else _resolved_only(sql)
     )
-    monkeypatch.setattr(cross_repo.groups, "holding", holding)
+    monkeypatch.setattr(cross_repo, "_searchable", searchable)
     monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
     handlers = lead._ops()
     model, callers = handlers["code.callers"]

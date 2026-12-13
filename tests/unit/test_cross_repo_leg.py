@@ -278,8 +278,8 @@ async def test_a_route_served_inside_the_target_span_keys_it_and_one_outside_doe
             _route("app/orders.py", 30, "POST /v1/orders"),
         ]
     )
-    keys = await cross_repo.target_keys(repo, ORG, API, [GET_ORDER], registration=False)
-    assert keys[ROUTE_KEY] == contracts.MATCH_ROUTE
+    keys, cut = await cross_repo.target_keys(repo, ORG, API, [GET_ORDER], registration=False)
+    assert keys[ROUTE_KEY] == contracts.MATCH_ROUTE and not cut
     assert not any("POST" in k for k in keys)
     assert repo.called("target_facets") == [("target_facets", API, ("app/orders.py",))]
 
@@ -306,7 +306,7 @@ async def test_a_registered_route_keys_a_handler_only_when_its_line_names_it_as_
             )
         ],
     )
-    keys = await cross_repo.target_keys(repo, ORG, API, [LIST_ORDERS], registration=True)
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [LIST_ORDERS], registration=True)
     assert "^GET /v1/orders" in keys and keys["^GET /v1/orders"] == "http_route"
     assert not any("items" in k or "inside" in k for k in keys)
     ((_, name, sites),) = repo.called("lines_naming")
@@ -334,15 +334,16 @@ async def test_a_registration_keys_the_handler_it_passes_not_its_verb_or_its_pat
         chunks=_EXPRESS,
     )
     handler = {"kind": "function", "path": "src/orders.ts", "start_line": 3, "end_line": 9}
-    keys = await cross_repo.target_keys(repo, ORG, API, [{**handler, **target}], registration=True)
+    keys, _ = await cross_repo.target_keys(
+        repo, ORG, API, [{**handler, **target}], registration=True
+    )
     assert ("^GET /v1/orders" in keys) is keyed
 
 
 async def test_a_name_too_short_for_the_ngram_index_reads_no_registration() -> None:
     short = {**LIST_ORDERS, "qualified_name": "app.views::go", "name": "go"}
     repo = _Repo(route_sites=[{"path": "app/urls.py", "line": 3, "name": "GET /go"}])
-    keys = await cross_repo.target_keys(repo, ORG, API, [short], registration=True)
-    assert keys == {}
+    assert await cross_repo.target_keys(repo, ORG, API, [short], registration=True) == ({}, False)
     assert not repo.called("lines_naming") and not repo.called("route_sites")
 
 
@@ -355,7 +356,7 @@ async def test_an_idl_definition_keys_the_target_only_on_its_first_line() -> Non
             _idl(proto, 7, "proto:acme.orders.v1.OrderRequest.Line"),
         ]
     )
-    keys = await cross_repo.target_keys(repo, ORG, API, [ORDER_REQUEST], registration=False)
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [ORDER_REQUEST], registration=False)
     assert keys == {"proto:acme.orders.v1.OrderRequest": "idl", "~proto:v1.OrderRequest": "idl"}
 
 
@@ -372,7 +373,7 @@ async def test_a_method_is_keyed_under_its_class_in_a_published_package(
 ) -> None:
     target = {**row, "path": "src/client.ts", "start_line": 3, "end_line": 5}
     repo = _Repo(exports=[("package.json", "npm:@acme/sdk")])
-    keys = await cross_repo.target_keys(repo, ORG, API, [target], registration=False)
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [target], registration=False)
     assert keys == {"npm:@acme/sdk#OrdersClient": "package_export"}
 
 
@@ -387,12 +388,15 @@ _PYPI_APP = [("pyproject.toml", "pypi:app")]
 
 async def test_a_function_of_a_published_package_is_keyed_and_a_test_function_is_not() -> None:
     repo = _Repo(exports=_PYPI_APP)
-    keyed = await cross_repo.target_keys(repo, ORG, API, [GET_ORDER], registration=False)
+    keyed, _ = await cross_repo.target_keys(repo, ORG, API, [GET_ORDER], registration=False)
     assert keyed == {
         "pypi:app.orders#get_order": "package_export",
         "pypi:app#get_order": "package_export",
     }
-    assert await cross_repo.target_keys(repo, ORG, API, [TEST_GET_ORDER], registration=False) == {}
+    test_keys, _ = await cross_repo.target_keys(
+        repo, ORG, API, [TEST_GET_ORDER], registration=False
+    )
+    assert test_keys == {}
 
 
 async def test_a_test_function_in_a_namespace_a_group_holds_is_not_a_missed_search() -> None:
@@ -407,10 +411,16 @@ def test_a_top_level_function_has_no_owner() -> None:
 def test_keys_are_capped_idl_first_and_a_key_keeps_its_first_match() -> None:
     idl = [f"proto:T{i}" for i in range(300)]
     routes = ["proto:T0", *(f"^GET /r{i}" for i in range(300))]
-    keys = contracts.capped_keys(routes, idl, ["npm:x#Y"])
-    assert len(keys) == contracts.MAX_TARGET_KEYS == 400
+    keys, cut = contracts.capped_keys(routes, idl, ["npm:x#Y"])
+    assert len(keys) == contracts.MAX_TARGET_KEYS == 400 and cut
     assert keys["proto:T0"] == "idl"
     assert sum(v == "http_route" for v in keys.values()) == 100 and "npm:x#Y" not in keys
+
+
+def test_a_key_already_held_at_the_cap_is_no_cut() -> None:
+    idl = [f"proto:T{i}" for i in range(contracts.MAX_TARGET_KEYS)]
+    keys, cut = contracts.capped_keys(["proto:T0"], idl, ["proto:T1"])
+    assert len(keys) == contracts.MAX_TARGET_KEYS and not cut
 
 
 _PROTO_DIFF = """--- a/acme/orders/v1/orders.proto
@@ -453,8 +463,8 @@ async def test_a_file_both_named_and_diffed_is_placed_by_its_hunks() -> None:
     repo = _Repo()
     other = {**ORDER_REQUEST, "qualified_name": "acme.orders.v1.orders::Other", "start_line": 14}
     repo.definitions = [ORDER_REQUEST, {**other, "end_line": 16}]
-    placed = await cross_repo.idl_targets(repo, ORG, API, changed)
-    assert [r["qualified_name"] for r in placed] == [ORDER_REQUEST["qualified_name"]]
+    placed, cut = await cross_repo.idl_targets(repo, ORG, API, changed)
+    assert [r["qualified_name"] for r in placed] == [ORDER_REQUEST["qualified_name"]] and not cut
 
 
 async def test_a_change_inside_a_message_keys_the_message_for_the_impact_leg() -> None:
@@ -477,7 +487,8 @@ async def test_a_change_inside_a_message_keys_the_message_for_the_impact_leg() -
 
 
 async def test_a_changed_message_is_keyed_however_many_definitions_the_change_touches() -> None:
-    """The targets' cap cuts a diff's touched rows, never the message the leg places."""
+    """The targets' cap cuts a diff's touched rows before the message the leg places, and
+    says it cut them."""
     proto = ORDER_REQUEST["path"]
     repo = _Repo(
         facets=[_idl(proto, 4, "proto:acme.orders.v1.OrderRequest")],
@@ -495,6 +506,7 @@ async def test_a_changed_message_is_keyed_however_many_definitions_the_change_to
     ((_, _members, keys),) = repo.called("match_contract_keys")
     assert "proto:acme.orders.v1.OrderRequest" in keys
     assert block is not None and [r.site for r in block.rows] == ["billing/charge.py:5"]
+    assert block.truncated and block.causes[-1] == "truncated"
 
 
 async def test_a_changed_message_is_keyed_beside_touched_routes_past_the_key_cap() -> None:
@@ -508,10 +520,70 @@ async def test_a_changed_message_is_keyed_beside_touched_routes_past_the_key_cap
     side = cross_repo.Side([API, "billing"])
     with patch.dict(REPOS, {"billing": ("acme/billing", "github.com/acme/billing")}):
         side.start(repo, ORG, API, [controller], hunks=_PROTO_HUNKS)
-        await side.merge(_envelope())
+        block = await side.merge(_envelope())
     ((_, _members, keys),) = repo.called("match_contract_keys")
     assert len(keys) == contracts.MAX_TARGET_KEYS
     assert "proto:acme.orders.v1.OrderRequest" in keys
+    # the routes the cap left out are a cut, though no member matched
+    assert block is not None and block.rows == [] and block.truncated
+    assert block.causes == ["deployment_unknown", "truncated"]
+
+
+_BILLING = {"billing": ("acme/billing", "github.com/acme/billing")}
+
+
+async def test_a_consumer_of_a_target_past_the_cap_makes_the_block_truncated() -> None:
+    """A member that calls only the 41st target matches nothing, and the block says the
+    cap cut targets instead of answering a member at 0 as whole."""
+    targets = [
+        {**GET_ORDER, "qualified_name": f"app.orders::f{i}", "name": f"f{i}", "start_line": i}
+        for i in range(cross_repo.MAX_TARGETS + 1)
+    ]
+    last = cross_repo.MAX_TARGETS
+    repo = _Repo(
+        facets=[_route("app/orders.py", i, f"GET /v1/orders{i}") for i in range(last + 1)],
+        matched=[_site("billing", "billing/charge.py", 5, f"^GET /v1/orders{last}")],
+    )
+    with patch.dict(REPOS, _BILLING):
+        block, env = await _merged(repo, [API, "billing"], targets)
+    ((_, _members, keys),) = repo.called("match_contract_keys")
+    assert not any(k.endswith(f"/v1/orders{last}") for k in keys)
+    assert block is not None and block.rows == [] and block.per_member == {"billing": 0}
+    assert block.truncated and block.causes == ["deployment_unknown", "truncated"]
+    assert env.causes == ["contract_match"]
+
+
+async def test_a_named_proto_with_more_messages_than_the_cap_is_truncated() -> None:
+    """`files` places every message of a named IDL file; past the cap they are cut."""
+    proto = ORDER_REQUEST["path"]
+    messages = [
+        {**ORDER_REQUEST, "qualified_name": f"acme.orders.v1.orders::M{i}", "start_line": i}
+        for i in range(1, cross_repo.MAX_TARGETS + 2)
+    ]
+    repo = _Repo(facets=[_idl(proto, 1, "proto:acme.orders.v1.M1")])
+    repo.definitions = messages
+    side = cross_repo.Side([API, "billing"])
+    with patch.dict(REPOS, _BILLING):
+        side.start(repo, ORG, API, [], files=[proto])
+        block = await side.merge(_envelope())
+    assert block is not None and block.keys == 1
+    assert block.truncated and block.causes == ["deployment_unknown", "truncated"]
+
+
+async def test_changed_idl_files_past_the_cap_make_a_keyless_block_truncated() -> None:
+    """Only the first 40 changed IDL files are read: past them the block is truncated,
+    and with no key its note says the rest were not keyed."""
+    files = [f"proto/v{i:02}.proto" for i in range(cross_repo.MAX_TARGETS + 1)]
+    repo = _Repo()
+    side = cross_repo.Side([API, "billing"])
+    with patch.dict(REPOS, _BILLING):
+        side.start(repo, ORG, API, [], files=files)
+        block = await side.merge(_envelope())
+    ((_, paths, _kinds),) = repo.called("functions_for_paths")
+    assert paths == tuple(files[: cross_repo.MAX_TARGETS])
+    assert block is not None and block.keys == 0 and not repo.called("match_contract_keys")
+    assert block.truncated and block.causes == ["truncated"]
+    assert block.note.endswith("; the rest were not keyed")
 
 
 async def test_without_a_group_holding_the_namespace_a_change_reads_no_definition() -> None:
@@ -549,7 +621,8 @@ def test_picking_is_truncated_only_when_a_member_had_more_or_the_total_cut() -> 
 
 def test_a_member_indexing_the_same_repository_is_not_another_repository() -> None:
     members = [API, "orders-fork", "web", "retired"]
-    assert cross_repo._others(ORG, API, members) == {"web": "acme/web"}
+    entries = cross_repo._repositories(ORG, members)
+    assert cross_repo._others(API, members, entries) == {"web": "acme/web"}
 
 
 # ---- the leg --------------------------------------------------------------------------
@@ -612,6 +685,33 @@ async def test_at_most_five_members_are_named_as_not_extracted() -> None:
     assert block.per_member == dict.fromkeys(others, 0)
     # keys were matched, so the in-repo answer is a lower bound even with no row
     assert env.causes == ["contract_match"]
+
+
+async def test_a_member_with_matched_rows_is_never_named_as_not_extracted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The coverage read can predate a member's backfill: its matched rows show it holds
+    consumer rows, and the cache keeps that. A member found holding none is read again
+    after a minute."""
+    puts: list[tuple[tuple[str, str], bool, float | None]] = []
+    put = cross_repo._COVERAGE.put
+
+    def recorded(key: tuple[str, str], value: bool, **kw: Any) -> None:
+        puts.append((key, value, kw.get("ttl_s")))
+        put(key, value, **kw)
+
+    monkeypatch.setattr(cross_repo._COVERAGE, "put", recorded)
+    repo = _orders_repo(matched=[_site("web", "src/orders.ts", 12)], present=set())
+    block, _ = await _merged(repo, [API, "web", "mobile"], [GET_ORDER])
+    assert block is not None and block.per_member == {"web": 1, "mobile": 0}
+    assert block.causes == ["contract_match", "deployment_unknown", "calls_not_extracted:mobile"]
+    assert "web" not in block.note
+    assert puts == [
+        ((ORG, "web"), False, cross_repo._UNCOVERED_TTL_S),
+        ((ORG, "mobile"), False, cross_repo._UNCOVERED_TTL_S),
+        ((ORG, "web"), True, None),
+    ]
+    assert cross_repo._COVERAGE.get((ORG, "web")) is True
 
 
 async def test_a_target_with_no_contract_key_says_so_and_leaves_the_answer_exact() -> None:
@@ -692,7 +792,7 @@ async def test_without_a_group_the_answer_names_the_group_that_holds_the_namespa
 async def test_one_group_holding_the_namespace_is_named_in_the_next_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cross_repo.groups, "holding", _holding(["orders"]))
+    monkeypatch.setattr(cross_repo.groups, "org_groups", _org_groups(GROUPS[0]))
     block, env = await _merged(_orders_repo(), [], [GET_ORDER])
     assert block is not None and block.causes == ["cross_repo_not_searched:orders"]
     assert block.note == (
@@ -717,6 +817,23 @@ async def test_no_group_holding_the_namespace_reads_no_facet() -> None:
     repo = _orders_repo()
     block, env = await _merged(repo, [], [GET_ORDER], ns="lonely")
     assert block is None and repo.calls == [] and env.epistemic == "exact"
+
+
+async def test_a_group_with_no_other_indexed_repository_is_not_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call with such a group would search nothing: its other member is another
+    branch of the namespace's repository, or one no longer indexed."""
+    groups_of_ns = _org_groups(_record("forks", API, "orders-fork"), _record("old", API, "gone"))
+    monkeypatch.setattr(cross_repo.groups, "org_groups", groups_of_ns)
+    repo = _orders_repo()
+    block, env = await _merged(repo, [], [GET_ORDER])
+    assert block is None and repo.calls == [] and env.epistemic == "exact"
+    # beside a group that has one, only that group is named
+    both = _org_groups(_record("forks", API, "orders-fork"), _record("orders", API, "web"))
+    monkeypatch.setattr(cross_repo.groups, "org_groups", both)
+    block, _ = await _merged(repo, [], [GET_ORDER])
+    assert block is not None and block.causes == ["cross_repo_not_searched:orders"]
 
 
 async def test_a_target_without_keys_is_not_a_missed_search() -> None:
@@ -749,11 +866,13 @@ async def test_no_targets_and_no_group_start_nothing() -> None:
     assert block is None and repo.calls == []
 
 
-def _holding(names: list[str]) -> Any:
-    async def holding(org: str, ns: str) -> list[str]:
-        return names
+def _org_groups(*records: GroupRecord) -> Any:
+    """The org's groups, in name order, as `groups.org_groups` answers them."""
 
-    return holding
+    async def org_groups(org: str) -> tuple[GroupRecord, ...]:
+        return records
+
+    return org_groups
 
 
 # ---- side_for: refusals and authorization ---------------------------------------------
@@ -854,7 +973,7 @@ def test_callers_reads_the_candidate_sites_while_the_leg_runs(
     read answers before its deadline."""
     read = asyncio.Event()
 
-    async def leg(*a: Any) -> CrossRepoBlock:
+    async def leg(*a: Any, **kw: Any) -> CrossRepoBlock:
         await read.wait()
         return CrossRepoBlock(rows=[], per_member={"web": 0}, truncated=False, causes=[], keys=1)
 
@@ -883,7 +1002,7 @@ def test_callers_answers_when_the_leg_fails() -> None:
 def test_callers_without_a_group_names_the_groups_not_searched_and_drops_an_empty_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cross_repo.groups, "holding", _holding(["orders"]))
+    monkeypatch.setattr(cross_repo.groups, "org_groups", _org_groups(GROUPS[0]))
     repo = _CallersRepo(facets=[_route("app/orders.py", 9, "GET /v1/orders/{order_id}")])
     out, _, (trace,) = _callers(repo)
     assert out.causes[-1] == "cross_repo_not_searched:orders"
@@ -899,7 +1018,7 @@ def test_impact_keeps_the_contract_cause_past_the_exact_verdict_reset(
 ) -> None:
     from server.code.app.symbol import impact as impact_mod
 
-    async def leg(*a: Any) -> CrossRepoBlock:
+    async def leg(*a: Any, **kw: Any) -> CrossRepoBlock:
         return CrossRepoBlock(
             rows=[],
             per_member={"web": 0},
@@ -945,7 +1064,9 @@ def test_the_review_briefs_impact_read_names_no_group_it_did_not_search(
 
     checked: list[str] = []
 
-    async def not_searched(repo: Any, org: str, ns: str, targets: Any) -> CrossRepoBlock:
+    async def not_searched(
+        repo: Any, org: str, ns: str, targets: Any, searchable: Any
+    ) -> CrossRepoBlock:
         checked.append(ns)
         return CrossRepoBlock(
             rows=[],

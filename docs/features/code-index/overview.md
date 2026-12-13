@@ -373,7 +373,7 @@ generated from the same schemas.
   from a target with a contract key (an HTTP route it serves, an IDL type or method it
   defines, a published package it is in), which makes the answer `lower_bound` even when
   the conditions above hold: given `repo_group`, the causes end with `contract_match`;
-  without it, in a namespace a group holds, they end with
+  without it, in a namespace a group holds beside another repository, they end with
   `cross_repo_not_searched:<group>`
   ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
   History answers are always `lower_bound`. No static index sees dispatch through

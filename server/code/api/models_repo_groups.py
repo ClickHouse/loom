@@ -141,7 +141,8 @@ class CrossRepoBlock(BaseModel):
     rows: list[CrossRepoRow]
     # The rows shown per other member, 0 included.
     per_member: dict[str, int]
-    # A member had more sites than shown, or the 50-row cap cut the list.
+    # A cap cut the lookup: a member had more sites than shown, the 50-row cap cut the
+    # list, or past 40 targets, 40 changed IDL files or 400 keys some were not keyed.
     truncated: bool
     epistemic: Literal["lower_bound"] = "lower_bound"
     # contract_match (rows matched), deployment_unknown (gateways and rewrites are not

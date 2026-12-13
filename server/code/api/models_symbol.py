@@ -658,8 +658,8 @@ class CodeCallersOutput(_LessonsOut):
     # in such a file; for callers, any file the namespace holds marked skipped),
     # truncated (the walk stopped short of the graph), contract_match (`repo_group` was
     # given and the seed carries a contract: callers in other repositories may exist),
-    # cross_repo_not_searched:<group> (a group holds the namespace and the seed carries a
-    # contract; call again with repo_group)}.
+    # cross_repo_not_searched:<group> (a group holds the namespace beside another
+    # repository and the seed carries a contract; call again with repo_group)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)
@@ -671,9 +671,10 @@ class CodeCallersOutput(_LessonsOut):
     # `epistemic` is always lower_bound while the edges block keeps its own label above.
     candidate_sites: CodeCandidateSitesWire | None = None
     # With `repo_group`: callers in the group's other members through HTTP routes, IDL and
-    # published packages. Without it, when a group holds the namespace and the seed
-    # carries a contract: no rows, the `cross_repo_not_searched:<group>` cause and the
-    # call that searches it. Off the wire otherwise.
+    # published packages. Without it, when a group holds the namespace beside another
+    # repository and the seed carries a contract: no rows, the
+    # `cross_repo_not_searched:<group>` cause and the call that searches it. Off the wire
+    # otherwise.
     cross_repo: CrossRepoBlock | None = None
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
@@ -834,8 +835,9 @@ class CodeImpactOutput(_LessonsOut):
     # With `repo_group`: the sites in the group's other members that consume the seeds,
     # or the IDL messages, enums and services the change is inside, through HTTP routes,
     # IDL and published packages, as code.callers' `cross_repo`.
-    # Without it, when a group holds the namespace and a seed carries a contract: no rows
-    # and the `cross_repo_not_searched:<group>` cause. Off the wire otherwise.
+    # Without it, when a group holds the namespace beside another repository and a seed
+    # carries a contract: no rows and the `cross_repo_not_searched:<group>` cause. Off the
+    # wire otherwise.
     cross_repo: CrossRepoBlock | None = None
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}.
     # The true size of the radius when `truncated` says the rows are a page.

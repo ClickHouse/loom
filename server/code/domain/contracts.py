@@ -307,10 +307,11 @@ def target_keys_at(
 
 def capped_keys(
     routes: Iterable[str], idl: Iterable[str], packages: Iterable[str]
-) -> dict[str, Match]:
+) -> tuple[dict[str, Match], bool]:
     """Consumer key -> match, IDL first, then routes, then packages, a key keeping its
-    first match, cut at `MAX_TARGET_KEYS`. A definition has a few IDL names and a route
-    up to 40 spellings, so the cut takes routes and never a changed message."""
+    first match, at most `MAX_TARGET_KEYS`; and whether the cap left a key out. A
+    definition has a few IDL names, and a route its path's spellings for each of 2
+    methods (8 for `ANY`), tens of keys, so the cap cuts routes first."""
     keys: dict[str, Match] = {}
     ordered: tuple[tuple[Match, Iterable[str]], ...] = (
         (MATCH_IDL, idl),
@@ -319,10 +320,12 @@ def capped_keys(
     )
     for match, names in ordered:
         for name in names:
+            if name in keys:
+                continue
             if len(keys) >= MAX_TARGET_KEYS:
-                return keys
-            keys.setdefault(name, match)
-    return keys
+                return keys, True
+            keys[name] = match
+    return keys, False
 
 
 @dataclass(frozen=True)

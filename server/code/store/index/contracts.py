@@ -8,11 +8,11 @@ route facets (`http_route`, in `loom.code_test_facets`), definitions and publish
 packages, the match of their keys against other members' calls, references and imports,
 and the line text of the sites matched, read from `loom.code_chunks`.
 
-Every read of `loom.code_contract_facets` is FINAL with exact mode off: `facet_kind`,
-`name` and `path` are sort-key columns, so every version of a key, the tombstone
-included, carries the same values, and a granule a skip index passes over holds no
-version of a key the read returns (the argument `GREP_FINAL_SETTINGS` makes for
-`code_chunks`)."""
+Every FINAL read of `loom.code_contract_facets` runs with exact mode off (`_EXACT_OFF`):
+`facet_kind`, `name` and `path` are sort-key columns, so every version of a key, the
+tombstone included, carries the same values, and a granule a skip index passes over
+holds no version of a key the read returns (the argument `GREP_FINAL_SETTINGS` makes for
+`code_chunks`). `consumer_kinds_present` reads existence alone, without FINAL."""
 
 from __future__ import annotations
 
@@ -65,13 +65,13 @@ class ContractsMixin(CodeRepoBase):
         out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
         for batch in _batched(sorted(out), 100):
             rows = await self._ch.query_all(
-                """
+                f"""
                 SELECT org, namespace, facet_kind, name, path, ordinal, line, confidence,
                        indexed_commit, tombstoned_at, created_at, version
                 FROM loom.code_contract_facets FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                SETTINGS use_skip_indexes_if_final_exact_mode = 0
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
+                {_EXACT_OFF}
                 """,
                 {"org": org, "ns": ns, "paths": batch},
             )
@@ -86,20 +86,20 @@ class ContractsMixin(CodeRepoBase):
         writes its contract rows before its file row, so its young rows are kept. One
         statement for the namespace; the live paths are one key range of `code_files`."""
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT path
             FROM loom.code_contract_facets FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL
               AND path NOT IN (
                   SELECT path FROM loom.code_files FINAL
-                  WHERE org = {org:String} AND namespace = {ns:String}
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
                     AND tombstoned_at IS NULL
               )
             GROUP BY path
-            HAVING max(created_at) < now() - toIntervalSecond({grace_s:UInt32})
+            HAVING max(created_at) < now() - toIntervalSecond({{grace_s:UInt32}})
             ORDER BY path
-            SETTINGS use_skip_indexes_if_final_exact_mode = 0
+            {_EXACT_OFF}
             """,
             {"org": org, "ns": ns, "grace_s": grace_s},
         )

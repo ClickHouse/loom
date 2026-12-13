@@ -746,9 +746,9 @@ on the answer ([overview.md](overview.md#reading-an-answer)).
 sites in the group's other repositories that reach the target through an HTTP route it
 serves, an IDL message or service it defines, or a package it is published in. The rows
 are a lower bound, and so is the answer that carries one. Without `repo_group`, a target
-with such a contract in a namespace a group holds says which group was not searched
-(`cross_repo_not_searched:<group>`). The rows, causes and limits are in
-[repository groups](repository-groups.md#callers-in-other-repositories).
+with such a contract, in a namespace a group holds beside another repository, says which
+group was not searched (`cross_repo_not_searched:<group>`). The rows, causes and limits
+are in [repository groups](repository-groups.md#callers-in-other-repositories).
 
 On the Python parser tier, `edge_kinds: ["reads"]` can follow member access
 through a top-level function's typed parameter or an imported value with a
