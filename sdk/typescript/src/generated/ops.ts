@@ -1291,7 +1291,7 @@ export interface CodeHookEventsInput {
   consumer?: string;
   /** The client's session id; required. */
   session_id: string;
-  /** The hook client id; a value that names no hook client is stored as unknown. */
+  /** The hook client id, in any letter case; a value that names no hook client lets the X-Loom-Client header decide, and the row stores unknown when neither does. */
   client?: string;
   /** The plugin or bundle version that wrote the events. */
   hook_version?: string;

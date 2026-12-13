@@ -58,12 +58,6 @@ def test_the_decisions_and_follows_are_the_table_s_enum_in_order() -> None:
     assert _enum("follow") == [(name, n) for n, name in enumerate(hook_events.FOLLOWS)]
 
 
-def test_the_event_model_takes_exactly_the_closed_values() -> None:
-    fields = hook_events.CodeHookEvent.model_fields
-    assert fields["decision"].annotation.__args__ == hook_events.DECISIONS  # type: ignore[union-attr]
-    assert fields["follow"].annotation.__args__ == hook_events.FOLLOWS  # type: ignore[union-attr]
-
-
 def test_the_agent_use_page_lists_every_event_field_and_reason() -> None:
     """The `events` description points at the page, so it names every field and, per
     decision, exactly the reasons it takes."""

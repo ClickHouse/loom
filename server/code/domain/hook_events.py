@@ -8,7 +8,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -20,7 +20,8 @@ TOOL_RE = (
     r"|read_file|grep_search|[A-Za-z_]{1,32})$"
 )
 # In the order of the table's Enum8 values.
-DECISIONS: tuple[str, ...] = ("answered", "ran_locally", "no_full_answer", "observed")
+Decision = Literal["answered", "ran_locally", "no_full_answer", "observed"]
+DECISIONS: tuple[str, ...] = get_args(Decision)
 RAN_LOCALLY_REASONS: frozenset[str] = frozenset(
     {
         "modified",
@@ -60,9 +61,10 @@ REASONS_BY_DECISION: dict[str, frozenset[str]] = {
 }
 # In the order of the table's Enum8 values: for a hook answer the precedence of its
 # follow-ups; fell_back follows an MCP answer only.
-FOLLOWS: tuple[str, ...] = ("none", "followed", "worked_around", "re_ran", "fell_back")
-# Why the server stored a posted event as nothing: `log_off` is the handler's, the rest
-# are `validate_batch`'s.
+Follow = Literal["none", "followed", "worked_around", "re_ran", "fell_back"]
+FOLLOWS: tuple[str, ...] = get_args(Follow)
+# Why a posted event was not stored: `log_off` is the handler's, the rest are
+# `validate_batch`'s.
 DROPPED_REASONS: tuple[str, ...] = (
     "invalid",
     "stale_ts",
@@ -103,7 +105,7 @@ class CodeHookEvent(BaseModel):
     pattern: str = Field(
         "", max_length=256, description="A search pattern after the hook's secret redaction."
     )
-    decision: Literal["answered", "ran_locally", "no_full_answer", "observed"]
+    decision: Decision
     reason: str = Field(
         "",
         max_length=48,
@@ -132,7 +134,7 @@ class CodeHookEvent(BaseModel):
     follows_trace: str = Field(
         "", max_length=64, description="trace_run_id of the MCP answer this call follows up."
     )
-    follow: Literal["none", "followed", "worked_around", "re_ran", "fell_back"] = "none"
+    follow: Follow = "none"
     trace_run_id: str = Field(
         "", max_length=64, description="The answer op's trace id, for an answered call."
     )

@@ -948,7 +948,7 @@ Record what a code hook decided about the local reads and searches of one sessio
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `session_id` | `str` | required | The client's session id; required. |
-| `client` | `str` | `'unknown'` | The hook client id; a value that names no hook client is stored as unknown. |
+| `client` | `str` | `'unknown'` | The hook client id, in any letter case; a value that names no hook client lets the X-Loom-Client header decide, and the row stores unknown when neither does. |
 | `hook_version` | `str` | `''` | The plugin or bundle version that wrote the events. |
 | `events` | `list[dict[str, Any]]` | required | Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. |
 

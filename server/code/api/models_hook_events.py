@@ -22,7 +22,10 @@ class CodeHookEventsInput(_CodeIdentity):
     client: str = Field(
         "unknown",
         max_length=32,
-        description="The hook client id; a value that names no hook client is stored as unknown.",
+        description=(
+            "The hook client id, in any letter case; a value that names no hook client lets "
+            "the X-Loom-Client header decide, and the row stores unknown when neither does."
+        ),
     )
     hook_version: str = Field(
         "", max_length=32, description="The plugin or bundle version that wrote the events."
