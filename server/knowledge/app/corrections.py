@@ -23,7 +23,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -327,6 +327,40 @@ async def newest_attempt(
     and takes no claim, so what it answers may be replaced by the time it is used."""
     base = rules.base_id(org, namespace, opener, inputs)
     return await corrections_store.newest_attempt(org, namespace, *rules.attempt_range(base))
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionLink:
+    """What a row that lists a report says of the newest correction on it: the
+    correction's id, where it stands and who opened it, each as stored. No word of a
+    report, a fact or a plan."""
+
+    correction_id: str
+    state: str
+    result: str
+    plan_state: str
+    opened_by: str
+
+
+async def newest_for_reports(
+    org: str, namespace: str, report_ids: Sequence[str]
+) -> dict[str, CorrectionLink]:
+    """The correction that changed last among those that name each of `report_ids`, by
+    report id, whoever opened it; a report no correction names has no entry. It
+    authorizes nobody: the caller has authorized its own caller as an admin of the
+    `(org, namespace)` it passes, who reads every correction of the namespace. A failed
+    read raises, so a caller never shows an unread report as one with no correction."""
+    rows = await corrections_store.newest_by_reports(org, namespace, report_ids)
+    return {
+        str(r["report_id"]): CorrectionLink(
+            correction_id=str(r["correction_id"]),
+            state=str(r["state"]),
+            result=str(r["result"]),
+            plan_state=str(r["plan_state"]),
+            opened_by=str(r["opened_by"]),
+        )
+        for r in rows
+    }
 
 
 async def read_correction(
