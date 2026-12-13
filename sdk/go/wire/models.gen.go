@@ -3979,6 +3979,7 @@ type ConversationDeleteOutput struct {
 type ConversationEntry struct {
 	MsgID     string                     `json:"msg_id"`
 	Agent     *string                    `json:"agent,omitempty"`
+	By        *string                    `json:"by,omitempty"`
 	Role      string                     `json:"role"`
 	Content   string                     `json:"content"`
 	Reasoning string                     `json:"reasoning"`
