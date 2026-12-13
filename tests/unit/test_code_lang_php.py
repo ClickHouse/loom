@@ -146,6 +146,15 @@ def test_methods_constructor_and_bodyless_members() -> None:
     assert len({s.id for s in pf.symbols}) == len(pf.symbols)
 
 
+def test_a_signature_is_cut_and_a_function_in_a_default_value_has_its_own() -> None:
+    src = b"<?php\nfunction a($f = function () { function b(int $y) {} }, $z = '%s') {}\n" % (
+        b"z" * 2000
+    )
+    a, b = parse_php("lib/a.php", src).symbols
+    assert (b.qualified_name, b.signature) == ("lib.a::b", "(int $y)")
+    assert a.signature == "($f = function () { function b(int $y) {} }, $z = '".ljust(300, "z")
+
+
 def test_doc_comment_return_type_and_attribute_lines() -> None:
     pf = _parse("app/Models/Order.php", ORDER)
     by_name = {s.name: s for s in pf.symbols}
@@ -267,11 +276,14 @@ def test_a_bare_call_binds_a_free_function_and_a_receiver_call_a_method() -> Non
     }
 
 
-def test_a_function_declared_in_a_function_body_is_a_free_function() -> None:
+def test_a_function_or_type_declared_in_a_function_body_is_named_at_the_file_top() -> None:
+    # PHP declares both globally; a class declared in an anonymous class's method too
     pf = parse_php(
         "lib/a.php",
         b"<?php\nfunction outer() {\n    function inner() { return 1; }\n    return inner();\n}\n"
-        b"class K { function m() { function deep() {} return deep(); } }\n",
+        b"class K { function m() { function deep() {} return deep(); } }\n"
+        b"function boot() { class Installer { function run() {} } }\n"
+        b"class P { public $x = new class { function m() { interface Hook {} } }; }\n",
     )
     assert [s.qualified_name for s in pf.symbols] == [
         "lib.a::outer",
@@ -279,6 +291,11 @@ def test_a_function_declared_in_a_function_body_is_a_free_function() -> None:
         "lib.a::K",
         "lib.a::K::m",
         "lib.a::deep",
+        "lib.a::boot",
+        "lib.a::Installer",
+        "lib.a::Installer::run",
+        "lib.a::P",
+        "lib.a::Hook",
     ]
     assert edge_rows(lane_edges(lang_php, pf)) == {
         ("calls", "lib.a::outer", "lib.a::inner", 1.0),
@@ -523,6 +540,10 @@ def test_require_once_beside_the_file_resolves() -> None:
     assert _resolved("public/index.php", src, paths) == ["lib/helpers.php", "public/config.php"]
     # a path that leaves the repository names nothing
     assert resolve_imports("index.php", ["./../outside.php"], {"outside.php"}) == []
+    # `dirname( __FILE__ )` spaced out is the file's directory; an include on the left of
+    # `.` is not, and names its own path only
+    spaced = b"<?php\nrequire dirname( __FILE__ ) . '/a.php';\nrequire (require 'b.php') . '/c';\n"
+    assert parse_php("public/index.php", spaced).includes == ["./a.php", "b.php"]
 
 
 def test_a_bare_path_resolves_under_the_ancestors_and_a_dot_path_beside_the_file() -> None:

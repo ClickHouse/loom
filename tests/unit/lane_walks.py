@@ -376,6 +376,17 @@ def _numbered(unit: str) -> Callable[[int], str]:
     return lambda n: "".join(unit.format(i) for i in range(n // len(unit)))
 
 
+def _php_nested(head: str, tail: str, mid: str = "") -> Callable[[int], str]:
+    """About n characters of one PHP statement: `head` k times, `mid`, then `tail` k times,
+    each copy of `head` opening inside the one before and each `tail` closing one."""
+
+    def text(n: int) -> str:
+        k = n // (len(head) + len(tail))
+        return f"<?php {head * k}{mid}{tail * k};\n"
+
+    return text
+
+
 def _where(n: int) -> str:
     return "[tool.setuptools.packages.find]\nwhere = [" + _numbered('"a{}",')(n) + "]\n"
 
@@ -484,6 +495,22 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
         "php-deep-group-uses",
         _php_deep_uses,
         lambda n: "<?php use " + "A\\" * 15 + "{" + _numbered("B{},")(n // 2) + "C};\n",
+    ),
+    # a construct holds the ones nested in it, so each reads a bounded part of its own text:
+    # an include's operand, a parameter list's default values, a qualified name's enclosing
+    # definitions (a class declared in a method, or in an anonymous class's method, where a
+    # long class name makes the growth show at N)
+    ("php-nested-require-concat", _php_parse, _php_nested("require (", ") . 'a'", "'x'")),
+    (
+        "php-nested-default-functions",
+        _php_parse,
+        _php_nested("function a($x = function () { ", "}) {}"),
+    ),
+    ("php-class-in-method", _php_parse, _php_nested("class C { function m() { ", "}}")),
+    (
+        "php-class-in-anonymous-member",
+        _php_parse,
+        _php_nested("class " + "C" * 16 + "{public $x=new class{function m(){", "}};}"),
     ),
     ("go-imports", _wanted("go"), _numbered("m/p{}\n")),
     ("proto-imports", _wanted("proto"), _numbered("p{}.proto\n")),

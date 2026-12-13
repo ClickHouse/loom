@@ -195,8 +195,9 @@ LANES: tuple[Lane, ...] = (
         "class it names is not read, as a receiver's type is not, so a facade call such as "
         "`Auth::user()` binds the repository's only `user()` method; a `use` resolves by "
         "guessing PSR-4's path, without the autoload map, so a class from a package the "
-        "repository does not hold resolves to nothing, unless a file named after the end of "
-        "its name is in the importing file's directory or an ancestor; the Laravel route "
+        "repository does not hold resolves to nothing, unless a file at the end of its path "
+        "(`Eloquent/Model.php` or `Model.php` for `Illuminate\\Database\\Eloquent\\Model`) is "
+        "under the importing file's directory, an ancestor or the root; the Laravel route "
         "registrations and Symfony route attributes derive no facet",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),

@@ -5,7 +5,8 @@ Chunks and edges come from `lane_units`, not the stamped chunker and edge walker
 lane moves no stamp: a namespace gains its PHP rows by `loom code backfill --languages
 php --embed`. The grammar is the HTML-aware one: the text around `<?php` blocks is read as
 no code, and lines keep their place in the file. A namespace does not enter a qualified
-name, which the file's dotted scope already keeps apart from another file's. A name a `use …
+name, which the file's dotted scope already keeps apart from another file's, nor does a
+function body around a type or a function: PHP declares those globally. A name a `use …
 as` declares binds the name it imports. PHP resolves function and class names whatever their
 case; the lane binds them as written.
 """
@@ -21,6 +22,7 @@ from typing import Any
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lane_tree import (
     KIND_FUNCTION,
+    MAX_SIGNATURE,
     SITE_BARE,
     SITE_CALL,
     SITE_HERITAGE,
@@ -92,6 +94,14 @@ _RECEIVER_NOISE: frozenset[str] = frozenset(
 _OWN_CLASS = frozenset({"static", "self", "parent"})
 # a path joined to one of these is relative to the file's own directory
 _FILE_DIRS = frozenset({"__DIR__", "dirname(__FILE__)"})
+# an include's left operand holds the includes nested in it (`require (require 'x') . 'a'`),
+# so it is read for `_FILE_DIRS` only up to a width past `dirname( __FILE__ )`
+# not a setting: it bounds what a crafted file costs
+_MAX_FILE_DIR_BYTES = 64
+# a parameter list holds the functions declared in its default values, so a signature reads
+# its first bytes only: `MAX_SIGNATURE` characters and the whitespace `squash` drops
+# not a setting: it bounds what a crafted file costs, and changing it changes stored ids
+_MAX_PARAMS_BYTES = 4 * MAX_SIGNATURE
 # a group repeats its prefix in every name it holds, so a long prefix is copied once per name
 # not a setting: it bounds what a crafted file costs, and changing it changes the stored rows
 _MAX_USE_CHARS = 256
@@ -208,8 +218,11 @@ class _PhpWalk(LaneWalk):
         if name is None:
             return None
         type_name = self.text(name)
+        # PHP declares a named type globally wherever it is written, a function's body or
+        # an anonymous class's method included: no enclosing name enters its own
+        top = Frame((), frame.owner, frame.locals)
         sig = f"{kind} {type_name}"
-        return self.declare(node, type_name, kind, frame, signature=sig, doc=self.doc_above())
+        return self.declare(node, type_name, kind, top, signature=sig, doc=self.doc_above())
 
     def _function(self, node: Any, frame: Frame) -> Frame | None:
         name = node.child_by_field_name("name")
@@ -225,11 +238,19 @@ class _PhpWalk(LaneWalk):
             self.text(name),
             KIND_FUNCTION,
             frame,
-            signature=squash(self.text(params)) if params is not None else "",
+            signature=self._signature(params),
             has_body=node.child_by_field_name("body") is not None,
             return_type=squash(self.text(returns)) if returns is not None else "",
             doc=self.doc_above(),
         )
+
+    def _signature(self, params: Any) -> str:
+        """A parameter list's text, whitespace collapsed, read from its first
+        `_MAX_PARAMS_BYTES` bytes: `declare` keeps `MAX_SIGNATURE` characters of it."""
+        if params is None:
+            return ""
+        end = min(params.end_byte, params.start_byte + _MAX_PARAMS_BYTES)
+        return squash(self.source[params.start_byte : end].decode("utf-8", "replace"))
 
     def _named(self, ref: Any, aliases: dict[str, str]) -> tuple[Any, str]:
         """The name node a class or function reference ends in, and the name it binds: an
@@ -294,7 +315,8 @@ class _PhpWalk(LaneWalk):
 
     def _include_spec(self, arg: Any) -> str:
         """The path a `require` or `include` names: a literal as written, or a literal
-        joined to `__DIR__` as a path beside the file (`./…`); '' for anything else."""
+        joined to `__DIR__` as a path beside the file (`./…`); '' for anything else. A left
+        operand longer than `_MAX_FILE_DIR_BYTES` names neither and is not read."""
         while arg is not None and arg.type == "parenthesized_expression":
             arg = arg.named_children[0] if arg.named_children else None
         if arg is None:
@@ -305,7 +327,11 @@ class _PhpWalk(LaneWalk):
             # repository file
             return "" if path.startswith("\\") else path
         left = arg.child_by_field_name("left")
-        if left is None or "".join(self.text(left).split()) not in _FILE_DIRS:
+        if (
+            left is None
+            or left.end_byte - left.start_byte > _MAX_FILE_DIR_BYTES
+            or "".join(self.text(left).split()) not in _FILE_DIRS
+        ):
             return ""
         tail = self._literal(arg.child_by_field_name("right"))
         return f"./{tail.lstrip('/')}" if tail else ""
@@ -380,10 +406,10 @@ def wanted_paths(from_path: str, specs: list[str]) -> list[str]:
 def resolve_imports(from_path: str, specs: list[str], present: set[str]) -> list[str]:
     """One indexed file per specifier: the first candidate `present` holds other than the
     file itself. A class from a package the namespace does not index resolves to nothing,
-    unless a file named after the end of its name (`Model.php` for
-    `Illuminate\\Database\\Eloquent\\Model`) is in the file's directory or an ancestor.
-    The specifiers try `_MAX_FILE_CANDIDATES` paths in all, in order; the ones left when
-    they run out resolve to nothing."""
+    unless a file at the end of its path (`Eloquent/Model.php` or `Model.php` for
+    `Illuminate\\Database\\Eloquent\\Model`) is under the file's directory, an ancestor or
+    the root. The specifiers try `_MAX_FILE_CANDIDATES` paths in all, in order; the ones
+    left when they run out resolve to nothing."""
     out: dict[str, None] = {}
     left = _MAX_FILE_CANDIDATES
     for spec in specs:
