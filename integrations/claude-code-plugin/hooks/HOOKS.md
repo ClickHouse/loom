@@ -2621,8 +2621,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   `poetry run` or `python -m`), with the `cd`, `export` and `source` parts
   right before it, so an edit that leads a long command is left out, cut at
   220 characters, the summary at 160, then, when the summary reports a
-  failure or an error, the last three lines at most of the output that name
-  what failed (pytest's `FAILED` and `ERROR` lines, unittest's `FAIL:` and
+  failure or an error, the last three lines at most of the output's last
+  4,000 characters that name what failed (pytest's `FAILED` and `ERROR` lines, unittest's `FAIL:` and
   `ERROR:` headers, mypy's `path:line: error:` lines, else pytest's `E`
   lines), each cut at 120 and added while the command, the summary and
   these lines together stay within 386 characters, with
@@ -2677,7 +2677,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
 - **loom-session-brief.** Reads the transcript from its byte cursor (the
   window's first 2 MB and last 6 MB when larger), turns it into typed events
   (asks, replies, edits, commands, errors, reads, todos, checks with the
-  output lines that name what failed, printed PR and commit identifiers) and posts them to session.brief_save through the flusher; the
+  output lines that name what failed, printed PR and commit identifiers) and
+  posts them to session.brief_save through the flusher; the
   server revises auto/<project>/<branch>. The cursor moves before the post
   and the flusher restores it if the save fails. A first save needs a user
   ask plus an edit or a dozen events. Recording off skips the window, and so

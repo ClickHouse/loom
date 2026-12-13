@@ -356,12 +356,12 @@ test("the last check is the session's last recognised run, passed or failed", ()
   // A run that passed appends no line: another tool's `ERROR:` is not the check's.
   const noisy = runs([
     "pip install -e . -q && pytest -q",
-    "ERROR: pip's dependency resolver does not take this into account\n12 passed in 3.40s\n",
+    "ERROR retry 1 of 3 for tests/test_a.py\nE   assert 1 == 2\n12 passed in 3.40s\n",
   ]);
   assert.equal(lastCheck(noisy), "pip install -e . -q && pytest -q — 12 passed in 3.40s");
   const expected = runs([
     "pip install -e . -q && pytest -q",
-    "ERROR: pip's dependency resolver does not take this into account\n12 passed, 1 xfailed in 3.40s\n",
+    "ERROR retry 1 of 3 for tests/test_a.py\nE   assert 1 == 2\n12 passed, 1 xfailed in 3.40s\n",
   ]);
   assert.equal(lastCheck(expected), "pip install -e . -q && pytest -q — 12 passed, 1 xfailed in 3.40s");
   // A failing run names its tests, not another tool's `ERROR:` line.
@@ -432,6 +432,15 @@ test("the last check is the session's last recognised run, passed or failed", ()
   const split = lastCheck(runs([`${patch}\nPGPASSWORD='ab;cdefgh' pytest -q tests`, "2 passed in 0.19s\n"]));
   assert.ok(!split.includes("cdefgh") && split.includes("pytest -q tests — 2 passed in 0.19s"), split);
   // Output longer than the tail: the line the cut broke is no failing line.
+  const real =
+    "server/memory/app/last.py:3: error: Real  [assignment]\nFound 2 errors in 2 files (checked 9 source files)\n";
+  const pad = `${".".repeat(4000 - real.length - 35)}\n`;
+  const torn = `${"x".repeat(500)}\nserver/memory/app/module_0.py:12: error: Broken  [assignment]\n${pad}${real}`;
+  assert.equal(
+    lastCheck(runs(["mypy server", torn, true])),
+    "mypy server — Found 2 errors in 2 files (checked 9 source files); server/memory/app/last.py:3: error: Real [assignment]",
+  );
+  // The lines kept are the three nearest the summary.
   const many = Array.from(
     { length: 80 },
     (_, i) => `server/memory/app/module_${i}.py:12: error: Incompatible types  [assignment]\n`,

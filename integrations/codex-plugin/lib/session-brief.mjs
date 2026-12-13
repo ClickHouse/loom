@@ -106,13 +106,19 @@ const CHECKER = /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d
 const PART_END = /\n|;|&&|\|\|/g;
 const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
 const COMMAND_MAX = 220;
+const TAIL = 4000; // the output's end the summary and the failing lines are read from
 const NOTE_MAX = 400; // the server cuts a brief note at this length
 
 // A session that edits and tests in one command leads it with the edit, and
 // the cut then hides the run: a command too long for the note is shown from
 // its first part that names a runner or starts a checker, with the `cd`,
 // `export` and `source` parts right before it. A command that fits is whole.
-// ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or not; a script line or a part that only names a runner begins the check early, and a long command that leads with a checker CHECKER does not know is shown from its runner. The text is cut at 220 characters either way.
+// ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or
+// not, since a heredoc body's apostrophe would open a quote that hides the
+// run. So a script line or a part that only names a runner begins the check
+// early, a wrapper around a quoted run (`sh -c '...'`) is left out, and a
+// long command that leads with a checker CHECKER does not know is shown from
+// its runner. The text is cut at 220 characters either way.
 function runnerPart(command) {
   if (command.length <= COMMAND_MAX) return command;
   const text = command.replace(/\\\n/g, " "); // a backslash at a line's end joins the next line
@@ -132,7 +138,7 @@ function recordVerification(call, text, ts, ref, out) {
   // over the first's failure. Read before any redaction, which can take a
   // summary line with the secret before it.
   const split = (tail) => tail.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
-  const end = text.slice(-4000);
+  const end = text.slice(-TAIL);
   const summary = [...split(end).filter((line) => CHECK_SUMMARY.test(line)), ...(end.match(UNITTEST) || [])].join("; ");
   if (!summary) return;
   // The command is redacted whole, then cut: a part of a secret is no secret to the patterns.
@@ -145,7 +151,7 @@ function recordVerification(call, text, ts, ref, out) {
   // summary, where a runner prints its own, from the output redacted before
   // its cut and its split, less the first, which the cut may have broken.
   if (/\b(?:failed|errors?)\b/i.test(summary)) {
-    const lines = split(redactTail(text, 4000, token).slice(-4000)).slice(text.length > 4000 ? 1 : 0);
+    const lines = split(redactTail(text, TAIL, token).slice(-TAIL)).slice(text.length > TAIL ? 1 : 0);
     const named = lines.filter((line) => FAILING.test(line));
     for (const line of (named.length ? named : lines.filter((line) => REASON.test(line))).slice(-3)) {
       const longer = `${note}; ${clip(line, 120)}`;
