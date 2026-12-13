@@ -837,6 +837,46 @@ def embedding_insert_settings(vector: list[float]) -> dict[str, Any]:
     return committed_insert_settings()
 
 
+async def tombstone_emptied_threads(
+    org: str,
+    namespace: str,
+    thread_ids: Collection[str],
+    *,
+    when: datetime,
+    ch: _CHClient | None = None,
+) -> None:
+    """Tombstone, with its title blanked, the metadata row of each of `thread_ids` that
+    holds no live turn of any agent: the titler wrote that title from the turns just
+    removed. A new ReplacingMergeTree(updated_at) version per row, not a mutation; an
+    equal `updated_at` keeps the later insert."""
+    if not thread_ids:
+        return
+    ch = ch or _default_client()
+    # Sequential: a title another replica wrote, and the turns' waited tombstones.
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT {_THREAD_COLUMNS} FROM loom.conversation_threads FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+              AND thread_id NOT IN (
+                  SELECT thread_id FROM loom.conversations
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+              )
+            """,
+            params={"org": org, "ns": namespace, "tids": sorted(thread_ids)},
+        )
+    if rows:
+        tombstones = [
+            {**r, "title": "", "updated_at": max(when, r["updated_at"]), "tombstoned_at": when}
+            for r in rows
+        ]
+        await ch.insert(
+            "loom.conversation_threads", tombstones, settings=committed_insert_settings()
+        )
+
+
 # One turn of a thread, however many agents logged it: its id and its content, since a
 # msg_id is unique per agent only and a client may number its own turns. The content hash
 # also orders two turns that share a millisecond and an id; the page cursor carries only

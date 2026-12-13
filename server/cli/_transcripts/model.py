@@ -7,12 +7,12 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from server.cli._transcripts.sqlite_read import StoreTooLarge
+from server.cli._transcripts.sqlite_read import StoreCopies, StoreTooLarge
 
 # Injected client wrapper blocks that may precede or wrap user prompts.
 _INJECTED_TAG_NAMES = (
@@ -69,6 +69,7 @@ class ScanContext:
     skipped: list[Skipped]
     say: Callable[[str], None]  # a stderr line ("copying …")
     show: Callable[[str], None] = _quiet  # the status line
+    copies: StoreCopies = field(default_factory=StoreCopies)  # the run closes them
 
 
 @dataclass(frozen=True)

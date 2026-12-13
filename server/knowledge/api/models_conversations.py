@@ -344,7 +344,8 @@ class ConversationUndoImportInput(BaseModel):
     """Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
 
     Only turns the caller wrote (its writer list) are touched; a turn someone saved stays.
-    The dedup key keeps tombstones, so importing the same turns again stores nothing."""
+    A thread left with no live turn loses its metadata row and title too. The dedup key
+    keeps tombstones, so importing the same turns again stores nothing."""
 
     org: str
     namespace: str

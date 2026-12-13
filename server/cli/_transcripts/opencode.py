@@ -251,7 +251,7 @@ def _databases(ctx: ScanContext, data: Path) -> list[Path]:
 
 def _db_sessions(ctx: ScanContext, db: Path) -> list[tuple[str, list[SessionInfo]]]:
     def read() -> list[tuple[str, list[tuple[Any, ...]]]]:
-        return read_store(db, _read_sessions, label=LABEL, say=ctx.say)
+        return read_store(db, _read_sessions, label=LABEL, say=ctx.say, copies=ctx.copies)
 
     got = guarded(ctx, db, LABEL, read)
     if got is None:
@@ -326,7 +326,7 @@ def turns(info: SessionInfo, ctx: ScanContext) -> list[SessionTurn]:
     def read(conn: sqlite3.Connection) -> tuple[str, list[Any], list[Any]]:
         return _read_turn_rows(conn, info.session_id)
 
-    return _db_turns(read_store(info.path, read, label=LABEL, say=ctx.say))
+    return _db_turns(read_store(info.path, read, label=LABEL, say=ctx.say, copies=ctx.copies))
 
 
 CLIENT_ID = "opencode"

@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from typing import Final, TextIO
 
@@ -34,9 +35,10 @@ from server.cli._ingest_http import (
 )
 from server.cli._ingest_off_record import (
     LedgerMark,
+    LedgerScope,
     OffView,
     kept_turns,
-    ledger_namespaces,
+    ledger_scope,
     off_view,
 )
 from server.cli._transcript_exports import (
@@ -67,7 +69,6 @@ from server.cli._transcripts.model import (
     session_sort_key,
     turn_msg_ids,
 )
-from server.cli.doctor_client import intended_namespace
 
 BATCH_RE: Final = re.compile(r"^imp_[0-9a-f]{16}$")
 # not a setting: a scan or check that ends sooner needs no status line
@@ -458,12 +459,13 @@ def ingest_jsonl_file(
     try:
         ledger = None
         if token:
-            claims = jwt_claims(token)
-            spaces = ledger_namespaces(
-                target.namespace, project=info.project, home=home, env=env, claims=claims
-            )
+            scope = ledger_scope(target.namespace, home=home, env=env, claims=jwt_claims(token))
             ledger = ledger_reader(
-                target.base, target.org, spaces, target.headers, on_wait=status.show_now
+                target.base,
+                target.org,
+                scope.namespaces(info.project),
+                target.headers,
+                on_wait=status.show_now,
             )
         view = off_view(info.session_id, home=home, tmp=Path(tempfile.gettempdir()), ledger=ledger)
     finally:
@@ -520,20 +522,23 @@ class _Run:
     def ledger_on(self) -> bool:
         return bool(self.target.token and self.target.namespace)
 
-    def ledger_for(self, info: SessionInfo) -> Callable[[str], LedgerMark | None] | None:
-        if not self.ledger_on:
-            return None
-        spaces = ledger_namespaces(
+    @cached_property
+    def ledgers(self) -> LedgerScope:
+        """Resolved once: the token's claims and the plugin's config file are read here."""
+        return ledger_scope(
             self.target.namespace,
-            project=info.project,
             home=self.home,
             env=self.env,
             claims=jwt_claims(self.target.token),
         )
+
+    def ledger_for(self, info: SessionInfo) -> Callable[[str], LedgerMark | None] | None:
+        if not self.ledger_on:
+            return None
         return ledger_reader(
             self.target.base,
             self.target.org,
-            spaces,
+            self.ledgers.namespaces(info.project),
             self.target.headers,
             on_wait=self.status.show_now,
         )
@@ -639,11 +644,9 @@ def _who(run: _Run) -> str:
 
 
 def _ledger_line(run: _Run) -> str:
-    ns = run.target.namespace
-    if run.env.get("LOOM_PROJECT_SCOPE", "").strip() == "namespace":
+    ns, plugin = run.target.namespace, run.ledgers.plugin
+    if not plugin:
         return f"off-the-record marks: run ledgers of {ns} and of each session's project namespace"
-    claims = jwt_claims(run.target.token)
-    plugin = intended_namespace(run.home, dict(run.env), claims)
     if plugin == ns:
         return f"off-the-record marks: run ledger of {ns}"
     return (
@@ -791,7 +794,8 @@ def run_sessions(
     """`--discover`, `--project`, `--client` or the current checkout: list what an
     import would send (the default), or import it with `--apply`."""
     token, source = resolve_token(_arg(args, "token"))  # type: ignore[arg-type]
-    if refused_for_agent(source):
+    # An agent gets no token: its dry run checks the local records only, as one without.
+    if not args.dry_run and refused_for_agent(source):
         return 2
     if not args.dry_run and not token:
         print(NO_TOKEN, file=sys.stderr)
@@ -805,6 +809,7 @@ def run_sessions(
     try:
         return _run_sessions(run, cwd)
     finally:
+        ctx.copies.close()
         status.clear()
         for skipped in ctx.skipped:
             print(f"skipped {skipped.path}: {skipped.reason}", file=sys.stderr)

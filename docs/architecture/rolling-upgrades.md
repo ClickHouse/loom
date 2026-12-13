@@ -4470,10 +4470,11 @@ full stop covers it.
      `conversation.undo_import`; an N-1 replica answers 404, and
      `loom ingest-transcript --undo` checks `ops.capabilities` first and asks the person
      to run it again when a call reaches N-1. Turns imported through any build carry
-     `metadata.import_batch` as given, so N undoes batches written through N-1. A
-     rollback leaves tombstoned turns tombstoned.
-     `tests/unit/test_conversation_undo_import.py` checks it; the mixed-version gate does
-     not check this rule.
+     `metadata.import_batch` as given, so N undoes batches written through N-1. An undo
+     that empties a thread writes a tombstoned version of its `loom.conversation_threads`
+     row, which N-1 reads as deleted too. A rollback leaves tombstoned turns and thread
+     rows tombstoned. `tests/unit/test_conversation_undo_import.py` checks it; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

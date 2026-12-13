@@ -4,7 +4,7 @@ A store the tool is using in WAL mode is read in place under one snapshot; a clo
 is opened `immutable`, which creates no side file, and the result is kept only when the
 file did not change during the read. A store held in a way SQLite cannot share (an
 exclusive WAL, a rollback journal mid-write) or that changed during the read is copied
-to a private temporary directory first, unless the copy would be too large.
+to a private temporary directory first, once per run, unless the copy would be too large.
 """
 
 from __future__ import annotations
@@ -13,13 +13,14 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 # not a setting: a copy of a larger store fills the temp disk; close the app instead
 _MAX_COPY_BYTES = 2 * 1024**3
 # not a setting: a store still changing after this many copies is being written
 _COPY_ATTEMPTS = 3
+_SIDE_SUFFIXES = ("-wal", "-journal")
 
 
 class StoreTooLarge(Exception):
@@ -54,7 +55,7 @@ def _fingerprint(path: Path) -> tuple[object, ...] | None:
 
 def _side_stats(path: Path) -> tuple[object, ...]:
     out: list[object] = [_fingerprint(path)]
-    for suffix in ("-wal", "-journal"):
+    for suffix in _SIDE_SUFFIXES:
         try:
             st = _side(path, suffix).stat()
             out.append((st.st_size, st.st_mtime_ns))
@@ -77,52 +78,101 @@ def _connect(path: Path, query: str) -> sqlite3.Connection:
     return conn
 
 
-def _copy_and_read[T](
-    path: Path, read: Callable[[sqlite3.Connection], T], *, label: str, say: Callable[[str], None]
-) -> T:
-    sides = [p for p in (_side(path, "-wal"), _side(path, "-journal")) if p.exists()]
-    size = sum(p.stat().st_size for p in (path, *sides) if p.exists())
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def _copy(path: Path, copy: Path, *, label: str, say: Callable[[str], None]) -> None:
+    """Copy the store and its WAL or journal to `copy`, again while the store changes
+    under the copy. Raises `StoreTooLarge` over the cap, or when every copy changed."""
+    size = sum(_size(p) for p in (path, *(_side(path, s) for s in _SIDE_SUFFIXES)))
     if size > _MAX_COPY_BYTES:
         raise StoreTooLarge(path, size)
     from server.cli._transcripts.model import format_bytes
 
     say(f"copying {path} ({format_bytes(size)}) to read it while {label} holds it")
-    with tempfile.TemporaryDirectory(prefix="loom-import-") as tmp:
-        copy = Path(tmp) / path.name
-        for _ in range(_COPY_ATTEMPTS):
-            before = _side_stats(path)
-            shutil.copyfile(path, copy)
-            for side in sides:
-                if side.exists():
-                    shutil.copyfile(side, _side(copy, side.name[len(path.name) :]))
-            if _side_stats(path) == before and before[0] is not None:
-                break
-        else:
-            raise StoreTooLarge(path, size)
+    for _ in range(_COPY_ATTEMPTS):
+        before = _side_stats(path)
+        shutil.copyfile(path, copy)
+        # The side files there are now, and no copy of one gone since an earlier attempt:
+        # SQLite would replay that stale WAL onto the newer main file.
+        for suffix in _SIDE_SUFFIXES:
+            _side(copy, suffix).unlink(missing_ok=True)
+            with suppress(FileNotFoundError):  # gone since `before`: the check below sees it
+                shutil.copyfile(_side(path, suffix), _side(copy, suffix))
+        if _side_stats(path) == before and before[0] is not None:
+            return
+    raise StoreTooLarge(path, size)
+
+
+class StoreCopies:
+    """The private copies of the stores a run could not read in place, one per store
+    until `close` deletes them: a run over many sessions of one store copies it once and
+    reads every session from that snapshot."""
+
+    def __init__(self) -> None:
+        self._tmp: tempfile.TemporaryDirectory[str] | None = None
+        self._by_store: dict[Path, Path] = {}
+
+    def copy_of(self, path: Path, *, label: str, say: Callable[[str], None]) -> Path:
+        """The copy of `path`, made on the first call. Raises `StoreTooLarge`."""
+        if (copy := self._by_store.get(path)) is not None:
+            return copy
+        if self._tmp is None:
+            self._tmp = tempfile.TemporaryDirectory(prefix="loom-import-")
+        # A folder per store: two stores of one name (a tool's per-workspace stores).
+        folder = Path(tempfile.mkdtemp(dir=self._tmp.name))
+        copy = folder / path.name
+        try:
+            _copy(path, copy, label=label, say=say)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)  # a failed copy keeps no disk
+            raise
+        self._by_store[path] = copy
+        return copy
+
+    def close(self) -> None:
+        self._by_store.clear()
+        if self._tmp is not None:
+            self._tmp.cleanup()
+            self._tmp = None
+
+
+def read_store[T](
+    path: Path,
+    read: Callable[[sqlite3.Connection], T],
+    *,
+    label: str,
+    say: Callable[[str], None],
+    copies: StoreCopies,
+) -> T:
+    """`read(conn)` on `path` without writing to it or beside it, else on its copy in
+    `copies`. `read` returns plain data, never a cursor: its result may be thrown away
+    and `read` run again on a copy. Raises `StoreTooLarge` when a needed copy is over the
+    cap."""
+
+    def from_copy() -> T:
+        copy = copies.copy_of(path, label=label, say=say)
         # A plain connection: SQLite replays the copied WAL or rolls back a hot journal.
         with closing(sqlite3.connect(copy, timeout=2.0)) as conn:
             conn.execute("PRAGMA query_only=1")
             return read(conn)
 
-
-def read_store[T](
-    path: Path, read: Callable[[sqlite3.Connection], T], *, label: str, say: Callable[[str], None]
-) -> T:
-    """`read(conn)` on `path` without writing to it or beside it. `read` returns plain
-    data, never a cursor: its result may be thrown away and `read` run again on a copy.
-    Raises `StoreTooLarge` when a needed copy is over the cap."""
     journal = _side(path, "-journal").exists()
     wal = _side(path, "-wal").exists()
     shm = _side(path, "-shm").exists()
     if journal or (wal and not shm):
-        return _copy_and_read(path, read, label=label, say=say)
+        return from_copy()
     if wal:
         # The app has the store open: a WAL snapshot keeps its writes out of the read,
         # and only the -shm reader marks change.
         try:
             conn = _connect(path, "?mode=ro")
         except sqlite3.DatabaseError:
-            return _copy_and_read(path, read, label=label, say=say)
+            return from_copy()
         with closing(conn):
             return read(conn)
     before = _fingerprint(path)
@@ -132,11 +182,11 @@ def read_store[T](
         with closing(_connect(path, "?mode=ro&immutable=1")) as conn:
             result = read(conn)
     except sqlite3.DatabaseError:
-        return _copy_and_read(path, read, label=label, say=say)
+        return from_copy()
     after = _fingerprint(path)
     if before is not None and before == after and not after[3] and not after[4]:
         return result
-    return _copy_and_read(path, read, label=label, say=say)
+    return from_copy()
 
 
 def tables(conn: sqlite3.Connection) -> set[str]:

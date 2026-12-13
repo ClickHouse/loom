@@ -719,8 +719,8 @@ async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
 ) -> None:
     """`conversation.undo_import` tombstones one batch's turns and their vectors, a page
     per call until `more` is false. The other batch's turns and a turn appended to a
-    shared thread read back with every field as before, and a re-import of an undone
-    turn answers `deleted`."""
+    shared thread read back with every field as before, a thread left with no turn is
+    gone with its title, and a re-import of an undone turn answers `deleted`."""
     from datetime import UTC, timedelta
 
     undone, kept = (f"imp_{uuid.uuid4().hex[:16]}" for _ in range(2))
@@ -752,6 +752,20 @@ async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
         {"thread_id": shared, "msg_id": "live-1", "role": "user", "content": "typed live"},
     )
     assert appended["stored"] is True
+
+    # The rows the titler writes for recent threads, titled from their opening turns.
+    for tid in (shared, only_undone):
+        ch_client.command(
+            "INSERT INTO loom.conversation_threads (org, namespace, agent, thread_id, title) "
+            "VALUES ({org:String}, {ns:String}, {agent:String}, {tid:String}, {title:String})",
+            parameters={
+                "org": agent.org,
+                "ns": agent.namespace,
+                "agent": agent.agent,
+                "tid": tid,
+                "title": f"title of {tid}",
+            },
+        )
 
     params = {"org": agent.org, "ns": agent.namespace, "tids": [shared, only_undone, only_kept]}
     scope = (
@@ -790,6 +804,8 @@ async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
     before_shared = [m for m in await messages(shared) if m["msg_id"] != "s-1"]
     before_kept = await messages(only_kept)
     assert len(before) == 3 and len(before_shared) == 2 and len(before_kept) == 1
+    titled = await agent.call("conversation.get", {"thread_id": only_undone})
+    assert (titled["found"], titled["title"]) == (True, f"title of {only_undone}")
     assert live() == everything and live_vectors() == everything
 
     async def undo(dry_run: bool) -> dict:
@@ -814,6 +830,10 @@ async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
     assert [m for m in await messages(shared) if m["msg_id"] != "s-1"] == before_shared
     assert await messages(only_kept) == before_kept
     assert [m["msg_id"] for m in await messages(shared)] == ["s-2", "live-1"]
+    emptied = await agent.call("conversation.get", {"thread_id": only_undone})
+    assert (emptied["found"], emptied["title"]) == (False, "")
+    kept_thread = await agent.call("conversation.get", {"thread_id": shared})
+    assert (kept_thread["found"], kept_thread["title"]) == (True, f"title of {shared}")
 
     again = await undo(dry_run=False)
     assert (again["turns_removed"], again["threads"], again["more"]) == (0, 0, False)

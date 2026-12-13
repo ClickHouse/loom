@@ -156,20 +156,30 @@ def kept_turns(turns: list[ExportTurn], view: OffView) -> tuple[list[ExportTurn]
     return kept, off
 
 
-def ledger_namespaces(
-    target: str, *, project: str, home: Path, env: Mapping[str, str], claims: Mapping[str, Any]
-) -> tuple[str, ...] | None:
-    """The import's target, then the namespace the plugin hooks record to when it differs
-    (`scopeFor` in the plugin's loom-client.mjs). None: the plugin names its namespace
-    after a project this session does not record."""
-    if env.get("LOOM_PROJECT_SCOPE", "").strip() == "namespace":
-        plugin = env.get("LOOM_PROJECT_NAME", "").strip() or (
-            checkout_root(Path(project)).name if project else ""
-        )
+@dataclass(frozen=True)
+class LedgerScope:
+    """The run ledgers an import reads, resolved once per command: its target, then the
+    namespace the plugin hooks record to when it differs (`scopeFor` in the plugin's
+    loom-client.mjs). `plugin` is "" when the plugin names that namespace after each
+    session's project (`LOOM_PROJECT_SCOPE=namespace` without `LOOM_PROJECT_NAME`)."""
+
+    target: str
+    plugin: str
+
+    def namespaces(self, project: str) -> tuple[str, ...] | None:
+        """The ledgers of a session of `project`. None: the plugin names its namespace
+        after a project this session does not record."""
+        plugin = self.plugin or (checkout_root(Path(project)).name if project else "")
         if not plugin:
             return None
-    else:
-        # LOOM_NAMESPACE, ~/.loom/config.json `namespace`, the token's first concrete
-        # namespace claim, else "coding".
-        plugin = intended_namespace(home, dict(env), dict(claims))
-    return (target,) if plugin == target else (target, plugin)
+        return (self.target,) if plugin == self.target else (self.target, plugin)
+
+
+def ledger_scope(
+    target: str, *, home: Path, env: Mapping[str, str], claims: Mapping[str, Any]
+) -> LedgerScope:
+    if env.get("LOOM_PROJECT_SCOPE", "").strip() == "namespace":
+        return LedgerScope(target, env.get("LOOM_PROJECT_NAME", "").strip())
+    # LOOM_NAMESPACE, ~/.loom/config.json `namespace`, the token's first concrete
+    # namespace claim, else "coding": never "".
+    return LedgerScope(target, intended_namespace(home, dict(env), dict(claims)))

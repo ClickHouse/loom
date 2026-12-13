@@ -1,7 +1,8 @@
 """`conversation.undo_import`: a call tombstones the next page of one import batch (the
 caller's live, unsaved turns of it, at most ten threads and one bound parameter of keys)
 under every page thread's lease, with the embeddings reconciled before and after its one
-waited mutation; a dry run counts the batch's distinct turns."""
+waited mutation, then the metadata row of each thread it emptied; a dry run counts the
+batch's distinct turns."""
 
 from __future__ import annotations
 
@@ -42,13 +43,16 @@ class Row:
 
 @dataclass
 class BatchCH:
-    """loom.conversations as the undo's statements see it: the page and size reads and
-    the page mutation are evaluated over `rows`; embedding reconciles are logged."""
+    """loom.conversations and loom.conversation_threads as the undo's statements see
+    them: the page and size reads and the page mutation are evaluated over `rows`, the
+    emptied-thread read and its insert over `threads` (thread id to its live version);
+    embedding reconciles are logged."""
 
     rows: list[Row]
     leases: list[HeldLease] = field(default_factory=list)
     events: list[tuple[str, Any]] = field(default_factory=list)
     alters: list[dict[str, Any]] = field(default_factory=list)
+    threads: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def _batch(self, p: dict[str, Any]) -> list[Row]:
         assert p["org"] == "o"
@@ -79,7 +83,25 @@ class BatchCH:
             return [{"agent": a, "thread_id": t, "msg_id": m} for a, t, m in keys[: p["turns"]]]
         if sql.startswith("SELECT 1 FROM ("):  # the reconcile's check: nothing left unheld
             return []
+        if "FROM loom.conversation_threads FINAL" in sql:
+            assert (p["org"], p["ns"]) == ("o", "n")
+            live = {r.thread_id for r in self.rows if r.namespace == "n" and not r.tombstoned_at}
+            self.events.append(("emptied", None))
+            return [
+                dict(self.threads[tid])
+                for tid in p["tids"]
+                if tid in self.threads
+                and self.threads[tid]["tombstoned_at"] is None
+                and tid not in live
+            ]
         raise AssertionError(f"unexpected read: {sql[:120]}")
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        assert table == "loom.conversation_threads"
+        self.events.append(("thread_rows", sorted(r["thread_id"] for r in rows)))
+        for row in rows:
+            if row["updated_at"] >= self.threads[row["thread_id"]]["updated_at"]:
+                self.threads[row["thread_id"]] = row
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
         p = dict(params or {})
@@ -253,7 +275,54 @@ async def test_undo_reconciles_embeddings_before_and_after_the_mutation(
         ("alter",),
         reconcile_t2,
         reconcile_t1,
+        ("emptied", None),
     ]
+
+
+def _thread_row(tid: str, title: str, updated_at: datetime) -> dict[str, Any]:
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "ingest-cli",
+        "thread_id": tid,
+        "title": title,
+        "metadata": '{"k": 1}',
+        "run_id": "-",
+        "user_id": "-",
+        "created_at": datetime(2026, 1, 2, 3, 4, 5),
+        "updated_at": updated_at,
+        "tombstoned_at": None,
+    }
+
+
+async def test_undo_that_empties_a_thread_tombstones_its_title(
+    monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
+) -> None:
+    """A thread the page leaves with no live turn loses its metadata row: the titler wrote
+    that title from the turns removed. A thread still holding a turn keeps it."""
+    rows = [
+        Row("ingest-cli", "emptied", "a"),
+        Row("ingest-cli", "emptied", "b"),
+        Row("ingest-cli", "shared", "c"),
+        Row("plugin", "shared", "typed-live", batch=""),
+        Row("ingest-cli", "untitled", "d"),
+    ]
+    ch = _install(monkeypatch, rows, leases)
+    later = datetime(2099, 1, 1)  # a clock ahead of the undo's: the tombstone still wins
+    ch.threads = {
+        "emptied": _thread_row("emptied", "Staging deploy notes", later),
+        "shared": _thread_row("shared", "Shared thread", datetime(2026, 1, 3)),
+    }
+    shared_before = dict(ch.threads["shared"])
+    out = await _undo()
+    assert (out.turns_removed, out.threads) == (4, 3)
+    [alter] = ch.alters
+    assert ch.threads["emptied"] == {
+        **_thread_row("emptied", "", later),
+        "tombstoned_at": alter["now"],
+    }
+    assert ch.threads["shared"] == shared_before
+    assert ("thread_rows", ["emptied"]) in ch.events
 
 
 async def test_undo_counts_distinct_turns(

@@ -14,7 +14,7 @@ from typing import Any
 
 from server.core.ch_params import fitting
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.store.conversations import tombstone_embeddings
+from server.knowledge.store.conversations import tombstone_embeddings, tombstone_emptied_threads
 
 # The caller's live, unsaved turns of one batch: the reads and the mutation share it, so a
 # turn saved or tombstoned after the read stays as it is.
@@ -105,10 +105,11 @@ async def tombstone_batch_page(
 ) -> None:
     """Tombstone one page: each thread's embeddings, the turns in one waited mutation,
     then the embeddings again for a hand-off that landed meanwhile (the order of
-    `tombstone_messages`)."""
+    `tombstone_messages`), and last the metadata row of a thread the page emptied."""
     if not page:
         return
     ch = ch or _default_client()
+    tids = sorted({tid for _, tid in page})
     for (agent, tid), ids in page.items():
         await tombstone_embeddings(org, namespace, agent, tid, msg_ids=list(ids), when=when, ch=ch)
     await ch.execute(
@@ -116,9 +117,10 @@ async def tombstone_batch_page(
         params={
             **_params(org, namespace, writers, batch),
             "now": when,
-            "tids": sorted({tid for _, tid in page}),
+            "tids": tids,
             "keys": [(agent, tid, mid) for (agent, tid), ids in page.items() for mid in ids],
         },
     )
     for (agent, tid), ids in page.items():
         await tombstone_embeddings(org, namespace, agent, tid, msg_ids=list(ids), when=when, ch=ch)
+    await tombstone_emptied_threads(org, namespace, tids, when=when, ch=ch)

@@ -5,6 +5,7 @@ what is left out, and that a store in a format nobody knows is skipped by name."
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -246,6 +247,37 @@ def test_opencode_skips_child_sessions_and_incomplete_assistant(home: Path) -> N
     assert set(found) == {"v2", "v1"}
     assert _texts(found["v2"], ctx) == [("user", "ask"), ("assistant", "done")]
     assert _texts(found["v1"], ctx) == [("user", "ask"), ("assistant", "answer")]
+
+
+def test_opencode_store_that_must_be_copied_is_copied_once_per_run(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every opencode session lives in one store: the scan and each session's turns read
+    the one copy of a store that cannot be read in place, and the run deletes it."""
+    db = write_opencode_db(
+        _oc_dir(home) / "opencode.db",
+        v2=[oc_session("a", TURNS), oc_session("b", TURNS, directory="/work/b")],
+    )
+    (db.parent / "opencode.db-journal").write_bytes(b"")  # a journal left by a crash
+    copied: list[str] = []
+    real = shutil.copyfile
+
+    def copyfile(src: Path, dst: Path) -> Path:
+        out = real(src, dst)
+        copied.append(Path(src).name)
+        return out
+
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+    said: list[str] = []
+    ctx = ScanContext(home, {}, "linux", [], say=said.append)
+    try:
+        found = {i.session_id: i for i in scan_sessions(ctx, ["opencode"])}
+        assert {sid: _texts(info, ctx) for sid, info in found.items()} == {"a": TURNS, "b": TURNS}
+    finally:
+        ctx.copies.close()
+    assert copied == ["opencode.db", "opencode.db-journal"]
+    assert len(said) == 1 and said[0].startswith(f"copying {db} (")
+    assert list((tmp_path / "tmp").iterdir()) == []
 
 
 def test_opencode_db_path_honours_opencode_db_and_xdg(home: Path, tmp_path: Path) -> None:

@@ -30,7 +30,7 @@ from server.cli._ingest_off_record import (
     LEDGER_UNREADABLE,
     NOT_DURABLE,
     LedgerMark,
-    ledger_namespaces,
+    ledger_scope,
 )
 from server.cli._ingest_sessions import BATCH_RE, StatusLine
 from server.cli._transcripts.model import format_bytes
@@ -861,14 +861,43 @@ def test_ledger_namespaces_follow_the_plugin_resolution(
     if config:
         (home / ".loom").mkdir()
         (home / ".loom" / "config.json").write_text(json.dumps(config))
-    got = ledger_namespaces("t", project=project, home=home, env=env, claims=claims)
+    got = ledger_scope("t", home=home, env=env, claims=claims).namespaces(project)
     assert got == want
     named = {**env, "LOOM_PROJECT_NAME": "named"}
     if env.get("LOOM_PROJECT_SCOPE"):
-        assert ledger_namespaces("t", project=project, home=home, env=named, claims=claims) == (
-            "t",
-            "named",
-        )
+        scope = ledger_scope("t", home=home, env=named, claims=claims)
+        assert scope.namespaces(project) == ("t", "named")
+
+
+def test_ledger_scope_is_resolved_once_and_named_as_checked(
+    home: Path,
+    srv: Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The token's claims and the plugin's namespace are read once per command, and the
+    ledger line names the ledgers each session is checked against."""
+    from server.cli import _ingest_sessions
+
+    monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+    monkeypatch.setenv("LOOM_PROJECT_NAME", "named")
+    write_claude_session(home, "c1", TURNS, cwd="/work/app")
+    write_claude_session(home, "c2", TURNS, cwd="/work/lib")
+    read: list[str] = []
+    real = _ingest_sessions.jwt_claims
+
+    def claims(token: str) -> dict[str, Any]:
+        read.append(token)
+        return real(token)
+
+    monkeypatch.setattr(_ingest_sessions, "jwt_claims", claims)
+    assert _run("--discover", *LISTED) == 0
+    assert _out(capsys)[1] == (
+        "off-the-record marks: run ledgers of n and named (where the coding-agent plugin records)"
+    )
+    assert read == [TOKEN]
+    checked = sorted((b["session_id"], b["namespace"]) for b in srv.posted("run.list"))
+    assert checked == [("c1", "n"), ("c1", "named"), ("c2", "n"), ("c2", "named")]
 
 
 def _mark(srv: Server, session_id: str = "s1", **kw: Any) -> LedgerMark | None:
@@ -954,6 +983,27 @@ def test_dry_run_without_token_checks_local_records_only(
         "would import 1 session(s) (2 turns; 2 kept off the record; 0 skipped; 0 past "
         "retention) into n; run ledger not checked without a token"
     )
+
+
+def test_agent_lists_sessions_but_cannot_import_them(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An agent gets no token: its dry run checks the local records only, as a run
+    without one does, and its --apply is refused before anything is read or sent."""
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setenv("LOOM_CLIENT_ID", "ci-review")
+    monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "workload-token")
+    write_claude_session(home, "s1", TURNS)
+    assert _run("--discover", "--namespace", "n") == 0
+    listed = capsys.readouterr()
+    assert listed.err == ""
+    assert listed.out.splitlines()[-1] == (
+        "would import 1 session(s) (2 turns; 0 kept off the record; 0 skipped; 0 past "
+        "retention) into n; run ledger not checked without a token"
+    )
+    assert _run("--discover", "--namespace", "n", "--apply") == 2
+    refused = capsys.readouterr()
+    assert refused.out == "" and refused.err.startswith("ERROR: agent mode (LOOM_CLIENT_ID")
 
 
 # ---- the status line ----------------------------------------------------------------------

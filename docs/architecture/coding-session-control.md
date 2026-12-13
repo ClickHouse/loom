@@ -520,12 +520,13 @@ now.
 For a Claude Code or Codex session, `_ingest_off_record.off_view` reads the session record
 (`server/cli/client_state.py`, the Python reader of the record described above) and the
 offhold file, then the run ledgers through `run.list`: the import's target namespace, and
-the namespace the plugin records to when it differs (`ledger_namespaces`: `LOOM_NAMESPACE`,
-`~/.loom/config.json`, the token's first concrete namespace, else `coding`, or the project
-namespace under `LOOM_PROJECT_SCOPE=namespace`). It fails closed: an unreadable record, an
-offhold file, a ledger that cannot be read (an HTTP error, a full page of 200 runs, a value
-of the wrong type), or a ledger off mark with more spans than the record holds skips the
-session whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops
+the namespace the plugin records to when it differs (`ledger_scope`, resolved once per
+command: `LOOM_NAMESPACE`, `~/.loom/config.json`, the token's first concrete namespace,
+else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`, else each
+session's project namespace). It fails closed: an unreadable record, an offhold file, a
+ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of the wrong
+type), or a ledger off mark with more spans than the record holds skips the session
+whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops
 the turns inside a span, before `inherited_before_ms`, and after an `off-record` line no
 span accounts for up to the next `on-record` line (`switch_word`, the plugin's
 `parseSwitch` with its refusals read as text; a span accounts for a line it covers or
