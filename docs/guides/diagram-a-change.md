@@ -1,0 +1,100 @@
+---
+title: Draw a diagram of a change and paste it into a PR
+description: Ask code.diagram for the change diagram of a pull request or a diff, paste its Mermaid text into a PR comment, and read what it drew and what it left out.
+---
+
+# Draw a diagram of a change and paste it into a PR
+
+`code.diagram` with `kind: "change"` draws the symbols a pull request or a diff touches,
+with their direct callers and callees, as one Mermaid flowchart that GitHub and most
+Markdown viewers render. This page covers how to ask for it, where to paste it, how to
+read it and how to narrow it.
+
+The diagram is drawn from the code index of the repository's namespace
+([add and index the repository](../features/code-index/repositories.md) first), and the
+token needs the `viewer` role on that namespace. It reads the index and, for a pull
+request, its diff and changed files on the namespace's mirror; it makes no model call.
+
+## Ask for the diagram
+
+Name a pull request with `pr_number`. One merged inside the indexed commit is drawn from
+its merge; an open one from its head, which the namespace's mirror must hold.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"namespace":"code-myrepo","kind":"change","pr_number":1234}'
+```
+
+For a change that is no pull request yet, pass a unified `diff` against the indexed commit
+instead, such as the output of `git diff HEAD` on a checkout of that commit:
+
+```bash
+jq -n --arg diff "$(git diff HEAD)" '{namespace:"code-myrepo",kind:"change",diff:$diff}' |
+  curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
+    -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' -d @-
+```
+
+A `diff` is at most 200,000 characters, and a longer one is refused, so pass the diff of
+fewer files.
+
+`code.diagram` is on no MCP tool list. An agent calls it through `loom_op`:
+`{"op": "code.diagram", "arguments": {"kind": "change", "pr_number": 1234}}`.
+
+## Paste it into the PR
+
+Copy the reply's `mermaid` field unchanged into a comment, inside a code block whose
+language is `mermaid`:
+
+````markdown
+```mermaid
+flowchart LR
+...
+```
+````
+
+The server checks the text against the part of the Mermaid grammar it writes before it
+answers, so pasted unchanged it renders. Put the reply's `summary` above the block: it
+says what was drawn and what was cut.
+
+## Read the diagram
+
+- A highlighted node is a symbol the change touches, the ones `code.impact` finds for
+  the same change. The other nodes are their callers and callees, one hop away.
+- A thick edge (`==>`) is a call on a line the change rewrote.
+- A dotted edge is a call resolved by name below confidence 0.8, not by the compiler.
+- `unplaced` lists each run of changed lines that no highlighted symbol holds, such as
+  module-level code, once, as `path:line`. A run that removes or replaces lines is named
+  by the first of them on the indexed commit, as the node labels are. A run that only
+  adds lines is named by its first line on the diff's new side: the result of a `diff`,
+  the head of an open pull request, or the merge's parent for a merged one. A line a `diff`
+  adds inside a highlighted function is that function's and is not listed, and so is one a
+  pull request adds in a file whose head was not parsed. A new function added below a
+  highlighted one is listed at its line on the new side, in Python even when the same run
+  of lines edits the end of the highlighted one. For a merged pull request `unplaced` also
+  lists a file that changed again since the merge in a way its lines cannot be placed on
+  the indexed commit (`drifted_since_merge` in `causes`).
+- `epistemic: "lower_bound"` means the diagram may miss nodes or edges; `causes` says
+  why ([reading an answer](../features/code-index/overview.md#reading-an-answer)).
+
+## Narrow it
+
+The diagram walks from at most 40 touched symbols and draws at most `max_nodes` nodes
+(default 60, at most 200). A touched symbol past the first 40 is drawn only when it calls
+or is called by one of them. Past either cap the rest fold into one "N more not shown"
+node, and the summary names the lever still open: a higher `max_nodes`, a `diff` of fewer
+files, `code.impact` with the `pr_number` of an open pull request, or the `symbols`
+section of `code.review_brief` for a merged one, which list the touched symbols. A lower
+`max_nodes` draws a smaller diagram that keeps the touched symbols first, then the
+callers and callees on a thick edge.
+
+A pull request's diff is read up to 200,000 characters, the most `code.impact` reads,
+whole files first. The summary counts the source files past that, and `diff_cut` is in
+`causes`.
+
+## Related
+
+- [Draw a Mermaid diagram](../features/code-index/operations.md#draw-a-mermaid-diagram):
+  every kind, the caps and the cache.
+- [Code index architecture](../architecture/code-index-architecture.md#diagrams): how a
+  change diagram is built.

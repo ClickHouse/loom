@@ -8,7 +8,7 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Iterator
 from typing import Any, Literal, NamedTuple
 
 from server.code.domain.extract.registration import is_registration_caller
@@ -626,11 +626,16 @@ class _FileSpans:
         )
         self.covered = cr.merge_ranges(_span(e) for e in self.extents)
         self.indented = indented
+        # the old lines the hunks show, by line: `appended_to` reads a row's own line there
+        self.shown = {n: t for h in hunks for n, t in h.old_lines} if indented else {}
         self.parents = _parents(self.rows)
         self.starts = {_span(r)[0]: r for r in self.rows}
         self.ends = {_span(r)[1]: r for r in self.rows}
-        gaps = sorted({ins.after for h in hunks for ins in h.inserted})
-        self.holders = _innermost(self.rows, gaps, gap=True)
+        # by each old line a run follows or ends on, the innermost row that holds it and the
+        # line below it
+        gaps = {ins.after for h in hunks for ins in h.inserted}
+        gaps.update(b.after + len(b.removed) for h in hunks for b in h.blocks)
+        self.holders = _innermost(self.rows, sorted(gaps), gap=True)
         # Rows by bare name in line order, with their start lines: a hunk header names a
         # definition, and the nearest one above the hunk is found by bisection.
         self.named: dict[str, tuple[list[int], list[dict[str, Any]]]] = {}
@@ -642,6 +647,60 @@ class _FileSpans:
     def owners(self, lines: list[int]) -> dict[int, dict[str, Any]]:
         """The innermost row whose old-side extent holds each of `lines` (sorted)."""
         return {n: e["row"] for n, e in _innermost(self.extents, lines).items()}
+
+    def owners_of(self, spans: list[cr.Range]) -> dict[cr.Range, list[dict[str, Any]]]:
+        """By each `(first, last)` of `spans` (disjoint), the innermost rows that hold its
+        old lines (`owners`), which `edited` touches for them, less a row around another of
+        them (a class around two of its methods): in a run whose every line sits in a
+        definition, a line the outer row holds itself is blank or touches it. The lines are
+        those the rows' extents cover, found once for the file and per span by bisection, so
+        the cost follows the file's extent, not what a hunk header claims."""
+        lines = [n for a, b in _clip(cr.merge_ranges(spans), self.covered) for n in range(a, b + 1)]
+        owner = self.owners(lines)
+        out: dict[cr.Range, list[dict[str, Any]]] = {}
+        for a, b in spans:
+            rows = {
+                id(owner[n]): owner[n]
+                for n in lines[bisect_left(lines, a) : bisect_right(lines, b)]
+            }
+            around = {id(p) for r in rows.values() for p in self._around(r)}
+            out[(a, b)] = [r for k, r in rows.items() if k not in around]
+        return out
+
+    def _around(self, row: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        """The rows whose spans hold `row`'s, innermost first."""
+        while (up := self.parents.get(id(row))) is not None:
+            yield up
+            row = up
+
+    def appended_to(self, after: int, first: str) -> dict[str, Any] | None:
+        """The row that holds an indented run added below old line `after` by the depth of
+        the run's first line that is not blank (`first`): of the rows that end on `after`,
+        innermost first, the first whose own line, as the hunk shows it, is less deep. A row
+        carries no column, so this tells a statement after a function's last nested block,
+        deeper than its `def` line, from a method appended to a class around it, as deep as
+        that line. A row whose line the hunk does not show holds the run unless the run
+        starts with a definition or a decorator, which may be a member of a row around it,
+        and one is. None when no row that ends on `after` holds the run: the row around
+        them, which holds the line below (`inserted_in`), holds it, or none does."""
+        depth = _indent(first)
+        row = self.ends.get(after)
+        while row is not None and _span(row)[1] == after:
+            up = self.parents.get(id(row))
+            line = self.shown.get(_span(row)[0])
+            if line is None:
+                if up is None or not (_DEFINES_RE.match(first) or _DECORATOR_RE.match(first)):
+                    return row
+            elif _indent(line) < depth:
+                return row
+            row = up
+        return None
+
+    def closes(self, line: int) -> bool:
+        """Whether no definition holds old line `line`, the last a run replaces or the one
+        it follows, and the line below it: text a run adds there may start a new top-level
+        statement or definition."""
+        return line not in self.holders
 
     def inserted_in(self, ins: Insertion) -> dict[str, Any] | None:
         """The definition an insertion edits. It sits between two old lines and is inside
@@ -839,14 +898,14 @@ def touched_by_diff(
     placing: bool = True,
     held: Collection[str] = (),
     signatures: dict[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, list[tuple[int, int, Side]]]]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
-    sits in included, as code.test_gate reads them itself; whether a changed line is
-    placed on no definition). A function is touched by a line it holds
-    (`_touched_rows_for_diff`), a class or a function by a member line or a C++
-    prototype placed on it (`place_lines`); a class that holds only lines that stay
-    changes in no definition is the test gate's alone. A `struct` row is read by
+    sits in included, as code.test_gate reads them itself; the changed lines placed on no
+    definition, `Placement.unmapped`, empty when every line is placed). A function is
+    touched by a line it holds (`_touched_rows_for_diff`), a class or a function by a
+    member line or a C++ prototype placed on it (`place_lines`); a class that holds only
+    lines that stay changes in no definition is the test gate's alone. A `struct` row is read by
     `place_lines` alone, and so are the functions an open PR adds (`added`). With
     `placing` off (the rows of the diff's files were not all read) no line is placed; no
     line of a file in `held` is placed, and no line is placed on a held file's rows.
@@ -874,7 +933,7 @@ def touched_by_diff(
         for r in placement.rows
         if (str(r["path"]), str(r["symbol_id"])) not in in_gate
     ]
-    return sorted(seeds, key=_touched_rank), gate, bool(placement.unmapped)
+    return sorted(seeds, key=_touched_rank), gate, placement.unmapped
 
 
 class Placement(NamedTuple):
@@ -1055,6 +1114,174 @@ def place_lines(
         if missed:
             out[p] = missed
     return Placement(out, list(placed.values()))
+
+
+class _Run(NamedTuple):
+    """A run of changed lines with a line `place_lines` placed on no definition."""
+
+    # the line it is named by (`unplaced_runs`)
+    line: int
+    # a line it removes or replaces is left: the old side holds it in no definition
+    removes: bool
+    # the old lines it replaces, None for a run that only adds lines
+    old: cr.Range | None
+    # the insertion a run that only adds lines is
+    insertion: Insertion | None
+    # its lines as the hunk shows them, None for a hunk sent without its lines
+    block: Block | None = None
+
+
+def unplaced_runs(
+    unmapped: dict[str, list[tuple[int, int, Side]]],
+    changes: dict[str, list[Hunk]],
+    *,
+    definitions: Iterable[dict[str, Any]] = (),
+    touched: Iterable[dict[str, Any]] = (),
+    new_side: Collection[str] = (),
+) -> list[tuple[str, int]]:
+    """`(path, line)` of each run of changed lines that holds a line `place_lines` placed
+    on no definition (`unmapped`), once, in path and line order. A run is one of a hunk's
+    runs of changed lines (`Block`), or a hunk sent without its lines. One that removes or
+    replaces lines is named by the first of them left, else by its first, an old-side line
+    (the revision the index holds); one that only adds lines by the first of them left, a
+    new-side line (the header's first new line for a hunk sent without its lines).
+
+    In a file whose new side was not read (one not in `new_side`), `place_lines` placed no
+    line it adds, and a run is not named for those lines where the old side holds it in
+    `touched` definitions, as an edit inside them is (`_not_held`, over the files'
+    `definitions`, classes included). A statement appended after a touched function's last
+    nested block is held by it, the class around it aside, by the depth of the run's first
+    line (`_FileSpans.appended_to`). A run outside every touched definition (module-level
+    code, a class body between its members, a method appended after a touched one, a new
+    top-level function) is still named, and so is a held run that adds a top-level
+    statement or definition after the definitions it edits, by that line on the new side
+    (`_new_top`)."""
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for r in definitions:
+        by_path.setdefault(str(r["path"]), []).append(r)
+    touched_ids: dict[str, set[str]] = {}
+    for r in touched:
+        touched_ids.setdefault(str(r["path"]), set()).add(str(r["symbol_id"]))
+    out: list[tuple[str, int]] = []
+    for p, lines in unmapped.items():
+        hunks = changes.get(p, [])
+        runs = _unmapped_runs(hunks, lines)
+        if p not in new_side:
+            spans = _FileSpans(by_path.get(p, []), hunks, indented=lang_for_path(p) == "python")
+            runs = _not_held(spans, runs, touched_ids.get(p, set()))
+        out += [(p, r.line) for r in runs]
+    return sorted(out)
+
+
+def _unmapped_runs(hunks: list[Hunk], lines: list[tuple[int, int, Side]]) -> list[_Run]:
+    """The runs of one file's `hunks` that hold a line of `lines`, its `place_lines`
+    ranges, which never cross a run."""
+    old = cr.merge_ranges((a, b) for a, b, side in lines if side == "removed")
+    new = cr.merge_ranges((a, b) for a, b, side in lines if side == "added")
+    after = {a for a, _, side in lines if side == "inserted"}
+    out: list[_Run] = []
+    for h in hunks:
+        if not h.blocks:  # one run: the old range it replaces or the line it follows
+            first, count = h.new
+            span = h.removed[0] if h.removed else None
+            ins = h.inserted[0] if h.inserted else None
+            removed = _first_in(old, *span) if span else None
+            if removed is not None:
+                out.append(_Run(removed, True, span, ins))
+            elif (ins is not None and ins.after in after) or (
+                count > 0 and _first_in(new, first, first + count - 1) is not None
+            ):
+                out.append(_Run(span[0] if span else first, False, span, ins))
+            continue
+        insertions = {i.after: i for i in h.inserted}
+        for b in h.blocks:
+            span = (b.after + 1, b.after + len(b.removed)) if b.removed else None
+            removed = _first_in(old, *span) if span else None
+            added = _first_in(new, b.new, b.new + len(b.added) - 1) if b.added else None
+            if removed is not None:
+                out.append(_Run(removed, True, span, None, b))
+            elif added is not None:
+                ins = None if span else insertions.get(b.after)
+                out.append(_Run(span[0] if span else added, False, span, ins, b))
+    return out
+
+
+def _first_in(marked: list[cr.Range], a: int, b: int) -> int | None:
+    """The first line of `a` to `b` that `marked` (sorted, disjoint) holds."""
+    i = bisect_left(marked, a, key=lambda r: r[1])
+    return max(marked[i][0], a) if i < len(marked) and marked[i][0] <= b else None
+
+
+def _not_held(spans: _FileSpans, runs: list[_Run], touched: set[str]) -> list[_Run]:
+    """`runs` less those left only for lines they add that the old side holds in
+    definitions of `touched`, the ids of the file's touched rows (`unplaced_runs`). A run
+    that replaces lines is held when the innermost definitions that hold them are all
+    touched (`_FileSpans.owners_of`); one that only adds lines when the definition it
+    touches is (`_FileSpans.inserted_in`) or, for an indented run below the last line of
+    a definition where that one is not touched, when the definition that ends there and
+    holds the run by the depth of its first line is (`_FileSpans.appended_to`): a
+    statement deeper than a touched method's `def` line is the method's, and a method as
+    deep as it is the class's. A held run that adds a top-level statement or definition
+    after the definitions it edits is named by that line instead (`_new_top`), so a
+    function added below a touched one is listed."""
+    owners = spans.owners_of([r.old for r in runs if not r.removes and r.old])
+    out: list[_Run] = []
+    for r in runs:
+        if r.removes:
+            held = False
+        elif r.old is not None:
+            rows = owners[r.old]
+            held = bool(rows) and all(str(x["symbol_id"]) in touched for x in rows)
+        else:
+            held = r.insertion is not None and _inserted_held(spans, r.insertion, r.block, touched)
+        if not held:
+            out.append(r)
+        elif (top := _new_top(spans, r.block)) is not None:
+            out.append(r._replace(line=top))
+    return out
+
+
+def _inserted_held(
+    spans: _FileSpans, ins: Insertion, block: Block | None, touched: set[str]
+) -> bool:
+    """Whether the old side holds the run `ins` adds (`block`, its lines) in a definition of
+    `touched`: the one it touches (`_FileSpans.inserted_in`), or, where that one is not
+    touched (a class whose method ends on the line above the run, or none at the end of
+    the file) and the run's first line that is not blank is indented, the one that ends
+    on the line above the run and holds it by depth (`_FileSpans.appended_to`)."""
+    row = spans.inserted_in(ins)
+    if row is not None and str(row["symbol_id"]) in touched:
+        return True
+    if not spans.indented or block is None:
+        return False
+    first = next((t for t in block.added if not is_blank(t)), "")
+    owner = spans.appended_to(ins.after, first) if _indent(first) else None
+    return owner is not None and str(owner["symbol_id"]) in touched
+
+
+def _new_top(spans: _FileSpans, block: Block | None) -> int | None:
+    """Where indentation is the block structure, the new line of the first top-level
+    statement or definition a held run (`block`) adds past the ones it replaces, when the
+    run ends the definitions it edits (`_FileSpans.closes`): a line at column 0 that is
+    neither blank nor a decorator nor inside a string an earlier line of the run opened (an
+    odd count of a triple quote opens or closes one), counted on both sides, so a
+    rewritten `def` line adds none. None otherwise, and for a hunk sent without its lines."""
+    if block is None or not spans.indented or not spans.closes(block.after + len(block.removed)):
+        return None
+
+    def tops(lines: tuple[str, ...]) -> list[int]:
+        out: list[int] = []
+        quote = ""  # the triple quote of a string an earlier line opened and left open
+        for k, t in enumerate(lines):
+            if not quote and not is_blank(t) and not _indent(t) and not _DECORATOR_RE.match(t):
+                out.append(k)
+            for q in ('"""', "'''"):
+                if t.count(q) % 2 and quote in ("", q):
+                    quote = "" if quote else q
+        return out
+
+    added, k = tops(block.added), len(tops(block.removed))
+    return block.new + added[k] if len(added) > k else None
 
 
 def _outside_structs(

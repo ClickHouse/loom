@@ -165,12 +165,14 @@ def test_the_narrowing_prefix_is_whole_when_the_summary_is_cut():
     lever = f" Narrow with prefix={base}migrations/."
     folded = _graph([("migrations", 9), ("seeds", 1)], [], base=base, edges_skipped=True)
     assert summary_for(folded).endswith(lever)
-    # past SUMMARY_MAX the head is cut, never the prefix
+    # past SUMMARY_MAX the clauses yield, each whole, never the prefix
     dirs = [("migrations/a", 50)] + [(f"d{i:02d}/x", 1) for i in range(40)]
     edges = [_edge("migrations/a", f"d{i:02d}/x") for i in range(40)]
     wide = _graph(dirs, edges, base=base, max_nodes=5, max_edges=1, edges_capped=True)
     summary = summary_for(wide)
-    assert len(summary) == SUMMARY_MAX and summary.endswith("…" + lever)
+    assert len(summary) <= SUMMARY_MAX and summary.endswith("…" + lever)
+    clauses = summary.removesuffix("…" + lever).split("; ")[1:]
+    assert clauses and clauses == wide.notes[: len(clauses)] != wide.notes
     # a prefix too long to quote within the line is named by where to find it
     deep = base * 3
     summary = summary_for(

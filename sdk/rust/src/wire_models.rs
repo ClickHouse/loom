@@ -12188,6 +12188,8 @@ pub struct CodeDiagramOutput {
     pub omitted_edges: Integer,
     #[serde(default = "default_code_diagram_output_node_index")]
     pub node_index: Vec<DiagramNode>,
+    #[serde(default = "default_code_diagram_output_unplaced")]
+    pub unplaced: Vec<String>,
     #[serde(default = "default_code_diagram_output_cached")]
     pub cached: bool,
     #[serde(default = "default_code_diagram_output_trace_run_id")]
@@ -12203,6 +12205,8 @@ pub enum CodeDiagramInputKind {
     Calls,
     #[serde(rename = "service")]
     Service,
+    #[serde(rename = "change")]
+    Change,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12291,6 +12295,18 @@ pub struct CodeDiagramInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub max_nodes: Option<Integer>,
     #[serde(
         default,
@@ -12314,6 +12330,8 @@ impl CodeDiagramInput {
             symbol_id: None,
             direction: None,
             repo_group: None,
+            pr_number: None,
+            diff: None,
             max_nodes: None,
             max_edges: None,
         }
@@ -12364,6 +12382,14 @@ impl CodeDiagramInput {
     }
     pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
         self.repo_group = Some(repo_group.into());
+        self
+    }
+    pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
+        self.pr_number = Some(pr_number.into());
+        self
+    }
+    pub fn diff(mut self, diff: impl Into<String>) -> Self {
+        self.diff = Some(diff.into());
         self
     }
     pub fn max_nodes(mut self, max_nodes: impl Into<Integer>) -> Self {
@@ -85018,6 +85044,9 @@ fn default_diagram_node_touched() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_code_diagram_output_node_index() -> Vec<DiagramNode> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_diagram_output_unplaced() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_diagram_output_cached() -> bool {

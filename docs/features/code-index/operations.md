@@ -727,7 +727,7 @@ exists. These call shapes are not captured output from a document/code qualifica
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts                                         |
 | `code.callees`          | what this calls, `depth` hops                                                                                                                                                                                 |
-| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees) or `service` (a repository group's repositories and the contracts between them) |
+| `code.diagram` | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees), `service` (a repository group's repositories and the contracts between them) or `change` (a PR, a diff) |
 | `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change                               |
 | `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                                              |
 | `code.tests_for`        | which tests cover something                                                                                                                                                                                   |
@@ -829,6 +829,37 @@ before it answers, and escapes every label.
   `deployment_unknown`): a gateway, a rewrite, a dynamic URL or a client the index does
   not extract hides an edge. A group with a member you cannot read is refused as for the
   other group reads ([repository groups](repository-groups.md#a-groups-services)).
+- `kind: "change"` draws the symbols a change touches, highlighted, with their direct
+  callers and callees. Name the change with `pr_number` or pass a unified `diff` against
+  the indexed commit, not both. A pull request merged inside the indexed commit is read
+  from the PR ledger, else from the mirror, and its diff is mapped as the review brief
+  maps it: reversed, so its old side is the merge the index holds, and placed where the
+  lines are on the indexed commit. Otherwise the pull request is an open one, read through
+  its post-image from the mirror. The touched symbols are the ones `code.impact` finds for
+  the same diff, in its order; the first 40 are drawn and walked one hop on call edges.
+  Past 40 `touched_symbols_capped` is in `causes`, a later touched symbol is drawn only
+  where a walk reaches it, and the summary names where the rest are listed: `code.impact`
+  for an open pull request, the `symbols` section of `code.review_brief` for a merged one.
+  An edge whose call site the change rewrote is drawn thick (`==>`), and the callers and
+  callees on a thick edge are the last neighbours to fold. `unplaced` lists each run of
+  changed lines that no touched symbol holds, such as module-level code, once, as
+  `path:line`: a run that removes or replaces lines at the first of them on the indexed
+  commit, the numbering of the node labels, and a run that only adds lines at its first
+  line on the diff's new side (the result of a `diff`, an open pull request's head, a
+  merged one's parent). A pull request's added lines are placed on its new side, read for
+  up to 50 changed source files. A `diff` has none to read, and neither does a pull
+  request's file past those 50 or one its head did not parse, so a run added there is held
+  by the touched functions that hold it on the indexed commit: every line it replaces, the
+  lines on both sides of it, or, for an indented run after a function's last line, that
+  function when the run is deeper than its `def` line; a method appended as deep as the
+  `def` line is a new member of the class and is listed. In Python, a held run that adds a
+  top-level statement after the functions it edits, such as a new function below an edited
+  one, is listed at that statement's line on the new side. At most 50 entries and 6,000
+  characters are listed, and the summary counts them all; a file of a merged pull request
+  that changed again since the merge in a way its lines cannot be placed is listed there
+  too (`drifted_since_merge`). A pull request's diff is read up to the 200,000 characters
+  `code.impact` reads, whole files first and never part of a hunk; the summary counts the
+  source files left out (`diff_cut`).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`
@@ -841,11 +872,15 @@ below confidence 0.8. `node_index` lists each node's Mermaid id, label, path, li
 symbol id.
 
 A reply is kept per indexed commit and graph state, so a second identical call answers
-from that store with `cached: true` and reads no graph rows. A compiler tier landing or a
-name-table repair at the same commit draws the diagram again, and a reply drawn while a
-read degraded is not kept. A service diagram is kept for 5 minutes by the server that drew
-it, keyed by every member's graph state, so a member that ingests draws it again; the
-group is authorized on every call before that store is read.
+from that store with `cached: true` and reads no graph rows. A change diagram of a pull
+request is kept under its merge commit, or for an open one under its head and merge base,
+so a push draws it again. A change diagram of a `diff` is the caller's own content: it is
+kept only in the web process that drew it, for five minutes and for that caller alone,
+never in the shared store, so with several web processes a repeat may be drawn again. A
+compiler tier landing or a name-table repair at the same commit draws the diagram again,
+and a reply drawn while a read degraded is not kept. A service diagram is kept for 5
+minutes by the server that drew it, keyed by every member's graph state, so a member that
+ingests draws it again; the group is authorized on every call before that store is read.
 
 ```bash
 curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \

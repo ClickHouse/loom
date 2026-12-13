@@ -7094,7 +7094,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # fold of the provider keys between them. 300 uncached calls on a 16-member group at
     # the reads' row bounds (3,000 routes and 3,000 IDL definitions a member, 5,000
     # consumer counts a statement) measured p99 1,142 ms, about 600 ms of it the key fold,
-    # and each statement's p99 at most 82 ms, reading at most 96,256 rows.
+    # and each statement's p99 at most 82 ms, reading at most 96,256 rows. A change
+    # diagram is the "change" shape below.
     "code.diagram": 2500,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
@@ -7950,6 +7951,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "change": a change diagram, which reads a merged PR's diff, drift and lines since the
+    # merge on the mirror, or an open PR's overlay, then the touched rows, two one-hop walks
+    # and the coverage reads. Three cold-process runs each on an index of 11,557 files: a
+    # merged PR's miss 1.3-2.1 s; an open PR's miss with a cold overlay 3.6-3.9 s (83
+    # files) and 10.6-10.7 s (33 files, among them generated SDK files of up to 3 MB, whose
+    # parse `code_pr_overlay_parse_window_s` bounds at 10 s); the same miss on a warm
+    # overlay under 1 s; a hit under 0.6 s.
+    "code.diagram": {"change": 12000},
     # "named_batch": up to eight `names` read side by side, names that reach the same
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50

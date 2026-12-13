@@ -1,5 +1,6 @@
 """The caches of code.diagram replies: the per-commit cache (`CommitCache` kind
-`diagram`), and the process cache of service diagrams, which span namespaces."""
+`diagram`), and the process caches of service diagrams, which span namespaces, and of
+changes drawn from a caller's own diff."""
 
 from __future__ import annotations
 
@@ -24,4 +25,10 @@ DIAGRAM_CACHE = CommitCache("diagram", version=1, l1=_DIAGRAM_L1)
 # that ingests is a miss; the caller is authorized before every lookup.
 SERVICE_CACHE: TtlCache[tuple[Any, ...], CodeDiagramOutput] = TtlCache(
     300, name="code.diagram_service", maxsize=128
+)
+# (org, namespace, caller, key, commit) -> a change diagram drawn from a raw diff, the
+# caller's session content, which the shared cache may not keep: kept for five minutes in
+# this web process alone, so with several a repeat served by another is drawn again.
+DIFF_CACHE: TtlCache[tuple[str, str, str, str, str], CodeDiagramOutput] = TtlCache(
+    300, name="code.diagram_diff", maxsize=128
 )

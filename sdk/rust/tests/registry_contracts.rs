@@ -14929,6 +14929,11 @@ fn code_diagram() {
         "code.diagram:node_index"
     );
     assert_eq!(
+        encoded["unplaced"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.diagram:unplaced"
+    );
+    assert_eq!(
         encoded["cached"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.diagram:cached"

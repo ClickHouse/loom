@@ -1062,8 +1062,8 @@ export interface CodeDiagramInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** module: directories and the calls between them; calls: a symbol's callers and callees; service: a repository group's repositories and the contract edges between */
-  kind: "module" | "calls" | "service";
+  /** module: directories and their calls; calls: a symbol's callers and callees; service: a repository group's repositories and the contract edges between them; chan */
+  kind: "module" | "calls" | "service" | "change";
   /** module: the directory prefix to draw; '' (default) is the repository root. */
   prefix?: string;
   /** module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). */
@@ -1076,6 +1076,10 @@ export interface CodeDiagramInput {
   direction?: "callers" | "callees" | "both";
   /** service: the repository group to draw (code.repo_group.list names them); a namespace the request names must be one of its members, and is highlighted. */
   repo_group?: string;
+  /** change: a pull request merged inside the indexed commit, or an open one whose head the mirror holds. */
+  pr_number?: number;
+  /** change: a unified diff against the indexed commit, as code.impact takes it. */
+  diff?: string;
   /** The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. */
   max_nodes?: number;
   /** The most edges drawn (default 120). */
@@ -1104,6 +1108,7 @@ export interface CodeDiagramOutput {
   omitted_nodes?: number;
   omitted_edges?: number;
   node_index?: DiagramNode[];
+  unplaced?: string[];
   cached?: boolean;
   trace_run_id?: string;
 }

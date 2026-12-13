@@ -1465,6 +1465,8 @@ type CodeDiagramInput struct {
 	SymbolID  *string         `json:"symbol_id,omitempty"`
 	Direction *string         `json:"direction,omitempty"`
 	RepoGroup *string         `json:"repo_group,omitempty"`
+	PrNumber  *int64          `json:"pr_number,omitempty"`
+	Diff      *string         `json:"diff,omitempty"`
 	MaxNodes  *int64          `json:"max_nodes,omitempty"`
 	MaxEdges  *int64          `json:"max_edges,omitempty"`
 }
@@ -1487,6 +1489,7 @@ type CodeDiagramOutput struct {
 	OmittedNodes *int64             `json:"omitted_nodes,omitempty"`
 	OmittedEdges *int64             `json:"omitted_edges,omitempty"`
 	NodeIndex    *[]DiagramNode     `json:"node_index,omitempty"`
+	Unplaced     *[]string          `json:"unplaced,omitempty"`
 	Cached       *bool              `json:"cached,omitempty"`
 	TraceRunID   *string            `json:"trace_run_id,omitempty"`
 }
