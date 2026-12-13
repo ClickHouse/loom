@@ -1649,7 +1649,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 ## The code hook
 
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
-or a search. It refuses a call only with the index's answer, and only for files unchanged
+or a search, and Cursor (Grok Build) and Copilot CLI run it from the code hook bundle. It refuses a call only with the index's answer, and only for files unchanged
 since the indexed commit: by default, a whole-file read of a file over 800 lines with the
 file's declarations, and a one-file grep for a symbol with its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
 with the declarations in its span, at most twice per file per session. Every other code read
@@ -1677,6 +1677,29 @@ The hook is one policy and a thin adapter per client:
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
+What each client's adapter reads and writes:
+
+| Client              | Started                                                                | Refused                | Observed only        | Allow output | Refusal in                         |
+| ------------------- | ---------------------------------------------------------------------- | ---------------------- | -------------------- | ------------ | ---------------------------------- |
+| Claude Code         | before `Read`, `Grep` and a `gh` command                               | `Read`, `Grep`, `Bash` | —                    | nothing      | `permissionDecisionReason`         |
+| Codex               | before every shell command, `loom_code_symbol` and `loom_code_callers` | shell commands         | —                    | nothing      | `permissionDecisionReason`         |
+| Cursor (Grok Build) | `PreToolUse cursor`, and `SessionEnd cursor` at the session's end      | `Shell`, `Grep`        | `Read`               | `{}`         | `user_message` and `agent_message` |
+| Copilot CLI         | `PreToolUse copilot`, and `SessionEnd copilot` at the session's end    | `bash`                 | `view`, `grep`, `rg` | `{}`         | `permissionDecisionReason`         |
+
+A call the client may not show a refusal of (the adapter's `enforce: false`) is never
+refused: where the rules would refuse it, it runs as `observed`, `refusal_unverified`,
+and the index is not asked. Cursor leaves a `Read`'s line range out of the payload and
+has run reads its hook refused; Copilot CLI does not document the arguments of `view`,
+`grep` and `rg`. A call that lacks the field it is judged by (a path, a pattern, a
+command, Cursor's directory) is not judged. Cursor blocks a call whose hook prints output
+its schema rejects, empty output included, so its allow output is `{}`, which names no
+permission: `{"permission":"allow"}` would grant one past the user's own rules. Copilot
+CLI denies a call whose hook exits non-zero, which the entry never does. Copilot's
+payload names no call, so the call's id is a digest of the session, the time, the tool
+and its arguments. A shell segment's tool is `Bash:<program>`, or `Shell:<program>`
+under Cursor, after the client's shell tool. Only the Loom plugins (Claude Code, Codex)
+answer a GitHub issue search from the tracker.
+
 ### Hook events
 
 An event names the tool, the path and lines, the search pattern (redacted, then cut to
@@ -1685,28 +1708,31 @@ op, tool and trace, the indexed and base commits, and what it follows. The token
 file's bytes divided by four, or the share of them a ranged read's span covers, cut to
 what the client shows of one call: each adapter's `READ_CAPS` (Claude Code: a `Read` to
 25,000 tokens, a whole `Read` of a file over 256 KB, which Claude Code refuses, to 100,
-and a `Bash` output to 30,000 characters; Codex documents no cap).
+and a `Bash` output to 30,000 characters; Codex, Cursor and Copilot CLI document no
+cap).
 
 A call after an answer of the same session follows it, in this order:
 
-| Row | Call                                                                                      | Event                                                 |
-| --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| 1   | the identical call again                                                                  | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
-| 2   | a whole read of the answered file, or a grep for the answered symbol                      | `ran_locally`, `repeat_allowed`, `worked_around`      |
-| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)      | its own decision, follow `followed`                   |
-| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)            | its own decision, `followed` with that answer's trace |
-| 5   | a grep after a Loom code tool's answer that abstained or returned no path                 | its own decision, `fell_back` with that trace         |
-| 6   | under Codex, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
+| Row | Call                                                                                                             | Event                                                 |
+| --- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | the identical call again                                                                                         | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
+| 2   | a whole read of the answered file, or a grep for the answered symbol                                             | `ran_locally`, `repeat_allowed`, `worked_around`      |
+| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)                             | its own decision, follow `followed`                   |
+| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)                                   | its own decision, `followed` with that answer's trace |
+| 5   | a grep after a Loom code tool's answer that abstained or returned no path                                        | its own decision, `fell_back` with that trace         |
+| 6   | under Codex, Cursor or Copilot CLI, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
 
-A call of a file that may differ from the indexed commit follows nothing. Codex's MCP
-calls carry no session, so the server cannot tie them to the hook's answer: row 6 is the
-hook's own record, from a `PreToolUse` group that matches those two tools.
+A call of a file that may differ from the indexed commit follows nothing. The MCP calls of
+Codex, Cursor and Copilot CLI carry no session, so the server cannot tie them to the
+hook's answer: row 6 is the hook's own record, from a hook entry that matches those two
+tools.
 
 The spool is one owner-only JSON-lines file per server, token (hashed), repository and
 session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second extension
 keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
 included, while its lines wait for a server that may not take them yet. A spool is flushed at 20 lines, a minute after its last post, at
-Stop and SessionEnd (the capture hook), and once it has been idle ten minutes (any
+Stop and SessionEnd (the capture hook; under Cursor and Copilot CLI, the code hook
+started at the session's end), and once it has been idle ten minutes (any
 judged call or SessionStart, at most once per ten minutes). A flush renames the spool to
 a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
 detached with the hook's environment and client, so the hook waits on no request and the

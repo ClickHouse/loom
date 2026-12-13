@@ -9,7 +9,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, READ_CAPS, foreignHost, mcpTool, parse, reply } from "../lib/adapters/claude-code.mjs";
+import {
+  ALLOW_OUTPUT,
+  CLIENT,
+  READ_CAPS,
+  SHELL_PREFIX,
+  foreignHost,
+  mcpTool,
+  parse,
+  reply,
+  sessionOf,
+} from "../lib/adapters/claude-code.mjs";
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, PLUGIN, STALLING_MODULE, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
@@ -91,6 +101,21 @@ test("a payload from another host running this plugin's hooks is not judged", ()
     assert.equal(parse({ ...read, ...extra }), null, Object.keys(extra)[0]);
   }
   assert.equal(parse({ ...read, tool_name: "Shell", tool_input: { command: "cat a" } }), null, "Cursor's shell tool");
+  // Cursor's and Copilot CLI's own payloads, as their adapters read them.
+  for (const [client, name] of [
+    ["cursor", "read"],
+    ["cursor", "shell"],
+    ["copilot", "view"],
+    ["copilot", "bash"],
+  ]) {
+    assert.equal(parse(payload(client, name, CWD)), null, `${client} ${name}`);
+  }
+});
+
+test("Claude Code's MCP calls carry the session: a call of the Loom tool an answer names is not judged here", () => {
+  for (const tool_name of ["mcp__plugin_clickhouse-loom_loom__loom_code_symbol", "mcp__loom__loom_code_callers"]) {
+    assert.equal(parse({ tool_name, session_id: "s", cwd: CWD, tool_input: {} }), null, tool_name);
+  }
 });
 
 test("what Claude Code shows of one call: a Read to 25,000 tokens, a refused Read of over 256 KB, a Bash output to 30,000 characters", () => {
@@ -112,6 +137,8 @@ test("each verdict is the exact output Claude Code reads", () => {
   assert.equal(CLIENT, "claude-code");
   assert.ok(CLIENT_IDS.includes(CLIENT));
   assert.equal(ALLOW_OUTPUT, ALLOW_BY_CLIENT[CLIENT]);
+  assert.equal(SHELL_PREFIX, "Bash");
+  assert.equal(sessionOf(payload("claude-code", "read", CWD)), "0b9d3c1e-cc01");
   assert.deepEqual(reply({ action: "allow", events: [] }), { stdout: ALLOW_OUTPUT, exitCode: 0 });
   assert.deepEqual(reply({ action: "deny", text: "no", events: [] }), {
     stdout:

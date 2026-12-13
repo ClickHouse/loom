@@ -19,8 +19,12 @@
 // program: `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
 // `grep`, `rg` and `gh`. Any other shell command starts no process. Codex
 // reads files through its shell and starts it before every shell command.
-// A shell command with no read, search or issue search in it is not judged:
-// under Claude Code it ends here, before the policy loads.
+// Cursor (Grok Build) and Copilot CLI start it as `PreToolUse cursor` /
+// `PreToolUse copilot` before the tools their hook config matches, and as
+// `SessionEnd <client>` when a session ends, which posts the session's events
+// now rather than at the next idle sweep. A shell command with no read,
+// search or issue search in it is not judged: under Claude Code it ends here,
+// before the policy loads.
 //
 // One call may start several processes: a command that runs two listed
 // programs, or one Claude Code cannot split into subcommands, starts each
@@ -34,9 +38,9 @@
 //
 // Every read or search it judges in an indexed repository is recorded in the
 // session's event spool (lib/code-events.mjs), which a detached flusher posts
-// to code.hook_events; LOOM_SHUNT_REPORT=off records nothing. Under Codex it
-// also sees a call of a Loom tool an answer named, which it records and never
-// refuses.
+// to code.hook_events; LOOM_SHUNT_REPORT=off records nothing. Under a client
+// whose MCP calls carry no session (Codex, Cursor, Copilot CLI) it also sees a
+// call of a Loom tool an answer named, which it records and never refuses.
 //
 // Output: the client's allow output (nothing, for Claude Code and Codex), one
 // `deny` whose reason carries the index's answer, or the tool input replaced.
@@ -52,7 +56,12 @@ import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-comm
 const ADAPTERS = Object.freeze({
   "claude-code": "../lib/adapters/claude-code.mjs",
   codex: "../lib/adapters/codex.mjs",
+  cursor: "../lib/adapters/cursor.mjs",
+  copilot: "../lib/adapters/copilot.mjs",
 });
+// The clients whose Loom plugin answers a GitHub issue search from the tracker
+// (lib/tracker-shunt.mjs); in another client the command is judged as any other.
+const TRACKER_CLIENTS = new Set(["claude-code", "codex"]);
 const START = Date.now();
 // The whole hook, network included, ends within this, under the 5 s timeout
 // hooks.json gives each handler: a repository lookup the cache cannot answer
@@ -100,11 +109,18 @@ async function claimCall(call) {
 
 async function main() {
   const payload = await readStdinObject();
+  if (process.argv[2] === "SessionEnd") return finish(await endSession(payload));
   const adapter = await import(ADAPTERS[client]);
   const call = adapter.parse(payload);
   if (!call) return finish(adapter.ALLOW_OUTPUT);
-  const ctx = { deadline: START + DEADLINE_MS, segments: [], mcpTool: adapter.mcpTool, readCaps: adapter.READ_CAPS };
-  const search = call.kind === "shell" && ghIssueSearchInCommand(call.shell.command);
+  const ctx = {
+    deadline: START + DEADLINE_MS,
+    segments: [],
+    mcpTool: adapter.mcpTool,
+    readCaps: adapter.READ_CAPS,
+    shellPrefix: adapter.SHELL_PREFIX,
+  };
+  const search = call.kind === "shell" && TRACKER_CLIENTS.has(client) && ghIssueSearchInCommand(call.shell.command);
   if (call.kind === "shell") ctx.segments = parseBashBulkSegments(call.shell.command);
   const judged = call.kind !== "shell" || Boolean(search) || ctx.segments.length > 0;
   // Nothing to judge. Codex goes on while the checkout's repository entry has
@@ -123,6 +139,15 @@ async function main() {
   }
   const { judge } = await import("../lib/code-policy.mjs");
   return finish(adapter.reply(await judge(call, ctx)).stdout);
+}
+
+/** The end of a session: flush its event spools while the code plane runs
+ *  (the flusher posts only then), and give the client's allow output. */
+async function endSession(payload) {
+  const adapter = await import(ADAPTERS[client]);
+  const { planeEnabled } = await import("../lib/loom-client.mjs");
+  if (planeEnabled("code")) (await import("../lib/code-events.mjs")).flushSession(adapter.sessionOf(payload));
+  return adapter.ALLOW_OUTPUT;
 }
 
 main().catch(() => finish(allow));

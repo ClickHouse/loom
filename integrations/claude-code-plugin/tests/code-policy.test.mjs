@@ -174,7 +174,7 @@ const grepCall = (dir, input) => ({
   grep: { pattern: input.pattern, path: input.path, output_mode: input.output_mode, input, wants_lines: !!input["-n"] },
 });
 const shellCall = (dir, command) => ({ ...base(dir), tool: "Bash", kind: "shell", shell: { command, cwd: dir } });
-const ample = () => ({ deadline: Date.now() + 10000, segments: [], mcpTool });
+const ample = () => ({ deadline: Date.now() + 10000, segments: [], mcpTool, shellPrefix: "Bash" });
 const judgeShell = (call) => judge(call, { ...ample(), segments: parseBashBulkSegments(call.shell.command) });
 
 const REASONS = {
@@ -352,6 +352,60 @@ test("a search's event names its own program, git grep as git-grep", async () =>
     assert.deepEqual(
       v.events.map((e) => e.tool),
       ["Bash:git-grep", "Bash:rg", "Bash:awk"],
+    );
+    assertContract(v);
+  });
+});
+
+test("a call the client may not show a refusal of is observed where it would be refused, asking the index nothing", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen, log }) => {
+    const observed = (call) => ({ ...call, client: "cursor", enforce: false });
+    fs.appendFileSync(path.join(dir, "src/small.cpp"), "int y;\n");
+    const read = await judge(observed(readCall(dir, "src/a.cpp")), ample());
+    const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    const grep = await judge(observed(symbol), ample());
+    // A call the rules let run keeps its own reason.
+    const small = await judge(observed(readCall(dir, "src/small.cpp")), ample());
+    const tree = await judge(observed(grepCall(dir, { pattern: "f1", path: "src" })), ample());
+    assert.deepEqual(
+      [read, grep, small, tree].map((v) => [v.action, ...v.events.map((e) => `${e.decision}/${e.reason}`)]),
+      [
+        ["allow", "observed/refusal_unverified"],
+        ["allow", "observed/refusal_unverified"],
+        ["allow", "ran_locally/under_max_lines"],
+        ["allow", "ran_locally/file_list_grep"],
+      ],
+    );
+    [read, grep, small, tree].forEach(assertContract);
+    // What the read would have let in; no answer, so no answer's tokens, op or trace.
+    const [e] = read.events;
+    assert.deepEqual(
+      [e.tool, e.tokens, e.answer_tokens, e.answer_op, e.answer_tool, e.trace_run_id, e.start_line, e.end_line],
+      ["Read", Math.floor(BIG.length / 4), 0, "", "", "", 1, 900],
+    );
+    assert.deepEqual(seen, [], "no lookup for a call that is never refused");
+    assert.equal(log().length, 4);
+    // Nothing was answered or spent: the same calls, enforced, are refused.
+    assert.equal((await judge(readCall(dir, "src/a.cpp"), ample())).action, "deny");
+    assert.equal((await judge(symbol, ample())).action, "deny");
+  });
+});
+
+test("a shell segment's tool takes the client's shell prefix", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir }) => {
+    const call = { ...shellCall(dir, "cat src/small.cpp; grep -n renameTempPartAndAdd src/a.h"), client: "cursor" };
+    call.tool = "Shell";
+    const v = await judge(call, {
+      ...ample(),
+      shellPrefix: "Shell",
+      segments: parseBashBulkSegments(call.shell.command),
+    });
+    assert.deepEqual(
+      v.events.map((e) => [e.tool, e.reason]),
+      [
+        ["Shell:cat", "under_max_lines"],
+        ["Shell:grep", "compound_command"],
+      ],
     );
     assertContract(v);
   });

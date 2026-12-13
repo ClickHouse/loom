@@ -16,7 +16,8 @@ from scripts.codegen import agent_plugin_sync as sync
 def test_the_bundle_is_the_closure_of_its_entries_and_is_current() -> None:
     closure = {p.relative_to(sync.SOURCE).as_posix() for p in sync.bundle_closure()}
     assert set(sync.BUNDLE_ENTRIES) <= closure
-    assert {"lib/adapters/claude-code.mjs", "lib/adapters/codex.mjs"} <= closure
+    adapters = {f"lib/adapters/{c}.mjs" for c in ("claude-code", "codex", "cursor", "copilot")}
+    assert adapters <= closure
     # what the policy and the spool need, loaded only by a literal dynamic import
     assert {"lib/code-policy.mjs", "lib/code-events.mjs", "lib/repo-due.mjs"} <= closure
     shipped = {p.relative_to(sync.BUNDLE).as_posix() for p in sync.BUNDLE.rglob("*") if p.is_file()}

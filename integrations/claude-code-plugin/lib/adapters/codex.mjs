@@ -7,10 +7,12 @@ import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
 import { promptIdOf } from "../prompt-context.mjs";
 import { commandText, normalizeToolName } from "../shell-command.mjs";
-import { field, hookOutput, loomTool, toolInput } from "./claude-code.mjs";
+import { answerToolOp, field, hookOutput, loomTool, sessionOf, toolInput } from "./claude-code.mjs";
 
 export const CLIENT = "codex";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
+// An event names a shell segment `Bash:<program>`, whatever Codex calls its shell tool.
+export const SHELL_PREFIX = "Bash";
 
 // Its model sees a Loom op's MCP tool as the server lists it, whatever
 // CLAUDE_PLUGIN_ROOT says.
@@ -19,24 +21,22 @@ export const mcpTool = loomTool;
 // Codex documents no limit on what one call shows the model.
 export const READ_CAPS = Object.freeze({});
 
-// The Loom tools a hook answer names. Codex's MCP calls carry no session, so
-// the server cannot tell that the agent called one after an answer: the hook
-// sees the call and records it (lib/code-policy.mjs, kind "tool_call").
-const ANSWER_TOOL_RE = /(?:^|__)loom_code_(symbol|callers)$/;
+// Its payload names the session as Claude Code's does.
+export { sessionOf };
 
 /** The policy's call for a shell command, or for a call of a Loom tool a hook
- *  answer names (`tool_call`); null for any other tool. */
+ *  answer names (`tool_call`: Codex's MCP calls carry no session); null for
+ *  any other tool. */
 export function parse(payload) {
   const tool = field(payload.tool_name);
   const call = {
     client: CLIENT,
-    session_id: field(payload.session_id),
+    session_id: sessionOf(payload),
     tool_use_id: field(payload.tool_use_id),
     prompt_id: field(promptIdOf(payload)),
   };
-  const answerTool = ANSWER_TOOL_RE.exec(tool);
-  if (answerTool) {
-    const op = `code.${answerTool[1]}`;
+  const op = answerToolOp(tool);
+  if (op) {
     return {
       ...call,
       cwd: field(payload.cwd) || process.cwd(),

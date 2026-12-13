@@ -1,21 +1,30 @@
 // Helpers for the adapter tests: payload fixtures in each client's documented
-// shape, and the code hook's entry run as its client starts it, either from
-// the plugin or from a temp copy with some of its modules replaced (a crash or
-// a stall injected).
+// shape, the code hook's entry run as its client starts it, either from the
+// plugin or from a temp copy with some of its modules replaced (a crash or a
+// stall injected), and an indexed checkout with a stub server for the entry
+// to judge real calls in.
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
 
 export const PLUGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const FIXTURES = path.join(PLUGIN, "tests", "fixtures", "hook-payloads");
+const FIXTURES = path.join(PLUGIN, "tests", "fixtures");
 
 /** The fixture `name` of `client`, its `{cwd}` placeholders set to `cwd`. */
 export function payload(client, name, cwd) {
-  const text = fs.readFileSync(path.join(FIXTURES, client, `${name}.json`), "utf8");
+  const text = fs.readFileSync(path.join(FIXTURES, "hook-payloads", client, `${name}.json`), "utf8");
   return JSON.parse(text.replaceAll("{cwd}", cwd.replace(/\\/g, "/")));
+}
+
+/** The tools `client`'s model sees (tests/fixtures/hook-clients/<client>/tools.json). */
+export function clientTools(client) {
+  return JSON.parse(fs.readFileSync(path.join(FIXTURES, "hook-clients", client, "tools.json"), "utf8")).tools;
 }
 
 /** A temp copy of the plugin's entry and library, with each file `replaced`
@@ -74,4 +83,89 @@ export function runEntry(entry, args, input, { env = {}, closeStdout = false } =
     child.stdin.on("error", () => {});
     child.stdin.end(typeof input === "string" ? input : JSON.stringify(input));
   });
+}
+
+const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
+
+/** The index's outline of src/a.cpp at commit `head`. */
+export const outlineAt = (head) => ({
+  entries: [{ kind: "function", qualified_name: "f0", signature: "int f0()", start_line: 1, end_line: 1 }],
+  total: 1,
+  returned: 1,
+  elided: 0,
+  as_of: { commit: head },
+});
+
+/**
+ * A throwaway git checkout (src/a.cpp of 900 lines, src/a.h), its repository
+ * entry seeded in a fresh TMPDIR as indexed at HEAD (namespace code-x), and a
+ * stub server that answers each path's `answers[path](head)`. The server
+ * reads as one without code.hook_events until `takeEvents()`, so the spool
+ * keeps every event. `run(args, input)` runs the plugin's entry there;
+ * `spooled()` the spool lines ({client, session_id, ev}); `seen` the requests.
+ */
+export async function indexedSession(answers) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-hook-repo-")));
+  fs.mkdirSync(path.join(dir, "src"));
+  fs.writeFileSync(path.join(dir, "src", "a.cpp"), BIG);
+  fs.writeFileSync(path.join(dir, "src", "a.h"), "bool renameTempPartAndAdd(\n");
+  const git = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "pipe" })
+      .toString()
+      .trim();
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "c");
+  const head = git("rev-parse", "HEAD");
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-hook-tmp-")));
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(answers[req.url]?.(head) || {}));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  seedCache(dir, tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "o",
+    namespace: "code-x",
+    repo: "x/y",
+    prefixes: [],
+    asOf: head,
+  });
+  placeCache(tmp, url, "t");
+  const n1 = tmpStatePath("code-events-n1", url, { tmp });
+  writeJsonFile(n1, { ts: Date.now() });
+  const env = { HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_SHUNT_REPORT: "on" };
+  return {
+    dir,
+    head,
+    seen,
+    run: (args, input) => runEntry(path.join(PLUGIN, "hooks", "loom-code-shunt.mjs"), args, input, { env }),
+    spooled: () =>
+      fs
+        .readdirSync(tmp)
+        .filter((n) => /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/.test(n))
+        .flatMap((n) => fs.readFileSync(path.join(tmp, n), "utf8").split("\n").filter(Boolean))
+        .map((line) => JSON.parse(line)),
+    takeEvents: () => fs.rmSync(n1),
+    close: () => {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true });
+    },
+  };
+}
+
+/** The requests for `url` that `session.seen` holds, once there is one (up to 10 s). */
+export async function posted(session, url) {
+  const of = () => session.seen.filter((s) => s.url === url);
+  for (let i = 0; i < 100 && !of().length; i++) await new Promise((r) => setTimeout(r, 100));
+  return of();
 }

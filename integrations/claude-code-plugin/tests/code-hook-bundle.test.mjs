@@ -1,8 +1,9 @@
 // The code hook on its own (integrations/code-hook, which
 // scripts/codegen/agent_plugin_sync.py writes): a copy of the bundle, away
-// from any plugin, loads every module, judges a Codex shell read in an
-// indexed checkout, keeps its event with the bundle's own version, and its
-// flusher posts the session's events to the server the hook resolved.
+// from any plugin, loads every module, judges a Codex shell read and a Cursor
+// Shell read in an indexed checkout, keeps each event with the bundle's own
+// version, and its flusher posts the session's events to the server the hook
+// resolved.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +16,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv } from "./host-env.mjs";
+import { payload } from "./code-hook-entry.mjs";
+import { CURSOR_ALLOW } from "../lib/allow-output.mjs";
 
 /** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
 const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
@@ -214,6 +217,61 @@ test("the bundle's flusher posts to the hook's server, whatever install a Claude
   } finally {
     server.close();
     other.close();
+    cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a copy of the bundle judges Cursor's calls as Cursor starts it", async () => {
+  const { root, cleanup } = bundleCopy();
+  const { dir, head } = checkout();
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-hook-bundle-tmp-")));
+  const entries = [{ kind: "function", qualified_name: "f0", signature: "int f0()", start_line: 1, end_line: 1 }];
+  const server = await stub({
+    "/v1/code.outline": { entries, total: 1, returned: 1, elided: 0, as_of: { commit: head } },
+  });
+  try {
+    seedCache(dir, tmp, {
+      ts: Date.now(),
+      indexed: true,
+      org: "o",
+      namespace: "code-x",
+      repo: "x/y",
+      prefixes: [],
+      asOf: head,
+    });
+    placeCache(tmp, server.url, "t");
+    writeJsonFile(tmpStatePath("code-events-n1", server.url, { tmp }), { ts: Date.now() });
+    const env = { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: server.url, LOOM_API_KEY: "t" };
+    const entry = path.join(root, "hooks", "loom-code-shunt.mjs");
+    // A Read is only observed; the same file read through Shell is refused with its declarations.
+    const read = await run(entry, ["PreToolUse", "cursor"], payload("cursor", "read", dir), env);
+    assert.deepEqual([read.status, read.stdout, read.stderr], [0, `${CURSOR_ALLOW}\n`, ""]);
+    const shell = await run(entry, ["PreToolUse", "cursor"], payload("cursor", "shell", dir), env);
+    assert.equal(shell.status, 0);
+    const out = JSON.parse(shell.stdout);
+    assert.equal(out.permission, "deny");
+    assert.match(
+      out.user_message,
+      /^Answered from the Loom code index at [0-9a-f]{7} instead of running cat on src\/a\.cpp;/,
+    );
+    const spool = fs.readdirSync(tmp).filter((n) => /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/.test(n));
+    const lines = fs
+      .readFileSync(path.join(tmp, spool[0]), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    const { version } = JSON.parse(fs.readFileSync(path.join(root, "code-hook.json"), "utf8"));
+    assert.deepEqual(
+      lines.map((l) => [l.client, l.hook_version, l.ev.tool, l.ev.decision, l.ev.reason]),
+      [
+        ["cursor", version, "Read", "observed", "refusal_unverified"],
+        ["cursor", version, "Shell:cat", "answered", ""],
+      ],
+    );
+  } finally {
+    server.close();
     cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });

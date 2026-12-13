@@ -3,18 +3,21 @@ plugin) are the server's: the clients (`server/code/domain/clients.py`), the dec
 reasons, follow-ups, tool grammar, answer ops and field bounds of `code.hook_events`
 (`server/code/domain/hook_events.py`), and the cap of `code.changed_paths`. The server
 drops an event whose values it does not hold, so a drift loses events without an error.
-Also: the hook entry has an adapter for every client whose plugin ships the hook, and
+Also: the hook entry has an adapter for every client whose plugin ships the hook, each
+client's tool-list fixture names only Loom tools the server lists, and
 `index_unanswered`, which only the code.outcome rows of an older plugin carry, is gone
 from the plugin. CH-free."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 from server.code.api.models_hooks import CHANGED_PATHS_CAP
 from server.code.api.models_outcome import SHUNT_PASS_REASONS
 from server.code.domain import clients, hook_events
+from server.operations.registry import ALL_OPERATIONS
 
 _PLUGIN = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin"
 _CONTRACT = (_PLUGIN / "lib" / "code-contract.mjs").read_text()
@@ -121,7 +124,23 @@ def test_every_plugin_hook_client_has_an_adapter() -> None:
         assert stem == client
         source = (_PLUGIN / "lib" / "adapters" / f"{stem}.mjs").read_text()
         assert f'export const CLIENT = "{client}";' in source
-        assert "export const READ_CAPS" in source, stem
+        for export in ("READ_CAPS", "SHELL_PREFIX"):
+            assert f"export const {export}" in source, (stem, export)
+        assert re.search(r"^export (?:function sessionOf\(|\{ sessionOf \};)", source, re.M), stem
+
+
+def test_each_client_s_tool_list_names_loom_tools_the_server_lists() -> None:
+    """A refusal names Loom tools by `mcpTool`; the adapter tests check each one it names
+    is in the client's tool list, and this, that the list's Loom tools are real."""
+    served = {op.mcp_tool_name for op in ALL_OPERATIONS}
+    lists = sorted((_PLUGIN / "tests" / "fixtures" / "hook-clients").glob("*/tools.json"))
+    assert lists
+    for path in lists:
+        fixture = json.loads(path.read_text())
+        assert fixture["client"] == path.parent.name in clients.HOOK_CLIENTS
+        loom = {t for t in fixture["tools"] if t.startswith("loom_")}
+        assert {"loom_code_symbol", "loom_code_callers", "loom_code_outline"} <= loom, path
+        assert loom <= served, (path.parent.name, loom - served)
 
 
 def test_index_unanswered_is_only_an_older_plugin_s_pass_reason() -> None:

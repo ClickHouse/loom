@@ -8,6 +8,8 @@ import { commandText, normalizeToolName } from "../shell-command.mjs";
 
 export const CLIENT = "claude-code";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
+// An event names a shell segment `Bash:<program>`, after Claude Code's shell tool.
+export const SHELL_PREFIX = "Bash";
 
 /** What Claude Code shows the model of one call, per tool: a Read returns at
  *  most 25,000 tokens and refuses a whole file over 256 KB with a short
@@ -43,9 +45,28 @@ export function toolInput(payload) {
   return input && typeof input === "object" && !Array.isArray(input) ? input : {};
 }
 
+/** The session a payload names. */
+export function sessionOf(payload) {
+  return field(payload.session_id);
+}
+
 /** A Loom op's MCP tool as the server lists it: `code.symbol` is `loom_code_symbol`. */
 export function loomTool(op) {
   return `loom_${op.replaceAll(".", "_")}`;
+}
+
+// The Loom tools a hook answer names, under any client's MCP prefix
+// (`mcp__loom__`, `MCP:`) or none.
+const ANSWER_TOOL_RE = /(?:^|[^A-Za-z0-9])loom_code_(symbol|callers)$/;
+
+/** The op of a call of a Loom tool a hook answer names (`code.symbol`,
+ *  `code.callers`), "" for any other tool. A client whose MCP calls carry no
+ *  session parses it as a `tool_call`: the server cannot tell that the agent
+ *  called the tool after the answer, so the hook records it
+ *  (lib/code-policy.mjs). Claude Code's calls carry the session. */
+export function answerToolOp(tool) {
+  const named = ANSWER_TOOL_RE.exec(tool);
+  return named ? `code.${named[1]}` : "";
 }
 
 /** How Claude Code's model sees a Loom op's MCP tool, so a deferred tool can
@@ -72,7 +93,7 @@ export function parse(payload) {
   const cwd = field(payload.cwd) || process.cwd();
   const call = {
     client: CLIENT,
-    session_id: field(payload.session_id),
+    session_id: sessionOf(payload),
     tool_use_id: field(payload.tool_use_id),
     prompt_id: field(promptIdOf(payload)),
     cwd,

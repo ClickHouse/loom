@@ -146,7 +146,9 @@ client may use (`sessionId`, `transcriptPath`, `toolName`, `toolInput`,
 wrong type is dropped. The code hook (`loom-code-shunt`) is the exception: it
 reads each client's own field names through that client's adapter
 (`lib/adapters/<client>.mjs`; for Claude Code and Codex, `tool_name`,
-`tool_input`, `session_id` and `cwd`) and maps no other spellings onto them.
+`tool_input`, `session_id` and `cwd`; for Cursor, `conversation_id` too; for
+Copilot CLI, `sessionId`, `toolName` and `toolArgs`) and maps no other
+spellings onto them.
 
 ## Off the record
 
@@ -961,9 +963,14 @@ in.
   idle ten minutes. A line leaves the spool only once the server stored or
   refused it: after a 404 the spool waits an hour, a chunk that got no
   answer, a 408, 429 or 5xx is posted again unchanged, and a line older than
-  seven days is dropped. Under Codex, whose MCP calls carry no session, a
-  call of the loom_code_symbol or loom_code_callers tool an answer named is
-  recorded as followed (tool_follow). An issue search records no event.
+  seven days is dropped. Under Codex, Cursor and Copilot CLI, whose MCP calls
+  carry no session, a call of the loom_code_symbol or loom_code_callers tool
+  an answer named is recorded as followed (tool_follow). An issue search
+  records no event, and only Claude Code and Codex answer one. Cursor (Grok
+  Build) and Copilot CLI start the hook from the code hook bundle as
+  `PreToolUse <client>`, and as `SessionEnd <client>`, which flushes the
+  session's spool; a Cursor Read and a Copilot view, grep or rg are only
+  observed (refusal_unverified), never refused.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`

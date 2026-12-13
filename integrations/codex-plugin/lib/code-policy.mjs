@@ -106,6 +106,10 @@ const COMPOUND_COMMAND = { reason: "compound_command" };
 const SHUNT_OFF = { reason: "shunt_off" };
 // The call repeats one the hook answered, or works around that answer.
 const REPEAT_ALLOWED = { reason: "repeat_allowed" };
+// The client may not show the model a refusal of this call (the adapter's
+// `enforce: false`): a call the hook would refuse runs, asking the index
+// nothing, and is counted as observed.
+const REFUSAL_UNVERIFIED = Object.freeze({ decision: "observed", reason: "refusal_unverified" });
 // The index gave no full answer to refuse with, so the call runs.
 const noFullAnswer = (reason) => Object.freeze({ decision: "no_full_answer", reason });
 const INDEX_TIMEOUT = noFullAnswer("index_timeout");
@@ -633,7 +637,9 @@ function judgeToolCall(call) {
  * command (parseBashBulkSegments), which the caller has already parsed;
  * `ctx.mcpTool` the adapter's name of an op's tool as the model sees it;
  * `ctx.readCaps` the adapter's READ_CAPS, what the client shows of one call
- * of each tool.
+ * of each tool; `ctx.shellPrefix` the adapter's SHELL_PREFIX, which names a
+ * shell segment's tool (`Bash:cat`). A call with `enforce: false` is never
+ * refused (REFUSAL_UNVERIFIED).
  */
 export async function judge(call, ctx) {
   if (!planeEnabled("code")) return ALLOW;
@@ -665,6 +671,8 @@ export async function judge(call, ctx) {
     deadline: ctx.deadline,
     mcpTool: ctx.mcpTool,
     readCap: ctx.readCaps?.[call.tool] || {},
+    shellPrefix: ctx.shellPrefix,
+    enforce: call.enforce !== false,
     state: null,
     localState: () =>
       (local ??= localChanges(repo.root, repo, { deadline: ctx.deadline }).then((s) => (job.state = s))),
@@ -880,9 +888,10 @@ async function readDeclarations(job, rel, span, missKey) {
  * `cat`): price, span, then the rules in order, the cheap ones first. A read
  * the shape rules would refuse runs when its file may differ from the indexed
  * commit, when it works around an answer this session just had for the file,
- * inside a `compound` command, or when the file's cap budget is spent; else it
- * is refused with the declarations of the lines asked for, or runs when the
- * index does not hold them all. `fromEnd`: the slice is the file's last
+ * inside a `compound` command, or when the file's cap budget is spent, and is
+ * only observed where the client may not show a refusal; else it is refused
+ * with the declarations of the lines asked for, or runs when the index does
+ * not hold them all. `fromEnd`: the slice is the file's last
  * `limit` lines (`tail -n N`). `word` names the tool in the refusal.
  */
 async function readShapedItem(job, opts) {
@@ -914,6 +923,7 @@ async function readShapedItem(job, opts) {
   if (follow.follow === "worked_around") return ran(REPEAT_ALLOWED, follow);
   if (compound) return ran(COMPOUND_COMMAND, follow);
   if (verdict.capped && capBudgetSpent(readCapCounts(job.sessionId), rel)) return ran({ reason: "cap_spent" }, follow);
+  if (!job.enforce) return ran(REFUSAL_UNVERIFIED, follow);
   const found = await readDeclarations(
     job,
     rel,
@@ -951,7 +961,8 @@ async function readShapedItem(job, opts) {
  * indexed commit and the definition's file's outline at that commit lists it
  * at the same lines. It runs when it works around an answer this session just
  * had for the symbol, inside a `compound` command, and when the index holds no
- * single definition or does not answer in time; a lookup or confirming outline
+ * single definition or does not answer in time; where the client may not show
+ * a refusal it is only observed, asking nothing; a lookup or confirming outline
  * the deadline leaves no time for spends nothing, and neither does an outline
  * read at another commit: the renewed entry gets the symbol's answer. A
  * verdict that a changed file decided names it as `path`. `word` names the
@@ -974,6 +985,7 @@ async function grepVerdict(job, ctx, { compound, word }) {
   const counts = readCapCounts(job.sessionId);
   if (capBudgetSpent(counts, key, SYMBOL_GREP_DENIALS_PER_SYMBOL)) return { reason: "symbol_grep_spent" };
   if (compound) return COMPOUND_COMMAND;
+  if (!job.enforce) return REFUSAL_UNVERIFIED;
   const { repo } = job;
   const timeoutMs = lookupMs(job);
   if (!timeoutMs) return NO_TIME;
@@ -1107,7 +1119,7 @@ async function bulkItem(job, { bulk, cwd, compound }) {
     // `cat`, `nl`, `tac`, `sed -n p` keeps the whole-file rule.
     const word = bulk.cmd || "cat";
     return readShapedItem(job, {
-      tool: `Bash:${word}`,
+      tool: `${job.shellPrefix}:${word}`,
       word,
       rel,
       abs,
@@ -1123,7 +1135,7 @@ async function bulkItem(job, { bulk, cwd, compound }) {
   if (isFile == null) return null;
   // The event names the search's own program, `git grep` as `git-grep` (TOOL_RE).
   const word = bulk.cmd === "git" ? "git grep" : bulk.cmd || "grep";
-  const tool = `Bash:${word.replace(" ", "-")}`;
+  const tool = `${job.shellPrefix}:${word.replace(" ", "-")}`;
   const at = { rel, isFile, pattern: bulk.pattern };
   if (job.off) return grepDecided(job, tool, SHUNT_OFF, at);
   if (job.repeat) return grepDecided(job, tool, await repeatedGrep(job, rel, isFile), at);
