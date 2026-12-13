@@ -15,6 +15,7 @@ import {
   readJsonFile,
   readPrivateFile,
   sweepStaleStateFiles,
+  tmpStatePath,
   writeJsonFile,
   writePrivateFile,
 } from "../lib/tmp-state.mjs";
@@ -108,16 +109,20 @@ test("SessionStart sweeps this user's state files untouched for a day", { skip: 
   const shuntLog = path.join(dir, "loom-shunt-log-0123456789ab.log");
   const other = path.join(dir, "loom-notes.txt");
   const link = path.join(dir, "loom-code-trace-link.json");
+  // The code hook's claim on one tool call (loom-code-shunt.mjs claimCall).
+  const claim = tmpStatePath("code-call", "old|toolu_1", { ext: ".claim", tmp: dir });
+  fs.writeFileSync(claim, "");
   fs.writeFileSync(oldStash, "[]");
   fs.writeFileSync(shuntLog, "");
   fs.writeFileSync(other, "not ours to sweep");
   fs.symlinkSync(other, link);
   const old = new Date(now - day - 1000);
-  for (const f of [journalPath("old", dir), oldStash, shuntLog, other]) fs.utimesSync(f, old, old);
+  for (const f of [journalPath("old", dir), oldStash, shuntLog, other, claim]) fs.utimesSync(f, old, old);
   fs.lutimesSync(link, old, old);
-  assert.equal(sweepStaleStateFiles({ tmp: dir, now }), 2);
+  assert.equal(sweepStaleStateFiles({ tmp: dir, now }), 3);
   assert.equal(fs.existsSync(journalPath("old", dir)), false);
   assert.equal(fs.existsSync(oldStash), false);
+  assert.equal(fs.existsSync(claim), false);
   assert.ok(fs.existsSync(shuntLog), "the shunt's decision log is a log, not session state");
   assert.ok(fs.existsSync(journalPath("new", dir)), "a live session's journal stays");
   assert.ok(fs.existsSync(other) && fs.lstatSync(link).isSymbolicLink(), "other files and links stay");

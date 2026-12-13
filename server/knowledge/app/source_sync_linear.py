@@ -202,8 +202,8 @@ async def _refresh_permissions(
             current = access_list.common(previous, current)
         if current != previous:
             changed[uri] = current
-    if not await source_sync_mirror._write_lists(src, changed):
-        raise ValidationError("a source copy changed during its permission refresh")
+    if unwritten := await source_sync_mirror._write_lists(src, changed):
+        raise ValidationError(source_sync_mirror.unwritten_note(unwritten))
 
 
 async def _document_gone(

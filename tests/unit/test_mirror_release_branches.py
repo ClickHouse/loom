@@ -252,8 +252,11 @@ def test_github_row_carries_base_and_head_refs() -> None:
 
     assert pr_base_ref({"base": {"ref": "backport/26.3/118740"}}) == "backport/26.3/118740"
     assert pr_base_ref({"base": None}) == "" and pr_base_ref({}) == ""
-    assert pr_head_ref({"head": {"ref": "feat/auth-tokens"}}) == "feat/auth-tokens"
-    assert pr_head_ref({"head": {"ref": "x" * 300}}) == "x" * 200
+    same = {"repo": {"id": 7}}  # the head branch is in the base repository
+    assert pr_head_ref({"head": {"ref": "feat/auth-tokens", **same}, "base": same}) == (
+        "feat/auth-tokens"
+    )
+    assert pr_head_ref({"head": {"ref": "x" * 300, **same}, "base": same}) == "x" * 200
     assert pr_head_ref({"head": None}) == "" and pr_head_ref({}) == ""
 
 

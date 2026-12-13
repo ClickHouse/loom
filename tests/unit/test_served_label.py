@@ -226,6 +226,15 @@ def test_scope_labels() -> None:
     assert scope("session", here=False) == "(applies to: another session)"
     assert scope("branch", here=True, branch="feat/x") == "(branch feat/x only)"
     assert scope("branch", here=False) == "(applies to one branch)"
+    # Ended: the session idled, the branch merged; a session that has not shows its goal.
+    assert scope("session", here=False, ended=True, written="12 Dec") == "(session ended)"
+    assert scope("branch", here=False, branch="feat/x", ended=True) == "(branch feat/x merged)"
+    assert scope("session", here=False, written="12 Dec", goal="fix flaky test") == (
+        '(applies to: session of 12 Dec, "fix flaky test")'
+    )
+    assert scope("session", here=False, goal="fix flaky test") == (
+        '(applies to: another session, "fix flaky test")'
+    )
     assert scope("person", here=True, owner_is_caller=True, owner="dana") == "(applies to you)"
     assert scope("person", here=False, owner="dana") == "(applies to dana)"
     assert scope("person", here=False) == "(applies to one person)"
@@ -262,3 +271,9 @@ def test_label_text_strips_parens_quotes_controls() -> None:
     assert re.fullmatch(r"\([^()]*\)", label)
     assert served_label.label_text("a" * 100, 64) == "a" * 64
     assert served_label.scope_label("person", here=False, owner="()") == "(applies to one person)"
+    goal = served_label.scope_label(
+        "session", here=False, written="12 Dec", goal='fix (flaky) "test"\n now' + " x" * 40
+    )
+    assert goal.startswith('(applies to: session of 12 Dec, "fix flaky test now x')
+    assert re.fullmatch(r"\([^()]*\)", goal)
+    assert len(goal) <= len('(applies to: session of 12 Dec, "")') + 40

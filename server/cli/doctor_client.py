@@ -583,24 +583,36 @@ def claude_code_checks(
         )
     name = "client:claude-code:plugin"
     enabled = _claude_enabled(home, project, env)
+    blocked = (
+        _claude_managed_setter(home, project, env, "clickhouse-loom@loom")
+        if enabled.get("clickhouse-loom@loom") is False
+        else None
+    )
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
+        # Moving to an id the managed settings keep off would leave no plugin.
+        fix = (
+            f"The managed settings in {blocked} turn clickhouse-loom@loom off, which "
+            f"override every other settings file. Fix: ask whoever sets them to turn it "
+            f"on, then {reinstall}."
+            if blocked
+            else f"Fix: {reinstall}."
+        )
         out.append(
             (
                 name,
                 WARN,
                 "`loom@loom` is installed: the marketplace lists the plugin as "
                 "clickhouse-loom, so this install gets no updates and fails to load "
-                f"once the marketplace is refreshed. Fix: {reinstall}.",
+                f"once the marketplace is refreshed. {fix}",
             )
         )
     elif not plugin and "clickhouse-loom@loom" in recorded:
         # Recorded, and every enabledPlugins entry for it is false.
-        managed = _claude_managed_setter(home, project, env, "clickhouse-loom@loom")
         fix = (
-            f"It is turned off in the managed settings in {managed}, which override every "
+            f"It is turned off in the managed settings in {blocked}, which override every "
             "other settings file. Fix: ask whoever sets them to turn it on."
-            if managed
+            if blocked
             else "Fix: `claude plugin enable clickhouse-loom@loom`; "
             "`claude plugin install clickhouse-loom@loom --config "
             f'"server_url={plugin_endpoint(base_url)}"` points it here.'
@@ -609,7 +621,7 @@ def claude_code_checks(
             (
                 name,
                 WARN,
-                f"the loom plugin is installed but disabled: no hooks, no primer, no "
+                "the loom plugin is installed but disabled: no hooks, no primer, no "
                 f"capture. {fix}",
             )
         )
@@ -1223,9 +1235,9 @@ def _claude_enabled(
 def _claude_managed_setter(
     home: Path, project: Path | None, env: Mapping[str, str] | None, plugin_id: str
 ) -> str | None:
-    """The managed settings file whose `enabledPlugins` decides `plugin_id`,
-    or None when a user or project file does: `claude plugin enable` writes
-    neither the managed settings nor anything above them."""
+    """The managed settings source whose `enabledPlugins` decides `plugin_id`,
+    or None when a user or project file decides it. `claude plugin enable`
+    writes only those files, and refuses an id the managed settings turn off."""
     setter = None
     for label, doc, managed in _claude_settings_docs(home, project, env):
         if plugin_id in _object(doc, "enabledPlugins"):

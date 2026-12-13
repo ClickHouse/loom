@@ -34,7 +34,7 @@ from server.cli.doctor_client import (
     claude_dir,
 )
 
-SCAN_CAP = 1000
+SCAN_CAP = 1000  # not a setting: the plugins' lib/native-memory.mjs counts as many notes
 _ENV_SWITCH = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 # CLAUDE_CODE_DISABLE_AUTO_MEMORY's words, as Claude Code reads them: a true
 # one turns auto memory off, a false one forces it on over every file.

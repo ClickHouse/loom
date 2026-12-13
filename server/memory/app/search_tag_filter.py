@@ -1,4 +1,4 @@
-"""The hard tag filter's belt.
+"""The hard tag filter's belt, and the stored row a hit is judged on.
 
 Every fact-table leg of memory.search carries a request's hard `tags` in its
 SQL. The belt runs after fusion so a leg added later without that clause is
@@ -9,10 +9,15 @@ memory.ask applies the same belt to its own pool.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.datetimes import parse_iso_dt
+from server.memory.api.models_crud import _MemoryListEntry
 from server.memory.domain.search_sql import hard_tag_filter
+from server.memory.domain.search_types import is_shared_row
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -44,6 +49,34 @@ def tagged_row_hit(hit: Any) -> bool:
     source = str(getattr(hit, "source", "fact") or "fact")
     key = str(getattr(hit, "memory_key", "") or "")
     return source in _TAGGED_ROW_SOURCES and bool(key) and not key.startswith("chunk:")
+
+
+def stored_row(hit: Any) -> tuple[Sequence[str] | None, str, datetime | None] | None:
+    """(tags, session id, written at) of the memory row a hit serves, tags None when no
+    read gave them and the time None when it is not known; None for a hit that serves no
+    memory row a scope can hold: a chunk, a digest or another derived hit, and a shared
+    copy (`loom.shared` holds no tags). A memory.for_file row (a dict) and a memory.list
+    entry carry their own. A search hit is judged on the tags its scope label came from
+    (`_scope_tags`: the head read's, fresher than a leg's), else on the ones a leg or the
+    `include_tags` point read stamped (`_row_tags`). A search hit's wire `tags` are never
+    read: a failed point read leaves them [], and a leg's copy can lag the head."""
+    if isinstance(hit, Mapping):
+        return (
+            hit.get("tags"),
+            str(hit.get("session_id") or ""),
+            parse_iso_dt(hit.get("created_at")),
+        )
+    if isinstance(hit, _MemoryListEntry):
+        return hit.tags, hit.session_id, parse_iso_dt(hit.created_at)
+    if not tagged_row_hit(hit) or is_shared_row(hit) or getattr(hit, "governed", None):
+        return None
+    tags = getattr(hit, "_scope_tags", None)
+    identity = getattr(hit, "_row_identity", None)
+    return (
+        tags if tags is not None else getattr(hit, "_row_tags", None),
+        identity[2] if identity else str(getattr(hit, "session_id", "") or ""),
+        parse_iso_dt(getattr(hit, "created_at", None)),
+    )
 
 
 # The live rows' tags under each (namespace, memory_key), by the writer's identity

@@ -287,6 +287,17 @@ describe("MemoryCard scope", () => {
       { tags: ["scope:person"], fact_scope: "person" as const, fact_scope_label: "(applies to dana)" },
       "applies to dana",
     ],
+    // The list marks a session that idled or a branch that merged.
+    [{ tags: ["scope:session"], fact_scope: "session" as const, fact_scope_ended: true }, "session ended"],
+    [
+      {
+        tags: ["scope:branch", "branch:feat/x"],
+        fact_scope: "branch" as const,
+        fact_branch: "feat/x",
+        fact_scope_ended: true,
+      },
+      "branch feat/x merged",
+    ],
     // A server a release behind sends no scope fields: the card reads the tags.
     [{ tags: ["scope:branch", "branch:feat/y"] }, "branch feat/y only"],
     [{ tags: ["scope:person"] }, "applies to one person"],

@@ -6,6 +6,7 @@ token's ceiling). The namespace and user bounds are the search's own."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -254,7 +255,14 @@ def _procedure_rows(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         if not (open_session or ident.session_id == "s-a"):
             return []
         return [
-            NS(memory_key=k, value=_value("deploy"), expires_at=None, tags=[], session_id="s-a")
+            NS(
+                memory_key=k,
+                value=_value("deploy"),
+                expires_at=None,
+                tags=[],
+                session_id="s-a",
+                created_at=datetime(2026, 9, 1),
+            )
             for k in keys
         ]
 

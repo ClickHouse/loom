@@ -232,10 +232,11 @@ PAST_TIME_ITEM_FIELDS: tuple[str, ...] = tuple(PastTimeItem.model_fields)
 
 # A memory's scope fields (`fact_scope`) and the value each is left off the wire at: an
 # unscoped row's payload is unchanged.
-_SCOPE_WIRE_DEFAULTS: dict[str, str] = {
+_SCOPE_WIRE_DEFAULTS: dict[str, object] = {
     "fact_scope": "everywhere",
     "fact_branch": "",
     "fact_scope_label": "",
+    "fact_scope_ended": False,
 }
 
 

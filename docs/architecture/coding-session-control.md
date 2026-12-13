@@ -328,6 +328,20 @@ on its own branch; the hook surfaces (the startup primer, prompt recall, file co
 ones from this task to the person and asks whether any should apply everywhere, which
 `memory.apply_everywhere` does.
 
+**Ended notes.** A session memory ends once its lineage has had no run open for a day
+(`memory_session_scope_idle_seconds`), and a branch memory once a pull request from its
+branch merged at or after it was written ([scoped
+memories](memory-architecture.md#scoped-memories)). Once a week the session-start hook
+asks the startup `context.pack` for the caller's ended session and branch memories of
+the repository (`scoped_ended_since`: when the pack last answered that count, else a week
+ago; `lib/session-start.mjs::scopedEndedSince`). It records each answer, printed or not
+(`scopedEndedAnswered`), so it asks again a week later; an answer without the count (an
+older server, or a count the server could not read) is asked again at the next start.
+When any ended, it prints one attention line naming the keys that fit
+(`lib/attention.mjs::endedScopeAttention`): `2 session or branch notes ended since 5 Dec
+("deploy_url", "skip_e2e"); offer to apply one everywhere with loom_op
+memory.apply_everywhere.`
+
 ## Restatements of a replaced value
 
 A fact is often stated twice under different keys: `staging_deploy_day` says deploys run

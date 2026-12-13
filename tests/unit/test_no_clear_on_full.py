@@ -168,6 +168,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/graph_write_marks.py::_unrecorded": _OWED,
     "server/memory/app/intent_marks.py::_pending": _OWED,
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
+    "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
     "server/memory/app/worklist.py::_running": _IN_FLIGHT,
     "server/memory/app/worklist.py::_waiting": _IN_FLIGHT,
