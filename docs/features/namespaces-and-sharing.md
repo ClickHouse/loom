@@ -1185,8 +1185,9 @@ cancelled one, or a plan that is `applied`, `rejected` or `stale`.
 The kind is listed to a writer of the namespace (`listing_role: writer`), by the rule of
 `knowledge.corrections.list`: an admin of the namespace gets the namespace's waiting
 corrections, and a writer the ones that writer's own principal opened. A writer whose
-call names no principal gets a total of 0. A viewer gets the kind in `not_listed` with
-`cause: role`, and learns neither a correction nor a count.
+call names no principal, or whose principal is spelled as a pipeline's actor, gets a
+total of 0. A viewer gets the kind in `not_listed` with `cause: role`, and learns neither
+a correction nor a count.
 
 Each one is an entry: `target_kind` is `correction`, `target_key` and `ref` the
 correction's id, `agent` `-` and `revision` null. `state` is `interrupted` for a
