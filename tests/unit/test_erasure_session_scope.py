@@ -380,10 +380,10 @@ def test_session_census_counts_transfer_orgs() -> None:
 @needs_clickhouse
 async def test_the_session_census_counts_the_session_s_rows_only(tmp_path: Path) -> None:
     tables = [*SESSION_TABLES, "loom.instance_transfer_orgs"]
-    # The embeddings' codec is experimental on some clickhouse-local builds.
+    # The embeddings' Quantized codec is experimental: ClickHouse refuses the table without this.
     ch = KeptCH(
         tmp_path,
-        "SET allow_experimental_codecs = 1",
+        "SET enable_quantized_codec = 1",
         *[ddl(t.removeprefix("loom.")) for t in tables],
     )
     for table, column in SESSION_TABLES.items():
