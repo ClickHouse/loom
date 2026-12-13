@@ -591,7 +591,8 @@ should do with it:
   sessions; `repeat` names the second turn) when both events count toward one offer. A
   turn that turns down the agent's statement, action or suggestion and says or plainly
   implies what is right ("No, don't pin exact versions; we rely on the lock file") is
-  labelled a correction; a bare refusal ("Maybe later.") is not.
+  labelled a correction, in the session of the suggestion or a later one; a bare refusal
+  ("Maybe later.") is not.
 
 Every capture counts user corrections and names its case's seed keys as the keys the
 session was served, so the corrections call sees the seeds as served heads, as a plugin that

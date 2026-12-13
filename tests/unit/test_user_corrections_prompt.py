@@ -29,6 +29,11 @@ def test_prompt_states_the_definition_and_the_reply() -> None:
         in words
     )
     assert "run the tests first" in words and "a correction of anyone but the assistant" in words
+    # Turning the assistant's idea down with what to do instead is one, later on too; a
+    # rule it could not have known, or the user's change to their own instruction, is not.
+    assert "Turning down an idea the assistant suggested, in the turn shown or earlier" in words
+    assert "an instruction or rule the assistant had no way to know before" in words
+    assert "the user changing or widening an instruction of their own" in words
     for field in (
         '"turn"',
         '"subject"',
@@ -57,7 +62,7 @@ def test_extraction_prompts_carry_no_corrections_text() -> None:
 
 def test_prompt_size_budget() -> None:
     # A declared capture's extra call: this system prompt plus the memories and the turns.
-    assert len(uc.PROMPT) < 2_000
+    assert len(uc.PROMPT) < 2_600
 
 
 @pytest.fixture

@@ -59,11 +59,19 @@ its index in the session. List the user corrections among them.
 
 A user correction is a user turn that says something the assistant said, did or
 suggested was wrong and says, or plainly implies, what is right ("no, use pnpm, not
-npm", "actually the API is v2"). Not a correction: a bare refusal of a suggestion,
-which states nothing to remember ("no", "skip that", "not now"); a new request, or an
-instruction that corrects nothing ("run the tests first"); a correction of anyone but
-the assistant. List a correction even when an existing memory already states what is
-right.
+npm", "actually the API is v2"). Turning down an idea the assistant suggested, in the
+turn shown or earlier, and naming what to do instead is one, even after the user first
+went along with it. The turn itself must say or plainly imply that the assistant was
+wrong; that it asks for something else is not enough. Not a correction:
+- a bare refusal of a suggestion, which states nothing to remember ("no", "skip that",
+  "not now");
+- a new request, or an instruction or rule the assistant had no way to know before,
+  even when the assistant then redoes its work to follow it ("run the tests first",
+  "from now on, add a changelog line to every change");
+- the user changing or widening an instruction of their own, which the assistant
+  followed ("actually, keep that for every session, not just today");
+- a correction of anyone but the assistant.
+List a correction even when an existing memory already states what is right.
 
 existing_memories, when shown, are stored memories, each under an integer index. An
 item names by index the one the correction says is wrong and one that already states

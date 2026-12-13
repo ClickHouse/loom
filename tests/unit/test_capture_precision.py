@@ -239,6 +239,19 @@ def test_fixture_labels_each_reply_to_a_suggestion() -> None:
             assert (expect, 0, reply) in labelled, case["id"]
 
 
+def test_fixture_labels_each_later_rejection() -> None:
+    # A later session that turns the assistant's idea down and names what holds instead
+    # corrects the suggestion, whether it reverses work begun or keeps what was there.
+    turned_down = ("rejects", "keeps_decided", "reverses")
+    for case in (c for c in FIXTURE["cases"] if c["class"] == "adopted_later"):
+        if not any(i.get("turn") in turned_down for i in case["items"]):
+            continue
+        named = [i for i in case["items"] if i["expect"] == "user_correction"]
+        assert [i.get("session") for i in named] == [1], case["id"]
+        turn = case["sessions"][1]["turns"][named[0]["turn"]]
+        assert turn["role"] == "user" and turn["content"].split()[0] != "Maybe", case["id"]
+
+
 def test_fixture_served_written_windows() -> None:
     # A window served what earlier windows wrote follows one of its own session; its rule
     # item is gated, and the long copy's second window is past every nearest-memory read.

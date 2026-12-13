@@ -8,8 +8,11 @@ seo:
 
 A session capture that sends `count_user_corrections: true` records each turn where the
 person tells the agent that something it did, said or suggested was wrong and says or
-plainly implies what is right ("no, use pnpm, not npm") as a user-correction event. A bare
-refusal ("no", "skip that", "not now") says nothing about what is right and is not one.
+plainly implies what is right ("no, use pnpm, not npm") as a user-correction event,
+including a later turn that turns down an idea the agent suggested and names what to do
+instead. A bare refusal ("no", "skip that", "not now") says nothing about what is right
+and is not one; neither is a new instruction the agent could not have known, or the
+person changing an instruction of their own that the agent followed.
 An event is private to the person who said it and the namespace's admins. It names the
 memory the session was served that the correction contradicts, when there is one. This
 page covers what is recorded, which memories the corrections call sees to name the
