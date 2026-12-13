@@ -9,24 +9,6 @@ from typing import Any
 from server.code.domain.anchor import NO_SHAPE, Definition
 from server.code.domain.declaration import Declarations, Member, Prints
 
-# Every symbol kind whose definition nests member definitions. An anchor on one follows
-# its own statements and the members the section that names it cites, not every member.
-CONTAINER_KINDS = frozenset(
-    {
-        "class",
-        "struct",
-        "union",
-        "interface",
-        "trait",
-        "enum",
-        "record",
-        "impl",
-        "module",
-        "namespace",
-        "object",
-    }
-)
-
 
 def definitions(
     path: str, source: bytes, symbols: Sequence[Any], tree: Any = None, *, named: str = ""
@@ -57,7 +39,6 @@ def definitions(
                     m = Member(text, NO_SHAPE, text)
                 members.append(m)
             prints = Prints.over(members)
-        body, shape, shown = prints
         out.extend(
             Definition(
                 path=path,
@@ -66,10 +47,14 @@ def definitions(
                 symbol_id=s.id,
                 start_line=b,
                 end_line=s.end_line,
-                body_hash=body,
-                shape=shape,
+                body_hash=prints.body,
+                shape=prints.shape,
                 kind=s.kind,
-                shown=shown,
+                shown=prints.shown,
+                sig_hash=prints.signature,
+                doc_blind_hash=prints.doc_blind,
+                own_hash=prints.own,
+                member_prints=prints.members,
             )
             for b, s in zip(starts, syms, strict=True)
         )

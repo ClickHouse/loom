@@ -263,6 +263,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/steps_memory.py": {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1
     },
+    "server/erasure/store/steps_living_documents.py": {
+        ("scrub_anchor_cursors", "DELETE FROM", "{_CURSORS}"): 1
+    },
     "server/erasure/store/steps_principals.py": {("_rewrite", "INSERT INTO", "{table}"): 1},
     # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
     "server/identity/store/instance_transfers.py": {
@@ -352,9 +355,10 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # The link table, or the event refs table the same sweep and drop are given.
     "server/memory/store/code_links.py": {
-        ("_purge_tombstones", "DELETE FROM", "{table}"): 1,
         ("_drop_unlinkable", "DELETE FROM", "{table}"): 1,
     },
+    # Any plane's RMT table whose old tombstones a sweep or purge leg pages.
+    "server/core/tombstone_purge.py": {("purge_tombstones", "DELETE FROM", "{table}"): 1},
     # A row-link table's links, written again with their row's sort key.
     "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},

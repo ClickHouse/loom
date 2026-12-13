@@ -22,8 +22,8 @@ import asyncio
 import json
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, TypeGuard, cast
 
@@ -38,9 +38,11 @@ from server.code.app.repo_scope import (
 )
 from server.code.domain.anchor import Definition, bare_name, names_symbol
 from server.code.domain.anchor_globs import stored_name
-from server.code.domain.definitions import CONTAINER_KINDS
+from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import repo_id_of
 from server.core.ch import sequential_reads
+from server.core.tombstone_purge import TOMBSTONE_DAYS
+from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
 from server.knowledge.domain import anchor_grammar as grammar
 from server.knowledge.domain.anchor_grammar import (
     AnchorRules,
@@ -49,14 +51,35 @@ from server.knowledge.domain.anchor_grammar import (
     ParsedDocument,
     RepoScope,
 )
-from server.knowledge.domain.anchor_plan import AnchorRowIn, PlanInput, Wanted, plan, to_resolve
-from server.knowledge.domain.anchor_rows import AnchorRow, tombstones, version_after
+from server.knowledge.domain.anchor_plan import (
+    AnchorPlan,
+    AnchorRowIn,
+    MarkPlanInput,
+    PlanInput,
+    Wanted,
+    plan,
+    plan_marks,
+    to_resolve,
+)
+from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, tombstones, version_after
 from server.knowledge.domain.frontmatter import Frontmatter, read_frontmatter
+from server.knowledge.domain.marks import (
+    Close,
+    CloseHow,
+    Mark,
+    actor_kind,
+    carried_open,
+    close_parts,
+    open_parts,
+    reopened,
+    write_channel,
+)
 from server.knowledge.domain.section_split import frontmatter_block
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.domain.sections import to_record as sections_to_record
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
-from server.knowledge.store import document_anchors, document_parses
+from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
 
@@ -88,6 +111,7 @@ class RevisionPlan:
     outcome: AnchorOutcome
     anchor_commit: Mapping[str, str] = field(default_factory=dict)  # code namespace -> commit
     read_index: bool = False  # resolution read a repository's code index
+    marks: MarkWrites = field(default_factory=MarkWrites)  # the marks this write closes or opens
 
 
 @dataclass(frozen=True)
@@ -159,6 +183,11 @@ class _ScopeInputs:
 
 def _rules(targets: Mapping[str, AnchorTarget]) -> AnchorRules:
     return AnchorRules(frozenset(rid for rid, t in targets.items() if t.head))
+
+
+async def rules_digest(org: str, repo_ids: Sequence[str]) -> str:
+    """The rules digest a parse of a document scoped to `repo_ids` would store now."""
+    return _rules(await anchor_targets(org, repo_ids)).digest()
 
 
 def decode_warnings(text: str) -> list[AnchorWarning]:
@@ -259,11 +288,13 @@ async def plan_revision(
     at: datetime,
     prior: DocumentRow | None = None,
     wave: WaveReads | None = None,
+    close: Close | None = None,
 ) -> RevisionPlan:
     """What anchoring `row` (just published, under its claim) inserts. Reads only.
     `writer_reads` says whether the writer reads a code namespace; None for a write no
     principal makes, which reads what `worker_reads` allows. `wave`: the reads of the
-    wave `row` is planned in; without one, the plan reads its own."""
+    wave `row` is planned in; without one, the plan reads its own. `close` is how the
+    parts this revision closes read (`close_of(row, writer, at)` unless given)."""
     org, ns, uri = row.org, row.namespace, row.source_uri
     wave = wave or await WaveReads.read([(org, ns, uri)])
     rec = wave.record(org, ns, uri)
@@ -279,9 +310,18 @@ async def plan_revision(
         return _unchanged(row, current, decode_warnings(current["anchor_warnings"]))
     parsed, stored = await _parsed_and_stored(row, fm, inputs, rec, prior, scope)
     if current is not None:  # the record's warnings may name what this writer cannot read
-        return _unchanged(row, current, _answered(parsed, stored, readable))
+        return _unchanged(row, current, _answered(parsed, stored.anchors, readable))
     return await _plan_parsed(
-        row, parsed, stored, rec, targets, readable, rules, writer=writer, at=at
+        row,
+        parsed,
+        stored,
+        rec,
+        targets,
+        readable,
+        rules,
+        writer=writer,
+        at=at,
+        close=close or close_of(row, writer, at),
     )
 
 
@@ -292,6 +332,15 @@ async def _frontmatter(text: str) -> Frontmatter:
     return read_frontmatter(text)
 
 
+@dataclass(frozen=True)
+class _Stored:
+    """What the document holds now: its anchor rows, tombstones included, and its open
+    marks."""
+
+    anchors: list[AnchorRow]
+    marks: list[Mark]
+
+
 async def _parsed_and_stored(
     row: DocumentRow,
     fm: Frontmatter,
@@ -299,21 +348,57 @@ async def _parsed_and_stored(
     rec: ParseRow | None,
     prior: DocumentRow | None,
     scope: RepoScope,
-) -> tuple[ParsedDocument, list[AnchorRow]]:
-    """The parse and the stored rows it merges with. The rows are read beside the parse
-    when the record holds anchors, else only once the text declares some (a tombstone of
-    an earlier one may hold its key): a document without anchors costs no read."""
+) -> tuple[ParsedDocument, _Stored]:
+    """The parse and what it merges with. The rows and open marks are read beside the
+    parse when the record holds anchors, else only the rows once the text declares some
+    (a tombstone of an earlier one may hold its key): a document without anchors costs
+    no read, and holds no open mark, since the write that left it none closed them."""
     parse = _parse(row, fm, inputs, rec, prior)
     if _holds_anchors(rec):
-        return await asyncio.gather(parse, _stored(row, rec, scope))
+        parsed, anchors, marks = await asyncio.gather(
+            parse, _stored(row, rec, scope), _open_marks(rec)
+        )
+        return parsed, _Stored(anchors, marks)
     parsed = await parse
-    return parsed, (await _stored(row, rec, scope) if parsed.explicit else [])
+    return parsed, _Stored(await _stored(row, rec, scope) if parsed.explicit else [], [])
 
 
 def _holds_anchors(rec: ParseRow | None) -> TypeGuard[ParseRow]:
     """Whether `rec` counts anchor rows of its document: every row a parse writes is one
     of its `explicit_anchors`."""
     return rec is not None and rec["explicit_anchors"] > 0
+
+
+async def _open_marks(rec: ParseRow) -> list[Mark]:
+    key = (rec["namespace"], rec["source_uri"])
+    with sequential_reads():
+        found = await document_marks.open_of_documents(rec["org"], [key])
+    return found.get(key, [])
+
+
+def close_of(row: DocumentRow, writer: str, at: datetime) -> Close:
+    """How a write of `row` by `writer` closes the parts it closes: its revision, and for
+    a repository document the commit that last changed the file and its author."""
+    meta = json.loads(row.metadata or "{}")
+    return Close(
+        how="text_changed",
+        by=writer,
+        by_kind=actor_kind(writer),
+        channel=write_channel(writer),
+        at=at,
+        revision=row.revision,
+        commit=str(meta.get("repo_commit_changed") or ""),
+        commit_author=str(meta.get("repo_commit_author") or ""),
+    )
+
+
+def _mark_writes(
+    org: str, identity: DocIdentity, changes: Sequence[tuple[Mark | None, Mark]], *, actor: str
+) -> MarkWrites:
+    out = MarkWrites()
+    for before, after in changes:
+        out.add(org, identity, after, before, actor=actor)
+    return out
 
 
 async def _parse(
@@ -393,7 +478,7 @@ class _Head:
 async def _plan_parsed(
     row: DocumentRow,
     parsed: ParsedDocument,
-    stored: list[AnchorRow],
+    stored: _Stored,
     rec: ParseRow | None,
     targets: Mapping[str, AnchorTarget],
     readable: Mapping[str, AnchorTarget],
@@ -401,6 +486,7 @@ async def _plan_parsed(
     *,
     writer: str,
     at: datetime,
+    close: Close,
 ) -> RevisionPlan:
     heads = {
         rid: _Head(t.repository.code_namespace, t.tip or t.head)
@@ -409,7 +495,9 @@ async def _plan_parsed(
     }
     refused = _unread(parsed.scope, readable)
     unread = frozenset(targets[rid].repository.code_namespace for rid in refused if rid in targets)
-    inp = _plan_input(row, parsed, stored, rec, rules, _anchor_commit(row, heads), writer, unread)
+    inp = _plan_input(
+        row, parsed, stored.anchors, rec, rules, _anchor_commit(row, heads), writer, unread
+    )
     need = to_resolve(inp)
     wanted = {w.anchor_key for w in need.explicit}
     explicit = [d for d in parsed.explicit if d.anchor_key in wanted]
@@ -422,19 +510,47 @@ async def _plan_parsed(
         targets=targets,
     )
     merged = plan(inp, resolved, at=at)
+    marked = plan_marks(_mark_input(row, parsed, rec, merged, inp, stored.marks, close), at=at)
     warnings = _warnings(parsed, merged.live, refused)
     if refused:
         answered = _answered(parsed, merged.live, readable, {r["anchor_key"] for r in resolved})
     else:
         answered = warnings
+    identity = DocIdentity(row.agent, row.user_id, row.session_id)
     return RevisionPlan(
         row.namespace,
         row.source_uri,
-        anchors=list(merged.rows),
+        anchors=marked.anchors,
         parse=record_of(row, parsed, rules, warnings, writer=writer, at=at, rec=rec),
         outcome=AnchorOutcome(answered, list(parsed.frontmatter.skipped)),
         anchor_commit=inp.anchor_commit,
         read_index=bool(explicit and heads),
+        marks=_mark_writes(row.org, identity, marked.changes, actor=writer),
+    )
+
+
+def _mark_input(
+    row: DocumentRow,
+    parsed: ParsedDocument,
+    rec: ParseRow | None,
+    merged: AnchorPlan,
+    inp: PlanInput,
+    open_marks: Sequence[Mark],
+    close: Close,
+) -> MarkPlanInput:
+    live_rec = rec if rec is not None and rec["tombstoned_at"] is None else None
+    previous = from_record(live_rec["sections"]) if live_rec is not None else []
+    return MarkPlanInput(
+        org=row.org,
+        namespace=row.namespace,
+        source_uri=row.source_uri,
+        anchor_plan=merged,
+        sections_after=parsed.sections,
+        previous_tokens={s.key: s.token_sha256 for s in previous},
+        open_marks=open_marks,
+        anchor_commit=inp.anchor_commit,
+        close=close,
+        doc_version=row.version,
     )
 
 
@@ -703,15 +819,14 @@ class _Resolver:
     def _document_cited(self) -> list[str]:
         """Every name the sections cite, gathered once for however many containers the
         document level anchors."""
-        names = {n for names in self.parsed.cited.values() for n in names}
-        return sorted(names)[: grammar.CITED_NAMES_MAX]
+        return grammar.cited_in(self.parsed.cited, DOCUMENT_KEY)
 
     def cited(self, section_key: str) -> list[str]:
         """The names a section cites as code, sorted; for the document level, every
         section's."""
         if section_key == DOCUMENT_KEY:
             return list(self._document_cited)
-        return sorted(set(self.parsed.cited.get(section_key, ())))[: grammar.CITED_NAMES_MAX]
+        return grammar.cited_in(self.parsed.cited, section_key)
 
     def file_cited(self, d: Declared, idx: _Index) -> list[str]:
         """The names d's section cites that its file defines and the section does not
@@ -871,41 +986,229 @@ def record_of(
     )
 
 
+def housekeeping_close(how: CloseHow, writer: str, at: datetime) -> Close:
+    """How a delete or a move (`how`) by `writer` closes the document's open parts."""
+    return Close(
+        how=how,
+        by=writer,
+        by_kind=actor_kind(writer),
+        channel=write_channel(writer),
+        at=at,
+    )
+
+
 async def delete_plan(
     org: str,
     namespace: str,
     source_uri: str,
     *,
     writer: str,
+    identity: DocIdentity,
     at: datetime,
     wave: WaveReads | None = None,
+    close: Close | None = None,
 ) -> RevisionPlan:
     """Tombstones of a deleted document's live anchor rows and of its parse record, each
-    written by `writer`, the deleter; a record that holds no anchors costs no anchor read,
-    as on the write path. `wave`: as `plan_revision`'s."""
+    written by `writer`, the deleter, and its open marks closed `document_deleted` by
+    `writer` (`close` when given). A record that holds no anchors costs no anchor or mark
+    read, as on the write path. `wave`: as `plan_revision`'s."""
     wave = wave or await WaveReads.read([(org, namespace, source_uri)])
     rec = wave.record(org, namespace, source_uri)
     stored: list[AnchorRow] = []
+    open_marks: list[Mark] = []
     if _holds_anchors(rec):
-        cns = _code_namespaces(org, rec["repo_ids"]) | {""}
-        with sequential_reads():
-            found = await document_anchors.for_documents(
-                org, namespace, [source_uri], code_namespaces=sorted(cns), with_tombstones=False
-            )
-        stored = found.get(source_uri, [])
+        stored, open_marks = await asyncio.gather(
+            _anchor_rows(rec, with_tombstones=False), _open_marks(rec)
+        )
     live = rec if rec is not None and rec["tombstoned_at"] is None else None
+    gone = tombstones(stored, at, actor=writer)
+    marked = plan_marks(
+        MarkPlanInput(
+            org=org,
+            namespace=namespace,
+            source_uri=source_uri,
+            anchor_plan=AnchorPlan(tuple(gone), (), (), (), frozenset()),
+            sections_after=(),
+            previous_tokens={},
+            open_marks=open_marks,
+            anchor_commit={},
+            close=close or housekeeping_close("document_deleted", writer, at),
+            deleted=True,
+        ),
+        at=at,
+    )
     return RevisionPlan(
         namespace,
         source_uri,
-        anchors=tombstones(stored, at, actor=writer),
+        anchors=gone,
         parse=document_parses.tombstone(live, at, actor=writer) if live is not None else None,
         outcome=AnchorOutcome(),
+        marks=_mark_writes(org, identity, marked.changes, actor=writer),
     )
 
 
 async def write_plans(plans: Sequence[RevisionPlan]) -> None:
-    """Insert `plans` under their claims: one insert per table, anchors before parse
-    records (a record names the revision its anchors were written for); a table with no
-    row gets no statement."""
-    await document_anchors.insert([a for p in plans for a in p.anchors])
-    await document_parses.insert([p.parse for p in plans if p.parse is not None])
+    """Insert `plans` under their claims in one write wave: marks, then anchors with the
+    write stamps of the repositories they touched, then parse records (a record names the
+    revision its anchors were written for, so it lands last)."""
+    wave = WavePlan()
+    for p in plans:
+        wave.marks.extend(p.marks)
+        wave.anchors += p.anchors
+        wave.parses += [p.parse] if p.parse is not None else []
+    wave.touched = {(a["org"], a["code_namespace"]) for a in wave.anchors if a["code_namespace"]}
+    await write_wave(wave)
+
+
+async def _anchor_rows(rec: ParseRow, *, with_tombstones: bool) -> list[AnchorRow]:
+    """The anchor rows of `rec`'s document in every repository the record names, and in
+    none ('')."""
+    org, ns, uri = rec["org"], rec["namespace"], rec["source_uri"]
+    cns = _code_namespaces(org, rec["repo_ids"]) | {""}
+    with sequential_reads():
+        found = await document_anchors.for_documents(
+            org, ns, [uri], code_namespaces=sorted(cns), with_tombstones=with_tombstones
+        )
+    return found.get(uri, [])
+
+
+async def _held_state(
+    org: str, namespace: str, source_uri: str, *, with_tombstones: bool
+) -> tuple[ParseRow | None, list[AnchorRow], list[Mark]]:
+    """A document's parse record and, when the record holds anchors, its anchor rows and
+    open marks, read under its claim: a record without anchors has neither."""
+    wave = await WaveReads.read([(org, namespace, source_uri)])
+    rec = wave.record(org, namespace, source_uri)
+    if not _holds_anchors(rec):
+        return rec, [], []
+    rows, open_marks = await asyncio.gather(
+        _anchor_rows(rec, with_tombstones=with_tombstones), _open_marks(rec)
+    )
+    return rec, rows, open_marks
+
+
+def _identity(row: DocumentRow) -> DocIdentity:
+    return DocIdentity(row.agent, row.user_id, row.session_id)
+
+
+def _moved_to(
+    row: Any, dst: DocumentRow, actor: str, version: int, **fields: Any
+) -> dict[str, Any]:
+    return {
+        **row,
+        "namespace": dst.namespace,
+        "source_uri": dst.source_uri,
+        "agent": dst.agent,
+        "user_id": dst.user_id,
+        "session_id": dst.session_id,
+        "actor": actor,
+        "version": version,
+        **fields,
+    }
+
+
+async def carry_code_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime) -> None:
+    """A moved document's code state, carried to where it went (under both claims, after
+    the destination's publish and before its effects): its anchor rows with their follow
+    state and baselines, each open mark as a new episode there, and its parse record, which
+    the destination's parse then reads as its previous one, so nothing re-anchors. The
+    source's rows are tombstoned and its open marks close `moved`."""
+    org = src.org
+    rec, rows, open_marks = await _held_state(
+        org, src.namespace, src.source_uri, with_tombstones=False
+    )
+    if rec is None:
+        return
+    wave = WavePlan()
+    close = housekeeping_close("moved", actor, at)
+    holder: dict[str, str] = {}
+    for m in open_marks:
+        carried = replace(
+            carried_open(m, org=org, namespace=dst.namespace, source_uri=dst.source_uri, at=at),
+            version=0,
+        )
+        wave.marks.add(org, _identity(dst), carried, None, actor=actor)
+        if closed := close_parts(m, {p["key"] for p in open_parts(m)}, close):
+            wave.marks.add(org, _identity(src), closed, m, actor=actor)
+        holder |= {p["key"]: carried.mark_id for p in open_parts(carried)}
+    copies = [
+        cast(
+            AnchorRow,
+            _moved_to(
+                r,
+                dst,
+                actor,
+                version_after(r["version"], at),
+                mark_id=holder.get(r["anchor_key"], ""),
+            ),
+        )
+        for r in rows
+    ]
+    wave.anchors = copies + tombstones(rows, at, actor=actor)
+    wave.touched = {(org, r["code_namespace"]) for r in copies if r["code_namespace"]}
+    if rec is not None and rec["tombstoned_at"] is None:
+        wave.parses = [
+            cast(
+                ParseRow,
+                _moved_to(
+                    rec, dst, actor, version_after(rec["version"], at), doc_version=dst.version
+                ),
+            )
+        ]
+    await write_wave(wave, at=at)
+
+
+async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: datetime) -> None:
+    """A restored document's code state as its delete left it (under the claim, after the
+    restore's publish and before its effects): the anchor rows and the parse record that
+    delete tombstoned live again, and the episodes it closed `document_deleted` open again.
+
+    The delete's effects wrote every tombstone and close at one instant, which the parse
+    record's tombstone keeps to the millisecond. The document's own tombstone
+    (`doc.superseded_at`) is stored to the second and taken before its effects ran, so a
+    record tombstoned before it is an older delete's, and nothing is revived. Nor is a
+    delete within a day of the tombstone purge: the purge pages each table on its own, so
+    it may have taken the anchors and left the record, and a record revived without them
+    would read current. The restore's effects parse the text again instead."""
+    deleted_at = doc.superseded_at
+    if deleted_at is None:
+        return
+    org, ns, uri = doc.org, doc.namespace, doc.source_uri
+    rec, rows, _ = await _held_state(org, ns, uri, with_tombstones=True)
+    if rec is None or rec["tombstoned_at"] is None or rec["tombstoned_at"] < deleted_at:
+        return
+    gone_at = rec["tombstoned_at"]
+    if gone_at <= at - _REVIVE_WITHIN:
+        return
+    gone = [r for r in rows if r["tombstoned_at"] == gone_at]
+    episodes: list[Mark] = []
+    if gone:  # an episode the delete closed held a part of one of these rows
+        with sequential_reads():
+            episodes = await document_marks.closed_by_delete(org, ns, uri, gone_at)
+    wave = WavePlan(
+        anchors=[
+            anchor_row(r, version=version_after(r["version"], at), actor=actor, tombstoned_at=None)
+            for r in gone
+        ],
+        parses=[
+            cast(
+                ParseRow,
+                {
+                    **rec,
+                    "actor": actor,
+                    "tombstoned_at": None,
+                    "doc_version": restored.version,
+                    "version": version_after(rec["version"], at),
+                },
+            )
+        ],
+        touched={(org, r["code_namespace"]) for r in gone if r["code_namespace"]},
+    )
+    for m in episodes:
+        wave.marks.add(org, _identity(restored), reopened(m, at=at), None, actor=actor)
+    await write_wave(wave, at=at)
+
+
+# a day inside the tombstone purge's horizon, so no table's purge has run on a younger
+# delete's tombstones whatever this host's clock and ClickHouse's read
+_REVIVE_WITHIN = timedelta(days=TOMBSTONE_DAYS - 1)

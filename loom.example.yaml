@@ -2059,6 +2059,37 @@ settings:
   # rate 4 does) and adds that much concurrent load on the cluster. [restart]
   # code_extractor_rechunk_concurrency: 4
 
+  # --- document anchors (the code_doc_anchors worker) ---
+
+  # Follow the code that documents' anchors name and mark the sections it changed. Off
+  # stops both anchor passes; document writes still close and open the marks they cause.
+  # [restart]
+  # code_doc_anchors_enabled: true
+
+  # Seconds between anchor passes (the follow pass and, separately, the reconcile pass).
+  # [restart]
+  # code_doc_anchors_interval_seconds: 60
+
+  # Seconds a follow pass may run: following every repository with a new commit or new
+  # anchors, then their owed baselines and catch-up. [restart]
+  # code_doc_anchors_max_pass_seconds: 120.0
+
+  # Repositories the follow pass checks at once, in the deployment's one worker process;
+  # raise it when workers.status shows repositories trailing for lack of time. [restart]
+  # code_doc_anchors_follow_concurrency: 4
+
+  # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
+  # one core with the follow pass). [restart]
+  # code_doc_anchors_reconcile_concurrency: 8
+
+  # Documents one reconcile page reads (re-parsing only those whose parse is behind).
+  # [restart]
+  # code_doc_anchors_reconcile_batch: 2000
+
+  # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
+  # crash-repair probe still runs every 10 minutes while it rests. [restart]
+  # code_doc_anchors_reconcile_cycle_seconds: 21600
+
   # --- dependents, closure repair and call guards ---
 
   # After a commit, re-extract edges only on untouched files whose call sites or edges

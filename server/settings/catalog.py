@@ -1758,6 +1758,26 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
+    # --- document anchors (the code_doc_anchors worker) -----------------------
+    # Follow the code that documents' anchors name and mark the sections it changed. Off
+    # stops both anchor passes; document writes still close and open the marks they cause.
+    code_doc_anchors_enabled: bool = True
+    # Seconds between anchor passes (the follow pass and, separately, the reconcile pass).
+    code_doc_anchors_interval_seconds: int = 60
+    # Seconds a follow pass may run: following every repository with a new commit or new
+    # anchors, then their owed baselines and catch-up.
+    code_doc_anchors_max_pass_seconds: float = Field(default=120.0, gt=0)
+    # Repositories the follow pass checks at once, in the deployment's one worker process;
+    # raise it when workers.status shows repositories trailing for lack of time.
+    code_doc_anchors_follow_concurrency: int = Field(default=4, ge=1, le=32)
+    # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
+    # one core with the follow pass).
+    code_doc_anchors_reconcile_concurrency: int = Field(default=8, ge=1, le=32)
+    # Documents one reconcile page reads (re-parsing only those whose parse is behind).
+    code_doc_anchors_reconcile_batch: int = Field(default=2000, ge=100, le=20000)
+    # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
+    # crash-repair probe still runs every 10 minutes while it rests.
+    code_doc_anchors_reconcile_cycle_seconds: int = Field(default=21600, ge=600, le=604800)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,

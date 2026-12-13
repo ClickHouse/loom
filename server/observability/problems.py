@@ -130,6 +130,7 @@ class HealthState:
     # link pass may take (`server.memory.app.code_link_lag.behind`): None = not read
     # here, or linking is off.
     memory_links_behind: int | None = None
+    document_anchors_behind: int | None = None
     # Why out-of-date checks do not run for the repositories whose memories name a PR or
     # issue, one row per cause (`server.memory.app.event_coverage_gaps.gaps`): cause, word,
     # reason (with `{host}` unfilled), hosts, setting, action, names. None = not read here.
@@ -1187,6 +1188,30 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _document_anchor_problems(st: HealthState) -> list[Problem]:
+    """One `document_anchors_behind` warning for the repositories whose document anchors
+    trail their indexed head: a count, since `/v1/health` answers anyone."""
+    count = st.document_anchors_behind
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "document_anchors_behind",
+            "warn",
+            f"The document anchors of {count} {noun} have trailed the indexed code for longer "
+            "than an anchor pass may take: sections there may be stale and not yet marked.",
+            "Read the code_doc_anchors worker's last passes in /v1/admin/workers.status: a "
+            "failed repository names its error, `skipped` names one whose git mirror is not "
+            "on the worker's host, and `gate: documents` one whose repository documents are "
+            "not written yet. When repositories trail with none of these, raise "
+            "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY; if they still trail, the deployment "
+            "follows more repositories than its one worker process can parse.",
+            source="workers",
+        )
+    ]
+
+
 # How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names.
 _OUT_OF_DATE_NAMED = 5
 
@@ -1263,6 +1288,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _document_anchor_problems(st)
         + _out_of_date_problems(st)
     )
     # within a severity, the deployment's own problems first

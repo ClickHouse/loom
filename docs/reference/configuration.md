@@ -631,6 +631,18 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_CONCURRENCY` | `int` | `4` |  | Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster. |
 
+### Document anchors (the code_doc_anchors worker)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_CODE_DOC_ANCHORS_ENABLED` | `bool` | `True` |  | Follow the code that documents' anchors name and mark the sections it changed. Off stops both anchor passes; document writes still close and open the marks they cause. |
+| `LOOM_CODE_DOC_ANCHORS_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between anchor passes (the follow pass and, separately, the reconcile pass). |
+| `LOOM_CODE_DOC_ANCHORS_MAX_PASS_SECONDS` | `float` | `120.0` |  | Seconds a follow pass may run: following every repository with a new commit or new anchors, then their owed baselines and catch-up. |
+| `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` | `int` | `4` |  | Repositories the follow pass checks at once, in the deployment's one worker process; raise it when workers.status shows repositories trailing for lack of time. |
+| `LOOM_CODE_DOC_ANCHORS_RECONCILE_CONCURRENCY` | `int` | `8` |  | Documents the reconcile pass re-parses at once (index reads overlap; parsing shares one core with the follow pass). |
+| `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` | `int` | `2000` |  | Documents one reconcile page reads (re-parsing only those whose parse is behind). |
+| `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` | `int` | `21600` |  | Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests. |
+
 ### Dependents, closure repair and call guards
 
 | Variable | Type | Default | Live | Meaning |

@@ -325,6 +325,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Derived from document text; a user's go by whole key, versions and all.
         "loom.document_parses",
         "loom.document_anchors",
+        "loom.document_open_marks",
+        "loom.document_marks",
+        "loom.document_mark_events",
         "loom.memory",
         "loom.documents",
         "loom.context_blobs",

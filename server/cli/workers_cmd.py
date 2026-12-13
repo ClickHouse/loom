@@ -23,6 +23,8 @@ from server.cli._client import (
 ROUTE = "/v1/admin/workers.status"
 # The worker whose entry carries `counts` and `counts_28d`.
 RETIRE_WORKER = "knowledge_source_retire"
+# The worker whose entry carries one row per repository it follows.
+ANCHOR_WORKER = "code_doc_anchors"
 
 
 def register_workers_cli(sub: Any) -> None:
@@ -93,7 +95,29 @@ def worker_lines(name: str, row: dict[str, Any]) -> list[str]:
     line = f"{name}: {state}"
     if row.get("last_run_at"):
         line += f", last run {row['last_run_at']}"
-    return [line, *(f"  {text}" for text in count_lines(row))] if name == RETIRE_WORKER else [line]
+    if name == RETIRE_WORKER:
+        return [line, *(f"  {text}" for text in count_lines(row))]
+    if name == ANCHOR_WORKER:
+        return [line, *(f"  {repository_line(r)}" for r in row.get("repositories") or [])]
+    return [line]
+
+
+def repository_line(r: dict[str, Any]) -> str:
+    """One repository under the document anchor worker: its last pass and its lag."""
+    state = str(r.get("state") or "never ran")
+    line = f"{r.get('org')}/{r.get('code_namespace')}: {state}"
+    if r.get("gate"):
+        line += f", gate {r['gate']}"
+    if r.get("lag_s"):
+        line += f", {r['lag_s']} s behind"
+    if r.get("skipped_reason"):
+        line += f" ({r['skipped_reason']})"
+    if r.get("error"):
+        line += f": {r['error']}"
+    return (
+        line
+        + f"; {r.get('raised_24h', 0)} marks raised, {r.get('cleared_24h', 0)} cleared in a day"
+    )
 
 
 def count_lines(row: dict[str, Any]) -> list[str]:

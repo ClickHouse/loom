@@ -22,9 +22,11 @@ from server.core.hashing import sha256_document_text
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning
 from server.knowledge.domain.anchor_rows import AnchorRow
+from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.knowledge.store import document_anchors, document_parses
+from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
 
@@ -35,6 +37,9 @@ HEAD = "c" * 40
 PRIVATE_HEAD = "d" * 40
 PRIVATE_NEXT = "e" * 40
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
+
+
+_ANON = DocIdentity("-", "-", "-")
 
 
 class _World:
@@ -58,6 +63,7 @@ class _World:
         self.only: dict[str, str] = {}  # path -> the one indexed code namespace holding it
         self.records: dict[str, ParseRow] = {}
         self.rows: list[AnchorRow] = []
+        self.marks: list[Mark] = []  # the open marks
 
     def holds(self, code_namespace: str, path: str) -> bool:
         return (
@@ -67,6 +73,9 @@ class _World:
     def store(self, plan: anchoring.RevisionPlan) -> None:
         if plan.parse is not None:
             self.records[plan.source_uri] = plan.parse
+        for t in plan.marks.transitions:
+            self.marks = [m for m in self.marks if m.mark_id != t.after.mark_id]
+            self.marks += [t.after] if t.after.open else []
         keys = {r["anchor_key"] for r in plan.anchors}
         self.rows = [r for r in self.rows if r["anchor_key"] not in keys] + plan.anchors
 
@@ -117,6 +126,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                 found.setdefault(r["source_uri"], []).append(r)
         return found
 
+    async def open_marks(
+        org: str, docs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[Mark]]:
+        return {d: [m for m in w.marks if (m.namespace, m.source_uri) == d] for d in docs}
+
     def trunk(org: str, ns: str) -> str:
         return ns if ns == BILLING.code_namespace else ""
 
@@ -130,6 +144,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(memory_links, "glob_hits", glob_hits)
     monkeypatch.setattr(document_parses, "records", records)
     monkeypatch.setattr(document_anchors, "for_documents", for_documents)
+    monkeypatch.setattr(document_marks, "open_of_documents", open_marks)
     return w
 
 
@@ -569,16 +584,24 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its record says it holds none and its text declares none, and neither its write nor
-    its delete reads; once the text declares one, the stored rows are read, since a
-    tombstone may hold the key."""
+    its delete reads its rows or its open marks; once the text declares one, the stored
+    rows are read, since a tombstone may hold the key, and no open mark, which only a
+    record holding anchors can have."""
     reads: list[Sequence[str]] = []
+    mark_reads: list[Sequence[tuple[str, str]]] = []
     for_documents = document_anchors.for_documents
+    open_of_documents = document_marks.open_of_documents
 
     async def counted(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
         reads.append(uris)
         return await for_documents(org, ns, uris, **kw)
 
+    async def marks_counted(org: str, docs: Sequence[tuple[str, str]]) -> Any:
+        mark_reads.append(docs)
+        return await open_of_documents(org, docs)
+
     monkeypatch.setattr(document_anchors, "for_documents", counted)
+    monkeypatch.setattr(document_marks, "open_of_documents", marks_counted)
     first = _doc("# Guide\n\nPlain.\n")
     world.store(await _plan(first))
     plain = _doc("# Guide\n\nStill plain.\n", version=2)
@@ -586,12 +609,14 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
     assert plan.parse is not None and plan.anchors == []
     world.store(plan)
     at = T0 + timedelta(minutes=2)
-    gone = await anchoring.delete_plan(ORG, plain.namespace, plain.source_uri, writer="ada", at=at)
+    gone = await anchoring.delete_plan(
+        ORG, plain.namespace, plain.source_uri, writer="ada", identity=_ANON, at=at
+    )
     assert gone.anchors == [] and gone.parse is not None
-    assert reads == []
+    assert reads == [] and mark_reads == []
     anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", version=3)
     plan = await _plan(anchored, prior=plain, at=at)
-    assert len(reads) == 1 and len(plan.anchors) == 1
+    assert len(reads) == 1 and len(plan.anchors) == 1 and mark_reads == []
 
 
 async def test_only_a_large_frontmatter_is_read_off_the_event_loop(
@@ -725,7 +750,9 @@ async def test_the_same_text_written_after_a_delete_takes_its_new_revision(
     world.store(await _plan(first))
     at = T0 + timedelta(minutes=1)
     world.store(
-        await anchoring.delete_plan(ORG, first.namespace, first.source_uri, writer="ada", at=at)
+        await anchoring.delete_plan(
+            ORG, first.namespace, first.source_uri, writer="ada", identity=_ANON, at=at
+        )
     )
     back = first.model_copy(update={"version": 3, "revision": 3})
     again = await _plan(back, prior=first, at=at + timedelta(minutes=1))
@@ -796,11 +823,15 @@ async def test_a_delete_tombstones_the_live_rows_and_the_record_as_the_deleter(
     world.store(await _plan(_doc(GUIDE)))
     at = T0 + timedelta(minutes=1)
     uri = "doc://guide.md"
-    plan = await anchoring.delete_plan(ORG, BILLING.code_namespace, uri, writer="bob", at=at)
+    plan = await anchoring.delete_plan(
+        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at
+    )
     assert len(plan.anchors) == 3
     assert {(r["tombstoned_at"], r["actor"]) for r in plan.anchors} == {(at, "bob")}
     assert plan.parse is not None
     assert (plan.parse["tombstoned_at"], plan.parse["actor"]) == (at, "bob")
     world.store(plan)
-    again = await anchoring.delete_plan(ORG, BILLING.code_namespace, uri, writer="bob", at=at)
+    again = await anchoring.delete_plan(
+        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at
+    )
     assert again.anchors == [] and again.parse is None

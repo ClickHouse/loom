@@ -352,3 +352,168 @@ def test_a_document_level_container_resolves_again_when_a_section_changes() -> N
     assert to_resolve(_input(edited, [w], first.rows, previous=sections)).explicit == (w,)
     leaf = plan(_input(sections, [w]), [_resolved(w, sections)], at=T0)
     assert to_resolve(_input(edited, [w], leaf.rows, previous=sections)).explicit == ()
+
+
+# ------------------------------------------------- marks a write closes (plan_marks)
+
+
+def _open_mark(sections: Sequence[DocSection], row: AnchorRow, title: str = "Billing") -> Any:
+    from server.knowledge.domain import marks
+
+    section = next(s for s in sections if s.path[-1:] == (title,))
+    change = marks.PartChange(
+        key=row["anchor_key"],
+        kind="symbol",
+        channel="inline",
+        declared=row["declared"],
+        state="changed",
+        change_kind="body",
+        commit=NEXT,
+        author="ada",
+        place=None,
+        was=None,
+        repo_id=row["repo_id"],
+        code_namespace=CNS,
+        row_version=row["version"],
+    )
+    m = marks.raise_parts(
+        None,
+        [change],
+        namespace="docs",
+        source_uri=URI,
+        cause="code",
+        section_key=section.key,
+        section_path=section.path,
+        section_sha256=section.text_hash,
+        at=T0,
+        mark_id="m1",
+    )
+    assert m is not None
+    return m
+
+
+def _marks_of(
+    out: AnchorPlan, edited: Sequence[DocSection], previous: Sequence[DocSection], mark: Any
+) -> Any:
+    from server.knowledge.domain import marks
+    from server.knowledge.domain.anchor_plan import MarkPlanInput, plan_marks
+
+    close = marks.Close(how="text_changed", by="human:ada", by_kind="person", channel="", at=T1)
+    return plan_marks(
+        MarkPlanInput(
+            org="acme",
+            namespace="docs",
+            source_uri=URI,
+            anchor_plan=out,
+            sections_after=edited,
+            previous_tokens={s.key: s.token_sha256 for s in previous},
+            open_marks=[mark],
+            anchor_commit={},
+            close=close,
+            doc_version=99,
+        ),
+        at=T1,
+    )
+
+
+def test_a_raised_mark_closes_text_changed_when_its_section_is_fixed() -> None:
+    sections, w, first = _first_write()
+    mark = _open_mark(sections, first.rows[0])
+    stored = [{**first.rows[0], "mark_id": "m1"}]
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` with a key."), sections)
+    out = plan(
+        _input(edited, [w], stored, previous=sections),  # type: ignore[arg-type]
+        [_resolved(w, edited, head=NEXT)],
+        at=T1,
+    )
+    ((before, after),) = _marks_of(out, edited, sections, mark).changes
+    assert before is mark and not after.open
+    assert (after.closed_how, after.closed_by) == ("text_changed", "human:ada")
+    (part,) = after.parts
+    assert part["format_only"] is False
+
+
+def test_a_heading_promotion_keeps_the_mark_open() -> None:
+    sections, w, first = _first_write()
+    mark = _open_mark(sections, first.rows[0])
+    stored = [{**first.rows[0], "mark_id": "m1"}]
+    promoted = _sections(TEXT.replace("## Billing", "# Billing"), sections)
+    assert _key(promoted, "Billing") == w.section_key  # the section keeps its key
+    out = plan(
+        _input(promoted, [w], stored, previous=sections, text_changed=True),  # type: ignore[arg-type]
+        [],
+        at=T1,
+    )
+    changes = _marks_of(out, promoted, sections, mark).changes
+    assert all(after.open for _, after in changes)
+    assert [p["closed_at"] for _, after in changes for p in after.parts] in ([], [None])
+
+
+def test_a_relocated_sections_mark_takes_its_anchors_new_keys() -> None:
+    text = "# Guide\n\nIntro.\n\n## Billing\n\nCall `charge`.\n\n## Other\n\nMore.\n"
+    sections = _sections(text)
+    w = _wanted(_key(sections, "Billing"))
+    first = plan(_input(sections, [w]), [_resolved(w, sections)], at=T0)
+    mark = _open_mark(sections, first.rows[0])
+    stored = [{**first.rows[0], "mark_id": "m1"}]
+    # the section's text moves under a key no previous section carries (keyed afresh)
+    moved_text = "# Guide\n\nIntro.\n\n## Other\n\nMore.\n\n## Payments\n\nCall `charge`.\n"
+    moved = _sections(moved_text)
+    new_key = _key(moved, "Payments")
+    assert new_key != w.section_key
+    w2 = _wanted(new_key)
+    inp = _input(moved, [w2], stored, previous=sections, text_changed=True)  # type: ignore[arg-type]
+    assert to_resolve(inp).explicit == (w2,)
+    out = plan(inp, [_resolved(w2, moved)], at=T1)
+    assert out.sections_moved.get(w.section_key) == new_key and out.relocated
+    ((_, after),) = _marks_of(out, moved, sections, mark).changes
+    assert after.open and after.section_key == new_key
+    assert [p["key"] for p in after.parts] == [w2.anchor_key]
+    assert all(r["mark_id"] == "m1" for r in out.rows if r["anchor_key"] == w2.anchor_key)
+
+
+def test_a_part_opens_in_the_sections_code_mark_never_in_its_source_mark() -> None:
+    """A section holding an open source mark gets a new code episode for the part a write
+    opens; the source mark keeps its parts and its cause."""
+    from server.knowledge.domain import marks
+
+    sections, w, first = _first_write()
+    billing = next(s for s in sections if s.path[-1:] == ("Billing",))
+    source = marks.raise_parts(
+        None,
+        [
+            marks.PartChange(
+                key="edge-1",
+                kind="derived_from",
+                channel="",
+                declared="",
+                state="revised",
+                change_kind="",
+                commit="",
+                author="",
+                place=None,
+                was=None,
+                revision_used=3,
+                revision_now=4,
+            )
+        ],
+        namespace="docs",
+        source_uri=URI,
+        cause="source",
+        section_key=billing.key,
+        section_path=billing.path,
+        section_sha256=billing.text_hash,
+        at=T0,
+        mark_id="s1",
+    )
+    assert source is not None
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` once."), sections)
+    gone = _resolved(w, edited, state="unresolved", reason="not_found", qualified_name="*")
+    out = plan(_input(edited, [w], first.rows, previous=sections), [gone], at=T1)
+    changes = _marks_of(out, edited, sections, source).changes
+    by_cause = {after.cause: (before, after) for before, after in changes}
+    before, kept = by_cause["source"]
+    assert before is source and [p["key"] for p in kept.parts] == ["edge-1"]
+    new_before, opened = by_cause["code"]
+    assert new_before is None and opened.mark_id != "s1"
+    assert [(p["key"], p["state"]) for p in opened.parts] == [(w.anchor_key, "missing")]

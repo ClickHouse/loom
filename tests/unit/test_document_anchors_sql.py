@@ -22,7 +22,7 @@ from server.code.domain.anchor_globs import buckets, compile_glob, matches
 from server.code.domain.index import repo_documents
 from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
-from server.knowledge.app import anchoring
+from server.knowledge.app import anchor_reconcile, anchoring
 from server.knowledge.domain import anchor_grammar
 from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning
 from server.knowledge.domain.anchor_plan import plan
@@ -87,7 +87,12 @@ class _TypedCH(KeptCH):
 
 @pytest.fixture
 def ch(tmp_path: Path) -> KeptCH:
-    return _TypedCH(tmp_path, ddl("document_parses"), ddl("document_anchors"), ddl("code_files"))
+    return _TypedCH(
+        tmp_path,
+        *(ddl(t) for t in ("document_parses", "document_anchors", "code_files")),
+        *(ddl(t) for t in ("document_open_marks", "document_marks", "document_mark_events")),
+        ddl("code_index_state"),
+    )
 
 
 def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRow:
@@ -476,11 +481,19 @@ async def test_re_verify_keeps_what_a_namespace_wrote_since_the_census(ch: KeptC
     assert parses == [{"source_uri": "doc://since.md"}]
 
 
-async def test_re_verify_keeps_what_was_written_since_a_users_census(ch: KeptCH) -> None:
+async def test_re_verify_keeps_what_was_written_since_a_users_census(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A user erased by a build that missed these tables: each key holding a version of
     theirs from before the census loses every version from before it, another writer's
     older one included, and keeps what anyone wrote since; a key only someone else wrote
-    stays."""
+    stays. The documents touched are handed to the reconcile to parse again."""
+    focused: list[Any] = []
+
+    async def focus(org: str, *, documents: Any, live_only: bool = False) -> None:
+        focused.append((org, list(documents), live_only))
+
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
     cut = datetime(2026, 1, 5, 12, 0)
     before = version_ns(cut - timedelta(hours=1))
     after = version_ns(cut + timedelta(hours=1))
@@ -516,3 +529,4 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(ch: KeptCH)
     ]
     parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
     assert parses == [{"source_uri": "doc://since.md"}]
+    assert focused == [("acme", [("docs", "doc://erased.md"), ("docs", "doc://guide.md")], True)]

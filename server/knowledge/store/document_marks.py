@@ -1,0 +1,408 @@
+"""The mark tables: `loom.document_open_marks` (the open mark of each section and cause
+now), `loom.document_marks` (every version of every episode: history) and
+`loom.document_mark_events` (a repository entering or leaving an episode, a part closed).
+
+This module builds their rows and holds their statements. `mark_writes.write_wave` is
+the one caller of the inserts, so every mark version lands in one wave under the claims
+of its documents. The erasure statements live in
+`server/erasure/store/steps_living_documents.py`.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime
+from typing import Any, NamedTuple, TypedDict, cast
+
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.knowledge.domain import marks
+from server.knowledge.domain.marks import BodyMarks, Mark, Part
+
+EPISODES = "loom.document_marks"
+OPEN = "loom.document_open_marks"
+EVENTS = "loom.document_mark_events"
+EPISODE_KEY = ("org", "namespace", "source_uri", "cause", "mark_id")
+OPEN_KEY = ("org", "namespace", "source_uri", "section_key", "cause")
+# not a setting: bounds one read; a document holds at most a few open marks a section
+_OPEN_PER_DOCUMENT = 512
+# a prefix of the episode key: one document's episodes
+_DOCUMENT_EPISODES = (
+    f"SELECT * FROM {EPISODES} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+    " AND source_uri = {uri:String}"
+)
+
+
+class DocIdentity(NamedTuple):
+    """The document's identity beyond its address: every mark row carries it."""
+
+    agent: str
+    user_id: str
+    session_id: str
+
+
+class _MarkCols(TypedDict):
+    org: str
+    namespace: str
+    source_uri: str
+    section_key: str
+    cause: str
+    mark_id: str
+    agent: str
+    user_id: str
+    session_id: str
+    actor: str
+    section_path: list[str]
+    repo_ids: list[str]
+    code_namespaces: list[str]
+    worst_state: str
+    demotes: int
+    sorts_last: int
+    first_commit: str
+    latest_commit: str
+    latest_commit_author: str
+    section_sha256: str
+    parts: str
+    opened_at: datetime
+    changed_at: datetime
+    version: int
+
+
+class MarkRow(_MarkCols):
+    """A row of `loom.document_marks`."""
+
+    open: int
+    closed_at: datetime | None
+    closed_how: str
+    closed_by: str
+    closed_channel: str
+
+
+class OpenMarkRow(_MarkCols):
+    """A row of `loom.document_open_marks`."""
+
+    returned_only: int
+    oldest_alarm_at: datetime | None
+    tombstoned_at: datetime | None
+
+
+class EventRow(TypedDict):
+    """A row of `loom.document_mark_events`."""
+
+    org: str
+    repo_id: str
+    day: date
+    namespace: str
+    source_uri: str
+    mark_id: str
+    agent: str
+    user_id: str
+    session_id: str
+    actor: str
+    at: datetime
+    cause: str
+    event: str
+    code_namespace: str
+    opened_at: datetime
+    channel: str
+    kind: str
+    def_kind: str
+    state: str
+    change_kind: str
+    how: str
+    closer: str
+    format_only: int
+
+
+def _naive(at: datetime) -> datetime:
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo is not None else at
+
+
+class DocRow(NamedTuple):
+    """What a mark row carries beyond the mark: its document's org and identity, who
+    wrote the version, the options its flags follow and its version."""
+
+    org: str
+    identity: DocIdentity
+    actor: str
+    body_marks: BodyMarks
+    version: int
+
+
+def _cols(mark: Mark, w: DocRow) -> _MarkCols:
+    return _MarkCols(
+        org=w.org,
+        namespace=mark.namespace,
+        source_uri=mark.source_uri,
+        section_key=mark.section_key,
+        cause=mark.cause,
+        mark_id=mark.mark_id,
+        agent=w.identity.agent,
+        user_id=w.identity.user_id,
+        session_id=w.identity.session_id,
+        actor=w.actor,
+        section_path=list(mark.section_path),
+        repo_ids=list(mark.repo_ids),
+        code_namespaces=list(mark.code_namespaces),
+        worst_state=marks.worst_state(mark),
+        demotes=int(marks.demotes(mark, body_marks=w.body_marks)),
+        sorts_last=int(marks.sorts_last(mark, body_marks=w.body_marks)),
+        first_commit=mark.first_commit,
+        latest_commit=mark.latest_commit,
+        latest_commit_author=mark.latest_commit_author,
+        section_sha256=mark.section_sha256,
+        parts=marks.encode_parts(mark.parts),
+        opened_at=_naive(mark.opened_at),
+        changed_at=_naive(mark.changed_at),
+        version=w.version,
+    )
+
+
+def mark_row(mark: Mark, w: DocRow) -> MarkRow:
+    """One episode version of `mark`."""
+    return MarkRow(
+        **_cols(mark, w),
+        open=int(mark.open),
+        closed_at=_naive(mark.closed_at) if mark.closed_at is not None else None,
+        closed_how=mark.closed_how,
+        closed_by=mark.closed_by,
+        closed_channel=mark.closed_channel,
+    )
+
+
+def open_row(mark: Mark, w: DocRow, *, tombstoned_at: datetime | None = None) -> OpenMarkRow:
+    """The open state of `mark`'s section and cause; a closed mark (or an explicit
+    `tombstoned_at`: a relocated mark's old key) writes the tombstone version."""
+    gone = tombstoned_at or (mark.closed_at if not mark.open else None)
+    return OpenMarkRow(
+        **_cols(mark, w),
+        returned_only=int(marks.returned_only(mark)),
+        oldest_alarm_at=marks.oldest_alarm_at(mark),
+        tombstoned_at=_naive(gone) if gone is not None else None,
+    )
+
+
+def _part_id(p: Part) -> tuple[str, str]:
+    return (p["key"], p["opened_at"])
+
+
+def _repos(mark: Mark) -> dict[str, str]:
+    """repo_id -> code namespace of the repositories a mark's events name: those of its
+    open parts, and '' alone for a source mark, which names none."""
+    if mark.cause == "source":
+        return {"": ""}
+    return dict(zip(mark.repo_ids, mark.code_namespaces, strict=True))
+
+
+def event_rows(
+    before: Mark | None, after: Mark, *, org: str, identity: DocIdentity, actor: str
+) -> list[EventRow]:
+    """`opened` for each repository that entered the open repositories (every one when
+    the episode is new; '' for a source mark), one `part_closed` per part this version
+    closed, `closed` for each repository that left them (every remaining one when the
+    episode closed)."""
+    at = _naive(after.changed_at)
+    was = before if before is not None and before.open and before.mark_id == after.mark_id else None
+    open_before = _repos(was) if was is not None else {}
+    open_after = _repos(after) if after.open else {}
+
+    def row(event: str, repo: str, cns: str, opened: datetime, **part: Any) -> EventRow:
+        base: dict[str, Any] = {
+            "channel": "",
+            "kind": "",
+            "def_kind": "",
+            "state": "",
+            "change_kind": "",
+            "how": "",
+            "closer": "",
+            "format_only": 0,
+        }
+        return cast(
+            EventRow,
+            {
+                "org": org,
+                "repo_id": repo,
+                "day": at.date(),
+                "namespace": after.namespace,
+                "source_uri": after.source_uri,
+                "mark_id": after.mark_id,
+                "agent": identity.agent,
+                "user_id": identity.user_id,
+                "session_id": identity.session_id,
+                "actor": actor,
+                "at": at,
+                "cause": after.cause,
+                "event": event,
+                "code_namespace": cns,
+                "opened_at": opened,
+                **base,
+                **part,
+            },
+        )
+
+    out = [
+        row("opened", r, c, _naive(after.opened_at))
+        for r, c in sorted(open_after.items())
+        if r not in open_before
+    ]
+    still = {_part_id(p) for p in (was.parts if was is not None else ()) if p["closed_at"] is None}
+    for p in after.parts:
+        if p["closed_at"] is not None and _part_id(p) in still:
+            out.append(
+                row(
+                    "part_closed",
+                    p["repo_id"],
+                    p["code_namespace"],
+                    marks.parsed_at(p["opened_at"]),
+                    channel=p["channel"],
+                    kind=p["kind"],
+                    def_kind=p["def_kind"],
+                    state=p["state"],
+                    change_kind=p["change_kind"],
+                    how=p["how"],
+                    closer=marks.closer_of(p["by"]),
+                    format_only=int(p["format_only"]),
+                )
+            )
+    out += [
+        row("closed", r, c, _naive(after.opened_at))
+        for r, c in sorted(open_before.items())
+        if r not in open_after
+    ]
+    return out
+
+
+def mark_of(row: Mapping[str, Any]) -> Mark:
+    """The mark a row of either table holds."""
+    is_open = bool(row["open"]) if "open" in row else row.get("tombstoned_at") is None
+    return Mark(
+        mark_id=str(row["mark_id"]),
+        namespace=str(row["namespace"]),
+        source_uri=str(row["source_uri"]),
+        section_key=str(row["section_key"]),
+        section_path=tuple(row["section_path"]),
+        cause=row["cause"],
+        repo_ids=tuple(row["repo_ids"]),
+        code_namespaces=tuple(row["code_namespaces"]),
+        open=is_open,
+        parts=marks.decode_parts(str(row["parts"])),
+        first_commit=str(row["first_commit"]),
+        latest_commit=str(row["latest_commit"]),
+        latest_commit_author=str(row["latest_commit_author"]),
+        section_sha256=str(row["section_sha256"]),
+        opened_at=row["opened_at"],
+        changed_at=row["changed_at"],
+        closed_at=row.get("closed_at"),
+        closed_how=str(row.get("closed_how") or ""),
+        closed_by=str(row.get("closed_by") or ""),
+        closed_channel=str(row.get("closed_channel") or ""),
+        version=int(row["version"]),
+    )
+
+
+def identity_of(row: Mapping[str, Any]) -> DocIdentity:
+    return DocIdentity(str(row["agent"]), str(row["user_id"]), str(row["session_id"]))
+
+
+async def open_of_documents(
+    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[Mark]]:
+    """(namespace, source_uri) -> the open marks of each of `docs`: point ranges of the
+    open table's key, which holds only open marks and young tombstones, the documents
+    bound a slice at a time."""
+    wanted = sorted(set(docs))
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT * FROM {OPEN} FINAL WHERE org = {{org:String}}"
+        " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+        " AND tombstoned_at IS NULL LIMIT {limit:UInt32}",
+        {"org": org, "docs": wanted, "limit": _OPEN_PER_DOCUMENT * len(wanted)},
+        "docs",
+    )
+    out: dict[tuple[str, str], list[Mark]] = defaultdict(list)
+    for r in rows:
+        out[(str(r["namespace"]), str(r["source_uri"]))].append(mark_of(r))
+    return dict(out)
+
+
+async def open_key_versions(
+    org: str, keys: Sequence[tuple[str, ...]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, ...], int]:
+    """(namespace, source_uri, section_key, cause) -> the newest version of each of `keys`
+    in the open table, tombstones included; a key with no row is absent. Point ranges of
+    the open table's key, the keys bound a slice at a time."""
+    wanted = sorted(set(keys))
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT namespace, source_uri, section_key, cause, max(version) AS version FROM {OPEN}"
+        " WHERE org = {org:String} AND (namespace, source_uri, section_key, cause)"
+        " IN {keys:Array(Tuple(String, String, String, String))}"
+        " GROUP BY namespace, source_uri, section_key, cause LIMIT {n:UInt32}",
+        {"org": org, "keys": wanted, "n": len(wanted)},
+        "keys",
+    )
+    return {tuple(str(r[c]) for c in OPEN_KEY[1:]): int(r["version"]) for r in rows}
+
+
+async def history_of(
+    org: str, namespace: str, source_uri: str, *, limit: int, ch: _CHClient | None = None
+) -> list[Mark]:
+    """The document's episodes, newest first: a prefix of the episode key, one key per
+    episode, so a relocated episode reads once."""
+    rows = await (ch or _default_client()).query_all(
+        f"{_DOCUMENT_EPISODES} ORDER BY opened_at DESC LIMIT {{limit:UInt32}}",
+        {"org": org, "ns": namespace, "uri": source_uri, "limit": int(limit)},
+    )
+    return [mark_of(r) for r in rows]
+
+
+async def closed_by_delete(
+    org: str, namespace: str, source_uri: str, deleted_at: datetime, *, ch: _CHClient | None = None
+) -> list[Mark]:
+    """The document's episodes its delete at `deleted_at` closed (`document_deleted` at
+    that instant): a prefix of the episode key, at most one episode per section and
+    cause, however many older ones the document holds."""
+    rows = await (ch or _default_client()).query_all(
+        f"{_DOCUMENT_EPISODES} AND closed_how = 'document_deleted'"
+        " AND closed_at = {at:DateTime64(3)} LIMIT {limit:UInt32}",
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "at": deleted_at,
+            "limit": _OPEN_PER_DOCUMENT,
+        },
+    )
+    return [mark_of(r) for r in rows]
+
+
+async def repository_counts(
+    pairs: Sequence[tuple[str, str]], *, since_s: int = 86_400, ch: _CHClient | None = None
+) -> dict[tuple[str, str], tuple[int, int]]:
+    """(org, repo_id) -> (episodes opened, episodes closed) in the last `since_s` seconds,
+    for code marks: point ranges of the events' key over the last days."""
+    if not pairs:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, repo_id,"
+        " countIf(event = 'opened' AND at >= now64(3) - INTERVAL {s:UInt32} SECOND) AS raised,"
+        " countIf(event = 'closed' AND at >= now64(3) - INTERVAL {s:UInt32} SECOND) AS cleared"
+        f" FROM {EVENTS} WHERE (org, repo_id) IN {{pairs:Array(Tuple(String, String))}}"
+        " AND day >= toDate(now64(3) - INTERVAL {s:UInt32} SECOND) AND cause = 'code'"
+        " GROUP BY org, repo_id LIMIT 1000",
+        {"pairs": sorted(set(pairs)), "s": int(since_s)},
+    )
+    return {(str(r["org"]), str(r["repo_id"])): (int(r["raised"]), int(r["cleared"])) for r in rows}
+
+
+async def insert(
+    table: str, rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+) -> None:
+    """Write `rows` into one of the mark tables in one synchronous insert, visible to the
+    next FINAL read; nothing for no rows."""
+    if not rows:
+        return
+    assert table in (EPISODES, OPEN, EVENTS), table
+    await (ch or _default_client()).insert(
+        table, [dict(r) for r in rows], settings={"async_insert": 0}
+    )

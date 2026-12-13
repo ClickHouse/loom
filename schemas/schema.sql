@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 238 tables + 6 views + 25 materialized views.
+-- Counts: 241 tables + 6 views + 25 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (238)
+-- Tables (241)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2004,6 +2004,112 @@ CREATE TABLE IF NOT EXISTS loom.document_blobs
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, sha256)
 SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000;
+
+-- loom.document_mark_events
+CREATE TABLE IF NOT EXISTS loom.document_mark_events
+(
+    `org` LowCardinality(String),
+    `repo_id` String DEFAULT '',
+    `day` Date,
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `mark_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `at` DateTime64(3),
+    `cause` Enum8('code' = 1, 'source' = 2),
+    `event` Enum8('opened' = 1, 'closed' = 2, 'part_closed' = 3),
+    `code_namespace` LowCardinality(String) DEFAULT '',
+    `opened_at` DateTime64(3),
+    `channel` LowCardinality(String) DEFAULT '',
+    `kind` LowCardinality(String) DEFAULT '',
+    `def_kind` LowCardinality(String) DEFAULT '',
+    `state` LowCardinality(String) DEFAULT '',
+    `change_kind` LowCardinality(String) DEFAULT '',
+    `how` LowCardinality(String) DEFAULT '',
+    `closer` LowCardinality(String) DEFAULT '',
+    `expected_revision_predates_mark` UInt8 DEFAULT 0,
+    `format_only` UInt8 DEFAULT 0
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(day)
+ORDER BY (org, repo_id, day, namespace, source_uri, mark_id)
+TTL day + toIntervalDay(400)
+SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.document_marks
+CREATE TABLE IF NOT EXISTS loom.document_marks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `section_key` String,
+    `cause` Enum8('code' = 1, 'source' = 2),
+    `mark_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `section_path` Array(String) DEFAULT [],
+    `repo_ids` Array(String) DEFAULT [],
+    `code_namespaces` Array(String) DEFAULT [],
+    `open` UInt8,
+    `worst_state` Enum8('moved' = 1, 'changed' = 2, 'unresolved' = 3, 'missing' = 4, 'revised' = 5, 'deleted' = 6, 'gone' = 7, 'returned' = 8),
+    `demotes` UInt8 DEFAULT 0,
+    `sorts_last` UInt8 DEFAULT 0,
+    `first_commit` String DEFAULT '',
+    `latest_commit` String DEFAULT '',
+    `latest_commit_author` String DEFAULT '',
+    `section_sha256` String DEFAULT '',
+    `parts` String DEFAULT '[]',
+    `opened_at` DateTime64(3),
+    `changed_at` DateTime64(3),
+    `closed_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `closed_how` LowCardinality(String) DEFAULT '',
+    `closed_by` String DEFAULT '',
+    `closed_channel` LowCardinality(String) DEFAULT '',
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, cause, mark_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.document_open_marks
+CREATE TABLE IF NOT EXISTS loom.document_open_marks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `section_key` String,
+    `cause` Enum8('code' = 1, 'source' = 2),
+    `mark_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `section_path` Array(String) DEFAULT [],
+    `repo_ids` Array(String) DEFAULT [],
+    `code_namespaces` Array(String) DEFAULT [],
+    `worst_state` Enum8('moved' = 1, 'changed' = 2, 'unresolved' = 3, 'missing' = 4, 'revised' = 5, 'deleted' = 6, 'gone' = 7, 'returned' = 8),
+    `demotes` UInt8 DEFAULT 0,
+    `sorts_last` UInt8 DEFAULT 0,
+    `returned_only` UInt8 DEFAULT 0,
+    `first_commit` String DEFAULT '',
+    `latest_commit` String DEFAULT '',
+    `latest_commit_author` String DEFAULT '',
+    `section_sha256` String DEFAULT '',
+    `parts` String DEFAULT '[]',
+    `opened_at` DateTime64(3),
+    `oldest_alarm_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `changed_at` DateTime64(3),
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, section_key, cause)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.document_parses
 CREATE TABLE IF NOT EXISTS loom.document_parses

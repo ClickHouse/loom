@@ -4930,6 +4930,26 @@ full stop covers it.
      ClickHouse-only reader and an erasure racing a send; the mixed-version gate does
      not check this rule.
 
+253. **Document marks and the anchor worker** (`loom.document_open_marks`,
+     `loom.document_marks` and `loom.document_mark_events`, migration
+     `222_document_marks.sql`; workers `code_doc_anchors` and
+     `code_doc_anchors_reconcile`): nothing is gated. N's writes close and open marks
+     under the source's claim, and N's workers follow each trunk's document anchors and
+     mark the sections whose code changed; N-1 neither reads nor writes the three tables,
+     and its document writes run no anchoring (rule 22). N's reconcile parses again each
+     document whose parse record is missing or behind its text, those N-1 wrote last
+     included, at the current indexed head: a re-parse of unchanged text raises and
+     closes nothing, and a text change only N-1 wrote closes its open parts
+     `text_changed` in its writer's name with channel `worker`. The cursors under the
+     `code_doc_anchors` state namespace of `loom.code_index_state` and the state keys
+     `doc_anchors_checked`, `doc_anchors_pass` and `doc_anchors_written` are N's alone. A
+     repository document N's mirror writes carries `repo_commit_changed` and
+     `repo_commit_author` metadata, which N-1's mirror writes lack: a mark closed by such
+     a write records no commit. N-1's erasure has no step for the three tables:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes them with
+     the parse records and anchors (rule 247). A rollback leaves the tables, which N-1
+     ignores; their open marks stay open until N runs again.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

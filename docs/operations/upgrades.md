@@ -728,6 +728,20 @@ Upgrading to the first release after 1.4 does not roll: it is
     single-namespace erasure, so the rows' content stayed in the tables. The run counts
     the rows each such saga stamped and deletes them, and nothing written since
     ([maintenance](./maintenance.md#erasure)).
+24. Moving to a build with the document anchor worker (`code_doc_anchors` and
+    `code_doc_anchors_reconcile`, on by default with `LOOM_CODE_DOC_ANCHORS_ENABLED`;
+    migration `222_document_marks.sql`): once it serves, its reconcile parses again every
+    document that has no parse record or an older one, one page of each org at a time,
+    and raises no mark while doing so. Plan on about 2 hours at 500,000 documents and 35
+    hours at 10 million; a large org's anchor baselines finish some hours after. Each
+    org's first cycle pages on its own, its trunks' namespaces first, so a large org's
+    backfill holds no other org back.
+    The `document_anchors_behind` health problem and the
+    `loom.knowledge.anchor_repos_behind`, `anchor_repos_failing` and
+    `anchor_mark_lag_p95_seconds` gauges start with it. The previous build has no erasure
+    step for the three mark tables: step 7's re-verify deletes their rows in each
+    erasure's scope with the parse records and anchors
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 253).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
