@@ -453,6 +453,7 @@ def mint_metadata(context, minted):
             read_user_id="",
             traffic_class="",
             consumer="",
+            saves_to="",
             token_path=str(w / "writer.jwt"),
         ),
     )
