@@ -1,0 +1,268 @@
+"""`handle_code_agent_use` over stubbed reach and statements: the answer's shape, whose
+sessions it says are visible, the cache, and a scope too big for the budget."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.api.models_agent_use import CodeAgentUseInput, CodeAgentUseOutput
+from server.code.app import agent_use as app
+from server.code.app.reach import CodeReach
+from server.code.domain import agent_use as au
+from server.core import ch
+from server.core.errors import BackendTimeoutError, OverloadedError
+from server.observability import degradations
+from server.settings import settings
+
+ORG = "o"
+WEEK = date(2026, 12, 7)
+CONFIGS = [
+    SimpleNamespace(org=ORG, namespace="api", git_dir="/m/api", repo="acme/api"),
+    SimpleNamespace(org=ORG, namespace="api-rel", git_dir="/m/api", repo="acme/api"),
+    SimpleNamespace(org=ORG, namespace="web", git_dir="/m/web", repo="acme/web"),
+]
+
+
+class _Repo:
+    """Every report statement, answering canned rows and counting its calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.own_asked: list[list[str]] = []
+        self.fail: BaseException | None = None
+        self.timeouts: list[float] = []
+
+    async def scope_activity(self, *a: Any, **kw: Any) -> dict[str, tuple[int, int]]:
+        self.calls.append("activity")
+        return {"api": (10, 2), "api-rel": (1, 0), "web": (3, 1)}
+
+    async def _row(self, name: str, value: Any) -> Any:
+        self.calls.append(name)
+        self.timeouts.append(ch.statement_timeout_var.get())
+        if self.fail is not None:
+            raise self.fail
+        return value
+
+    async def funnel_rows(self, q: au.ReportQuery) -> list[au.FunnelRow]:
+        first = datetime(2026, 12, 8, 10, tzinfo=UTC)
+        return await self._row(
+            "funnel",
+            [
+                au.FunnelRow("acme/api", "claude-code", WEEK, "answered", "", 8, 0, first),
+                au.FunnelRow(
+                    "acme/api", "claude-code", WEEK, "ran_locally", "modified", 2, 9, first
+                ),
+                au.FunnelRow("acme/web", "codex", WEEK, "answered", "", 1, 0, first),
+            ],
+        )
+
+    async def answer_outcome_rows(self, q: au.ReportQuery) -> list[au.AnswerGroup]:
+        return await self._row(
+            "answers", [au.AnswerGroup("acme/api", "claude-code", WEEK, "Read", 1, 8, 80, 400)]
+        )
+
+    async def top_answer_paths(self, q: au.ReportQuery) -> list[au.TopPath]:
+        return await self._row(
+            "paths",
+            [au.TopPath(namespace="api", path="a.py", answers=2, re_ran=1, worked_around=0)],
+        )
+
+    async def direct_call_rows(self, q: au.ReportQuery) -> list[au.DirectCalls]:
+        return await self._row("direct", [])
+
+    async def mcp_follow_rows(self, q: au.ReportQuery) -> list[au.McpFollows]:
+        return await self._row("follows", [])
+
+    async def session_counts(self, q: au.ReportQuery) -> list[au.SessionCount]:
+        return await self._row(
+            "sessions",
+            [
+                au.SessionCount("acme/api", "claude-code", WEEK, 2),
+                au.SessionCount("", "claude-code", date(1970, 1, 1), 2),
+            ],
+        )
+
+    async def legacy_shunt_count(self, q: au.ReportQuery) -> int:
+        return await self._row("legacy", 0)
+
+    async def has_rows_before(self, q: au.ReportQuery) -> int:
+        return await self._row("before", 1)
+
+    async def has_own_rows(self, q: au.ReportQuery, own: list[str]) -> int:
+        self.own_asked.append(own)
+        return await self._row("own", 0)
+
+
+@pytest.fixture
+def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
+    stub = _Repo()
+    monkeypatch.setattr(app, "CodeRepo", lambda: stub)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: CONFIGS)
+    monkeypatch.setattr(app, "configured_repos", lambda: CONFIGS)
+    monkeypatch.setattr(settings, "code_trace_log_enabled", True)
+    app._REPORT_CACHE.clear()
+    return stub
+
+
+def reach_of(monkeypatch: pytest.MonkeyPatch, *, admin: set[str]) -> None:
+    async def code_reach(org: str) -> CodeReach:
+        return CodeReach(readable=frozenset({"api", "api-rel", "web"}), admin=frozenset(admin))
+
+    monkeypatch.setattr(app, "code_reach", code_reach)
+
+
+def own_of(monkeypatch: pytest.MonkeyPatch, result: list[str] | Exception) -> None:
+    async def own(org: str) -> list[str]:
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(app, "own_actor_spellings", own)
+
+
+def call(**kw: Any) -> CodeAgentUseOutput:
+    async def run() -> CodeAgentUseOutput:
+        degradations.begin()
+        return await app.handle_code_agent_use(CodeAgentUseInput(org=ORG, **kw))
+
+    return asyncio.run(run())
+
+
+def test_rows_and_totals_of_every_readable_repository(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    out = call()
+    assert out.scope == "readable" and out.sessions_visible == "all"
+    assert [(r.repo, r.client, r.checked) for r in out.rows] == [
+        ("acme/api", "claude-code", 10),
+        ("acme/web", "codex", 1),
+    ]
+    assert out.rows[0].namespaces == ["api", "api-rel"]
+    assert [(t.client, t.sessions, t.repo) for t in out.totals] == [
+        ("claude-code", 2, ""),
+        ("codex", 0, ""),
+    ]
+    assert out.rows[0].tokens_saved_net == 400
+    assert out.first_event == date(2026, 12, 8)
+    assert [p.path for p in out.top_paths] == ["a.py"]
+    assert out.empty_reason == ""
+    assert out.summary.startswith("2 repositories, 28 days: 11 reads and searches checked")
+    assert out.method == au.METHOD
+    assert "own" not in repo.calls and repo.own_asked == []
+
+
+def test_a_reader_who_maintains_not_every_repository_sees_own_sessions(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel"})
+    own_of(monkeypatch, ["bob"])
+    out = call()
+    assert out.sessions_visible == "own"
+    assert repo.own_asked == [["bob"]]
+    assert [n.code for n in out.notes if n.code == "no_own_sessions"] == ["no_own_sessions"]
+    reach_of(monkeypatch, admin=set())
+    assert call(namespace="web").sessions_visible == "own"
+
+
+def test_unread_own_spellings_give_aggregates_only_and_a_degradation(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin=set())
+    own_of(monkeypatch, RuntimeError("alias read failed"))
+
+    async def run() -> tuple[CodeAgentUseOutput, list[str]]:
+        degradations.begin()
+        out = await app.handle_code_agent_use(CodeAgentUseInput(org=ORG))
+        return out, degradations.current()
+
+    out, noted = asyncio.run(run())
+    assert out.rows and repo.own_asked == []
+    assert any("own_actor_spellings_unread" in n for n in noted)
+    assert len(app._REPORT_CACHE._items) == 0  # a degraded answer is not kept
+
+
+def test_a_cache_hit_reads_no_table_and_the_key_follows_reach(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    first = call(namespace="api")
+    seen = len(repo.calls)
+    assert call(namespace="api") == first
+    assert len(repo.calls) == seen
+    reach_of(monkeypatch, admin={"api"})
+    own_of(monkeypatch, ["bob"])
+    assert call(namespace="api").sessions_visible == "own"
+    assert len(repo.calls) > seen
+
+
+def test_trace_log_off_is_noted_and_names_an_empty_report(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    monkeypatch.setattr(settings, "code_trace_log_enabled", False)
+    out = call()
+    assert out.notes[0].code == "trace_log_off" and out.empty_reason == ""
+    out = call(namespace="api", branch="nowhere")
+    assert out.empty_reason == "trace_log_off"
+    assert out.summary.startswith("Code lookups and hook events are not recorded")
+
+
+def test_no_readable_repository_is_an_empty_answer_not_a_refusal(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin=set())
+    out = call(namespace="elsewhere")
+    assert (out.rows, out.empty_reason, out.sessions_visible) == (
+        [],
+        "no_readable_repositories",
+        "own",
+    )
+    assert repo.calls == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        Exception("Code: 159. DB::Exception: Timeout exceeded: elapsed 2.9 seconds"),
+        BackendTimeoutError("read ran past its bound", statement_class="read", timeout_s=3),
+    ],
+)
+def test_a_scope_too_big_for_the_budget_is_a_retryable_503(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    repo.fail = error
+    with pytest.raises(OverloadedError) as raised:
+        call()
+    assert raised.value.status_code == 503
+    assert raised.value.extra["retry_after_s"] == 1
+    text = str(raised.value)
+    assert "since_days" in text and "one branch" in text and "one client" in text
+
+
+def test_another_error_is_not_turned_into_a_503(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    repo.fail = Exception("Code: 60. DB::Exception: Unknown table")
+    with pytest.raises(Exception, match="Code: 60"):
+        call()
+
+
+def test_statements_get_what_is_left_of_the_budget(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = iter([100.0, 101.0, 101.0, 102.9, 102.9, 102.9])
+    monkeypatch.setattr(app.time, "monotonic", lambda: next(clock, 102.9))
+
+    async def read() -> float:
+        return ch.statement_timeout_var.get()
+
+    assert asyncio.run(app.report_reads(100.0, app.OP, read)) == pytest.approx(2.0)
+    assert asyncio.run(app.report_reads(100.0, app.OP, read)) == pytest.approx(0.5)

@@ -29,6 +29,38 @@ type AdminUsersOutput struct {
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
 }
 
+// AgentUseNote is a model used by Loom operations.
+type AgentUseNote struct {
+	Code   string             `json:"code"`
+	Client *string            `json:"client,omitempty"`
+	Text   string             `json:"text"`
+	Detail *map[string]string `json:"detail,omitempty"`
+}
+
+// AgentUseRow is a model used by Loom operations.
+type AgentUseRow struct {
+	Repo                string           `json:"repo"`
+	Namespaces          []string         `json:"namespaces"`
+	Client              string           `json:"client"`
+	Week                string           `json:"week"`
+	Checked             int64            `json:"checked"`
+	Eligible            int64            `json:"eligible"`
+	Answered            int64            `json:"answered"`
+	RanLocally          int64            `json:"ran_locally"`
+	NoFullAnswer        int64            `json:"no_full_answer"`
+	Observed            int64            `json:"observed"`
+	RanLocallyReasons   []ReasonCount    `json:"ran_locally_reasons"`
+	NoFullAnswerReasons []ReasonCount    `json:"no_full_answer_reasons"`
+	Outcomes            Outcomes         `json:"outcomes"`
+	AnsweredOfEligible  Ratio            `json:"answered_of_eligible"`
+	AnsweredOfChecked   Ratio            `json:"answered_of_checked"`
+	ReRanOrWorkedAround Ratio            `json:"re_ran_or_worked_around"`
+	TokensSavedNet      *int64           `json:"tokens_saved_net"`
+	Sessions            int64            `json:"sessions"`
+	MCP                 MCPUse           `json:"mcp"`
+	NewOps              map[string]int64 `json:"new_ops"`
+}
+
 // AgentsConnectedInput is the request to agents.connected.
 type AgentsConnectedInput struct {
 	Org         string           `json:"org"`
@@ -719,6 +751,35 @@ type CitedDocument struct {
 	Verdict   string  `json:"verdict"`
 	Reason    *string `json:"reason,omitempty"`
 	Missed    *int64  `json:"missed,omitempty"`
+}
+
+// CodeAgentUseInput is the request to code.agent_use.
+type CodeAgentUseInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	Branch    *string `json:"branch,omitempty"`
+	RepoGroup *string `json:"repo_group,omitempty"`
+	SinceDays *int64  `json:"since_days,omitempty"`
+	Client    *string `json:"client,omitempty"`
+}
+
+// CodeAgentUseOutput is the response from code.agent_use.
+type CodeAgentUseOutput struct {
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Summary         string             `json:"summary"`
+	Scope           string             `json:"scope"`
+	Since           string             `json:"since"`
+	FirstEvent      *string            `json:"first_event"`
+	Rows            []AgentUseRow      `json:"rows"`
+	Totals          []AgentUseRow      `json:"totals"`
+	TopPaths        []TopPath          `json:"top_paths"`
+	SessionsVisible string             `json:"sessions_visible"`
+	EmptyReason     *string            `json:"empty_reason,omitempty"`
+	Notes           *[]AgentUseNote    `json:"notes,omitempty"`
+	Method          string             `json:"method"`
 }
 
 // CodeAskInput is the request to code.ask.
@@ -9086,6 +9147,16 @@ type LostName struct {
 	Winner string `json:"winner"`
 }
 
+// MCPUse is a model used by Loom operations.
+type MCPUse struct {
+	Calls             *int64 `json:"calls,omitempty"`
+	Sessions          *int64 `json:"sessions,omitempty"`
+	Abstained         *int64 `json:"abstained,omitempty"`
+	Followed          *int64 `json:"followed,omitempty"`
+	FellBack          *int64 `json:"fell_back,omitempty"`
+	UnattributedCalls *int64 `json:"unattributed_calls,omitempty"`
+}
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput struct {
 	Org       string  `json:"org"`
@@ -13909,6 +13980,14 @@ type OtherClaim struct {
 	Body          *string           `json:"body"`
 }
 
+// Outcomes is a model used by Loom operations.
+type Outcomes struct {
+	Followed     *int64 `json:"followed,omitempty"`
+	ReRan        *int64 `json:"re_ran,omitempty"`
+	WorkedAround *int64 `json:"worked_around,omitempty"`
+	None         *int64 `json:"none,omitempty"`
+}
+
 // OutlineCommunity is a model used by Loom operations.
 type OutlineCommunity struct {
 	CommunityID int64   `json:"community_id"`
@@ -14964,8 +15043,21 @@ type QuerySnapshot struct {
 	SchemaState  string `json:"schema_state"`
 }
 
+// Ratio is a model used by Loom operations.
+type Ratio struct {
+	Num int64 `json:"num"`
+	Den int64 `json:"den"`
+}
+
 // ReaderPolicy is a model used by Loom operations.
 type ReaderPolicy = string
+
+// ReasonCount is a model used by Loom operations.
+type ReasonCount struct {
+	Reason string `json:"reason"`
+	Count  int64  `json:"count"`
+	Tokens *int64 `json:"tokens,omitempty"`
+}
 
 // RecallByAgent is a model used by Loom operations.
 type RecallByAgent struct {
@@ -17339,6 +17431,15 @@ type TaxonomyCommunity struct {
 type TaxonomyEntry struct {
 	Value string `json:"value"`
 	Count int64  `json:"count"`
+}
+
+// TopPath is a model used by Loom operations.
+type TopPath struct {
+	Namespace    string `json:"namespace"`
+	Path         string `json:"path"`
+	Answers      int64  `json:"answers"`
+	ReRan        int64  `json:"re_ran"`
+	WorkedAround int64  `json:"worked_around"`
 }
 
 // TrackerAnswerInput is the request to tracker.answer.

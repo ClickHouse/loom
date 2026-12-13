@@ -7527,6 +7527,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeHookEventsOutput>, crate::CallFailure> {
         self.call("code.hook_events", &request, options).await
     }
+    /// Call `code.agent_use`.
+    pub async fn code_agent_use(
+        &self,
+        request: crate::CodeAgentUseInput,
+    ) -> Result<crate::CodeAgentUseOutput, crate::Error> {
+        self.code_agent_use_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.agent_use` with per-request options and metadata.
+    pub async fn code_agent_use_with_options(
+        &self,
+        request: crate::CodeAgentUseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeAgentUseOutput>, crate::CallFailure> {
+        self.call("code.agent_use", &request, options).await
+    }
     /// Call `policy.set`.
     pub async fn policy_set(
         &self,

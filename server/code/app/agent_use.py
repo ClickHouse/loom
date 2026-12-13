@@ -1,0 +1,328 @@
+"""code.agent_use: how coding agents used the code index, per repository, client and week,
+for one repository, a repository group or every repository the caller reads.
+
+Any reader of the scope's namespaces sees its aggregates; no session id or actor is in
+the answer. The statements run concurrently inside what is left of the op's 3 s budget,
+and a scope too big for it answers a retryable 503 naming how to narrow it, never a
+partial report. A report is cached for 60 s per caller, scope and minute."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from server.code.api.models_agent_use import CodeAgentUseInput, CodeAgentUseOutput
+from server.code.app import groups
+from server.code.app.blame import repo_siblings
+from server.code.app.call_identity import own_actor_spellings
+from server.code.app.common import require_code_intel
+from server.code.app.reach import CodeReach, code_reach
+from server.code.app.spans import set_code_span_attributes
+from server.code.domain import agent_use as report
+from server.code.domain.clients import REPORT_CLIENTS
+from server.code.domain.index.repos import configured_repos
+from server.code.store.index import CodeRepo
+from server.code.store.index.agent_use import ROW_CAP
+from server.core.ch import statement_timeout, stops_when_cut
+from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
+from server.core.datetimes import utc_now
+from server.core.errors import BackendTimeoutError, OverloadedError, ValidationError
+from server.core.ttl_cache import TtlCache
+from server.memory.app.provenance import label_actor
+from server.observability import degradations
+from server.settings import settings
+
+OP = "code.agent_use"
+# The scope's activity read and the report's statements share it.
+# not a setting: the op's budget, `OP_BUDGETS_P99_MS["code.agent_use"]`
+REPORT_BUDGET_S = 3.0
+# not a setting: the least a statement is given when the budget is nearly spent
+_MIN_STATEMENT_S = 0.5
+
+# The output's JSON per caller, scope and minute: a dashboard reload reads no table.
+_REPORT_CACHE: TtlCache[tuple[Any, ...], str] = TtlCache(
+    60.0, name="code.agent_use", maxsize=128, weigh=len, maxweight=16 << 20
+)
+
+
+def _too_big(op: str) -> OverloadedError:
+    return OverloadedError(
+        f"{op}: too many events to report within the budget; "
+        "ask for fewer days (since_days), one branch or one client",
+        retry_after_s=1,
+    )
+
+
+async def report_reads[T](started: float, op: str, reads: Callable[[], Awaitable[T]]) -> T:
+    """The report's statements inside what is left of the op's budget, counted from
+    `started` (the handler's `time.monotonic()` at entry). A statement past it is the
+    scope's size, not a fault: a retryable 503, never a 504 or a 500."""
+    remaining_s = max(_MIN_STATEMENT_S, REPORT_BUDGET_S - (time.monotonic() - started))
+    try:
+        with statement_timeout(remaining_s), stops_when_cut():
+            return await reads()
+    except BackendTimeoutError as e:  # the client's deadline fired first
+        raise _too_big(op) from e
+    except Exception as e:  # only TIMEOUT_EXCEEDED becomes the 503; any other re-raises
+        if error_code(e) == TIMEOUT_EXCEEDED_CODE:  # ClickHouse cancelled the statement
+            raise _too_big(op) from e
+        raise
+
+
+ScopeKind = Literal["repository", "repo_group", "readable"]
+
+
+@dataclass(frozen=True, slots=True)
+class Scope:
+    """The repositories a report covers: label -> the namespaces with activity, most
+    active repository first."""
+
+    kind: ScopeKind
+    candidates: tuple[str, ...]  # every readable namespace of the scope
+    repos: dict[str, list[str]]
+    left_out: int  # active repositories not kept
+    members_left_out: int | None  # group members among them; None outside a group scope
+    capped: bool  # the first repository's namespaces were cut to MAX_SCOPE_NAMESPACES
+
+    @property
+    def namespaces(self) -> list[str]:
+        return [ns for nss in self.repos.values() for ns in nss]
+
+
+def check_scope(inp: Any, op: str) -> None:
+    """The scope's rules: one repository or a group, and a branch of a named repository."""
+    if inp.named_namespace and inp.repo_group.strip():
+        raise ValidationError(f"{op}: give namespace or repo_group, not both")
+    if inp.branch.strip() and not inp.named_namespace:
+        raise ValidationError(f"{op}: branch needs namespace: the repository it is a branch of")
+
+
+def _branches(org: str, ns: str, readable: frozenset[str]) -> list[Any]:
+    """The readable branches of the repository `ns` is a branch of; none when `ns` is not
+    a code namespace the caller reads, which answers as missing, never 403."""
+    mine, siblings = repo_siblings(org, ns)
+    if mine is None or ns not in readable:
+        return []
+    return [c for c in siblings if c.namespace in readable]
+
+
+async def _candidates(
+    inp: Any, org: str, reach: CodeReach, *, op: str
+) -> tuple[ScopeKind, list[Any], list[str]]:
+    """(kind, the readable repository configs in scope, the group's members)."""
+    if ns := inp.named_namespace:
+        cfgs = _branches(org, ns, reach.readable)
+        if branch := inp.branch.strip():
+            cfgs = [c for c in cfgs if c.namespace == branch]
+        return "repository", cfgs, []
+    if inp.repo_group.strip():
+        members = await groups.authorize(org, inp.repo_group, op=op)
+        return (
+            "repo_group",
+            [c for m in members for c in _branches(org, m, reach.readable)],
+            members,
+        )
+    cfgs = [c for c in configured_repos() if c.org == org and c.namespace in reach.readable]
+    return "readable", cfgs, []
+
+
+async def resolve_scope(
+    inp: Any,
+    *,
+    op: str,
+    org: str,
+    reach: CodeReach,
+    window: report.Window,
+    clients: tuple[str, ...],
+    started: float,
+) -> Scope:
+    """The repositories of the request's scope with activity in the window, grouped by
+    their mirror and ranked by it (`report.keep_active`). Raises only for a repository
+    group the caller may not read (`groups.authorize`)."""
+    kind, cfgs, members = await _candidates(inp, org, reach, op=op)
+    entries = {c.namespace: (c.namespace, c.git_dir, c.repo) for c in cfgs}
+    cands = sorted(entries)
+    repos = report.repository_labels(entries.values())
+    activity: dict[str, tuple[int, int]] = {}
+    if cands:
+        # Org-wide when the list would not fit a parameter; the ranking reads the scope's.
+        named = None if kind == "readable" or len(cands) > report.MAX_SCOPE_NAMESPACES else cands
+        activity = await report_reads(
+            started,
+            op,
+            lambda: CodeRepo().scope_activity(org, window, clients, namespaces=named),
+        )
+    kept, left_out, capped = report.keep_active(repos, activity)
+    members_left_out = None
+    if kind == "repo_group":
+        dropped = {ns for label in left_out for ns in repos[label]}
+        members_left_out = sum(1 for m in members if m in dropped)
+    return Scope(
+        kind=kind,
+        candidates=tuple(cands),
+        repos=kept,
+        left_out=len(left_out),
+        members_left_out=members_left_out,
+        capped=capped,
+    )
+
+
+def _digest(names: Iterable[str]) -> str:
+    return hashlib.sha256("\x1f".join(sorted(names)).encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    funnel: list[report.FunnelRow]
+    answers: list[report.AnswerGroup]
+    paths: list[report.TopPath]
+    direct: list[report.DirectCalls]
+    follows: list[report.McpFollows]
+    sessions: list[report.SessionCount]
+    legacy: int
+    before: int
+    own: int
+
+
+async def _zero() -> int:
+    return 0
+
+
+async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
+    """Every statement of the report at once; the caller's own rows only when `own`
+    names spellings to look for."""
+    repo = CodeRepo()
+    lists, counts = await asyncio.gather(
+        asyncio.gather(
+            repo.funnel_rows(q),
+            repo.answer_outcome_rows(q),
+            repo.top_answer_paths(q),
+            repo.direct_call_rows(q),
+            repo.mcp_follow_rows(q),
+            repo.session_counts(q),
+        ),
+        asyncio.gather(
+            repo.legacy_shunt_count(q),
+            repo.has_rows_before(q),
+            repo.has_own_rows(q, own) if own else _zero(),
+        ),
+    )
+    return _Read(*lists, *counts)
+
+
+_EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)
+
+
+async def _own_spellings(org: str) -> list[str]:
+    try:
+        return await own_actor_spellings(org)
+    except Exception as e:  # noqa: BLE001 — fail closed: aggregates only, no own sessions
+        degradations.partial("identity", "own_actor_spellings_unread", e)
+        return []
+
+
+async def handle_code_agent_use(input: CodeAgentUseInput) -> CodeAgentUseOutput:
+    started = time.monotonic()
+    require_code_intel()
+    check_scope(input, OP)
+    org = groups.org_of(input.org)
+    window = report.report_window(utc_now(), input.since_days)
+    clients = (input.client,) if input.client else REPORT_CLIENTS
+    log_on = settings.code_trace_log_enabled
+    with degradations.unit():
+        reach = await code_reach(org)
+        key = (
+            org,
+            label_actor(),
+            _digest(reach.readable),
+            _digest(reach.admin),
+            input.named_namespace,
+            input.branch.strip(),
+            input.repo_group.strip(),
+            input.since_days,
+            input.client,
+            window.until,
+            log_on,
+        )
+        if (hit := _REPORT_CACHE.get(key)) is not None:
+            return CodeAgentUseOutput.model_validate_json(hit)
+        out = await _report(input, org, reach, window, clients, log_on, started)
+        if degradations.keepable():
+            _REPORT_CACHE.put(key, out.model_dump_json(), started=started)
+    return out
+
+
+async def _report(
+    input: CodeAgentUseInput,
+    org: str,
+    reach: CodeReach,
+    window: report.Window,
+    clients: tuple[str, ...],
+    log_on: bool,
+    started: float,
+) -> CodeAgentUseOutput:
+    scope = await resolve_scope(
+        input, op=OP, org=org, reach=reach, window=window, clients=clients, started=started
+    )
+    namespaces = scope.namespaces
+    q = report.ReportQuery(
+        org=org,
+        namespaces=tuple(namespaces),
+        repos=tuple(label for label, nss in scope.repos.items() for _ in nss),
+        clients=clients,
+        window=window,
+    )
+    # Whose sessions code.agent_sessions shows for this scope: a maintainer of every
+    # namespace in it sees everyone's.
+    seen = namespaces or scope.candidates
+    visible: Literal["all", "own"] = "all" if seen and set(seen) <= reach.admin else "own"
+    own = await _own_spellings(org) if visible == "own" and namespaces else None
+    read = await report_reads(started, OP, lambda: _read(q, own)) if namespaces else _EMPTY_READ
+    if scope.capped or any(
+        len(rows) >= ROW_CAP
+        for rows in (read.funnel, read.answers, read.direct, read.follows, read.sessions)
+    ):
+        degradations.partial("code_index", "agent_use_rows_capped")
+    since = window.since.date()
+    rows, totals = report.fold(
+        scope.repos,
+        since,
+        funnel=read.funnel,
+        answers=read.answers,
+        direct=read.direct,
+        follows=read.follows,
+        sessions=read.sessions,
+    )
+    first_event = min((r.first_ts for r in read.funnel), default=None)
+    facts = report.NoteFacts(
+        log_on=log_on,
+        reachable=bool(scope.candidates),
+        since=since,
+        first_event=first_event.date() if first_event else None,
+        rows_before=read.before,
+        legacy_decisions=read.legacy,
+        sessions_visible=visible,
+        own_rows=read.own,
+        shown=len(scope.repos),
+        left_out=scope.left_out,
+        members_left_out=scope.members_left_out,
+    )
+    empty = report.empty_reason(rows, log_on=log_on, reachable=facts.reachable)
+    set_code_span_attributes(kind="agent_use", results=len(rows), truncated=scope.left_out)
+    return CodeAgentUseOutput(
+        summary=report.summary(scope.repos, input.since_days, totals, empty),
+        scope=scope.kind,
+        since=since,
+        first_event=facts.first_event,
+        rows=rows,
+        totals=totals,
+        top_paths=read.paths,
+        sessions_visible=visible,
+        empty_reason=empty,
+        notes=report.build_notes(rows, totals, facts),
+        method=report.METHOD,
+    )

@@ -1931,6 +1931,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Record what a code hook decided about local reads and searches in one session: "
         "up to 200 events, each kept or dropped on its own; the reply counts both."
     ),
+    "code.agent_use": (
+        "How coding agents used the code index, per repository, client and week: the "
+        "reads and searches their hooks checked and answered, what they did next, and "
+        "their own code calls; aggregates only, for one repository, a group or all."
+    ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "
         "current, tested usage example beats the deprecated one grep "

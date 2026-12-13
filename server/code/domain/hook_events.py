@@ -19,6 +19,16 @@ TOOL_RE = (
     r"^(Read|Grep|Bash:[a-z][a-z0-9-]{0,23}|Shell:[a-z][a-z0-9-]{0,23}"
     r"|read_file|grep_search|[A-Za-z_]{1,32})$"
 )
+# The ops a hook answer may name in `answer_tool`: the report counts an answer followed
+# when the session calls the named op within the outcome window.
+ANSWER_OPS: tuple[str, ...] = (
+    "code.symbol",
+    "code.read",
+    "code.outline",
+    "code.grep",
+    "code.search",
+    "code.callers",
+)
 # In the order of the table's Enum8 values.
 Decision = Literal["answered", "ran_locally", "no_full_answer", "observed"]
 DECISIONS: tuple[str, ...] = get_args(Decision)

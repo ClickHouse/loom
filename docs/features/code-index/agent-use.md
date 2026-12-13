@@ -1,6 +1,6 @@
 # Agent use of the code index
 
-A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
+A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
 
 ## What a code hook records
 
@@ -65,6 +65,46 @@ The Claude Code and Codex hooks ship with the Loom plugin.
 <!-- client-table:end -->
 
 "Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. "Versions checked" are the client versions the hook was tested against.
+
+## The adoption report
+
+[`code.agent_use`](../../reference/operations/code.md#codeagent_use) reports how coding agents used the code index, per repository, client and ISO week (UTC). It is served over HTTP and the SDKs (`POST /v1/code.agent_use`), not as an MCP tool. Any reader of a repository can read its report: it holds counts, never a session id or a person.
+
+| Scope              | Request                                 | Covers                                                                                    |
+| ------------------ | --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| One repository     | `namespace`, any branch namespace of it | every indexed branch of the repository that you can read                                  |
+| One branch         | `namespace` and `branch`                | that branch alone                                                                         |
+| A repository group | `repo_group`                            | the repositories of the group's members; a group with a member you cannot read is refused |
+| Every repository   | neither                                 | every repository you can read, the 50 most active first                                   |
+
+`since_days` (1 to 180, default 28) sets the window and `client` narrows the report to one client. A namespace you cannot read gives an empty report, never a refusal.
+
+Each row counts one repository, client and week, and `totals` sums each client's rows:
+
+| Field                                                   | Counts                                                                                                                  |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `checked`                                               | local reads and searches a code hook checked; a call of the op an answer named is not one                               |
+| `eligible`                                              | `answered` plus `no_full_answer`: the calls the index could have answered                                               |
+| `answered`, `ran_locally`, `no_full_answer`, `observed` | the calls by decision; `ran_locally_reasons` and `no_full_answer_reasons` say why, with the tokens of the local results |
+| `outcomes`                                              | answers by what the agent did next: `followed`, `worked_around`, `re_ran` or `none`                                     |
+| `tokens_saved_net`                                      | estimated tokens the answers saved, net of their size and of the reads that followed them; `null` when not measured     |
+| `sessions`                                              | sessions with a hook event or a code call                                                                               |
+| `mcp`                                                   | the code ops the agent called itself, and the MCP answers a local read followed or a grep fell back from                |
+| `new_ops`                                               | the agent's own calls of `code.rename_plan`, `code.diagram`, and `code.read` on a directory                             |
+
+An answer is `followed` when the agent read the answered path within 10 minutes or called the op the answer named, `worked_around` when it read the path another way, and `re_ran` when it ran the refused call again; the strongest of these counts. `top_paths` lists up to 20 answered paths that agents re-ran or worked around most, and never a restricted namespace's path.
+
+The net saving of an answer is the local result it replaced, less the answer's size and the reads that followed it, floored at 0. An answer the agent re-ran or worked around counts minus its size, and a grep answer counts 0, since the size of a grep's local output is unknown. A total can therefore be negative. `method` states the rule with how tokens are estimated. A client whose refusals Loom has not verified reach the model, such as an experimental client or an older plugin, shows "not measured" (`null`): its agent may have read the file anyway.
+
+`notes` say what the counts leave out and the next step: a client that calls the index over MCP with no code hook (`mcp_without_hook`), events from a plugin too old to name its client (`client_unknown_events`), the first day the scope has data (`data_starts`), a client whose support is experimental (`client_experimental`), a figure not measured (`savings_not_measured`, `follow_by_tool_unmeasured`), or repositories left out of an org-wide report (`repositories_truncated`). An empty report names why in `empty_reason`:
+
+| `empty_reason`             | Meaning                                                                    |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `trace_log_off`            | the deployment records no code calls (`LOOM_CODE_TRACE_LOG_ENABLED=false`) |
+| `no_readable_repositories` | the scope holds no code repository you can read                            |
+| `no_hook_events`           | no code hook event or code call in the window                              |
+
+`sessions_visible` says whose sessions the scope shows you: everyone's when you maintain every repository in it (admin on each namespace), else your own. A report is cached for 60 seconds. A scope too large to report within the op's 3-second budget answers a retryable 503 that names how to narrow it: fewer days, one branch or one client.
 
 ## Turning it off
 
