@@ -57,7 +57,6 @@ class CodeReadInput(_CodeIdentity, _ResultLessons):
             "Path prefix to read as one bundle ('' = whole repository); not with path or ranges."
         ),
     )
-    # The MCP clamp keeps the reply under 48000 characters.
     token_budget: int | None = Field(
         None,
         ge=MIN_BUDGET,

@@ -7,6 +7,7 @@ import re
 import pytest
 
 from scripts.codegen import docs_reference as gen
+from server.operations.toolsets import CURATED_TOOLSETS, curated_roster
 
 PAGES = sorted(p for p in gen.REFERENCE.glob("*.md") if gen.REGION.search(p.read_text()))
 
@@ -72,10 +73,8 @@ def _tabled_ops(cell: str) -> set[str]:
     return ops
 
 
-@pytest.mark.parametrize("toolset", ["core", "coding", "tracker", "tasks", "atomic"])
+@pytest.mark.parametrize("toolset", sorted(CURATED_TOOLSETS))
 def test_the_mcp_reference_names_every_op_each_curated_roster_lists(toolset: str) -> None:
-    from server.operations.toolsets import curated_roster
-
     page = (gen.REFERENCE / "mcp.md").read_text(encoding="utf-8")
     rows = dict(re.findall(r"^\| `(\w+)`\s*\|([^|]*)\|", page, re.MULTILINE))
     missing = curated_roster(toolset, code_tools=False) - _tabled_ops(rows[toolset])
