@@ -121,8 +121,26 @@ def _use(source: str) -> dict[int, str]:
         ("x.Foo\nFoo = 1\nFoo\n", {}),  # another variable, and a member of another object
         ("from pkg.models import *\nFoo()\n", {2: "edit"}),
         ("from pkg.models import *\nfrom other import *\nFoo()\n", {3: "star_import"}),
-        # a class body runs with its statement, before the module binds its own Foo
-        ("from pkg.models import *\nclass C:\n    kind = Foo\nFoo = 1\n", {3: "edit"}),
+        # a class body runs with its statement, before the module binds its own Foo, which
+        # competes with the star import
+        (
+            "from pkg.models import *\nclass C:\n    kind = Foo\nFoo = 1\n",
+            {3: "edit", 4: "star_import"},
+        ),
+        # the star import supplies Foo when it runs, or when it runs last
+        (
+            "try:\n    from pkg.models import *\nexcept ImportError:\n    Foo = None\nFoo()\n",
+            {4: "star_import", 5: "star_import"},
+        ),
+        (
+            "from other import Foo\nfrom pkg.models import *\nFoo()\n",
+            {1: "star_import", 3: "star_import"},
+        ),
+        # the star import may export another Foo, which it binds when it runs last
+        (
+            "from pkg.models import Foo\nfrom other import *\nFoo()\n",
+            {1: "unbound_import", 3: "unbound_import"},
+        ),
         ("Foo()\n", {}),  # free, with no star import to supply it
         ('patch("pkg.models.Foo")\npatch("pkg.other.Foo")\n', {1: "edit", 2: "mention"}),
         # a patch of the target's method names it through its module
@@ -141,6 +159,10 @@ def _use(source: str) -> dict[int, str]:
         (
             'getattr(m, "Foo")\nglobals()["Foo"]\nprint("Foo")  # Foo\n',
             {1: "name_in_string", 2: "name_in_string", 3: "mention"},
+        ),
+        (
+            'patch.object(m, "Foo")\nmock.patch.object(m, "Foo")\nvars(m)["Foo"]\n',
+            {1: "name_in_string", 2: "name_in_string", 3: "name_in_string"},
         ),
         ("f(Foo=1)\n@pytest.mark.usefixtures('Foo')\ndef test(): pass\n", {2: "mention"}),
     ],
@@ -285,6 +307,47 @@ def test_a_second_star_import_is_followed_before_a_free_read_is_renamed() -> Non
     assert module_set("Foo", {FOO.path}, facts, resolve, {"pkg/helpers.py"}).follow == ()
     labels = _labels(_bind(ix, facts, {"pkg/helpers.py"}))
     assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "edit"}
+
+
+CONFIG = Def("pkg.a::Config", "Config", "class", "pkg/a.py", 1, 1, ("t",))
+
+
+@pytest.mark.parametrize("own", ["from .a import *\n", "from .a import Config\n"])
+@pytest.mark.parametrize(
+    ("other", "lost"), [("class Config: pass\n", True), ("def helper(): pass\n", False)]
+)
+def test_a_barrel_re_exports_the_target_only_when_no_other_star_import_may_bind_it(
+    own: str, other: str, lost: bool
+) -> None:
+    # `pkg.Config` is b's when b binds one: its star import runs last
+    files = {
+        "pkg/a.py": "class Config: pass\n",
+        "pkg/b.py": other,
+        "pkg/__init__.py": f"{own}from .b import *\n",
+        "app/use.py": "from pkg import Config\nConfig()\n",
+    }
+    includes = {
+        "pkg/__init__.py": frozenset({"pkg/a.py", "pkg/b.py"}),
+        "app/use.py": frozenset({"pkg/__init__.py"}),
+    }
+    same = (CONFIG, replace(CONFIG, qualified_name="pkg.b::Config", path="pkg/b.py", ids=("o",)))
+    labels, _ = _run(files, _ix(CONFIG, same_name=same if lost else (CONFIG,), includes=includes))
+    use = "unbound_import" if lost else "edit"
+    expected = {("pkg/a.py", 1): "edit", ("app/use.py", 1): use, ("app/use.py", 2): use}
+    if "import Config" in own:
+        expected["pkg/__init__.py", 1] = use
+    assert labels == expected
+
+
+def test_a_free_read_of_a_builtins_name_is_left_to_check_under_a_star_import() -> None:
+    # `__all__` keeps the star import from supplying `open`: the read is the builtin's
+    target = Def("pkg.io::open", "open", "function", "pkg/io.py", 2, 2, ("t",))
+    files = {
+        "pkg/io.py": '__all__ = ["Reader"]\ndef open(path): pass\n',
+        "app/use.py": 'from pkg.io import *\nopen("x")\n',
+    }
+    labels, _ = _run(files, _ix(target, includes={"app/use.py": frozenset({"pkg/io.py"})}))
+    assert labels == {("pkg/io.py", 2): "edit", ("app/use.py", 2): "star_import"}
 
 
 def test_a_dotted_string_names_a_module_under_a_src_root() -> None:
@@ -481,7 +544,8 @@ def test_a_module_that_star_imports_the_target_and_binds_the_name_is_left_to_che
     labels, _ = _run(files, _ix(FOO, includes=includes))
     assert labels == {
         ("pkg/models.py", 1): "edit",
-        ("pkg/compat.py", 2): "edit",  # the base, which the star import supplies
+        # the base, which the star import supplies, and the class it competes with
+        ("pkg/compat.py", 2): "edit+star_import",
         ("app/use.py", 1): "unbound_import",
         ("app/use.py", 2): "unbound_import",
     }
@@ -561,6 +625,23 @@ def test_a_file_that_does_not_parse_cleanly_or_at_all_is_left_to_the_editor() ->
     facts = _parse({"pkg/models.py": MODELS}, ("Foo", "Bar"))
     facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
     assert _bind(_ix(FOO), facts).unresolved == [("big.py", 0, "file_too_large")]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from pkg.models import (Foo,\nFoo()\n",
+        # the recovery swallows the import: its name and the use read a free Foo
+        "if x\n    from pkg.models import Foo\nFoo()\n",
+        "from pkg.models import Foo $\nFoo()\n",
+    ],
+)
+def test_every_code_occurrence_in_a_file_with_a_syntax_error_is_left_to_check(
+    source: str,
+) -> None:
+    labels = _use(source)
+    lines = {n for n, text in enumerate(source.splitlines(), 1) if "Foo" in text}
+    assert labels == dict.fromkeys(lines, "parse_failed")
 
 
 def test_a_followed_file_that_did_not_parse_has_nothing_to_rename() -> None:
@@ -776,6 +857,11 @@ def test_a_member_targets_definition_file(generic: str) -> None:
             'getattr(x, "save")\npatch("pkg.models.Owner.save")\n"save"\n',
             {1: "name_in_string", 2: "edit", 3: "mention"},
         ),
+        (
+            'patch.object(Owner, "save")\nmocker.patch.object(x, "save")\n'
+            'sorted(xs, key=attrgetter("save"))\nmethodcaller("save")\n',
+            {1: "name_in_string", 2: "name_in_string", 3: "name_in_string", 4: "name_in_string"},
+        ),
         ("f(save=1)\n", {}),  # a method target: keyword arguments are another function's
     ],
 )
@@ -864,6 +950,96 @@ def test_an_override_family_and_an_external_base_are_reported() -> None:
     assert labels[("pkg/models.py", 2)] == "edit+external_base"
     allowed = _member("", family=Family(OWNER, (), (), ("object", "abc.ABC"), (), ()))
     assert "external_base" not in allowed.values()
+
+
+@pytest.mark.parametrize(
+    "bases",
+    ["Mixin, Owner", "Owner, Mixin", "*mixins, Owner", "pkg.Mixin, Owner[int]"],
+)
+@pytest.mark.parametrize("calls", [True, False])
+def test_a_subclass_with_another_base_leaves_the_familys_receivers_to_check(
+    bases: str, calls: bool
+) -> None:
+    # the mixin's `save` may come first in Sub's method order: then Sub's `self.save()`
+    # and `super().save()` call it, and so does Owner's `self.save()` on a Sub
+    body = "    def go(self):\n        return self.save(), super().save()\n"
+    models = (
+        "class Owner:\n"
+        "    def save(self): pass\n"
+        "    def run(self):\n"
+        "        return self.save()\n"
+        "class Mixin:\n"
+        "    def save(self): pass\n"
+        f"class Sub({bases}):\n"
+        f"{body if calls else '    pass\n'}"
+    )
+    sub = replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=7)
+    family = Family(OWNER, (sub,), (), (), (), ())
+    labels = _member("", family=family, files={"pkg/models.py": models})
+    expected = {
+        ("pkg/models.py", 2): "edit",
+        ("pkg/models.py", 4): "override_family",
+        ("pkg/models.py", 7): "override_family",
+    }
+    if calls:
+        expected["pkg/models.py", 9] = "override_family"
+    assert labels == expected
+
+
+@pytest.mark.parametrize("bases", ["Owner", "Owner, Generic[T]", "models.Owner", "Mid"])
+def test_a_subclass_of_family_and_allowlisted_bases_reaches_the_owner(bases: str) -> None:
+    models = (
+        "class Owner:\n"
+        "    def save(self): pass\n"
+        "class Mid(Owner):\n"
+        "    pass\n"
+        "class Sub(Mid):\n"
+        "    pass\n"
+        f"class Leaf({bases}):\n"
+        "    def go(self):\n"
+        "        return self.save(), super().save()\n"
+    )
+    family = Family(
+        OWNER,
+        tuple(
+            replace(OWNER, qualified_name=f"pkg.models::{n}", name=n, start_line=line)
+            for n, line in (("Mid", 3), ("Sub", 5), ("Leaf", 7))
+        ),
+        (),
+        (),
+        (),
+        (),
+    )
+    labels = _member("", family=family, files={"pkg/models.py": models})
+    # `super().save()` is renamed in a direct subclass of the owner only
+    line9 = "edit" if "Owner" in bases else "dynamic_dispatch+edit"
+    assert labels == {("pkg/models.py", 2): "edit", ("pkg/models.py", 9): line9}
+
+
+def test_a_fields_name_in_a_class_bodys_attribute_list_is_left_to_check() -> None:
+    field = Def("pkg.models::Owner::size", "size", "field", "pkg/models.py", 5, 5, ("t",))
+    source = (
+        "class Owner:\n"
+        "    __slots__ = ('size', 'name')\n"
+        "    __match_args__ = ('size',)\n"
+        "    def __init__(self):\n"
+        "        self.size = 0\n"
+        "class Other:\n"
+        "    __slots__ = {'size': 'how big'}\n"
+        "__slots__ = 'size'\n"
+    )
+    labels, _ = _run(
+        {"pkg/models.py": source},
+        _ix(field, family=Family(OWNER, (), (), (), (), ())),
+        owner="Owner",
+    )
+    assert labels == {
+        ("pkg/models.py", 2): "name_in_string",
+        ("pkg/models.py", 3): "name_in_string",
+        ("pkg/models.py", 5): "edit",
+        ("pkg/models.py", 7): "name_in_string",
+        ("pkg/models.py", 8): "mention",  # a module's, which lists no attribute
+    }
 
 
 def test_a_field_set_by_keyword_is_left_to_check() -> None:

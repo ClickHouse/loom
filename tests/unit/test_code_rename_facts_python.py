@@ -293,7 +293,8 @@ def test_strings_name_the_name_by_where_they_stand() -> None:
         'getattr(o, "Foo"); globals()["Foo"]\n'
         '@pytest.mark.usefixtures("Foo")\ndef test(): pass\n'
         'pytestmark = pytest.mark.usefixtures("Foo")\n'
-        's = f"{Foo} and Foo"  # Foo\n',
+        's = f"{Foo} and Foo"  # Foo\n'
+        'class C:\n    __slots__ = ("Foo",)\n',
         "Foo",
     )
     rows = [(o.line, o.role, o.call_name, o.spec, o.mark_line) for o in ff.occs]
@@ -309,6 +310,7 @@ def test_strings_name_the_name_by_where_they_stand() -> None:
         (8, "ref", "", "", 0),  # an f-string's interpolation is code
         (8, "string", "", "", 0),
         (8, "comment", "", "", 0),
+        (10, "string_exact", "__slots__", "", 0),  # a class body's list of its attributes
     ]
 
 
@@ -433,7 +435,7 @@ def test_a_variable_typed_by_a_root_past_the_cap_is_untyped(roots: int, expected
 
 def test_methods_record_their_receiver_unless_static() -> None:
     ff = _facts(
-        "class C(Base, metaclass=M):\n    def a(self): pass\n    @classmethod\n"
+        "class C(Base, *mixins, metaclass=M):\n    def a(self): pass\n    @classmethod\n"
         "    def b(cls): pass\n    @staticmethod\n    def c(x): pass\n",
         "self",
         "cls",
@@ -441,7 +443,15 @@ def test_methods_record_their_receiver_unless_static() -> None:
     )
     methods = {s.owner: s.receiver for s in ff.scopes if s.kind == "function"}
     assert methods == {"a": "self", "b": "cls", "c": ""}
-    assert next(s.bases for s in ff.scopes if s.owner == "C") == ("Base",)
+    assert next(s.bases for s in ff.scopes if s.owner == "C") == ("Base", "*mixins")
+
+
+def test_a_class_whose_bases_read_the_name_has_its_scope() -> None:
+    # a member target's family reads a subclass's other bases, though its body holds none
+    ff = _facts("class Sub(Mixin, Owner):\n    pass\nclass Apart(Mixin):\n    pass\n", "Owner")
+    assert [(s.owner, s.bases) for s in ff.scopes if s.kind == "class"] == [
+        ("Sub", ("Mixin", "Owner"))
+    ]
 
 
 def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:

@@ -165,3 +165,24 @@ def test_a_member_targets_conflicts_in_its_class_family(generic: str) -> None:
     found = _conflicts(source, "store", SAVE, "Owner", family=family, new_name_defs=defs)
     # the owner's own binding, `self.store` in a subclass, and a subclass's definition
     assert found == [("m.py", 4), ("m.py", 8), ("m.py", 9)]
+
+
+def test_a_member_of_the_new_name_on_a_subclasss_other_base_is_a_conflict() -> None:
+    # Sub's `store` would be Mixin's, which comes first in its method order
+    source = (
+        "class Owner:\n"
+        "    def save(self):\n"
+        "        return 1\n"
+        "class Mixin:\n"
+        "    def store(self): pass\n"
+        "class Sub(Mixin, Owner):\n"
+        "    pass\n"
+        "class Apart:\n"
+        "    def go(self):\n"
+        "        self.store = 1\n"
+    )
+    sub = replace(SUB, start_line=6)
+    defs = (Def("m::Mixin::store", "store", "function", "m.py", 5, 5, ("x",)),)
+    family = Family(OWNER, (sub,), (), (), (), ())
+    found = _conflicts(source, "store", SAVE, "Owner", family=family, new_name_defs=defs)
+    assert found == [("m.py", 5)]

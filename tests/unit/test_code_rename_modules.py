@@ -377,3 +377,25 @@ def test_the_module_set_grows_through_a_re_export_chain_of_any_depth() -> None:
     got = _set("Foo", {f"{packages[-1]}/m.py"}, facts, includes)
     assert {f"{p}/__init__.py" for p in packages} <= got.paths
     assert got.import_vars == {_var(facts, "app/a.py", 1)} and not got.unbound_vars
+
+
+@pytest.mark.parametrize("own", ["from .a import *\n", "from .a import Foo\n"])
+def test_a_barrel_re_exports_the_target_once_its_other_star_imports_are_read(own: str) -> None:
+    # until pkg.b is read, it may bind another Foo, which its later star import exports
+    files = {
+        "pkg/a.py": "class Foo: pass\n",
+        "pkg/__init__.py": f"{own}from .b import *\n",
+        "app/use.py": "from pkg import Foo\n",
+    }
+    includes = {
+        "pkg/__init__.py": frozenset({"pkg/a.py", "pkg/b.py"}),
+        "app/use.py": frozenset({"pkg/__init__.py"}),
+    }
+    facts = _facts(files, "Foo")
+    first = _set("Foo", {"pkg/a.py"}, facts, includes)
+    assert first.follow == ("pkg/b.py",) and "pkg/__init__.py" not in first.paths
+    assert _var(facts, "app/use.py", 1) in first.unbound_vars
+    facts |= _facts({"pkg/b.py": "def helper(): pass\n"}, "Foo")
+    second = _set("Foo", {"pkg/a.py"}, facts, includes, {"pkg/b.py"})
+    assert "pkg/__init__.py" in second.paths and second.follow == ()
+    assert _var(facts, "app/use.py", 1) in second.import_vars and not second.unbound_vars

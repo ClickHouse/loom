@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from server.code.domain.rename.bind import Placement, Sites
+from server.code.domain.rename.bind import Placement, Sites, foreign_bases
 from server.code.domain.rename.facts import (
     RESOLVED,
     FileFacts,
@@ -37,7 +37,8 @@ def shadowing(
     and the target (capture), or read through the target's scope today (reverse
     capture: a rename to `len` would take over `len(...)`); the same in a file a star
     import supplies the target to; and for a member target, a member of that name in the
-    owner's class family. `modules` is the module set `bind` read."""
+    owner's class family or in another base of one of its subclasses. `modules` is the
+    module set `bind` read."""
     out: set[tuple[str, int]] = set()
     for path, targets in sites.targets.items():
         ff = facts[path]
@@ -118,10 +119,17 @@ def _members(
     facts: Mapping[str, FileFacts], ix: IndexFacts, place: Placement, new: str
 ) -> set[tuple[str, int]]:
     """A definition of the new name in the owner's class family, `self.new` in one of
-    its classes, or a binding of the new name in the owner's body."""
+    its classes, or a binding of the new name in the owner's body; and a definition or
+    `self.new` in a class named like another base of a subclass (a mixin), which may
+    come before the owner in the subclass's method order (`bind.foreign_bases`)."""
     family = () if ix.family is None else (ix.family.owner, *ix.family.subclasses, *ix.family.bases)
     classes = {d.qualified_name for d in family}
-    out = {(d.path, d.start_line) for d in ix.new_name_defs if d.parent in classes}
+    mixins = {b for bases in foreign_bases(ix, facts).values() for b in bases}
+    out = {
+        (d.path, d.start_line)
+        for d in ix.new_name_defs
+        if d.parent in classes or ("::" in d.parent and d.parent.rpartition("::")[2] in mixins)
+    }
     lines = {(d.path, d.start_line, d.name) for d in family}
     for path, s in place.owner_scopes:
         ff = facts[path]
@@ -133,7 +141,9 @@ def _members(
             method = method_of(ff, o) if o.name == new and o.role == "member" else None
             cls = class_of(ff, method) if method is not None else None
             if cls is not None and (
-                (path, cls.id) in place.owner_scopes or (path, cls.line, cls.owner) in lines
+                (path, cls.id) in place.owner_scopes
+                or (path, cls.line, cls.owner) in lines
+                or cls.owner in mixins
             ):
                 out.add((path, o.line))
     return out

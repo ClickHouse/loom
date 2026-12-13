@@ -43,6 +43,8 @@ RESOLVED = frozenset({"ref", "type_ref", "shorthand", "export_spec"})
 RECEIVER_WORDS = frozenset({"self", "cls", "this", "super"})
 # Calls that import a module by a computed name: what they return has unknown members.
 DYNAMIC_IMPORTS = frozenset({"importlib.import_module", "import_module", "__import__"})
+# Class attributes that list the names of the class's attributes in strings.
+ATTRIBUTE_LISTS = frozenset({"__slots__", "__match_args__"})
 LINE_TEXT_BYTES = 160
 ROOT_UNREAD = -2  # Occ.receiver_var of a root past MAX_RECEIVER_ROOTS: bindings not read
 # Builtin classes a receiver's type may name: no file's binding of the name is looked up.
@@ -106,8 +108,9 @@ class Occ:
     receiver: str  # member: the object as written; kwarg: the callee
     receiver_var: int  # Variable id of the receiver's root name; -1 none or free; ROOT_UNREAD
     call: bool  # the callee of a call
-    # strings: the callee of the closest call, or the subscripted value; member: the
-    # callee when the receiver is a call ('Owner' of `Owner().x`)
+    # strings: the callee of the closest call, the subscripted value, or the attribute of
+    # ATTRIBUTE_LISTS a class body lists it in; member: the callee when the receiver is a
+    # call ('Owner' of `Owner().x`)
     call_name: str
     # import_spec: the module; string_dotted: the path before the name; string_annotation:
     # the whole annotation
@@ -183,6 +186,7 @@ class Language(Protocol):
     def is_call(self, node: Any, role: Role) -> bool: ...
     def receiver(self, node: Any, role: Role, source: bytes) -> tuple[str, str, str]: ...
     def in_annotation(self, node: Any) -> bool: ...
+    def base_of(self, node: Any) -> Any: ...
     def import_spec(self, node: Any, source: bytes) -> str: ...
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
     def bound_at(self, node: Any, kind: VarKind) -> int: ...
@@ -241,9 +245,10 @@ def file_facts(
 ) -> FileFacts:
     """Every occurrence of `names` in `source`, which `tree` is the parse of. `names`
     holds the old and new names, and a member target's owner, whose bindings type
-    receivers. A file followed for a module target's re-exports holds the old and new
-    names too, since shadowing reads a barrel's binding of the new name; one followed for
-    a member target's owner holds the owner alone.
+    receivers. A class whose bases read one of them has its scope, so a member target's
+    family reads a subclass's other bases. A file followed for a module target's
+    re-exports holds the old and new names too, since shadowing reads a barrel's binding
+    of the new name; one followed for a member target's owner holds the owner alone.
 
     Two kinds of root are looked up for their bindings only: a member's receiver root
     (`pkg` of `pkg.models.Foo`), then the root of the class a binding types its variable
@@ -321,6 +326,8 @@ class _Walk:
             self.redirects[(self._scope_of(node), name)] = how
         if bindings_only and kind is None:
             return
+        if (cls := lang.base_of(node)) is not None:
+            self._scope(cls)  # a member target's family reads a subclass's bases
         raw = _Raw(node.start_byte, node.end_byte, name, role, self._scope_of(node), kind)
         raw.call = lang.is_call(node, role)
         if kind is not None:

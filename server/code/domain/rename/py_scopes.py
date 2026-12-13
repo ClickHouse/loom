@@ -16,6 +16,7 @@ from typing import Any
 
 from server.code.domain.extract.treesitter import node_text
 from server.code.domain.rename.facts import (
+    ATTRIBUTE_LISTS,
     DYNAMIC_IMPORTS,
     Binding,
     Role,
@@ -85,7 +86,7 @@ _OTHER_TYPES = frozenset(
     " delete_statement global_statement nonlocal_statement type generic_type"
     " type_parameter constrained_type splat_type binary_operator none splat_pattern"
     " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
-    " keyword_pattern future_import_statement".split()
+    " keyword_pattern future_import_statement pair".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     SCOPE_KINDS,
@@ -101,7 +102,7 @@ NODE_TYPES = IDENT_TYPES.union(
 )
 FIELDS = frozenset(
     "name body parameters type_parameters return_type superclasses value type left right"
-    " function object attribute module_name arguments subscript definition".split()
+    " function object attribute module_name arguments subscript definition key".split()
 ).union(_RECEIVER_PARTS.values())
 # Calls whose string argument is a type: annotations by another spelling.
 _FORWARD_REFS = frozenset({"cast", "TypeVar"})
@@ -184,14 +185,14 @@ def _runs_in(
 
 
 def scope_info(node: Any, source: bytes) -> ScopeInfo:
-    """What a scope node says about its scope: its kind, a class's name and bases, a
-    function's name, method receiver and fixture mark."""
+    """What a scope node says about its scope: its kind, a class's name and bases (a
+    `*bases` splat as written), a function's name, method receiver and fixture mark."""
     if node.type == "class_definition":
         supers = node.child_by_field_name("superclasses")
         bases = tuple(
             node_text(b, source)
             for b in (supers.named_children if supers is not None else ())
-            if b.type not in ("keyword_argument", "dictionary_splat", "list_splat", "comment")
+            if b.type not in ("keyword_argument", "dictionary_splat", "comment")
         )
         return ScopeInfo("class", owner=node.child_by_field_name("name"), bases=bases)
     if node.type == "function_definition":
@@ -409,6 +410,18 @@ def in_annotation(node: Any) -> bool:
     return False
 
 
+def base_of(node: Any) -> Any:
+    """The class definition whose bases hold `node` (`Owner` of `class Sub(Mixin,
+    Owner)`); None otherwise."""
+    child = node
+    while (parent := child.parent) is not None and parent.type not in SCOPE_KINDS:
+        if parent.type == "block":
+            return None
+        child = parent
+    holder = parent is not None and parent.type == "class_definition"
+    return parent if holder and _is(parent, "superclasses", child) else None
+
+
 def import_spec(node: Any, source: bytes) -> str:
     """For `X` in `from m import X as Y`: the module `m`; '' for a module path token."""
     aliased = node.parent.parent
@@ -563,7 +576,8 @@ def literal(node: Any, name: str, source: bytes, start: int) -> TextMatch:
         string = string.parent
     if string is None or string.type != "string":
         return TextMatch("text")
-    content, call_name = _string_content(string, source), _lookup_callee(string, source)
+    content = _string_content(string, source)
+    call_name = _lookup_callee(string, source) or _attribute_list(string, source)
     if _all_entry(string, source):
         return TextMatch("all_entry", call_name)
     if call_name.endswith("usefixtures"):
@@ -632,6 +646,24 @@ def _lookup_callee(string: Any, source: bytes) -> str:
         if node.type == "block":
             break
     return ""
+
+
+def _attribute_list(string: Any, source: bytes) -> str:
+    """The attribute of ATTRIBUTE_LISTS (`__slots__`) whose assignment in a class body
+    lists `string`: as its whole value, an element of its list, tuple or set, or a key of
+    its dict; '' otherwise."""
+    value, parent = string, string.parent
+    if parent.type in ("list", "tuple", "set"):
+        value = parent
+    elif parent.type == "pair" and _is(parent, "key", string):
+        value = parent.parent
+    stmt = value.parent
+    if stmt is None or stmt.type != "assignment" or not _is(stmt, "right", value):
+        return ""
+    left = node_text(stmt.child_by_field_name("left"), source)
+    holder = enclosing(stmt)
+    in_class = holder is not None and holder.type == "class_definition"
+    return left if in_class and left in ATTRIBUTE_LISTS else ""
 
 
 def _all_entry(string: Any, source: bytes) -> bool:
