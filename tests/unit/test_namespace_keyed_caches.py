@@ -174,11 +174,11 @@ async def test_a_reader_handed_the_live_set_needs_no_cache_entry(
     assert await ingest_resolve._workspace_registry(None, "o", "b", None) == {}  # type: ignore[arg-type]
 
 
-def _listing(
+def _stub_listing_reads(
     monkeypatch: pytest.MonkeyPatch, entries: list[Any], states: dict[tuple[str, str], Any]
 ) -> list[str]:
-    """Lists `entries` to a caller who reads them all, with `states` as the batched state
-    read; returns the namespaces whose status the listing computes."""
+    """Stubs the reads a listing of `entries` makes, with `states` as the batched state
+    read; returns the list each computed status's namespace is appended to."""
     from server.code.api.models_status import CodeIndexStatusOutput
     from server.code.app import index_status
     from server.code.app import repos as listing
@@ -231,7 +231,7 @@ async def test_a_listing_of_more_repositories_than_the_status_cache_holds_comput
     from server.code.app import repos as listing
 
     entries = [repo_config(namespace=f"code-{i}", repo=f"acme/r{i}") for i in range(6)]
-    computed = _listing(monkeypatch, entries, {})
+    computed = _stub_listing_reads(monkeypatch, entries, {})
     monkeypatch.setattr(index_status._status_cache, "_maxsize", 4)
     for _ in range(2):
         computed.clear()
@@ -268,7 +268,7 @@ async def test_a_listing_row_shows_the_published_status_its_warm_up_read(
         }
         for c in entries
     }
-    computed = _listing(monkeypatch, entries, states)
+    computed = _stub_listing_reads(monkeypatch, entries, states)
     rows = await listing._code_repo_rows(CodeReposInput(org="o"), None)
     assert computed == []
     assert [(r.namespace, r.git_head, r.fast_tier_lag, r.chunks_total) for r in rows] == [
