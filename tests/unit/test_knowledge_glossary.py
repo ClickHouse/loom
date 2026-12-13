@@ -243,3 +243,20 @@ async def test_a_failed_ordinary_search_stops_the_matching(
     with pytest.raises(RuntimeError, match="ordinary search failed"):
         await glossary_search.search(_input(query="ARR", glossary=True), failing)
     await asyncio.wait_for(stopped.wait(), 1)
+
+
+async def test_a_name_one_namespace_lost_is_not_searched(
+    searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the pass searches a name one compared namespace's copy keeps but a
+    later definition took from another's."""
+
+    async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
+        kept = ["annual recurring revenue", "ARR", "bookings"]
+        return _named_arr(kept if namespace == "finance" else kept[:2])
+
+    monkeypatch.setattr(glossary_search, "named_definitions", named)
+    input = _input(query="what is our ARR", glossary=True, glossary_namespaces=["finance", "sales"])
+    got: Any = await glossary_search.search(input, _ordinary())
+    assert got.glossary.status == "expanded"
+    assert searched == [["annual recurring revenue"]]

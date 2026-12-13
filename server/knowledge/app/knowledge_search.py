@@ -56,7 +56,6 @@ from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
     UNSCORED_SOURCE,
-    check_glossary,
     check_recent,
     copy_position,
     newest_first,
@@ -470,8 +469,6 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
             tokens=tokens,
             contains=input.contains,
         )
-    if input.glossary:
-        check_glossary(search_mode=input.search_mode, order=input.order)
     input = input.model_copy(deep=True)
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         # An end user's search reads what it names (`namespaces`), not every

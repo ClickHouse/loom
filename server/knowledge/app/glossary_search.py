@@ -139,7 +139,8 @@ async def with_glossary(
     if limit is not None:
         return _answered(output, limit)
     # One definition per namespace: the first the query names there. Namespaces whose
-    # first differ are ambiguous, whether they define one name differently or name two.
+    # first differ in value are ambiguous, whether they define one name differently or
+    # name two.
     found = [
         (ns, m, m.definitions[0])
         for ns, m in zip(compared, matched, strict=True)
@@ -150,8 +151,10 @@ async def with_glossary(
     receipts = [_receipt(ns, d) for ns, _, d in found]
     if len({d.sha256 for _, _, d in found}) > 1:
         return _answered(output, "ambiguous", receipts)
-    _, first, definition = found[0]
-    names = other_names(input.query, first.names.get(definition.memory_key, []))
+    # The names every namespace's copy keeps: a later definition may take one in one.
+    kept = [m.names.get(d.memory_key, []) for _, m, d in found]
+    held = set.intersection(*({fold_name(n) for n in k} for k in kept))
+    names = other_names(input.query, [n for n in kept[0] if fold_name(n) in held])
     try:
         added = await _added(input, output.results, names) if names else []
     except Exception as e:  # noqa: BLE001 — the glossary's pass never fails the ordinary answer
@@ -224,6 +227,8 @@ async def _added(
     # The pass's documents are evidence of the answer only when one of its hits is served.
     if added:
         source_publication.retain(checked.proofs)
+    else:
+        checked.discard()  # nothing of the pass is served: neither its proofs nor its notes
     return added
 
 

@@ -540,12 +540,8 @@ class KnowledgeSearchInput(BaseModel):
     # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
     # `live_sources` are refused with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
-    # Experimental: when the query names a governed definition by its term or an alias,
-    # also return the passages that hold one of its other names and that the ordinary hits
-    # miss, after them, at most a quarter of `top_k`; the answer's `glossary` says what was
-    # applied. Those passages are searched under the request's filters but `match: "all"`,
-    # as they lack the name the query used. Refused in `search_mode: "semantic"` and with
-    # `order: "recent"`. Default off.
+    # Experimental: also return, after the hits, passages that hold another name of a
+    # governed definition the query names (docs/features/knowledge.md). Default off.
     glossary: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the
     # caller's personal collection), each one the caller may read, else the call is
@@ -638,8 +634,8 @@ GlossaryStatus = Literal["expanded", "no_match", "ambiguous", "capped", "timed_o
 class GlossaryResult(BaseModel):
     # What `glossary` did: `expanded` (the compared namespaces name one definition; its
     # other names were searched), `no_match` (the query names no governed definition),
-    # `ambiguous` (the first definition the query names differs between the compared
-    # namespaces, by its value or its key), `capped` (a
+    # `ambiguous` (the first definition the query names has different values in the
+    # compared namespaces), `capped` (a
     # compared namespace holds more than `memory_shared_definitions_max` definitions),
     # `timed_out` (matching ran out of its work bound or past `memory_term_leg_wait_ms`)
     # or `failed` (reading a compared namespace's definitions failed). Nothing is added
