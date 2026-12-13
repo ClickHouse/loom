@@ -728,7 +728,7 @@ main() {
 
   # Codex plugins take no install options: the URL is fixed in the plugin.
   codex_fixed_url() {
-    printf 'Codex: its Loom plugin always uses %s; to reach %s, see https://github.com/%s/blob/main/docs/features/integrations/codex.md\n' "$default_url" "$server_url" "$REPOSITORY"
+    printf 'Codex: the Loom plugin from %s always uses %s; to reach %s, see https://github.com/%s/blob/main/docs/features/integrations/codex.md\n' "$REPOSITORY" "$default_url" "$server_url" "$REPOSITORY"
   }
 
   # Agents on this machine, connected the way the README does it, with no token:
@@ -809,7 +809,8 @@ main() {
         else
           printf 'Codex: the Loom plugin is installed already\n'
         fi
-        [ "$server_url" = "$default_url" ] || codex_fixed_url
+        # An [mcp_servers.loom] entry replaces the plugin's, so it is set up already.
+        [ "$server_url" = "$default_url" ] || grep -q '^\[mcp_servers\.loom\]' "$codex_config" 2>/dev/null || codex_fixed_url
         kept=1
       elif grep -q '^\[mcp_servers\.loom\]' "$codex_config" 2>/dev/null; then
         printf 'Codex: a loom MCP server is set up already (%s)\n' "$codex_config"

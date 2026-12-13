@@ -1565,7 +1565,10 @@ def test_codex_on_another_port_is_pointed_at_its_docs(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex", LOOM_PORT="28977")
     assert result.returncode == 0, result.stderr
     assert "plugin add loom@loom" not in codex.read_text().splitlines()
-    assert "Codex: its Loom plugin always uses http://localhost:7777" in result.stdout
+    assert (
+        "Codex: the Loom plugin from ClickHouse/loom always uses http://localhost:7777"
+        in result.stdout
+    )
     assert "Connected:" not in result.stdout
 
 
@@ -1833,9 +1836,10 @@ def test_a_codex_plugin_from_before_is_left_as_it_is(
     assert codex.read_text().splitlines() == ["plugin list"]
     assert line in result.stdout
     # Its URL is fixed, so another port is pointed at the docs.
-    assert ("Codex: its Loom plugin always uses http://localhost:7777" in result.stdout) == (
-        port != "7777"
-    )
+    assert (
+        "Codex: the Loom plugin from ClickHouse/loom always uses http://localhost:7777"
+        in result.stdout
+    ) == (port != "7777")
     assert "Connected:" not in result.stdout
 
 
@@ -2107,19 +2111,30 @@ def test_a_read_a_lagging_replica_misses_is_tried_again(
     assert len(gets) == 4  # the sign-in read, then two misses and a hit
 
 
+@pytest.mark.parametrize(
+    ("plugins", "line"),
+    [
+        ("", "Codex: a loom MCP server is set up already"),
+        (
+            "loom@loom  installed, enabled  1.2.21  /x",
+            "Codex: the Loom plugin is installed already",
+        ),
+    ],
+)
 def test_a_codex_mcp_entry_on_another_port_is_kept(
-    install, installer_env: dict[str, str], tmp_path: Path
+    install, installer_env: dict[str, str], tmp_path: Path, plugins: str, line: str
 ) -> None:
-    """Set up by its docs' override (in CODEX_HOME here): not told to do it again."""
+    """Set up by its docs' override (in CODEX_HOME here), beside the plugin or
+    alone: not told to do it again."""
     run, _ = install
     _start_stubs(installer_env)
-    _agent_cli(installer_env, "codex")
+    _agent_cli(installer_env, "codex", plugins)
     home = tmp_path / "codex-home"
     home.mkdir()
     (home / "config.toml").write_text('[mcp_servers.loom]\nurl = "http://localhost:28977/mcp"\n')
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex", LOOM_PORT="28977", CODEX_HOME=str(home))
     assert result.returncode == 0, result.stderr
-    assert "Codex: a loom MCP server is set up already" in result.stdout
+    assert line in result.stdout
     assert "always uses" not in result.stdout
 
 

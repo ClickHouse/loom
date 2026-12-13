@@ -779,6 +779,9 @@ def codex_checks(
     marketplace_step = (
         "" if codex_marketplace_added(text) else "codex plugin marketplace add ClickHouse/loom && "
     )
+    plugin = codex_plugin_enabled(text) and any(
+        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
+    )
     env = dict(os.environ if env is None else env)
     plugin_url = codex_plugin_mcp_url(home, text)
     if re.search(r"^\[mcp_servers\.[^\]]+\]", text, re.M) and _same_server(
@@ -831,19 +834,17 @@ def codex_checks(
             )
         )
     else:
+        # An installed, enabled plugin's URL is fixed in it: adding it again changes nothing.
+        add = "" if plugin else f"`{marketplace_step}codex plugin add loom@loom`, or "
         out.append(
             (
                 "client:codex:mcp",
                 WARN,
                 f"neither an enabled loom plugin MCP entry nor a [mcp_servers.*] entry "
-                f"points at {base_url}. Fix: `{marketplace_step}codex plugin add loom@loom`, or "
-                "configure "
-                "[mcp_servers.loom] for a different server.",
+                f"points at {base_url}. Fix: {add}configure [mcp_servers.loom] for a different "
+                "server.",
             )
         )
-    plugin = codex_plugin_enabled(text) and any(
-        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
-    )
     out.append(
         ("client:codex:plugin", PASS, "the loom plugin (hooks + skills) is present")
         if plugin

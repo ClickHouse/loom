@@ -898,12 +898,12 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     assert _detail(checks, "client:codex:plugin").endswith(
         "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
     )
-    # With the marketplace added, the plugin add alone turns the plugin on.
     # A config that does not parse keeps the step.
     config.write_text("[marketplaces.loom\n")
     assert "marketplace add ClickHouse/loom && " in _detail(
         dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:plugin"
     )
+    # With the marketplace added, the plugin add alone turns the plugin on.
     for header in ("[marketplaces.loom]", '  [marketplaces."loom"]'):
         config.write_text(
             f'{header}\nsource = "ClickHouse/loom"\n[plugins."loom@loom"]\nenabled = false\n'
@@ -919,6 +919,16 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "WARN"
+    # The plugin is there and on, so only its URL is wrong: adding it again is no fix.
+    for config_text, base in (
+        (None, "https://loom.test"),
+        ('[plugins."loom@loom"]\nenabled = true\n', "https://elsewhere.test"),
+    ):
+        if config_text:
+            config.write_text(config_text)
+        assert _detail(dc.codex_checks(tmp_path, base), "client:codex:mcp").endswith(
+            "Fix: configure [mcp_servers.loom] for a different server."
+        )
 
 
 def test_claude_code_registration_token_is_probed(tmp_path: Path) -> None:
