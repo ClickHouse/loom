@@ -75,7 +75,8 @@ answers it). Yes installs Cursor's
 `sessionEnd` entry, for a token that names one namespace. A rerun keeps an installed
 capture without asking; `--no-record-sessions` takes it out and says so. With `codex` in
 the same command, one question covers both clients and shows what the answer means for
-each.
+each. Without `--client cursor`, or with `--no-hook`, `--record-sessions` leaves
+`~/.cursor/hooks.json` alone and prints the command that installs capture.
 
 ## What the hook answers and observes
 

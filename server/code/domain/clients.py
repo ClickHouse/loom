@@ -3,7 +3,7 @@ hook. Pure."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
@@ -186,7 +186,12 @@ _TABLE_HEAD = (
 )
 
 
-def _listed(values: tuple[str, ...], *, code: bool) -> str:
+def listed(words: Sequence[str]) -> str:
+    """`words` joined as prose: "A", "A and B", "A, B and C"."""
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _cell(values: tuple[str, ...], *, code: bool) -> str:
     return ", ".join(f"`{v}`" if code else v for v in values) or "—"
 
 
@@ -199,10 +204,10 @@ def render_client_table(shipped: Collection[str]) -> str:
         (
             c.label,
             "experimental" if c.experimental else "yes",
-            _listed(c.judged_tools, code=True),
-            _listed(c.observed_tools, code=True),
+            _cell(c.judged_tools, code=True),
+            _cell(c.observed_tools, code=True),
             _MCP_WORDS[c.mcp_attributed],
-            _listed(c.checked_versions, code=False),
+            _cell(c.checked_versions, code=False),
         )
         for c in HOOK_CLIENTS.values()
         if c.id in shipped

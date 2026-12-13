@@ -24,6 +24,7 @@ from server.code.domain.clients import (
     CLIENT_LABELS,
     HOOK_CLIENTS,
     PLUGIN_HOOK_CLIENTS,
+    listed,
 )
 from server.code.domain.hook_events import FOLLOWS
 from server.code.domain.units import TOKENIZER_NOTE
@@ -497,21 +498,17 @@ def empty_reason(
     return "no_hook_events" if maintains else "no_own_sessions"
 
 
-def _listed(words: Sequence[str]) -> str:
-    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
-
-
 def _no_hook_events_text() -> str:
     hooks = HOOK_CLIENTS.values()
     plugin = [c.label for c in hooks if c.id in PLUGIN_HOOK_CLIENTS]
     install = [c for c in hooks if c.id not in PLUGIN_HOOK_CLIENTS and c.allow_verified]
     waiting = [c.label for c in hooks if not c.allow_verified]
     text = (
-        f"No code hook events in this window. {_listed(plugin)}: install or enable the Loom "
-        f"plugin; {_listed([c.label for c in install])}: loom install --client "
+        f"No code hook events in this window. {listed(plugin)}: install or enable the Loom "
+        f"plugin; {listed([c.label for c in install])}: loom install --client "
         + "|".join(c.id for c in install)
     )
-    return f"{text}; {_listed(waiting)}: {ALLOW_UNVERIFIED}." if waiting else f"{text}."
+    return f"{text}; {listed(waiting)}: {ALLOW_UNVERIFIED}." if waiting else f"{text}."
 
 
 @dataclass(frozen=True, slots=True)

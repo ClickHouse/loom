@@ -71,15 +71,34 @@ def test_the_plugin_clients_get_their_hook_from_the_plugin():
     assert clients.HOOK_CLIENTS["cursor"].install_hint == clients.ALLOW_UNVERIFIED
 
 
+def _unverified_allow_clients(source: str) -> set[str]:
+    """The clients whose allow literal in lib/allow-output.mjs follows a comment that
+    says it is unverified: an exported constant's comment covers every ALLOW_BY_CLIENT
+    key set to that constant, a key's own comment that key."""
+    found: set[str] = set()
+    for comment, line in re.findall(r"((?:^ *//.*\n)+)(.*)", source, re.M):
+        if "Unverified" not in comment:
+            continue
+        constant = re.match(r"export const (\w+) =", line)
+        if constant:
+            found |= set(re.findall(rf'^ *"?([\w-]+)"?: {constant[1]},', source, re.M))
+        elif key := re.match(r' *"?([\w-]+)"?:', line):
+            found.add(key[1])
+    return found
+
+
 def test_loom_install_installs_the_hook_of_the_clients_without_a_plugin():
     assert clients.HOOK_INSTALL_CLIENTS == ("cursor", "copilot", "gemini", "opencode")
-    # Cursor's allow literal waits on a recorded session (lib/allow-output.mjs), so
-    # `loom install` writes no code hook entry for it until one does.
-    waiting = {c.id for c in clients.HOOK_CLIENTS.values() if not c.allow_verified}
-    assert waiting == {"cursor"}
+    # `loom install` writes no code hook entry for a client whose allow literal waits on a
+    # recorded session.
     root = Path(__file__).resolve().parents[2]
     allow = (root / "integrations/claude-code-plugin/lib/allow-output.mjs").read_text()
-    assert "Unverified" in allow
+    waiting = {c.id for c in clients.HOOK_CLIENTS.values() if not c.allow_verified}
+    assert waiting == _unverified_allow_clients(allow)
+    assert _unverified_allow_clients(
+        '// Unverified.\nexport const A_ALLOW = "{}";\nconst X = {\n  a: A_ALLOW,\n'
+        '  // Unverified too.\n  "b-c": "{}",\n  d: "",\n};\n'
+    ) == {"a", "b-c"}
 
 
 def test_the_client_table_has_one_aligned_row_per_hook_client():

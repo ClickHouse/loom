@@ -29,20 +29,21 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import jwt_claims
-from server.cli._paths import write_private
-from server.cli.install import (
+from server.cli._install_common import (
     RecordSessions,
     has_json_comments,
     opencode_config_dir,
     resolve_install_path,
     write_loom_config,
 )
+from server.cli._paths import write_private
 from server.cli.jsonc_edit import JsoncEditError, remove_nested_key
 from server.code.domain.clients import (
     ALLOW_UNVERIFIED,
     HOOK_CLIENTS,
     HOOK_INSTALL_CLIENTS,
     PLUGIN_HOOK_CLIENTS,
+    listed,
 )
 from server.core.paths import SHIPPED_ROOT
 from server.identity.app.token_clients import config_path_keys
@@ -136,10 +137,6 @@ def _tilde(path: Path) -> str:
 def _sq(value: str) -> str:
     """`value` as one single-quoted shell word."""
     return "'" + value.replace("'", "'\\''") + "'"
-
-
-def _words(values: Sequence[str]) -> str:
-    return values[0] if len(values) == 1 else f"{', '.join(values[:-1])} and {values[-1]}"
 
 
 # ---- Node and the bundle -----------------------------------------------------------
@@ -480,7 +477,7 @@ def checked_clause(client: str) -> str:
     observed = hook.observed_tools
     if observed:
         clause += (
-            f"; {_words(observed)} {'is' if len(observed) == 1 else 'are'} observed, never refused"
+            f"; {listed(observed)} {'is' if len(observed) == 1 else 'are'} observed, never refused"
         )
     return clause
 
@@ -538,7 +535,8 @@ class _Install:
         node = ""
         bundle: Path | None = None
         fresh = False
-        if HOOK_CLIENTS[client].allow_verified:
+        verified = HOOK_CLIENTS[client].allow_verified
+        if verified:
             node = "" if client == "opencode" else self.node()
             bundle, fresh = self.bundle()
             if client == "cursor" and not self.dry_run:
@@ -558,18 +556,21 @@ class _Install:
             _put(path, after, dry_run=self.dry_run)
             if self.dry_run:
                 print(_preview(client, path, ours, after))
-            # A capture wrapper the file no longer names (capture turned off) goes.
-            for wrapper in sorted(set(_wrappers(before)) - set(_wrappers(after))):
-                if self.dry_run:
-                    print(f"would remove transcript capture {_tilde(wrapper)}")
-                else:
-                    wrapper.unlink(missing_ok=True)
-                    print(f"✓ {client}: removed transcript capture {_tilde(wrapper)}")
+            # Capture turned off: its wrapper goes. A wrapper moved to a new bundle
+            # version goes with the old version's directory (prune_bundles).
+            if not _wrappers(after):
+                for wrapper in _wrappers(before):
+                    if self.dry_run:
+                        print(f"would remove transcript capture {_tilde(wrapper)}")
+                    else:
+                        wrapper.unlink(missing_ok=True)
+                        print(f"✓ {client}: removed transcript capture {_tilde(wrapper)}")
         for line in capture:
             print(line)
-        if bundle is None:
+        if not verified:
             print(not_verified_line(client))
         elif not self.dry_run:
+            assert bundle is not None  # every verified client's bundle is installed above
             _report(client, path, node, bundle, before=before, changed=fresh or after != before)
 
     def _cursor_capture(self, path: Path) -> tuple[dict[str, Any] | None, list[str]]:
@@ -701,7 +702,11 @@ def chosen_clients(
         if hook is not False:
             for client in clients:
                 if client in HOOK_INSTALL_CLIENTS:
-                    print(f"{client}: the code hook supports macOS and Linux in this build")
+                    print(
+                        f"{client}: the code hook supports macOS and Linux in this build"
+                        if HOOK_CLIENTS[client].allow_verified
+                        else not_verified_line(client)
+                    )
         return []
     if named:
         if hook:

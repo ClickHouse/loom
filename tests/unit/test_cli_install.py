@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+import server.cli._install_common as common
 import server.cli.install as cli
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
 from server.code.domain.clients import HOOK_INSTALL_CLIENTS
@@ -69,7 +70,7 @@ def test_install_one_rejects_invalid_json_without_clobbering(
 
 
 def test_detect_installed_clients(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    paths = {c: tmp_path / c / "cfg.json" for c in cli._INSTALL_CLIENTS}
+    paths = {c: tmp_path / c / "cfg.json" for c in common.INSTALL_CLIENTS}
     monkeypatch.setattr(cli, "resolve_install_path", lambda c: paths[c])
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     (tmp_path / "cursor").mkdir(parents=True)
@@ -81,7 +82,7 @@ def test_gemini_is_detected_by_its_settings_or_binary_not_by_the_directory(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Google Antigravity also creates ~/.gemini/, so the directory alone is not Gemini CLI.
-    paths = {c: tmp_path / c / "cfg.json" for c in cli._INSTALL_CLIENTS}
+    paths = {c: tmp_path / c / "cfg.json" for c in common.INSTALL_CLIENTS}
     paths["gemini"] = tmp_path / ".gemini" / "settings.json"
     monkeypatch.setattr(cli, "resolve_install_path", lambda c: paths[c])
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
@@ -334,7 +335,7 @@ def test_claude_code_install_target_is_not_claude_mcp_json(
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     _no_claude_binary(monkeypatch)
     for key in ("darwin", "linux", "win32"):
-        assert not cli._INSTALL_CLIENTS["claude-code"][key].endswith("mcp.json")
+        assert not common.INSTALL_CLIENTS["claude-code"][key].endswith("mcp.json")
     assert cli._install_one(
         "claude-code", token="T", server_url="https://h", name="loom", dry_run=False
     )
@@ -646,7 +647,7 @@ def _zed_path(tmp_path, monkeypatch: pytest.MonkeyPatch):
 def test_zed_config_path_is_the_settings_file() -> None:
     """Zed reads context_servers from settings.json. macOS uses the same
     ~/.config/zed path as Linux. Windows uses %APPDATA%\\Zed\\settings.json."""
-    assert cli.CONFIG_PATHS["zed"] == {
+    assert common.INSTALL_CLIENTS["zed"] == {
         "darwin": "~/.config/zed/settings.json",
         "linux": "~/.config/zed/settings.json",
         "win32": "%APPDATA%\\Zed\\settings.json",
@@ -1513,6 +1514,8 @@ def test_only_zed_settings_writes_skip_newline_translation(
         return real(path, text, *args, **kwargs)
 
     monkeypatch.setattr(cli, "write_private", wrap)
+    # ~/.loom/config.json, which the Codex capture writes
+    monkeypatch.setattr(common, "write_private", wrap)
     zed = _zed_path(tmp_path, monkeypatch)
     zed.write_bytes(b'{\r\n  "theme": "One Dark",\r\n}\r\n')
     assert cli._install_one(
@@ -1793,7 +1796,7 @@ def test_install_with_no_client_wires_opencode_when_its_config_dir_exists(
 ) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
-    others = {c: tmp_path / "absent" / c / "cfg.json" for c in cli._INSTALL_CLIENTS}
+    others = {c: tmp_path / "absent" / c / "cfg.json" for c in common.INSTALL_CLIENTS}
     real = cli.resolve_install_path
     monkeypatch.setattr(
         cli, "resolve_install_path", lambda c: real(c) if c == "opencode" else others[c]
@@ -1847,7 +1850,7 @@ def test_record_sessions_copy_is_the_plugin_options() -> None:
         (root / "integrations/claude-code-plugin/.claude-plugin/plugin.json").read_text()
     )
     option = manifest["userConfig"]["record_sessions"]
-    assert option["description"] == cli.RECORD_SESSIONS_COPY
+    assert option["description"] == common.RECORD_SESSIONS_COPY
     assert (option["type"], option["default"]) == ("boolean", False)
 
 
@@ -1938,8 +1941,8 @@ def test_codex_asks_on_a_terminal(
     assert sessions.answer("codex", dry_run=False) is answer
     assert asked == ["Keep full session transcripts? [y/N] "]
     out = capsys.readouterr().out
-    assert cli.RECORD_SESSIONS_COPY in out
-    assert cli.CURSOR_RECORD_SESSIONS_COPY not in out and "applies to" not in out
+    assert common.RECORD_SESSIONS_COPY in out
+    assert common.CURSOR_RECORD_SESSIONS_COPY not in out and "applies to" not in out
 
 
 def test_one_answer_a_run_shows_the_copy_of_every_client_it_applies_to(
@@ -1953,8 +1956,8 @@ def test_one_answer_a_run_shows_the_copy_of_every_client_it_applies_to(
     assert capsys.readouterr().out == (
         "\nKeep full session transcripts (record_sessions, off by default)\n"
         "The answer applies to Codex and Cursor (Grok Build).\n"
-        f"Codex: {cli.RECORD_SESSIONS_COPY}\n"
-        f"Cursor (Grok Build): {cli.CURSOR_RECORD_SESSIONS_COPY}\n"
+        f"Codex: {common.RECORD_SESSIONS_COPY}\n"
+        f"Cursor (Grok Build): {common.CURSOR_RECORD_SESSIONS_COPY}\n"
     )
     # The later client takes that answer, over the one it has stored.
     assert sessions.answer("cursor", True, dry_run=False) is False
@@ -1970,8 +1973,8 @@ def test_a_client_after_a_stored_answer_is_asked_with_its_own_copy(
     assert sessions.answer("codex", False, dry_run=False) is None
     assert sessions.answer("cursor", dry_run=False) is True
     out = capsys.readouterr().out
-    assert cli.CURSOR_RECORD_SESSIONS_COPY in out
-    assert cli.RECORD_SESSIONS_COPY not in out and "applies to" not in out
+    assert common.CURSOR_RECORD_SESSIONS_COPY in out
+    assert common.RECORD_SESSIONS_COPY not in out and "applies to" not in out
 
 
 def test_codex_without_a_terminal_or_in_a_dry_run_writes_no_answer(

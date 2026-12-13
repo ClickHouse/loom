@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import server.cli._install_common as common
 import server.cli.install as cli
 import server.cli.install_hooks as hooks
 from server.cli.jsonc_edit import JsoncEditError, remove_nested_key, upsert_nested_key
@@ -379,6 +380,31 @@ def test_a_newer_bundle_moves_the_entries_and_prunes_the_old_version(
     assert "/1.2.250/" not in path.read_text()
 
 
+def test_capture_moves_to_a_newer_bundle_and_is_not_reported_removed(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    path = home / ".cursor" / "hooks.json"
+    old = _bundle(home, "1.2.250")
+    _bundle(home).rename(old)
+    path.write_text(path.read_text().replace(f"/{VERSION}/", "/1.2.250/"))
+    capsys.readouterr()
+    assert _install("--client", "cursor") == 0
+    out = capsys.readouterr().out
+    assert "removed transcript capture" not in out
+    wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
+    assert (
+        f"✓ cursor: transcript capture → ~/.cursor/hooks.json (sessionEnd runs "
+        f"~/.loom/code-hook/{VERSION}/cursor/loom-session-hook.sh)" in out
+    )
+    assert json.loads(path.read_text())["hooks"]["sessionEnd"] == [
+        {"command": f"'{wrapper}'", "timeout": 150}
+    ]
+    assert wrapper.is_file()
+    assert "✓ removed code-hook bundle 1.2.250 (no client names it)" in out
+    assert not old.exists()
+
+
 def test_an_unreadable_hook_config_keeps_every_bundle(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -566,8 +592,8 @@ def test_cursor_capture_asks_the_record_sessions_question_and_writes_its_wrapper
     assert _install("--client", "cursor") == 0
     out = capsys.readouterr().out
     # The Cursor plugin has no capture hooks: off, Loom keeps nothing of its conversations.
-    assert cli.CURSOR_RECORD_SESSIONS_COPY in out
-    assert cli.RECORD_SESSIONS_COPY not in out
+    assert common.CURSOR_RECORD_SESSIONS_COPY in out
+    assert common.RECORD_SESSIONS_COPY not in out
     assert "turns are stored once namespace team-a has Record conversations on" in out
     wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
     assert wrapper.stat().st_mode & 0o777 == 0o700
@@ -602,6 +628,23 @@ def test_cursor_capture_is_kept_on_a_rerun_and_goes_with_no_record_sessions(
         f"✓ cursor: removed transcript capture ~/.loom/code-hook/{VERSION}/cursor/"
         "loom-session-hook.sh\n" in capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["--client", "cursor", "--no-hook"]], ids=["auto-detect", "no-hook"]
+)
+def test_record_sessions_for_a_cursor_without_its_hook_says_how_to_install_capture(
+    home: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home / ".cursor").mkdir()
+    assert _install(*argv, "--record-sessions") == 0
+    out = capsys.readouterr().out
+    assert (
+        "cursor: transcript capture installs with loom install --client cursor "
+        "--record-sessions\n" in out
+    )
+    assert not (home / ".cursor" / "hooks.json").exists()
+    assert "loom" in json.loads((home / ".cursor" / "mcp.json").read_text())["mcpServers"]
 
 
 def test_a_users_own_session_hook_is_not_taken_for_loom_capture(
@@ -648,7 +691,7 @@ def test_codex_and_cursor_ask_the_record_sessions_question_once_with_both_copies
     assert asked == ["Keep full session transcripts? [y/N] "]
     out = capsys.readouterr().out
     assert "The answer applies to Codex and Cursor (Grok Build).\n" in out
-    assert f"Cursor (Grok Build): {cli.CURSOR_RECORD_SESSIONS_COPY}" in out
+    assert f"Cursor (Grok Build): {common.CURSOR_RECORD_SESSIONS_COPY}" in out
     assert json.loads((home / ".loom" / "config.json").read_text())["record_sessions"] is True
     assert "sessionEnd" in json.loads((home / ".cursor" / "hooks.json").read_text())["hooks"]
 
@@ -735,10 +778,13 @@ def test_an_old_or_missing_node_skips_the_hook_and_still_writes_mcp(
     else:
         monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
     assert _install("--client", "gemini", "copilot") == 1
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
     found = f"{version} at " if version else "none"
     assert f"ERROR (gemini): the code hook needs Node 18 or newer on PATH (found: {found}" in err
     assert "installed: none; failed: gemini, copilot" in err
+    # The MCP entries were written, and load only once the clients restart.
+    assert "Restart the affected client(s) to load Loom" in captured.out
     assert "hooks" not in json.loads((home / ".gemini" / "settings.json").read_text())
     assert (home / ".copilot" / "mcp-config.json").is_file()
     assert not (home / ".copilot" / "hooks").exists()
@@ -778,14 +824,27 @@ def test_a_config_with_comments_is_refused_with_the_entries_to_add(
     assert settings.read_text() == text
 
 
+@pytest.mark.parametrize(
+    ("client", "line"),
+    [
+        ("gemini", "gemini: the code hook supports macOS and Linux in this build"),
+        # Cursor's hook installs on no platform yet, so the line does not name one.
+        ("cursor", f"cursor: {ALLOW_UNVERIFIED}, so it was not installed"),
+    ],
+)
 def test_windows_writes_mcp_only(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    home: Path,
+    tmp_path: Path,
+    client: str,
+    line: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    mcp = tmp_path / "gemini.json"
-    monkeypatch.setattr(cli, "resolve_install_path", lambda client: mcp)
+    mcp = tmp_path / f"{client}.json"
+    monkeypatch.setattr(cli, "resolve_install_path", lambda _client: mcp)
     monkeypatch.setattr(sys, "platform", "win32")
-    assert _install("--client", "gemini") == 0
-    assert "gemini: the code hook supports macOS and Linux in this build" in capsys.readouterr().out
+    assert _install("--client", client) == 0
+    assert f"{line}\n" in capsys.readouterr().out
     assert "hooks" not in json.loads(mcp.read_text())
     assert not (home / ".loom").exists()
 
@@ -849,23 +908,30 @@ def test_a_filesystem_error_fails_one_client_and_the_run_goes_on(
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "expected"),
     [
-        '{\n  // keep\n  "theme": "dark"\n}\n',
-        '{"mcp": {"servers": {"other": {"url": "x"}}}}',
-        '{"mcp": {"servers": {}, "other": 1}, "theme": "dark",}',
-        "{}",
+        # A closing brace on a line of its own: the bytes come back, comment included.
+        ('{\n  // keep\n  "theme": "dark"\n}\n', '{\n  // keep\n  "theme": "dark"\n}\n'),
+        # A compact object keeps the newline the insert put before its closing brace.
+        (
+            '{"mcp": {"servers": {"other": {"url": "x"}}}}',
+            '{"mcp": {"servers": {"other": {"url": "x"}\n}}}',
+        ),
+        ("{}", "{\n}"),
+        # A section the removal leaves empty goes, though the user created it.
+        (
+            '{"mcp": {"servers": {}, "other": 1}, "theme": "dark",}',
+            '{"mcp": { "other": 1}, "theme": "dark",}',
+        ),
     ],
 )
-def test_remove_nested_key_takes_out_what_upsert_added(text: str) -> None:
+def test_remove_nested_key_takes_out_what_upsert_added(text: str, expected: str) -> None:
     entry = {"type": "remote", "url": "http://h"}
     added, _ = upsert_nested_key(text, ("mcp", "servers"), "loom", entry)
     removed, value = remove_nested_key(added, ("mcp", "servers"), "loom")
     assert value == entry
-    assert "loom" not in removed
+    assert removed == expected
     assert remove_nested_key(removed, ("mcp", "servers"), "loom") == (removed, None)
-    if "// keep" in text:
-        assert "// keep" in removed
 
 
 def test_remove_nested_key_drops_sections_it_empties_and_keeps_the_rest() -> None:

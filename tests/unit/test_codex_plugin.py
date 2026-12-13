@@ -168,9 +168,10 @@ def test_install_codex_registers_through_codex_mcp_add(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import server.cli.install as cli
+    from server.cli._install_common import INSTALL_CLIENTS
 
     monkeypatch.setattr(shutil, "which", lambda name: None)
-    assert cli._INSTALL_CLIENTS["codex"]["linux"].endswith("config.toml")
+    assert INSTALL_CLIENTS["codex"]["linux"].endswith("config.toml")
     buf = io.StringIO()
     with redirect_stdout(buf):
         assert cli._install_one(

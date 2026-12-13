@@ -110,8 +110,13 @@ def remove_nested_key(text: str, sections: tuple[str, ...], name: str) -> tuple[
     key is absent, and the text is returned as it is).
 
     A section the removal leaves empty goes too, up to the root, so a key that
-    `upsert_nested_key` added with its sections comes out with them (`_cut_member`
-    says which bytes go). Raises JsoncEditError as `upsert_nested_key` does.
+    `upsert_nested_key` added comes out with the sections it added, and with a section
+    the user had left empty. Taking out a key `upsert_nested_key` added gives the bytes
+    back when the object it went into ended in a member with no trailing comma, on a
+    line before the closing brace. Otherwise the data comes back, the newline the insert
+    put before the brace stays (`{}` comes back with one between its braces), and a
+    trailing comma goes. `_cut_member` says which bytes go. Raises JsoncEditError as
+    `upsert_nested_key` does.
     """
     path = (*sections, name)
     chain: list[tuple[_Object, _Member]] = []
@@ -153,7 +158,12 @@ def _cut_member(text: str, parent: _Object, member: _Member) -> str:
         line -= 1
     previous = parent.members[at - 1].comma_at if at else None
     if member.comma_at is not None:
-        start = line if own_line else parent.start + 1 if previous is None else previous + 1
+        if own_line:
+            start = line
+        elif previous is None:
+            start = parent.start + 1
+        else:
+            start = previous + 1
         return text[:start] + text[member.comma_at + 1 :]
     end = member.value_end
     if own_line:

@@ -1001,13 +1001,15 @@ in.
   session's spool, and in OpenCode as the plugin module opencode/plugin.mjs,
   which gives the policy a deadline 150 ms before the call stops waiting: an
   answer the policy has only after it lets the call run, is recorded as
-  index_timeout and spends no denial budget. No Loom command installs those
-  entries yet. A Cursor Read, a Cursor Shell command that names no cwd, a
-  Copilot view, grep or rg, and a Copilot bash command that names a shellId
-  are never refused: one the rules would refuse is recorded as observed,
-  refusal_unverified. Such a Shell or bash command runs in a shell an
-  earlier cd may have moved, which the payload does not name. A read of a
-  directory or of a missing path is not judged.
+  index_timeout and spends no denial budget.
+  `loom install --client copilot|gemini|opencode` installs those entries;
+  Cursor (Grok Build)'s waits on a recorded allow-output fixture. A Cursor
+  Read, a Cursor Shell command that names no cwd, a Copilot view, grep or rg,
+  and a Copilot bash command that names a shellId are never refused: one the
+  rules would refuse is recorded as observed, refusal_unverified. Such a Shell
+  or bash command runs in a shell an earlier cd may have moved, which the
+  payload does not name. A read of a directory or of a missing path is not
+  judged.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
