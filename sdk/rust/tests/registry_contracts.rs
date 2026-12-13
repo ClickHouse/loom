@@ -3381,6 +3381,21 @@ fn memory_proposals() {
         .unwrap(),
         "memory.proposals:policy"
     );
+    assert_eq!(
+        encoded["expiring_3d"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.proposals:expiring_3d"
+    );
+    assert_eq!(
+        encoded["corrected_7d"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.proposals:corrected_7d"
+    );
+    assert_eq!(
+        encoded["capture_ttl_days"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.proposals:capture_ttl_days"
+    );
 }
 #[test]
 fn memory_proposal_decide() {

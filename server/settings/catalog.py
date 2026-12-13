@@ -3860,6 +3860,14 @@ class MemorySettings(BaseModel):
     # queue nobody is deciding, not a page. A decision whose keys hold more pending
     # proposals than this is refused with a 422.
     memory_proposals_scan_cap: Annotated[int, LIVE] = Field(default=2000, ge=1)
+    # Days a session memory waiting for its writer's review (capture review) is kept once it
+    # has been offered to them; older offered ones are rejected as `expired` at the writer's
+    # next capture. A deployment setting, not a namespace one.
+    memory_capture_proposal_ttl_days: Annotated[int, LIVE] = Field(default=14, ge=1, le=365)
+    # Offered session memories one writer keeps waiting in a namespace: past it the oldest
+    # are rejected as `backlog` at the next capture, and past three times it the oldest of
+    # all waiting ones. A deployment setting, not a namespace one.
+    memory_capture_proposal_cap: Annotated[int, LIVE] = Field(default=30, ge=1, le=1000)
     # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
     # read leg.
     memory_summary_entity_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)

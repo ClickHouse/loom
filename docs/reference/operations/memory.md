@@ -1951,6 +1951,8 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, to read the page after it. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 | `mine` | `bool` | `False` | Only the session memories waiting for the caller's review: captures (`source_class` extracted, a session id) still proposed. |
+| `offered_before` | `datetime \| None` | `None` | With mine: when the caller was last offered a review, in an earlier session. |
+| `corrected` | `bool` | `False` | With count_only and mine: also count `corrected_7d` (one more read). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1958,6 +1960,9 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `total` | `int` | Proposals in scope from the cursor's position on, before `only` and `limit`, up to the scan cap; exact with `count_only`. |
 | `next_cursor` | `str` | Send as `cursor` to read the next page. |
 | `policy` | `ProposalPolicy` | The namespace's proposal policy: `mode` (manual / auto) and thresholds. |
+| `expiring_3d` | `int` | With count_only and mine: the waiting session memories `mine` counts that were last written before offered_before and are dropped by the expiry rule within 3 days. 0 otherwise. |
+| `corrected_7d` | `int` | With count_only, mine and corrected: the session memories `mine` covers that were deleted in this namespace in the last 7 days. 0 otherwise. |
+| `capture_ttl_days` | `int` | With mine: the deployment's memory_capture_proposal_ttl_days, the days an offered session memory waits before it is dropped. 0 otherwise. |
 
 ## `memory.provenance`
 
@@ -2608,6 +2613,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `coverage_sweep` | `bool \| None` | `None` | The coverage sweep (turn- and sentence-level second reading) per call — None = the namespace, then the density gates. |
 | `agent_learnings` | `bool \| None` | `None` | None follows memory_extract_agent_learnings (default off); false skips filing the assistant's rules for this call, and true while the setting is off is named in ignored_args. |
 | `proposed` | `bool` | `False` | Store each extracted fact as waiting for review: served only once its writer keeps it. |
+| `expire_offered_before` | `datetime \| None` | `None` | Before writing, reject the caller's waiting session memories in this namespace last written before this instant and older than memory_capture_proposal_ttl_days (`expired`), then the oldest of those past memory_capture_proposal_cap… |
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
 | `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor gave no start, or one on a later day than their end; not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
@@ -2630,7 +2636,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
 | `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
-| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off, and `proposed` in a namespace that is not the caller's own. |
+| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off, and `proposed` and `expire_offered_before` in a namespace that is not the caller's own. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
 | `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |
