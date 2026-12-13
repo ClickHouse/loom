@@ -53,10 +53,10 @@ table's deleted mask.
 
 **Bounds.** A batch is 5,000 versions. Before it deletes any of a batch the pass reads
 `system.mutations` and ends while a mutation of `loom.chunks` or
-`loom.chunk_supersessions` is unfinished. Before its first delete it also ends while
-one of `loom.chunk_terms` is: an erasure's, a reclaim's, the postings fill's or an
-earlier pass's. After that delete the read leaves the postings out, since the last
-delete of a part's postings is not waited for and would end the pass that sent it. A
+`loom.chunk_supersessions` is unfinished. Until it has sent the last delete of a
+part's postings it also ends while one of `loom.chunk_terms` is: an erasure's, a
+reclaim's, the postings fill's or an earlier pass's. After that delete the read leaves
+the postings out, since it is not waited for and would end the pass that sent it. A
 part of a batch is the versions one bound parameter carries, and costs the chunks'
 delete, the retirement rows' delete and, in a namespace that holds postings, a read
 with no table that computes the versions' ids and the two deletes of postings with
@@ -135,6 +135,9 @@ class Purged:
     postings_kept: int = 0
     # Parts whose deletes were sent.
     deletes: int = 0
+    # The pass sent the last delete of a part's postings, which is not waited for. Not
+    # in the pass record: it says which tables the pass's next mutation read counts.
+    postings_unwaited: bool = False
     # Why the pass ended before the walk did: `mutation`, `deletes`, `budget`, or ''.
     stopped: str = ""
     # The walk reached the end of the retired versions.
@@ -241,11 +244,13 @@ async def _purge_namespace(
             return False
         pass_context.check_stop()
         await store.delete_chunks(ch, org, namespace, part)
-        if not postings or await store.delete_postings(ch, org, namespace, part):
+        if postings and not await store.delete_postings(ch, org, namespace, part):
+            # The retirement rows stay, so the versions' postings are not ranked.
+            result.postings_kept += len(part)
+        else:
+            result.postings_unwaited = result.postings_unwaited or postings
             await store.delete_supersessions(ch, org, namespace, part)
             result.purged += len(part)
-        else:  # the retirement rows stay, so the versions' postings are not ranked
-            result.postings_kept += len(part)
         result.deletes += 1
         result.after = (org, namespace, *part[-1])
     result.after = keys[-1]
@@ -273,9 +278,11 @@ async def purge(
             result.stopped = "budget"
             break
         rows = await store.retired_before(ch, cutoff, result.after, _BATCH)
-        # The postings count before the pass's first delete alone: after it their
-        # unfinished mutation is the pass's own, the last delete of a part's postings.
-        if rows and await store.unfinished_mutations(ch, postings=not result.deletes):
+        # The postings count until the pass has sent the last delete of a part's
+        # postings, which is not waited for: from then on their unfinished mutation
+        # may be the pass's own.
+        counted = not result.postings_unwaited
+        if rows and await store.unfinished_mutations(ch, postings=counted):
             result.stopped = "mutation"  # the batch is read again by the next pass
             break
         result.read += len(rows)

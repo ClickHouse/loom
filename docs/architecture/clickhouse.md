@@ -2019,9 +2019,9 @@ instance transfer's stored bundle and older versions.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
   it reads `system.mutations` and ends while a mutation of `chunks` or
-  `chunk_supersessions` is unfinished, and before its first delete while one of
-  `chunk_terms` is. After that delete the postings are left out of the read: the last
-  delete of a part's postings is not waited for, and would end the pass that sent it.
+  `chunk_supersessions` is unfinished, and until it has sent the last delete of a
+  part's postings while one of `chunk_terms` is. After that delete the postings are
+  left out of the read: it is not waited for, and would end the pass that sent it.
   It sends at most 16 delete statements to `chunks` and to `chunk_supersessions`, and
   twice as many to `chunk_terms`, across every namespace. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes

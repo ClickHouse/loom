@@ -11,8 +11,9 @@ A defect these fail on: postings left after their chunks and retirement rows are
 which rank a version that has no row; a retirement row deleted while its version's
 postings are stored; a stopped pass whose rows no later pass removes; a retirement
 delete sent for versions whose term rows stayed; a pass that starts its deletes while
-a mutation of the postings is unfinished, or that its own unwaited delete ends; and a
-namespace with no posting that is purged differently or is sent a delete of postings.
+a mutation of the postings is unfinished, that its own unwaited delete ends, or that
+stops counting the postings' mutations before it has sent that delete; and a namespace
+with no posting that is purged differently or is sent a delete of postings.
 """
 
 from __future__ import annotations
@@ -267,7 +268,7 @@ async def test_an_unfinished_postings_mutation_ends_the_pass(
     assert (result.stopped, result.swept, result.purged) == ("", True, 5)
     assert table.retired == []
     reads = [read["tables"] for read in table.sent("FROM system.mutations")]
-    # Before the first delete the postings are counted; after it they are the pass's own.
+    # The postings are counted until the pass's first unwaited delete of them.
     assert reads[0] == ["chunks", "chunk_supersessions", "chunk_terms"]
     assert reads[1:] == [["chunks", "chunk_supersessions"]] * 2
     # A mutation of the chunks still ends a pass at any batch.
@@ -275,6 +276,37 @@ async def test_an_unfinished_postings_mutation_ends_the_pass(
     table.mutations = 1
     result = await worker.purge(table, now=NOW, window_s=WINDOW_S)
     assert result.stopped == "mutation" and table.sent("DELETE FROM") == []
+
+
+class _MutatedByAnotherPath(_Table):
+    """The recording client, with a mutation of the postings that another path starts
+    while the pass deletes its first part."""
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        await super().execute(sql, params, **kw)
+        if sql.startswith("DELETE FROM loom.chunks"):
+            self.postings_mutations = 1
+
+
+@pytest.mark.parametrize(
+    ("postings", "term_rows"),
+    [(False, 0), (True, 4)],
+    ids=["the namespace holds no posting", "the term rows stayed"],
+)
+async def test_a_pass_with_no_unwaited_postings_delete_counts_their_mutations(
+    monkeypatch: pytest.MonkeyPatch, postings: bool, term_rows: int
+) -> None:
+    """Fails when a pass stops counting the postings' mutations after a part that sent
+    no unwaited delete of postings (its namespace holds none, or its term rows stayed):
+    an unfinished one is then another path's, and the pass would send its deletes of
+    postings beside it."""
+    monkeypatch.setattr(worker, "_BATCH", 2)
+    table = _MutatedByAnotherPath(_keys(5))
+    table.postings, table.term_rows = postings, term_rows
+    result = await worker.purge(table, now=NOW, window_s=WINDOW_S)
+    assert (result.stopped, result.read, result.deletes) == ("mutation", 2, 1)
+    reads = [read["tables"] for read in table.sent("FROM system.mutations")]
+    assert reads == [["chunks", "chunk_supersessions", "chunk_terms"]] * 2
 
 
 async def test_a_namespace_without_postings_is_sent_no_postings_delete() -> None:
