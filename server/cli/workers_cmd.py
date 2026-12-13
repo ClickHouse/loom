@@ -110,6 +110,8 @@ def repository_line(r: dict[str, Any]) -> str:
         line += f", gate {r['gate']}"
     if r.get("lag_s"):
         line += f", {r['lag_s']} s behind"
+    if r.get("baselined_at_head"):
+        line += f", {r['baselined_at_head']} baselines taken at the head"
     if r.get("skipped_reason"):
         line += f" ({r['skipped_reason']})"
     if r.get("error"):

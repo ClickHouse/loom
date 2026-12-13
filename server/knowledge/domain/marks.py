@@ -575,25 +575,6 @@ _CLOSE_FIELDS: dict[str, Any] = {
     "commit_author": "",
     "replaced_edge": "",
 }
-_PART_DEFAULTS: dict[str, Any] = {
-    "key": "",
-    "kind": "",
-    "def_kind": "",
-    "channel": "",
-    "declared": "",
-    "declared_in": "",
-    "repo_id": "",
-    "code_namespace": "",
-    "anchored_commit": "",
-    "state": "changed",
-    "change_kind": "",
-    "first_commit": "",
-    "latest_commit": "",
-    "latest_author": "",
-    "opened_at": "",
-    **_OMITTED,
-    **_CLOSE_FIELDS,
-}
 
 
 def encode_parts(parts: Sequence[Part]) -> str:
@@ -612,5 +593,5 @@ def encode_parts(parts: Sequence[Part]) -> str:
 
 
 def decode_parts(raw: str) -> tuple[Part, ...]:
-    """`encode_parts`' JSON back, every missing key at its default."""
-    return tuple(cast(Part, _PART_DEFAULTS | p) for p in json.loads(raw))
+    """`encode_parts`' JSON back, the keys it left out at their defaults."""
+    return tuple(cast(Part, _OMITTED | _CLOSE_FIELDS | p) for p in json.loads(raw))

@@ -32,8 +32,8 @@ how its frontmatter's values are served and filtered.
 | Parse record | The document's `loom.document_parses` row: its sections, repository scope, properties and anchor warnings, for one revision of its text. |
 | Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                                 |
 | Property     | A scalar value of the document's frontmatter, served by key as text and filtered on exactly.                                             |
-| Mark         | One episode of a section that may be stale: it opens when code its anchors name changes and closes when that is handled.     |
-| Part         | One anchor's change inside a mark, with its state (`moved`, `changed`, `unresolved`, `missing`, `returned`).                 |
+| Mark         | One episode of a section that may be stale: it opens when code its anchors name changes and closes when that is handled.                 |
+| Part         | One anchor's change inside a mark, with its state (`moved`, `changed`, `unresolved`, `missing`, `returned`).                             |
 
 ## Sections and section keys
 
@@ -289,7 +289,7 @@ opening starts an episode, a row of `loom.document_marks` keyed by a `mark_id` d
 from the change that opened it (`marks.episode_id`), so a crash retry that reads the same
 rows writes the same episode and a later opening of the same section gets a new one.
 `loom.document_mark_events` holds one row per repository an episode opened or closed in,
-and one per part closed, kept 400 days: what precision counts over.
+and one per part closed, kept 400 days.
 
 A mark holds one part per anchor whose code changed, with the part's state:
 
@@ -300,7 +300,7 @@ A mark holds one part per anchor whose code changed, with the part's state:
 - `unresolved`: the name resolves to nothing at the head.
 - `missing`: the file or definition went away.
 - `returned`: the code came back to the text the section was written against before the
-  part closed; the section reads fresh again.
+  part closed; the part stays open and records when (`returned_at`).
 
 A part closes when the document is fixed: its section's text changes (`text_changed`; a
 change of whitespace or markup only sets `format_only`), its anchor declaration changes
@@ -346,14 +346,16 @@ reconcile backlog never delays the follow:
   automatic one pending longer than `LOOM_MEMORY_CODE_LINKS_PENDING_DAYS` is dropped. A
   repository with no mirror on this replica is skipped and says so.
 - **`code_doc_anchors_reconcile`**, the reconcile leg (`anchor_reconcile.reconcile`), with
-  a budget of 300 seconds: one org's page per turn, from `reconcile/{org}`, of up to
-  `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` documents in `(namespace, source_uri)` order. A
+  a budget of 300 seconds: turns that each serve every org one page, from
+  `reconcile/{org}`, of up to `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` documents in
+  `(namespace, source_uri)` order, until the org's cycle ends or the budget does. A
   document whose parse record is missing, not current for its text, of an older parse
   version, under other rules or inputs, or scoped by a `loom-repo:` name that resolves
   now, is parsed again; a deleted document whose record is live has its record and marks
   closed. An org rests `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` after a cycle that
   re-parsed nothing; a probe of the documents written since its watermark runs every ten
-  minutes while it rests. A first cycle pages the org's trunk code namespaces first. This
+  minutes while it rests. The watermark starts two minutes before the cycle that ended
+  started, since that cycle read every document written earlier. A first cycle pages the org's trunk code namespaces first. This
   is the upgrade backfill, the catch-up of writes no effects followed (a previous build's,
   or one a crash cut), and the effect of a rules change. An erasure and the Postgres
   delivery worker ask for documents to be parsed early through focus items
@@ -375,8 +377,12 @@ differs and raises no mark.
 
 Each repository's last pass is its `doc_anchors_pass` state row (`at`, `outcome`, `gate`,
 `error`, `head`, `checked`, `behind_since`, the counts of what it rechecked, raised,
-returned and baselined, `anchored` and `backlog`; `server/knowledge/domain/anchor_check.py`
-`PassDetail`), written only when a field other than `at` changed. `loom workers status` shows it per repository;
+returned and baselined, `baselined_at_head`, `anchored` and `backlog`;
+`server/knowledge/domain/anchor_check.py` `PassDetail`), written only when a field other
+than `at` changed. A baseline is taken at the commit the anchor was written at; when a
+history rewrite took that commit from the mirror, it is taken at the pass's head and
+counted in `baselined_at_head`, so a change made between the write and the rewrite marks
+nothing. `loom workers status` shows the detail per repository;
 `anchor_lag.refresh` turns it into the `document_anchors_behind` health problem and the
 `loom.knowledge.anchor_repos_behind`, `anchor_repos_failing` and
 `anchor_mark_lag_p95_seconds` gauges. `knowledge_retired_purge` deletes, a page at a time

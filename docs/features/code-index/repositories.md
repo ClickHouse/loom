@@ -284,8 +284,9 @@ describing it marks nothing. A pass that has not caught up within ten minutes no
 holds it back. With the option off the worker follows at once.
 
 `loom workers status` lists each repository under the worker with its last pass: the
-commit checked, how far it trails the indexed head, the marks raised and cleared, and
-an error or the reason it was skipped. A repository whose anchors trail the index longer
+commit checked, how far it trails the indexed head, the marks raised and cleared, how
+many anchors were measured from the head because a history rewrite removed the commit
+their section was written against, and an error or the reason it was skipped. A repository whose anchors trail the index longer
 than a pass may take is counted in the `document_anchors_behind` health problem. The
 worker is on by default (`LOOM_CODE_DOC_ANCHORS_ENABLED`); the
 [configuration reference](../../reference/configuration.md) lists its settings, and

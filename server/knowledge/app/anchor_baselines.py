@@ -50,7 +50,8 @@ async def settle(subject: DocumentAnchors, org: str, cns: str, head: str, *, unt
 async def _baseline(subject: DocumentAnchors, r: AnchorRow, head: str, version: str) -> Edit | None:
     owed = not r["fingerprint_version"]
     at = r["anchored_commit"] if owed else anchor_follow.baseline_source(r)[0]
-    if not at or not await subject.files.has(at):
+    at_head = not at or not await subject.files.has(at)
+    if at_head:
         subject.result.errors.append(
             f"baseline {subject.org}/{subject.cns}: {at[:12] or 'no commit'} is not in the"
             " mirror; taken at the pass head"
@@ -69,6 +70,8 @@ async def _baseline(subject: DocumentAnchors, r: AnchorRow, head: str, version: 
         return None
     if fields is None:
         return None
+    if at_head:
+        subject.result.baselined_at_head += 1
     if fields.get("state") == "changed":
         fields["change_kind"] = marks.change_kind(
             fields.get("sig_hash", ""), fields.get("checked_sig_hash", "")

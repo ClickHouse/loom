@@ -156,6 +156,7 @@ def test_anchor_repositories_print_under_the_worker() -> None:
                 "code_namespace": "acme-billing",
                 "state": "failed",
                 "lag_s": 90,
+                "baselined_at_head": 2,
                 "error": "boom",
                 "raised_24h": 3,
                 "cleared_24h": 1,
@@ -172,7 +173,8 @@ def test_anchor_repositories_print_under_the_worker() -> None:
     first, *repos = cli.worker_lines(cli.ANCHOR_WORKER, row)
     assert first.startswith("code_doc_anchors: ")
     assert repos == [
-        "  acme/acme-billing: failed, 90 s behind: boom; 3 marks raised, 1 cleared in a day",
+        "  acme/acme-billing: failed, 90 s behind, 2 baselines taken at the head: boom;"
+        " 3 marks raised, 1 cleared in a day",
         "  acme/acme-web: skipped, gate documents (no git mirror on this host);"
         " 0 marks raised, 0 cleared in a day",
     ]

@@ -80,6 +80,7 @@ class AnchorPassResult:
     advanced: int = 0  # open parts that took a new state or commit
     returned: int = 0
     baselined: int = 0
+    baselined_at_head: int = 0  # baselines taken at the head: their commit left the mirror
     resolved: int = 0  # never-resolved names that resolved
     expired: int = 0  # automatic pending names dropped
     busy: int = 0  # documents left to the next pass (claim held)
@@ -189,7 +190,7 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         head = int(work.heads.get(k, {}).get("version", 0)) if k in moved else work.now_ns
         return head, work.detail(k).behind_since or "~"
 
-    repos = sorted(wanted & trunks, key=order)
+    repos = sorted(wanted, key=order)
     states = await code.index_states(repos, _STATE_KEYS)
     changed: dict[tuple[str, str], PassDetail] = {}
 
@@ -393,6 +394,7 @@ def _detail(
         raised=r.raised,
         returned=r.returned,
         baselined=r.baselined,
+        baselined_at_head=r.baselined_at_head,
         resolved=r.resolved,
         expired=r.expired,
         busy=r.busy,
@@ -617,6 +619,7 @@ async def repository_rows() -> list[dict[str, Any]]:
                 "lag_s": lag,
                 "rechecked": d.rechecked,
                 "raised": d.raised,
+                "baselined_at_head": d.baselined_at_head,
                 "error": d.error,
                 "skipped_reason": d.skipped_reason,
                 "gate": d.gate,

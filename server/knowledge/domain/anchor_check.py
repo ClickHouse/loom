@@ -11,7 +11,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any, ClassVar, Literal
 
@@ -79,6 +79,7 @@ class PassDetail:
     raised: int = 0
     returned: int = 0
     baselined: int = 0
+    baselined_at_head: int = 0  # baselines taken at the head: their commit left the mirror
     resolved: int = 0
     expired: int = 0
     busy: int = 0
@@ -97,20 +98,13 @@ class PassDetail:
 
     @classmethod
     def from_json(cls, raw: str | None) -> PassDetail:
-        """The detail stored; unknown keys are ignored and bad JSON reads as empty."""
-        try:
-            held = json.loads(raw or "{}")
-        except ValueError:
-            return cls()
-        if not isinstance(held, dict):
-            return cls()
-        names = {f.name: f for f in fields(cls)}
-        kept: dict[str, Any] = {}
-        for k, v in held.items():
-            f = names.get(k)
-            if f is not None and isinstance(v, type(getattr(cls(), k))):
-                kept[k] = v
-        return cls(**kept)
+        """The detail `to_json` stored. A key this build does not know, or of another type,
+        is left out: another build may have written it."""
+        empty = asdict(cls.EMPTY)
+        held: dict[str, Any] = json.loads(raw or "{}")
+        return cls(
+            **{k: v for k, v in held.items() if k in empty and isinstance(v, type(empty[k]))}
+        )
 
     def failed(self, error: str, *, at: datetime) -> PassDetail:
         return replace(

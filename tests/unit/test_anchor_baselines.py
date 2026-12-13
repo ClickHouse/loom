@@ -95,7 +95,7 @@ async def test_a_baseline_is_taken_at_the_anchored_commit(subject: DocumentAncho
         "v2",
     )
     assert edit.change is None  # still fresh: the follow's catch-up compares it with head
-    assert subject.result.errors == []
+    assert subject.result.errors == [] and subject.result.baselined_at_head == 0
 
 
 async def test_a_commit_a_rewrite_took_is_baselined_at_head_and_said(
@@ -107,6 +107,7 @@ async def test_a_commit_a_rewrite_took_is_baselined_at_head_and_said(
     assert edit is not None and edit.writes[0]["body_hash"] == "at-head"
     (error,) = subject.result.errors
     assert "is not in the mirror; taken at the pass head" in error
+    assert subject.result.baselined_at_head == 1  # the repository's pass detail counts it
 
 
 async def test_a_definition_not_found_at_the_anchored_commit_is_unresolved(

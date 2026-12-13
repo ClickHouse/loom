@@ -2,8 +2,8 @@
 
 A defect these fail on: a pass that follows a head before the repository documents of
 the same fetch are written (a fixed section marked), a gate held past 600 seconds, and a
-pass detail rewritten when only its time changed or read wrong from an older build's
-JSON."""
+pass detail rewritten when only its time changed, read wrong from another build's JSON,
+or read as never checked when it is corrupt."""
 
 from __future__ import annotations
 
@@ -61,9 +61,17 @@ def test_the_pass_detail_is_written_only_when_more_than_its_time_changed() -> No
     assert back == d
 
 
-@pytest.mark.parametrize("raw", ["", "not json", "[1, 2]", '{"rechecked": "three", "unknown": 1}'])
-def test_a_detail_it_cannot_read_reads_as_empty(raw: str) -> None:
+@pytest.mark.parametrize("raw", ["", '{"rechecked": "three", "unknown": 1}'])
+def test_a_key_another_build_wrote_is_left_out(raw: str) -> None:
     assert PassDetail.from_json(raw) == PassDetail.EMPTY
+
+
+@pytest.mark.parametrize("raw", ["not json", "[1, 2]"])
+def test_a_corrupt_detail_raises(raw: str) -> None:
+    """Only `to_json` writes the detail: one that is not its JSON object fails the read,
+    never reads as a repository no pass has checked."""
+    with pytest.raises((ValueError, AttributeError)):
+        PassDetail.from_json(raw)
 
 
 def test_a_failed_pass_counts_and_bounds_its_error() -> None:

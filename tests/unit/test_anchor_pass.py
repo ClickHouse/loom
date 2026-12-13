@@ -101,6 +101,26 @@ async def test_one_repository_failure_keeps_the_other_details(follow: dict[str, 
     assert result.errors == [f"anchors {ORG}/r2: r2 broke"]
 
 
+async def test_a_repository_row_says_how_many_baselines_were_taken_at_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`workers.status` names the repositories whose marks were measured from the head, not
+    from the commit their sections were written against (a history rewrite took it)."""
+    stored = PassDetail(outcome="ok", head=NEW, checked=NEW, baselined_at_head=2)
+
+    async def rows(keys: Any, **_: Any) -> Any:
+        return {PASS_KEY: {(ORG, CNS): StateEntry(detail=stored.to_json())}}, 0
+
+    async def counts(pairs: Any, *, since_s: int) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(code, "state_rows_for_keys", rows)
+    monkeypatch.setattr(anchor_pass, "repo_for_namespace", lambda org, cns: None)
+    monkeypatch.setattr(anchor_pass.document_marks, "repository_counts", counts)
+    (row,) = await anchor_pass.repository_rows()
+    assert (row["code_namespace"], row["baselined_at_head"]) == (CNS, 2)
+
+
 async def test_repositories_go_oldest_lag_first(
     follow: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

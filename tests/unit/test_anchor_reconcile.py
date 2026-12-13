@@ -1,19 +1,23 @@
-"""The reconcile leg's paging: an org's first cycle pages its trunk code namespaces
-first, a cycle that re-parsed nothing rests the org, focus items are split, served and
-deleted, and claim waves are bounded by count and by text and share their reads.
+"""The reconcile leg's paging: a pass pages each org until its cycle ends, an org's first
+cycle pages its trunk code namespaces first, a cycle that re-parsed nothing rests the org
+and starts its probe where the cycle started, focus items are split, served and deleted,
+and claim waves are bounded by count and by text and share their reads.
 
-A defect these fail on: a first cycle that reaches repository documents last (their
-baselines start hours late), a cursor left on the trunk phase after it ended, an org that
-pages again at once after a quiet cycle, a focus item that names more than 1,000
-documents or outlives its pass, a wave that reads more than 32 MiB of text, a wave whose
-plans each read their own parse record and targets, and a document that fails to plan
-without the pass counting the failure."""
+A defect these fail on: a pass that reads one page of an org with pages left (a large
+org's backfill then takes days), a first cycle that reaches repository documents last
+(their baselines start hours late), a cursor left on the trunk phase after it ended, an
+org that pages again at once after a quiet cycle, a probe that walks the org's documents
+from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
+a wave that reads more than 32 MiB of text, a wave whose plans each read their own parse
+record and targets, and a document that fails to plan without the pass counting the
+failure."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -21,8 +25,9 @@ from typing import Any
 import pytest
 
 from server.code.app import memory_links as code
+from server.core import org_registry
 from server.knowledge.app import anchor_reconcile, anchoring, mark_writes
-from server.knowledge.app.anchor_pass import AnchorPassResult
+from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
 from server.knowledge.store import document_parses, documents
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
@@ -111,6 +116,48 @@ async def test_a_first_cycle_pages_the_orgs_trunks_first(world: dict[str, Any]) 
     assert cur["rest_until"] == ""
 
 
+async def test_a_pass_pages_each_org_until_its_cycle_ends(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org with more documents than a page reads page after page in one pass, until
+    its cycle ends; a resting org probes once and leaves the turns."""
+    await anchor_reconcile.reconcile_cursor(ORG).write(
+        {"after": None, "reconciled_at": "2026-11-01T00:00:00.000+00:00"}
+    )
+    await anchor_reconcile.reconcile_cursor("rested").write(
+        {"after": None, "rest_until": "2999-01-01T00:00:00.000+00:00"}
+    )
+    probes: list[str] = []
+
+    async def probe(org: str, result: Any) -> None:
+        probes.append(org)
+
+    async def orgs() -> list[str]:
+        return [ORG, "rested"]
+
+    async def refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(anchor_reconcile, "_ORGS", (float("-inf"), []))
+    monkeypatch.setattr(documents, "document_orgs", orgs)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(anchor_reconcile, "_probe_if_due", probe)
+    result = AnchorPassResult()
+    await anchor_reconcile.reconcile(result, until=time.monotonic() + 60)
+    # four documents, two a page: two full pages and the short one that ends the cycle
+    assert len(world["pages"]) == 3
+    assert sorted(k for keys in world["reparsed"] for k in keys) == [
+        ("acme-billing", "repo-doc:r1:README.md"),
+        ("docs", "doc://0.md"),
+        ("docs", "doc://1.md"),
+        ("docs", "doc://2.md"),
+    ]
+    assert probes == ["rested"]
+    cur = await anchor_reconcile.reconcile_cursor(ORG).read()
+    assert cur["after"] is None and cur["cycle_started_at"] == ""
+
+
 async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -133,6 +180,26 @@ async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     cur = await anchor_reconcile.reconcile_cursor(ORG).read()
     assert cur["rest_until"] and cur["reconciled_at"] == "2026-11-01T00:00:00.000+00:00"
     assert probes == [ORG]  # the fourth turn only probes
+
+
+async def test_a_cycle_that_ends_starts_the_probe_where_the_cycle_started(
+    world: dict[str, Any],
+) -> None:
+    """The probe after a cycle reads the documents written since that cycle started (less
+    the clock's grace), not the org's whole history: the cycle covered everything older."""
+    await anchor_reconcile.reconcile_cursor(ORG).write(
+        {"after": None, "reconciled_at": "2026-11-01T00:00:00.000+00:00"}
+    )
+    result = AnchorPassResult()
+    assert await anchor_reconcile._org(ORG, result) is True
+    started = (await anchor_reconcile.reconcile_cursor(ORG).read())["cycle_started_at"]
+    assert await anchor_reconcile._org(ORG, result) is True
+    assert await anchor_reconcile._org(ORG, result) is False  # the short page ends the cycle
+    mark = json.loads(world["cursors"].values[f"watermark/{ORG}"])
+    start_ns = int(datetime.fromisoformat(started).timestamp()) * 10**9
+    assert mark["version"] == start_ns - DIRTY_GRACE_S * 10**9 and mark["probed_at"]
+    cur = await anchor_reconcile.reconcile_cursor(ORG).read()
+    assert cur["cycle_started_at"] == ""  # the next cycle records its own start
 
 
 async def test_focus_items_hold_at_most_1000_documents_and_go_when_served(
@@ -469,7 +536,7 @@ async def test_the_probe_repairs_a_write_a_crash_cut_while_the_org_rests(
 ) -> None:
     """A resting org's probe reads the documents written past its watermark and re-parses
     those behind; it runs again only PROBE_EVERY_S later."""
-    written = [("docs", "doc://crashed.md", 7), ("docs", "doc://crashed.md", 8)]
+    written = [("docs", "doc://older.md", 7), ("docs", "doc://crashed.md", 8)]
     asked: list[int] = []
 
     async def written_since(org: str, version: int, *, limit: int, **_: Any) -> list[Any]:
@@ -488,13 +555,19 @@ async def test_the_probe_repairs_a_write_a_crash_cut_while_the_org_rests(
             "rest_until": "2999-01-01T00:00:00.000+00:00",
         }
     )
-    await anchor_reconcile._org(ORG, AnchorPassResult())
+    # as the cycle that ended wrote it: the older document was written before it started
+    await code.set_link_cursor(
+        f"watermark/{ORG}",
+        json.dumps({"version": 7, "probed_at": "2026-11-01T00:00:00.000+00:00"}),
+        namespace="code_doc_anchors",
+    )
+    assert await anchor_reconcile._org(ORG, AnchorPassResult()) is False
     await anchor_reconcile._org(ORG, AnchorPassResult())
     assert world["reparsed"] == [[("docs", "doc://crashed.md")]]
     assert world["pages"] == []  # a resting org pages nothing
-    assert asked == [0]
+    assert asked == [7]
     mark = json.loads(world["cursors"].values[f"watermark/{ORG}"])
-    assert mark["version"] > 0 and mark["probed_at"]
+    assert mark["version"] > 8 and mark["probed_at"] > "2026-11-01"
 
 
 async def test_focus_names_only_live_documents_with_live_only(

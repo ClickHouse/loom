@@ -39,7 +39,8 @@ async def run_pass() -> dict[str, Any]:
 
 async def run_reconcile_pass() -> dict[str, Any]:
     """The document anchor reconcile pass re-parses the documents whose parse record is
-    behind them, one page per org with documents, until 0.9 of its budget."""
+    behind them, a page of each org with documents a turn, until each org's cycle ends or
+    0.9 of its budget."""
     from server.knowledge.app import anchor_pass, anchor_reconcile
 
     until = time.monotonic() + 0.9 * RECONCILE_PASS_S

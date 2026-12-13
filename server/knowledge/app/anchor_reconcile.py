@@ -5,8 +5,9 @@ the upgrade backfill, the catch-up of writes an older build made, the repair of 
 between a publish and its effects, and what makes a rules change take effect.
 
 Each org keeps a cursor; after a cycle that re-parsed nothing it rests, and a probe of the
-documents written since a watermark repairs a crash meanwhile. Focus items (documents a
-caller names) are served first. A re-parse of unchanged text writes nothing.
+documents written since a watermark repairs a crash meanwhile: a cycle covered every
+document written before it started, so the watermark starts there. Focus items
+(documents a caller names) are served first. A re-parse of unchanged text writes nothing.
 """
 
 from __future__ import annotations
@@ -52,9 +53,10 @@ _turns = itertools.count()  # each pass starts one org further on
 
 
 def reconcile_cursor(org: str) -> Cursor[dict[str, Any]]:
-    """`after` (the last key paged), `cycle_started_at`, `reconciled_at` (set when the
-    org's documents were first all paged), `rest_until`, `reparsed_in_cycle` and, in the
-    first cycle, `trunks_done` (the org's trunk code namespaces were paged first)."""
+    """`after` (the last key paged), `cycle_started_at` (when the cycle read its first
+    page), `reconciled_at` (set when the org's documents were first all paged),
+    `rest_until`, `reparsed_in_cycle` and, in the first cycle, `trunks_done` (the org's
+    trunk code namespaces were paged first)."""
     return Cursor(f"reconcile/{org}", {}, namespace=CURSOR_NS)
 
 
@@ -104,26 +106,32 @@ async def _orgs() -> list[str]:
 
 
 async def reconcile(result: AnchorPassResult, *, until: float) -> None:
-    """One org's page (its focus items first) per turn, until `until` (time.monotonic()),
-    starting one org further on each pass. An org that fails is retried next pass from
-    its cursor."""
+    """Turns until `until` (time.monotonic()), each serving every org one page (its focus
+    items first), starting one org further on each pass. An org leaves the turns once it
+    rests or its cycle ends, and when it fails, which the next pass retries from its
+    cursor."""
     refused = await org_registry.work_refused()
     if refused is None:
         return
     orgs = await _orgs()
     start = next(_turns) % max(1, len(orgs))
-    for org in orgs[start:] + orgs[:start]:
-        if time.monotonic() >= until:
-            return
-        if not org_registry.takes_work(org, refused):
-            continue
-        try:
-            await _org(org, result)
-        except Exception as e:  # noqa: BLE001 — one org's failure never stops the others
-            result.failed(f"reconcile {org}: {e}", e, f"{org}:reconcile")
+    turn = [o for o in orgs[start:] + orgs[:start] if org_registry.takes_work(o, refused)]
+    while turn:
+        paging: list[str] = []
+        for org in turn:
+            if time.monotonic() >= until:
+                return
+            try:
+                if await _org(org, result):
+                    paging.append(org)
+            except Exception as e:  # noqa: BLE001 — one org's failure never stops the others
+                result.failed(f"reconcile {org}: {e}", e, f"{org}:reconcile")
+        turn = paging
 
 
-async def _org(org: str, result: AnchorPassResult) -> None:
+async def _org(org: str, result: AnchorPassResult) -> bool:
+    """Serve the org's focus items, then its next page, or the probe while it rests.
+    Whether its cycle has a page left."""
     focused = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/d/", namespace=CURSOR_NS)
     for name, raw in sorted(focused.items()):
         keys = [(str(ns), str(uri)) for ns, uri in json.loads(raw).get("docs", [])]
@@ -134,7 +142,8 @@ async def _org(org: str, result: AnchorPassResult) -> None:
     now = naive_utc_now()
     if cur.get("rest_until") and parsed_at(cur["rest_until"]) > now:
         await _probe_if_due(org, result)
-        return
+        return False
+    started = cur.get("cycle_started_at") or iso(now)
     after = (str(cur["after"][0]), str(cur["after"][1])) if cur.get("after") else None
     batch = int(settings.code_doc_anchors_reconcile_batch)
     # A first cycle pages the org's trunk code namespaces (its repositories' documents)
@@ -145,42 +154,47 @@ async def _org(org: str, result: AnchorPassResult) -> None:
         trunks = sorted(ns for o, ns in code.followed_trunks() if o == org) or None
     page = await documents.reconcile_page(org, after, batch=batch, namespaces=trunks)
     reparsed = cur.get("reparsed_in_cycle", 0) + await _reconcile_rows(org, page, result)
+    paged = {"cycle_started_at": started, "reparsed_in_cycle": reparsed}
     if len(page) >= batch:
         last = page[-1]
-        at = [last["namespace"], last["source_uri"]]
-        await cursor.write(cur | {"after": at, "reparsed_in_cycle": reparsed})
-        return
+        await cursor.write(cur | paged | {"after": [last["namespace"], last["source_uri"]]})
+        return True
     if trunks is not None:
-        await cursor.write(
-            cur | {"after": None, "trunks_done": True, "reparsed_in_cycle": reparsed}
-        )
-        return
+        await cursor.write(cur | paged | {"after": None, "trunks_done": True})
+        return True
+    # the cycle read every document written before it started, less the clock's grace
+    start_ns = int(datetime.fromisoformat(started).timestamp()) * 10**9
+    await _watermark(org).write(
+        {"version": start_ns - DIRTY_GRACE_S * 10**9, "probed_at": iso(now)}
+    )
     rest = timedelta(seconds=int(settings.code_doc_anchors_reconcile_cycle_seconds))
     await cursor.write(
         {
             "after": None,
-            "cycle_started_at": iso(now),
+            "cycle_started_at": "",
             "reconciled_at": cur.get("reconciled_at") or iso(now),
             "rest_until": iso(now + rest) if reparsed == 0 else "",
             "reparsed_in_cycle": 0,
         }
     )
+    return False
 
 
 async def _probe_if_due(org: str, result: AnchorPassResult) -> None:
     """The documents written since the watermark, re-parsed where behind: what a crash
-    between a publish and its effects left while the org rests."""
+    between a publish and its effects left while the org rests. The cycle that ended
+    wrote the watermark."""
     mark = _watermark(org)
     w = await mark.read()
     now = naive_utc_now()
-    if w.get("probed_at") and (now - parsed_at(w["probed_at"])).total_seconds() < PROBE_EVERY_S:
+    if (now - parsed_at(w["probed_at"])).total_seconds() < PROBE_EVERY_S:
         return
     clock_ns = time.time_ns()
-    found = await documents.written_since(org, int(w.get("version", 0)), limit=PROBE_KEYS_MAX)
+    found = await documents.written_since(org, int(w["version"]), limit=PROBE_KEYS_MAX)
     keys = sorted({(ns, uri) for ns, uri, _ in found})
     await _reconcile_rows(org, await documents.reconcile_rows(org, keys), result)
     version = found[-1][2] if len(found) >= PROBE_KEYS_MAX else clock_ns - DIRTY_GRACE_S * 10**9
-    await mark.write({"version": max(version, int(w.get("version", 0))), "probed_at": iso(now)})
+    await mark.write({"version": max(version, int(w["version"])), "probed_at": iso(now)})
 
 
 class _Rules:

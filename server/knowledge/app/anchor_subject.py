@@ -54,6 +54,7 @@ class PassCounts(Protocol):
 
     rechecked: int
     baselined: int
+    baselined_at_head: int
     raised: int
     advanced: int
     returned: int
