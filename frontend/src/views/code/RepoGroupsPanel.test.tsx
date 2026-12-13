@@ -243,6 +243,19 @@ describe("the repository groups section", () => {
     expect(vi.mocked(deleteRepoGroup)).not.toHaveBeenCalled();
   });
 
+  // Fails if Show more puts the focus on the first button of the row it adds, which for a
+  // member the caller cannot read is its Join, not the group.
+  it("puts the focus on the added group's menu after the last Show more", async () => {
+    vi.mocked(listRepoGroups).mockResolvedValue([
+      ...Array.from({ length: 10 }, (_, i) => group(`g${i}`)),
+      group("ledger", { members: ["code-ledger", "code-app"], readable: false, unreadable: ["code-ledger"] }),
+    ]);
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(await screen.findByRole("button", { name: "Show 1 more" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Actions for ledger" })).toHaveFocus());
+  });
+
   it("keeps New group unavailable for a caller who maintains fewer than two branches", async () => {
     vi.mocked(listRepoGroups).mockResolvedValue([]);
     renderPanel(REPOS.map((r) => (r.namespace === "code-app-dev" ? { ...r, my_role: "viewer" as const } : r)));

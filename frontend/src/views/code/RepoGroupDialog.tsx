@@ -164,6 +164,10 @@ export function RepoGroupDialog({
                 onChange={setQuery}
                 placeholder="Filter branches"
                 aria-label="Filter branches"
+                // Enter would submit the form, saving the members as they stand.
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
               />
             </div>
           )}

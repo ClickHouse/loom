@@ -280,6 +280,18 @@ describe("editing a group", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
+  // Fails if Enter in the filter submits the form: Save would send the members as they stand.
+  it("does not save on Enter in the branch filter", async () => {
+    const repos = [...REPOS, ...Array.from({ length: 8 }, (_, i) => row(`code-r${i}`, `acme/r${i}`, "main"))];
+    const user = userEvent.setup();
+    const { onSaved } = open({ group: PLATFORM, repos });
+    await user.type(screen.getByRole("textbox", { name: "Filter branches" }), "web{Enter}");
+    await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(1));
+    expect(vi.mocked(setRepoGroup)).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Edit platform" })).toBeInTheDocument();
+  });
+
   it("says a save drops the members no longer indexed", () => {
     open({ group: { ...PLATFORM, not_indexed: 1 } });
     expect(screen.getByText("Saving drops the member no longer indexed.")).toBeInTheDocument();

@@ -18,6 +18,7 @@ import { ListState } from "../../components/ui/ListState";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
+import type { JoinRole } from "../../lib/joinActions";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { changeReason, memberViews, repositories, type MemberView, type ReposByNamespace } from "../../lib/repoGroups";
 import { closedHint } from "../../lib/repositoryCard";
@@ -27,9 +28,6 @@ import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 // The dialog loads on its first open.
 const RepoGroupDialog = lazy(() => import("./RepoGroupDialog").then((m) => ({ default: m.RepoGroupDialog })));
 
-/** The role a join asks for: reader, or maintainer. */
-export type JoinRole = "viewer" | "admin";
-
 const FIRST_SHOWN = 10;
 
 const ROWS: ShowMoreRows<RepositoryGroup> = {
@@ -37,7 +35,8 @@ const ROWS: ShowMoreRows<RepositoryGroup> = {
   rows: (list) =>
     [...(list?.querySelectorAll<HTMLElement>("li[data-group]") ?? [])].map((li) => [
       li.dataset.group ?? "",
-      li.querySelector<HTMLElement>("button") ?? li,
+      // The row menu's trigger, which names the group: a member's Join comes first in the row.
+      li.querySelector<HTMLElement>(".list-row-control") ?? li,
     ]),
 };
 
