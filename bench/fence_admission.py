@@ -7,8 +7,10 @@ extraction then publishes about 40 memory rows, their embeddings, evidence and c
 through the refusal fence, as a busy org's agents do. Free: the fake embedder and LLM.
 
 - `serve` runs one server process whose fake model sleeps `--llm-delay-ms` before each
-  completion and turns each transcript sentence into a fact. It runs the extraction-queue
-  worker in process (for `--deferred` captures) and writes the server log to `--log`.
+  completion and turns each transcript sentence into a fact. It refuses to start unless
+  the LLM provider and the embedder resolve to the fake ones and the background workers
+  are off. It runs the extraction-queue worker in process (for `--deferred` captures) and
+  writes the server log to `--log`.
   Its probes append one JSON line to `--probe` per model completion and per refusal-fenced
   block (`lease_writes.fenced_many` over refusal stripes or gates): the request, the side
   (`publish`, or a deletion: `forget`, `drain`), how long its admission waited and how it
@@ -27,17 +29,19 @@ through the refusal fence, as a busy org's agents do. Free: the fake embedder an
   captures.
 
 Run the 1-writer check first and pass its report to later ones as `--baseline`: it
-measures `k` (any delay), then serve every later run with `--llm-delay-ms` = 12500 / k, so
-an extraction holds 12.5 s of model time.
+measures `k` (any delay) and prints `llm_delay_ms_for_later_runs` = 12500 / k. Serve every
+later run with that `--llm-delay-ms`, so an extraction holds 12.5 s of model time.
 
-    PYTHONPATH=$PWD .venv/bin/python bench/fence_admission.py serve --port 7971 \\
-        --llm-delay-ms 5000 --probe /tmp/fa_probe.jsonl --log /tmp/fa_server.log
+    LOOM_LLM_PROVIDER=fake LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_BACKGROUND_WORKERS=off \\
+    LOOM_AUTH_REQUIRED=false PYTHONPATH=$PWD .venv/bin/python bench/fence_admission.py \\
+        serve --port 7971 --llm-delay-ms 12500 --probe /tmp/fa_probe.jsonl \\
+        --log /tmp/fa_server.log
     PYTHONPATH=$PWD .venv/bin/python bench/fence_admission.py run --ports 7971 \\
-        --writers 1 --seconds 300 --out /tmp/fa_1.json
+        --writers 1 --seconds 300 --org fa01 --out /tmp/fa_1.json
     PYTHONPATH=$PWD .venv/bin/python bench/fence_admission.py report --run /tmp/fa_1.json \\
         --probe /tmp/fa_probe.jsonl --log /tmp/fa_server.log > /tmp/fa_1_report.json
     PYTHONPATH=$PWD .venv/bin/python bench/fence_admission.py run --ports 7971 \\
-        --writers 32 --deferred 4 --seconds 300 --out /tmp/fa_32.json
+        --writers 32 --deferred 4 --seconds 300 --org fa32 --out /tmp/fa_32.json
     PYTHONPATH=$PWD .venv/bin/python bench/fence_admission.py report --run /tmp/fa_32.json \\
         --probe /tmp/fa_probe.jsonl --log /tmp/fa_server.log --baseline /tmp/fa_1_report.json
 
@@ -70,11 +74,10 @@ from typing import Any, NamedTuple, TextIO
 
 import httpx
 
-from bench.write_contention import memory_stall_pct
+from bench.write_contention import _root, memory_stall_pct
 
 log = logging.getLogger(__name__)
 
-ROOT = Path(__file__).resolve().parents[1]
 EXTRACT_OP = "memory.set_from_messages"
 # The harness's orgs: a run on one store may take another org, so an erasure a run left
 # open refuses no later run's intake.
@@ -325,10 +328,12 @@ def install_probes(emit: Callable[..., None]) -> None:
 
 
 def _build() -> str:
-    """The git head this checkout runs, '+dirty' when its server or schemas differ."""
+    """The git head this checkout runs, '+dirty' when its server or schemas differ.
+    Refused when `server` is imported from another checkout (`write_contention._root`)."""
+    root = _root()
 
     def git(*argv: str) -> str:
-        done = subprocess.run(["git", *argv], cwd=ROOT, capture_output=True, text=True, check=True)
+        done = subprocess.run(["git", *argv], cwd=root, capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
     head = git("rev-parse", "HEAD")
@@ -375,8 +380,23 @@ async def _serve(server: Any) -> None:
 def serve(args: argparse.Namespace) -> None:
     import uvicorn
 
+    from server.embedding.embedder import embedder_is_fake
     from server.settings import settings
 
+    # Free, and the delay applies: only the fake client sleeps, a provider other than fake
+    # would run the extraction's stage models on itself, and a background worker may run
+    # a stage model on its own provider.
+    if (
+        settings.llm_provider != "fake"
+        or not embedder_is_fake()
+        or settings.background_workers != "off"
+    ):
+        raise SystemExit(
+            f"the LLM provider is {settings.llm_provider!r}, the embedder "
+            f"{settings.embedding_model!r}, the background workers "
+            f"{settings.background_workers!r}: serve with LOOM_LLM_PROVIDER=fake "
+            "LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_BACKGROUND_WORKERS=off"
+        )
     # The run's one org sends more calls at once than its default request cap (256), and a
     # call the cap refuses never reaches the fence this check measures.
     settings.tenant_max_concurrent_requests = 0
@@ -399,8 +419,10 @@ def serve(args: argparse.Namespace) -> None:
 class Calls:
     """The run's HTTP calls, round-robin over the servers, each with its own request id."""
 
-    def __init__(self, ports: list[int], connections: int) -> None:
-        limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
+    def __init__(self, ports: list[int]) -> None:
+        # No pool cap: forgets go out on a fixed beat however long earlier ones wait, and a
+        # call queued in the client would count that queueing in its time.
+        limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
         self.http = httpx.AsyncClient(timeout=CALL_TIMEOUT_S, limits=limits)
         self.ports = itertools.cycle(ports)
 
@@ -421,10 +443,10 @@ class Calls:
         try:
             out = r.json()
         except ValueError:
-            out = None
+            out = {}
         if not isinstance(out, dict):
             out = {}
-        detail = out.get("detail") if isinstance(out, dict) and r.status_code >= 400 else None
+        detail = out.get("detail") if r.status_code >= 400 else None
         message = str(detail.get("message", "")) if isinstance(detail, dict) else str(detail or "")
         record = {"rid": rid, "start": start, "end": end, "status": str(r.status_code)}
         return out, {**record, "message": message[:200]}
@@ -465,8 +487,9 @@ async def _run(args: argparse.Namespace) -> None:
     if not args.org.startswith(ORG_PREFIX):
         raise SystemExit(f"--org must start with {ORG_PREFIX}")
     await _own_store()
+    build = _build()
     rng = random.Random(args.seed if args.seed is not None else time.time_ns())
-    calls = Calls(args.ports, connections=args.writers + args.deferred + 16)
+    calls = Calls(args.ports)
     started = time.time()
     stop = started + args.seconds
     prefix = f"fa{int(started)}"  # each call's id starts with it: keys never repeat a run's
@@ -522,11 +545,13 @@ async def _run(args: argparse.Namespace) -> None:
         }
         out, record = await calls.call("erasure.request", body, f"{prefix}e")
         status = out.get("status", record["status"]) if out else record["status"]
+        ask = {"erasure_id": out.get("erasure_id", "")}
         while status == "in_progress" and time.time() < stop + CALL_TIMEOUT_S:
             await asyncio.sleep(2)
-            ask = {"erasure_id": out["erasure_id"]}
-            out, _ = await calls.call("erasure.status", ask, f"{prefix}es{int(time.time())}")
-            status = out.get("status", "in_progress") if out else "in_progress"
+            polled, said = await calls.call("erasure.status", ask, f"{prefix}es{int(time.time())}")
+            if said["status"] == "200":  # a failed poll leaves the saga in progress
+                out = polled
+                status = out.get("status", "in_progress")
         erasure.update(
             requested=record["start"],
             # When the answer came, not the saga's completed_at: that stamp precedes
@@ -584,7 +609,7 @@ async def _run(args: argparse.Namespace) -> None:
     queue = await _queue_state(calls, args.org, deferred)
     out = {
         "org": args.org,
-        "build": _build(),
+        "build": build,
         "ports": args.ports,
         "writers": args.writers,
         "deferred_writers": args.deferred,
@@ -936,7 +961,8 @@ def log_line_verdict(fences: list[dict[str, Any]], lines: list[str]) -> dict[str
         refused = f["outcome"] != "admitted"
         if f["fenced_by"] != "names" and f["outcome"] in ("admission_deadline", "left_to_expire"):
             expected[f["outcome"], f["fence"] or "-", side] += 1
-        if f["restarts"]:
+        # No line for a take cancelled or ended by a lease store error (design 6.2).
+        if f["restarts"] and f["outcome"] in ("admitted", "admission_deadline", "left_to_expire"):
             restarted["refused" if refused else "admitted", len(f["restarts"]) + 1] += 1
     logged: Counter[tuple[str, str, str]] = Counter()
     logged_passes: Counter[tuple[str, int]] = Counter()
@@ -1022,22 +1048,30 @@ def summarize(
     delay_ms = delays.pop()
     extractions = run["extractions"]
     k = completions_per_extraction(probes, extractions)
-    forget_ms = spread(1000 * _seconds(d) for d in run["deletes"] if d["status"] == "200")
+    forget_p99_1 = None
     if run["writers"] == 1:
         w1 = rest_of_extraction_s(extractions, k, delay_ms) if k is not None else None
-        k1, forget_p99_1 = k, forget_ms.get("p99")
+        k1 = k
     elif baseline is not None:
         if baseline["writers"] != 1:
             raise SystemExit("the baseline is not a 1-writer run's report")
         w1, k1, forget_p99_1 = baseline["w1_s"], baseline["k"], baseline["forget_op_ms"].get("p99")
     else:
-        w1 = k1 = forget_p99_1 = None
+        w1 = k1 = None
     answered = [_seconds(e) for e in extractions if e["status"] == "200"]
     if k is not None and w1 is not None:
         cycle = k * delay_ms / 1000 + w1
     else:
         cycle = sum(answered) / len(answered) if answered else 0.0
     window = erasure_window(run["erasure"], cycle, run["ended"])
+    # Outside the window, as the forget admission waits its bound adds are.
+    forget_ms = spread(
+        1000 * _seconds(d)
+        for d in run["deletes"]
+        if d["status"] == "200" and not _started_in(d["start"], window)
+    )
+    if run["writers"] == 1:
+        forget_p99_1 = forget_ms.get("p99")
     rate = throughput(extractions, window, started=run["started"], stop=run["stop"])
     predicted = (
         model_bound_per_min(run["writers"], k, delay_ms, w1)
@@ -1092,6 +1126,7 @@ def summarize(
         "seconds": run["seconds"],
         "llm_delay_ms": delay_ms,
         "k": k,
+        "llm_delay_ms_for_later_runs": MODEL_TIME_MS / k if k else None,
         "k_1_writer": k1,
         "w1_s": w1,
         "model_bound_per_min": predicted,
@@ -1155,6 +1190,11 @@ def summarize(
         no_verdict.append("the host was saturated")
     if run["query_log"]["memory_refusals"]:
         no_verdict.append("ClickHouse refused statements for memory")
+    if run["writers"] > 1 and k and abs(k * delay_ms - MODEL_TIME_MS) > K_TOLERANCE * MODEL_TIME_MS:
+        no_verdict.append(
+            f"an extraction held {k * delay_ms / 1000:.1f} s of model time, not "
+            f"{MODEL_TIME_MS / 1000} s: serve with --llm-delay-ms {MODEL_TIME_MS / k:.0f}"
+        )
     refused_outside = rate["outside"]["refused_503"]
     out["no_verdict"] = no_verdict
     out["verdicts"] = {

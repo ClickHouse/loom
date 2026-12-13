@@ -417,7 +417,8 @@ Latency, throughput and storage at scale.
   report gives completions per extraction, the model-bound rate, throughput and 503s
   outside the erasure window, the admission waits cross-checked from `system.query_log`,
   forget and drain waits against their bounds, refusals on deletion stripes by scope, and
-  whether every refusal left its log line. Free with the fake providers; `run` refuses a
+  whether every refusal left its log line. Free: `serve` refuses an LLM provider or
+  embedder other than the fake ones and running background workers, and `run` refuses a
   ClickHouse holding memory of an org that does not start with `fa`.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and

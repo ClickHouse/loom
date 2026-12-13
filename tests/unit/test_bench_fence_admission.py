@@ -4,6 +4,7 @@ fake model, on stand-ins for the server functions they wrap."""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
@@ -330,6 +331,11 @@ def test_a_deletion_that_restarted_needs_a_waited_again_line_or_a_refused_line_w
             restarts=["cap", "cap"],
         ),
         _fence("forget", T0, T0 + 0.2, fenced_by="gates"),  # one pass: no line
+        # Restarted, then ended by the lease store or a cancel: no line either.
+        _fence(
+            "forget", T0, T0 + 5, fenced_by="gates", outcome="LeaseUnavailable", restarts=["cap"]
+        ),
+        _fence("drain", T0, T0 + 5, fenced_by="gates", outcome="CancelledError", restarts=["cap"]),
     ]
     lines = [
         _line(
@@ -351,6 +357,154 @@ def test_a_deletion_that_restarted_needs_a_waited_again_line_or_a_refused_line_w
     got = fa.log_line_verdict(fences, lines[1:])
     assert got["restart_missing"] == ["admitted after passes=2 side=delete"]
     assert got["passed"] is False
+
+
+def test_overlapping_holds_of_one_gate_join_into_one_hold() -> None:
+    gate, other = "1a2b3c4d/gate", "5e6f7a8b/gate"
+    fences = [
+        _fence("forget", T0, T0, released=T0 + 1.0, names={gate: T0, "1a2b3c4d/3": T0}),
+        _fence("forget", T0, T0 + 0.5, released=T0 + 1.8, names={gate: T0 + 0.5}),
+        _fence("forget", T0, T0 + 5, released=T0 + 5.3, names={gate: T0 + 5}),  # apart
+        _fence("forget", T0, T0 + 2, released=T0 + 3.0, names={other: T0 + 2}),
+        _fence("drain", T0, T0, released=T0 + 9.0, names={gate: T0}),  # a drain's gate
+        _fence("forget", T0, T0 + 70, outcome="admission_deadline"),  # never held one
+    ]
+    assert fa.longest_gate_hold(fences) == pytest.approx(1.8)
+    assert fa.longest_gate_hold(fences[-2:]) is None
+
+
+def _summary_inputs() -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    """A 2-writer run of 180 s with its probe records and a 1-writer baseline: k = 2.5
+    completions of 5,000 ms and w1 = 3 s, so a 15.5 s cycle and an erasure window from
+    T0+104.5 to T0+130."""
+    intake = fa.INTAKE_MESSAGE + " (namespace ns0)"
+    gate = f"{NS1_ID[:4]}aaaa/gate"
+    summary = {"busy_reads": 1, "conflicts": 0, "admissions_s": [0.01], "quiet_s": 12.5}
+    run = {
+        "org": ORG,
+        "build": "abc",
+        "writers": 2,
+        "seconds": 180,
+        "started": T0,
+        "stop": T0 + 180,
+        "ended": T0 + 190,
+        "extractions": [
+            _extraction("a", T0 + 10, 15.5),
+            _extraction("b", T0 + 30, 15.5),
+            _extraction("c", T0 + 112, 60, status="503", message=intake),
+        ],
+        "deletes": [
+            {"rid": "d1", "start": T0 + 20, "end": T0 + 20.4, "status": "200"},
+            {"rid": "d2", "start": T0 + 40, "end": T0 + 40.6, "status": "200"},
+            # Inside the window, behind the drain: in no forget measure.
+            {"rid": "d3", "start": T0 + 121, "end": T0 + 130, "status": "200"},
+        ],
+        "erasure": {"requested": T0 + 120, "finished": T0 + 130, "status": "completed"},
+        "deferred": [],
+        "queue": [],
+        "host": {"load_1m_max": 3.0, "cores": 14, "memory_stall_pct_max": 0.0},
+        "query_log": {
+            "requests": {
+                "a": {"lock": 20, "other": 80, **summary},
+                "b": {"lock": 28, "other": 80, **summary},
+                "c": {"lock": 500, "other": 10, **summary},  # inside the window
+            },
+            "lock_ms": {"p50": 3.0, "p90": 5.0, "p99": 9.0},
+            "key_exists": 0,
+            "memory_refusals": 0,
+        },
+    }
+    probes = [
+        *_completions("a", "a", "b", "b", "b"),
+        _fence("publish", T0 + 11, T0 + 11.02, released=T0 + 11.52),
+        _fence("publish", T0 + 31, T0 + 31.05, released=T0 + 31.85),  # H: held 0.8 s
+        _fence("forget", T0 + 20, T0 + 20.3, released=T0 + 20.4, names={gate: T0 + 20.3}),
+        _fence("forget", T0 + 40, T0 + 40.5, released=T0 + 40.6, names={gate: T0 + 40.5}),
+        _fence("publish", T0 + 40.45, T0 + 40.53, released=T0 + 40.63, fence=gate),
+        _fence("drain", T0 + 120.1, T0 + 120.2, released=T0 + 120.4),
+        # Inside the window: G (held 0.2 s) counts it, no forget wait does.
+        _fence("forget", T0 + 121, T0 + 130, released=T0 + 130.2, names={gate: T0 + 130}),
+    ]
+    baseline = {"writers": 1, "w1_s": 3.0, "k": 2.5, "forget_op_ms": {"p99": 500.0}}
+    return run, probes, baseline
+
+
+def test_the_report_sets_the_window_from_the_cycle_and_judges_each_bound() -> None:
+    run, probes, baseline = _summary_inputs()
+    servers = [{"kind": "source", "t": T0 - 5, "llm_delay_ms": 5000, "build": "abc"}]
+    got = fa.summarize(run, probes, servers, [], baseline)
+    assert got["erasure_window"] == pytest.approx((T0 + 104.5, T0 + 130))
+    assert (got["k"], got["w1_s"], got["llm_delay_ms_for_later_runs"]) == (2.5, 3.0, 5000)
+    assert got["model_bound_per_min"] == pytest.approx(2 * 60 / 15.5)
+    assert got["throughput"]["outside"]["extractions"] == 2
+    assert got["lock_share"] == pytest.approx(24 / 104)
+    assert got["forget_op_ms"]["n"] == 2 and got["forget_op_ms"]["p99"] == pytest.approx(600)
+    assert got["forget_admission_wait_s"]["p99"] == pytest.approx(0.5)
+    assert got["H_longest_publication_hold_s"] == pytest.approx(0.8)
+    assert got["G_longest_forget_gate_hold_s"] == pytest.approx(0.2)
+    assert got["forget_admission_wait_bound_s"] == pytest.approx(1.75)  # 2·H + 0.05 + 0.1
+    assert got["gated_publisher_wait_bound_s"] == pytest.approx(0.5)  # 2·G + 0.05 + 0.05
+    assert got["no_verdict"] == []
+    assert got["verdicts"] == {
+        "no_admission_deadline_outside": True,
+        "publication_admission_wait_p99_at_most_100ms": True,
+        "rate_at_least_0_8_of_model_bound": False,  # 0.78/min against 7.7
+        "no_intake_refusal_outside": True,
+        "forget_admission_wait_p99_within_bound": True,
+        # 600 ms ≤ 500 + 500: the forget held 9 s behind the drain is not in its p99.
+        "forget_op_p99_within_bound": True,
+        "gated_publisher_waits_within_bound": True,
+        "user_erasure_drain_at_most_2s": True,
+        "log_lines_complete": True,
+    }
+
+
+def test_the_report_gives_no_rate_verdict_when_k_or_the_model_time_moved() -> None:
+    run, probes, baseline = _summary_inputs()
+    servers = [{"kind": "source", "t": T0 - 5, "llm_delay_ms": 5000, "build": "abc"}]
+    got = fa.summarize(run, probes, servers, [], {**baseline, "k": 2.0})
+    assert got["verdicts"]["rate_at_least_0_8_of_model_bound"] is None
+    # Served at 4,000 ms: 10 s of model time an extraction, not 12.5 s.
+    servers[0]["llm_delay_ms"] = 4000
+    got = fa.summarize(run, probes, servers, [], baseline)
+    assert got["no_verdict"] == [
+        "an extraction held 10.0 s of model time, not 12.5 s: serve with --llm-delay-ms 5000"
+    ]
+
+
+def test_a_gated_publisher_fails_its_verdict_when_no_forget_took_a_gate() -> None:
+    run, probes, baseline = _summary_inputs()
+    servers = [{"kind": "source", "t": T0 - 5, "llm_delay_ms": 5000, "build": "abc"}]
+    for p in probes:
+        if p["kind"] == "fence" and p["side"] == "forget":
+            p["names"] = {}
+    got = fa.summarize(run, probes, servers, [], baseline)
+    assert got["G_longest_forget_gate_hold_s"] is None
+    assert got["verdicts"]["gated_publisher_waits_within_bound"] is False
+
+
+@pytest.mark.parametrize(
+    "setting", ["llm_provider", "embedder", "background_workers"], ids=lambda s: s
+)
+def test_serve_refuses_a_provider_or_worker_that_is_not_free(
+    setting: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.embedding import embedder
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(settings, "background_workers", "off")
+    monkeypatch.setattr(embedder, "embedder_is_fake", lambda: setting != "embedder")
+    if setting == "llm_provider":
+        monkeypatch.setattr(settings, "llm_provider", "openai")
+    elif setting == "background_workers":
+        monkeypatch.setattr(settings, "background_workers", "auto")
+    args = argparse.Namespace(
+        port=0, llm_delay_ms=1.0, probe=str(tmp_path / "probe"), log=str(tmp_path / "log")
+    )
+    with pytest.raises(SystemExit, match="LOOM_LLM_PROVIDER=fake"):
+        fa.serve(args)
+    assert not (tmp_path / "probe").exists()
 
 
 def test_log_lines_are_read_inside_the_run_window_only() -> None:
