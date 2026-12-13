@@ -211,6 +211,22 @@ def test_tables_written_on_every_request_are_batched(
         )
 
 
+def test_only_the_op_audit_row_is_unawaited() -> None:
+    """The "audit" window above lets audit.py send `unawaited_insert_settings()`; only the
+    op's audit row may (`_insert_unawaited`). `emit`, `emit_many` and the rest write their
+    rows before the call answers, and some are read right after it."""
+    tree = ast.parse((ROOT / "server/observability/audit.py").read_text())
+    users = [
+        fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", "") == "unawaited_insert_settings"
+    ]
+    assert users == ["_insert_unawaited"], f"unawaited_insert_settings() is called in {users}"
+
+
 class _WriteMarksCH:
     def __init__(self) -> None:
         self.settings: list[dict] = []

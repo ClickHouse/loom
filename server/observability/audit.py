@@ -30,9 +30,9 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# Rows of the `emit` and `emit_many` writes that raised since this process started, by
-# event type. The server names every event type (an op name or one of its own events), so
-# the map is bounded and names no tenant.
+# Rows of the `emit`, `emit_unawaited` and `emit_many` writes that raised since this
+# process started, by event type. The server names every event type (an op name or one of
+# its own events), so the map is bounded and names no tenant.
 _dropped: dict[str, int] = {}
 
 
@@ -43,8 +43,10 @@ def _count_dropped(event_type: str, rows: int) -> None:
 def stats() -> dict[str, Any]:
     """Rows of this process's fail-open audit writes that raised, in total and by event
     type, for `/v1/health?include=events` and `loom.audit.dropped`. An upper bound on the
-    rows missing: an insert that raised may have landed, and a failed
-    `memory.auto_supersede` record is owed to the projection repair, which writes it."""
+    rows missing (an insert that raised may have landed, and a failed
+    `memory.auto_supersede` record is owed to the projection repair, which writes it),
+    except an op's row a ClickHouse server queued and then failed to flush, which only
+    `system.asynchronous_insert_log` records."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 
@@ -179,38 +181,28 @@ async def emit_unawaited(
     """`emit` for an op's audit row, which the call does not wait to land. A ClickHouse
     server answers once the row is in its async insert queue and writes it with the next
     flush. chDB has no such queue and writes a row before it answers, so there the row is
-    written in a task; with `_UNAWAITED_TASKS_MAX` tasks in flight the call waits for its
+    inserted in a task; with `_UNAWAITED_TASKS_MAX` tasks in flight the call waits for its
     row, so a stalled store grows no backlog. Never raises."""
-    write = _write_unawaited(
-        event_type,
-        org=org,
-        namespace=namespace,
-        actor=actor,
-        subject=subject,
-        request_id=request_id,
-    )
-    if settings.storage == "chdb" and len(_unawaited) < _UNAWAITED_TASKS_MAX:
-        _unawaited.spawn(write, name=f"audit {event_type}")
-    else:
-        await write
-
-
-async def _write_unawaited(
-    event_type: str,
-    *,
-    org: str,
-    namespace: str,
-    actor: str,
-    subject: dict[str, Any] | list[Any] | str | None,
-    request_id: str,
-) -> None:
     try:
+        # Built here, in the request, whose context gives the token and consumer stamps.
         row = audit_row(event_type, org, namespace, actor, subject, request_id=request_id)
-        await get_client().insert("loom.audit_log", [row], settings=unawaited_insert_settings())
-        pg_pipeline.record_insert("audit_log", 1)
     except Exception as e:  # fail open: an audit write never fails the op it records
         _count_dropped(event_type, 1)
         log.exception("audit.emit_unawaited failed for event_type=%s: %s", event_type, e)
+        return
+    if settings.storage == "chdb" and len(_unawaited) < _UNAWAITED_TASKS_MAX:
+        _unawaited.spawn(_insert_unawaited(row), name=f"audit {event_type}")
+    else:
+        await _insert_unawaited(row)
+
+
+async def _insert_unawaited(row: dict[str, Any]) -> None:
+    try:
+        await get_client().insert("loom.audit_log", [row], settings=unawaited_insert_settings())
+        pg_pipeline.record_insert("audit_log", 1)
+    except Exception as e:  # fail open: an audit write never fails the op it records
+        _count_dropped(row["event_type"], 1)
+        log.exception("audit.emit_unawaited failed for event_type=%s: %s", row["event_type"], e)
 
 
 async def drain(timeout_s: float = 5.0) -> int:

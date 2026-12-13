@@ -98,7 +98,7 @@ def async_insert_settings(*, background: bool = False) -> dict[str, Any]:
 def unawaited_insert_settings() -> dict[str, Any]:
     """`async_insert_settings` answered once ClickHouse has queued the rows, not once their
     part is written: they land within the same window, and the caller does not wait for
-    the flush. For rows the call that writes them never reads (an op's audit row)."""
+    the flush. For rows no read depends on right after the call (an op's audit row)."""
     return {**async_insert_settings(), "wait_for_async_insert": 0}
 
 

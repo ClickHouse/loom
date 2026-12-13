@@ -157,6 +157,20 @@ def test_register_flag_change_stamps_set_at() -> None:
     assert _row(None, conversation_logging_enabled=False)["conversation_logging_set_at"] >= before
 
 
+def test_register_stamps_an_off_sent_where_no_change_time_was_stored() -> None:
+    """Without the stamp, `namespace.get` answers `logging_never_set` from the audit row of
+    this call, which lands after the answer: a plugin could turn recording on meanwhile."""
+    before = int(time.time() * 1000)
+    unstamped = _existing(conversation_logging_set_at=0)
+    off = _row(unstamped, conversation_logging_enabled=False)
+    assert off["conversation_logging_enabled"] is False
+    assert off["conversation_logging_set_at"] >= before
+    assert _row(unstamped)["conversation_logging_set_at"] == 0
+    # An on sent again keeps its stamp of 0, so no member is told about recording again.
+    on = _existing(conversation_logging_enabled=True, conversation_logging_set_at=0)
+    assert _row(on, conversation_logging_enabled=True)["conversation_logging_set_at"] == 0
+
+
 def test_a_restricted_row_stays_private() -> None:
     row = _row(_existing(classification="restricted"), visibility="public")
     assert row["visibility"] == "private"

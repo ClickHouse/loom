@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
+from server.auth.context import current_auth_var
 from server.observability import audit
+from server.observability.consumer import set_current_consumer
 from server.settings import settings
 from server.transport import post_rows
 
@@ -44,20 +46,28 @@ def _op() -> SimpleNamespace:
 
 
 async def _rows(op: SimpleNamespace) -> None:
-    await post_rows.post_handler_rows(
-        op,
-        transport="http",
-        request_id="req-1",
-        org="acme",
-        namespace="team",
-        agent="-",
-        actor="human:alice",
-        input_obj=SimpleNamespace(),
-        elapsed_ms=3,
-        response_body={"id": "g1"},
-        idem=(None, None),
-        replay_headers={},
-    )
+    """The transport's rows, written in a request's context: its own task, so the token
+    and consumer it sets end with it."""
+
+    async def request() -> None:
+        current_auth_var.set(SimpleNamespace(token_id="jti-1"))
+        set_current_consumer("claude-code")
+        await post_rows.post_handler_rows(
+            op,
+            transport="http",
+            request_id="req-1",
+            org="acme",
+            namespace="team",
+            agent="-",
+            actor="human:alice",
+            input_obj=SimpleNamespace(),
+            elapsed_ms=3,
+            response_body={"id": "g1"},
+            idem=(None, None),
+            replay_headers={},
+        )
+
+    await asyncio.create_task(request())
 
 
 @pytest.fixture
@@ -80,6 +90,8 @@ def _check_row(store: _Store) -> None:
         "human:alice",
     )
     assert (row["subject"], row["request_id"]) == ('{"grantee": "bob", "id": "g1"}', "req-1")
+    # The request's stamps, though chDB inserts the row in a task after the request ended.
+    assert (row["token_id"], row["consumer"]) == ("jti-1", "claude-code")
     assert audit.row_matches_hash(row)
 
 
