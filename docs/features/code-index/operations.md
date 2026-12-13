@@ -721,26 +721,34 @@ exists. These call shapes are not captured output from a document/code qualifica
 
 ## Structure and change
 
-| Op                      | Use it when                                                                                                                                   |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers                                                         |
-| `code.callees`          | what this calls, `depth` hops                                                                                                                 |
-| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them) or `calls` (a symbol's callers and callees)               |
-| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners                                    |
-| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to              |
-| `code.tests_for`        | which tests cover something                                                                                                                   |
-| `code.test_home`        | where a new test belongs                                                                                                                      |
-| `code.coverage_claim`   | "is this already tested?"                                                                                                                     |
-| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                  |
-| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                      |
-| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                |
-| `code.examples`         | real call sites of a symbol                                                                                                                   |
-| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree |
+| Op                      | Use it when                                                                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts           |
+| `code.callees`          | what this calls, `depth` hops                                                                                                                                                   |
+| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them) or `calls` (a symbol's callers and callees)                                                 |
+| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change |
+| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                |
+| `code.tests_for`        | which tests cover something                                                                                                                                                     |
+| `code.test_home`        | where a new test belongs                                                                                                                                                        |
+| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                       |
+| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                    |
+| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                        |
+| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                  |
+| `code.examples`         | real call sites of a symbol                                                                                                                                                     |
+| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                   |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
 resolver declined as a separate `candidate_sites` block. Read `epistemic` and `causes`
 on the answer ([overview.md](overview.md#reading-an-answer)).
+
+`code.callers` and `code.impact` take `repo_group` to add a `cross_repo` block: the call
+sites in the group's other repositories that reach the target through an HTTP route it
+serves, an IDL message or service it defines, or a package it is published in. The rows
+are a lower bound, and so is the answer that carries one. Without `repo_group`, a target
+with such a contract, in a namespace a group holds beside another repository, says which
+group was not searched (`cross_repo_not_searched:<group>`). The rows, causes and limits
+are in [repository groups](repository-groups.md#callers-in-other-repositories).
 
 On the Python parser tier, `edge_kinds: ["reads"]` can follow member access
 through a top-level function's typed parameter or an imported value with a

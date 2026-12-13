@@ -449,12 +449,21 @@ export function accept(res, minConfidence = null, picked = false) {
 // assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
 // paths, and its ranking applies no kind prior to such a query for that
 // reason. So does the `other` a picked answer puts first (`isPlace`). A unit
-// of any other file is that file's content and counts whatever its kind: a
-// line window of a file the index reads as text, a notebook's cells, a
-// component's template, a schema, a shell script, configuration.
+// of any other file but the C#, PHP, Kotlin and Swift source below is that
+// file's content and counts whatever its kind: a line window of a file the
+// index reads as text, a notebook's cells, a component's template, a schema,
+// a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// C#, PHP, Kotlin and Swift source: the `file_header` (leading comments,
+// imports and usings, a package or namespace line) is no place, and every
+// other unit is. These languages' lanes write a `function` per bodied member
+// and no `class_skeleton`, so the lines between members (a class's head, its
+// fields, constants and properties) are `other`, as top-level code is. A file
+// indexed as text (by a server without the lane, or before it and not re-read
+// since) is line windows, all `other`, with no header.
+const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift)$/i;
 // The hook's own reading of a test path: a test, tests, __tests__, spec, specs
 // or test data (`test-data`, `testdata`, `test_data`) directory, or a
 // test-named file in any language. The index's ranking demotes test
@@ -602,7 +611,8 @@ function namesFile(text, path) {
  *  not made in (`NOT_SOURCE_RES`) only when `text` names it. In source the
  *  hook holds to definitions a place is a definition, whatever names the
  *  file: not a file's preamble and, unless the query asks for tests, not its
- *  module-level code.
+ *  module-level code. In C#, PHP, Kotlin and Swift source a place is any unit
+ *  but the file's preamble (`LANE_SOURCE_RE`).
  *
  *  `firstPick` says the unit is the first result of a picked answer. There
  *  `other` is a place as a definition is: module-level code, the lines of a
@@ -621,7 +631,9 @@ function isPlace(unit, asks, text, firstPick) {
     if (asks.tests) return true;
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
-  if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+  if (DEFINITION_KINDS.has(unit.kind)) return true;
+  if (LANE_SOURCE_RE.test(path)) return unit.kind !== "file_header";
+  if (!DEFINITION_SOURCE_RE.test(path)) return true;
   return (asks.tests || firstPick) && unit.kind === "other";
 }
 
