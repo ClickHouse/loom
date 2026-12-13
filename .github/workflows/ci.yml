@@ -1555,6 +1555,8 @@ jobs:
           tests/integration/test_worker_authorize_routes.py
           tests/integration/test_worker_disconnect.py
           tests/integration/test_worker_setup_ops.py
+          tests/integration/test_worker_source_controls.py
+          tests/integration/test_worker_source_hints.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
@@ -1586,6 +1588,10 @@ jobs:
           tests/integration/test_stewardship.py
           tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_proposal_triage_set.py
+          tests/integration/test_proposals_listing.py
+          tests/integration/test_proposal_citations.py
+          tests/integration/test_proposal_advice.py
+          tests/integration/test_proposal_triage.py
           tests/integration/test_documented_pending_edit_count.py
           tests/integration/test_required_suite_write_gate.py
           tests/integration/test_required_suite_batches.py

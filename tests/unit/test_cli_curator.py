@@ -1909,3 +1909,132 @@ def test_status_prints_no_request_line_for_an_answer_without_one(
     for section in ({"items": [], "withheld": [], "request": None}, {"items": [], "withheld": []}):
         wire.reply = {"opinions": section}
         assert _status(capsys) == (0, "\n", "")
+
+
+# ---------------------------------------------------------------- the decisions counted
+
+# The `proposals` section of a server that counts decisions: 2 and 3 in a week, 8 and 30
+# in the 30 days, one of them a person's decision against the model's opinion.
+DECIDED: dict[str, Any] = {
+    **ANSWER["proposals"],
+    "decided_7d": 5,
+    "accepted_7d": 2,
+    "rejected_7d": 3,
+    "accepted_30d": 8,
+    "rejected_30d": 30,
+    "overridden_30d": 1,
+    # 43 days before CLOCK: the stored opinions reach back past the 30 days.
+    "overridden_since": "2026-01-29T15:00:00.000Z",
+    "overridden_unavailable": "",
+}
+DECIDED_LINE = (
+    "  decided: 2 accepted, 3 rejected in the last 7 days; "
+    "8 accepted, 30 rejected in the last 30 days"
+)
+
+
+def _proposal_lines(proposals: dict[str, Any]) -> list[str]:
+    """The lines the command prints for a `proposals` section at CLOCK."""
+    printed = cli_curator.render(
+        {"proposals": proposals}, "loom curator status", "support", now=CLOCK
+    )
+    return printed.split("\n")
+
+
+def test_status_prints_the_decided_line() -> None:
+    """Fails when the line is not under the proposals line, when a 7-day count is
+    printed for 30 days or accepted for rejected, when the decisions against the
+    model's opinion are left out, or when the proposals line changes."""
+    assert _proposal_lines(DECIDED) == [
+        "proposals: 3 pending, oldest 12 days; 5 filed and 5 decided in the last 7 days",
+        DECIDED_LINE + "; 1 against the model's opinion",
+    ]
+    # The line stays directly under the proposals line.
+    assert _proposal_lines({**DECIDED, "over_scan_cap": True})[1:] == [
+        DECIDED_LINE + "; 1 against the model's opinion",
+        "  more are pending than memory.proposals lists at once",
+    ]
+    # A namespace with no stored opinion gets no clause on them, and one whose
+    # opinions nobody decided against says 0.
+    none = {**DECIDED, "overridden_30d": 0, "overridden_since": None}
+    assert _proposal_lines(none)[1] == DECIDED_LINE
+    agreed = {**DECIDED, "overridden_30d": 0}
+    assert _proposal_lines(agreed)[1] == DECIDED_LINE + "; 0 against the model's opinion"
+
+
+def test_the_since_note_is_printed_only_when_later_than_30_days_ago() -> None:
+    """Fails when a count that covers less than the 30 days reads as the whole
+    period's, or when a time 30 days back or earlier is printed as a limit."""
+    # Twelve days before CLOCK: the count starts there.
+    recent = {**DECIDED, "overridden_since": "2026-03-01T15:00:00.000Z"}
+    assert _proposal_lines(recent)[1] == (
+        DECIDED_LINE + "; 1 against the model's opinion since 2026-03-01T15:00:00.000Z"
+    )
+    # Exactly 30 days before CLOCK, and a time that is no time: no limit is printed.
+    for since in ("2026-02-11T15:00:00.000Z", "soon"):
+        assert _proposal_lines({**DECIDED, "overridden_since": since})[1] == (
+            DECIDED_LINE + "; 1 against the model's opinion"
+        )
+
+
+def test_decisions_against_the_opinion_that_were_not_computed_say_why() -> None:
+    """Fails when a count that was not computed prints as 0, or without its code."""
+    cut = {
+        **DECIDED,
+        "overridden_30d": 0,
+        "overridden_since": None,
+        "overridden_unavailable": "too_large",
+    }
+    assert _proposal_lines(cut)[1] == (
+        DECIDED_LINE + "; decisions against the model's opinion not computed (too_large)"
+    )
+
+
+def test_no_decided_line_from_a_server_that_sends_no_counts() -> None:
+    """Fails when a server one build behind, whose answer holds `decided_7d` alone,
+    gets a line of zeros."""
+    assert _proposal_lines(ANSWER["proposals"]) == [REPORT[0]]
+
+
+def _draft_lines(drafts: dict[str, Any]) -> list[str]:
+    printed = cli_curator.render({"drafts": drafts}, "loom curator status", "support", now=CLOCK)
+    return printed.split("\n")
+
+
+def test_status_prints_the_draft_decisions_line() -> None:
+    """Fails when the line is missing, names a count under another word, or is
+    printed for a namespace where no draft waits and none was decided."""
+    counted = {**DRAFTED, "accepted_30d": 1, "rejected_30d": 1, "rewritten_30d": 1}
+    line = "  decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days"
+    lines = _draft_lines(counted)
+    assert lines[:2] == ["drafts: 2 of 20 waiting for review", line] and len(lines) == 4
+    # Decided drafts are printed for a namespace where none waits.
+    none_waits = {**counted, "open": 0, "items": [], "rejected_30d": 4, "rewritten_30d": 0}
+    assert _draft_lines(none_waits) == [
+        "drafts: 0 of 20 waiting for review",
+        "  decided: 1 accepted, 4 rejected, 0 rewritten in the last 30 days",
+    ]
+    quiet = {**counted, "accepted_30d": 0, "rejected_30d": 0, "rewritten_30d": 0}
+    assert _draft_lines({**quiet, "open": 0, "items": []}) == [""]
+    # Drafts that wait are printed with the line, also when none was decided.
+    assert _draft_lines(quiet)[:2] == [
+        "drafts: 2 of 20 waiting for review",
+        "  decided: 0 accepted, 0 rejected, 0 rewritten in the last 30 days",
+    ]
+    # The counts are served beside open drafts that could not be read.
+    unread = {**none_waits, "unavailable": "unreadable"}
+    assert _draft_lines(unread) == [
+        "drafts: not computed (unreadable)",
+        "  decided: 1 accepted, 4 rejected, 0 rewritten in the last 30 days",
+    ]
+    # A failed read of the counts sends zeros, which are not printed as none decided.
+    assert _draft_lines({**quiet, "unavailable": "unreadable"}) == [
+        "drafts: not computed (unreadable)"
+    ]
+
+
+def test_no_draft_decisions_line_from_a_server_that_sends_no_counts() -> None:
+    """Fails when a server one build behind gets a line of zeros with its drafts."""
+    lines = _draft_lines(DRAFTED)
+    assert lines[0] == "drafts: 2 of 20 waiting for review" and len(lines) == 3
+    assert not any("decided" in line for line in lines)

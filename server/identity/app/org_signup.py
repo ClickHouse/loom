@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 from server.auth import attempts, local_orgs, oauth, org_claims, tenancy
 from server.auth.attempts import Attempts, client_address
 from server.auth.self_signup import human_signups, valid_signup_email
-from server.core import cell, org_admins, org_names
+from server.core import cell, org_admins, org_names, pg
 from server.core.ch import set_query_tag
 from server.core.errors import LoomServerError, NotFoundError
 from server.core.secrets_at_rest import open_sealed, seal
@@ -84,8 +84,8 @@ def _refused(status: int, *, code: str, message: str) -> HTTPException:
 
 
 def _gate() -> None:
-    """The routes' one gate: on, on the first cell or with no router, with the default org
-    limits set, with mail."""
+    """The routes' one gate: on, on the first cell or with no router, with mail, and under
+    the Postgres authority with both default org limits set."""
     here = org_admins.local() or (bool(settings.cell) and cell.is_first() is not False)
     if not settings.self_signup_new_org or not here:
         raise _refused(
@@ -93,8 +93,11 @@ def _gate() -> None:
             code="ORG_SIGNUP_DISABLED",
             message="org sign-up is off; ask a platform admin for an org",
         )
-    if not (settings.org_default_max_memories and settings.org_default_max_documents):
-        # Every signed-up org is held to the default limits: both are set.
+    if pg.enabled() and not (
+        settings.org_default_max_memories and settings.org_default_max_documents
+    ):
+        # Every org signed up under the Postgres authority is held to the default limits:
+        # both are set. A ClickHouse-only deployment holds an org to neither.
         raise _refused(
             503,
             code="ORG_SIGNUP_NEEDS_QUOTA",

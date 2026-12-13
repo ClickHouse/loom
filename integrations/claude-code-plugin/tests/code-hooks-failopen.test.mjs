@@ -40,8 +40,18 @@ function freshTmp() {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-failopen-tmp-")));
 }
 
+/** The checkout's repository entry, indexed at its HEAD. */
 function seedIndexed(root, tmp) {
-  seedCache(root, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
+  const asOf = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root }).toString().trim();
+  seedCache(root, tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "o",
+    namespace: "code-x",
+    repo: "x/y",
+    prefixes: [],
+    asOf,
+  });
 }
 
 /** Run one hook; `stdin` is a string (sent as is) or an object (JSON). */

@@ -462,13 +462,6 @@ def _register_process_gauges(meter: Any) -> None:
         unit="{second}",
     )
 
-    def _org_usage_age_cb(_options: Any) -> Any:
-        from opentelemetry.metrics import Observation
-
-        from server.core import org_quota
-
-        return [Observation(round(org_quota.measure_age_s(), 1))]
-
     def _loop_lag_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
@@ -483,16 +476,6 @@ def _register_process_gauges(meter: Any) -> None:
         description="The longest a timer on this server process's event loop ran late "
         "since the last export: the wait a request sees before its time starts",
         unit="ms",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.org_usage.measure_age_s",
-        callbacks=[_org_usage_age_cb],
-        description="Age, seconds, of the last count of every org's live memories and "
-        "sources this process read; 0 where no org limit is counted",
-        # an annotation unit: an OTLP-to-Prometheus export names it
-        # loom_org_usage_measure_age_s
-        unit="{second}",
     )
     # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
     if _settings.pg_dsn:

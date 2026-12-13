@@ -509,6 +509,28 @@ def test_compact_coding_grep_advertises_common_args_and_help_lists_the_rest():
     assert advanced <= set(help_row["optional"])
 
 
+@pytest.mark.parametrize(
+    ("profile", "listed"),
+    [
+        ("standard", True),
+        ("full", True),
+        ("compact", False),
+        ("plugin", False),
+        ("plugin-code", False),
+    ],
+)
+def test_only_the_full_size_listings_advertise_repo_group_on_callers_and_impact(
+    profile: str, listed: bool
+):
+    """A compact or plugin listing leaves `repo_group` out of code.callers and code.impact,
+    which take it all the same; the coding listing shows it."""
+    tools = {t["name"]: t for t in _listing("coding", False, profile)}
+    for op in ("code.callers", "code.impact"):
+        schema = tools[OPS[op].mcp_tool_name]["inputSchema"]
+        assert ("repo_group" in schema["properties"]) is listed, (profile, op)
+        assert "repo_group" in OPS[op].input_model.model_fields
+
+
 def test_compact_coding_grep_context_bounds_apply_to_the_advertised_type():
     def radius(profile):
         tool = next(t for t in _listing("coding", True, profile) if t["name"] == "loom_code_grep")
@@ -586,7 +608,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_932
+CODING_CEILING = 9_998
 COMPACT_CEILING = 3_700
 
 
@@ -611,7 +633,8 @@ def test_listing_budget_chars_over_four():
     # on the coding listing: no curated listing carries the diagram op.
     # `repo_group` on code.search, code.grep and code.symbol, with the code.search
     # sentence that names it (30 tokens).
-    assert _tok({"tools": _listing("core", True)}) <= 10_163
+    # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
+    assert _tok({"tools": _listing("core", True)}) <= 10_203
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
@@ -623,6 +646,8 @@ def test_listing_budget_chars_over_four():
     # and need the rule that goes with it.
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it (51 tokens).
+    # `repo_group` on code.callers and code.impact, with the clause in each text on the
+    # `cross_repo` block it adds (66 tokens).
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     assert _tok({"tools": _listing("atomic", False)}) <= 5_103
     # every listed tool on every listing: a text's length depends on the listing,
@@ -945,7 +970,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # One entry may list the union, within the two budgets added
     union = _listing("core", True) and asyncio.run(mt._tools_descriptor(toolset="coding+tracker"))
     assert len(union) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS | _MCP_TRACKER_OPS) + 3
-    assert _tok({"tools": union}) <= 12_000
+    # `repo_group` on code.callers and code.impact, with the clause in each text on the
+    # `cross_repo` block it adds (66 tokens).
+    assert _tok({"tools": union}) <= 12_066
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

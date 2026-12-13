@@ -362,12 +362,8 @@ async def _write_lists(src: KnowledgeSource, lists: dict[str, access_list.Access
         )
         async with sync.publication_guard(src):
             with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
-                # Stored documents' rows over themselves: no source is added.
                 await documents.insert_many(
-                    rows,
-                    admission=admission,
-                    over={d.source_uri: d.version for d in docs},
-                    sources_added=0,
+                    rows, admission=admission, over={d.source_uri: d.version for d in docs}
                 )
     return len(docs) == len(found)
 

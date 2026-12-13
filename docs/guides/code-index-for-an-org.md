@@ -170,11 +170,14 @@ loom repo-group set checkout --member code-orders --member code-billing
 ```
 
 What a group holds, who sees and edits one, and its limits are in
-[repository groups](../features/code-index/repository-groups.md).
+[repository groups](../features/code-index/repository-groups.md). With a group,
+`code.callers` and `code.impact` also list the call sites in its other repositories:
+[find callers in other repositories](find-callers-across-repositories.md).
 
 ## Related
 
 - [Repository groups](../features/code-index/repository-groups.md)
+- [Find who calls this across our repositories](find-callers-across-repositories.md)
 - [Adding repositories](../features/code-index/repositories.md) and
   [who can read](../features/code-index/repositories.md#who-can-read)
 - [Tokens and grants](tokens-and-grants.md)

@@ -169,13 +169,11 @@ def test_a_live_row_the_admission_does_not_name_is_refused(
                 admission.org, admission.namespace, admission.passed | admitting(named).passed
             )
             asyncio.run(
-                documents_repo.insert_many(
-                    [named, row], admission=both, over={}, sources_added=2, ch=ch
-                )  # type: ignore[arg-type]
+                documents_repo.insert_many([named, row], admission=both, over={}, ch=ch)  # type: ignore[arg-type]
             )
         else:
             asyncio.run(
-                documents_repo.insert_one(row, admission=admission, over=0, sources_added=1, ch=ch)  # type: ignore[arg-type]
+                documents_repo.insert_one(row, admission=admission, over=0, ch=ch)  # type: ignore[arg-type]
             )
     assert ch.insert_calls == [] and ch.query_one_calls == [] and ch.query_all_calls == []
 
@@ -184,7 +182,7 @@ def test_a_tombstone_needs_no_admission() -> None:
     ch = StubCH()
     tombstone = {**_doc_row(), "superseded_at": _doc_row()["ingested_at"]}
     asyncio.run(
-        documents_repo.insert_one(tombstone, admission=NO_NEW_TEXT, over=0, sources_added=0, ch=ch)  # type: ignore[arg-type]
+        documents_repo.insert_one(tombstone, admission=NO_NEW_TEXT, over=0, ch=ch)  # type: ignore[arg-type]
     )
     [(table, rows, _)] = ch.insert_calls
     assert table == "loom.documents" and rows == [tombstone]

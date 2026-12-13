@@ -45,14 +45,14 @@ function trackerShuntOn() {
  * it may read). Denied once per query with the verdict and the closest items;
  * the same command passes on the next try, and anything the record cannot
  * answer (unbound, unauthorized, timeout) passes at once. null when the
- * tracker shunt does not apply (off, outside an indexed checkout, no
- * namespace): the code rules judge the command then. `ctx.deadline` bounds
- * every request.
+ * tracker shunt does not apply (off, the hook off for the repository by `git
+ * config loom.codeShunt`, outside an indexed checkout, no namespace): the code
+ * rules judge the command then. `ctx.deadline` bounds every request.
  */
 export async function judgeTracker(call, search, ctx) {
   if (!trackerShuntOn()) return null;
-  const repo = await indexedCheckout(call);
-  if (!repo || !repo.namespace) return null;
+  const repo = await indexedCheckout(call, ctx.deadline);
+  if (!repo || repo.off || !repo.namespace) return null;
   const sessionId = sessionKey(call);
   const key = `qa:${crypto.createHash("sha1").update(String(search.query)).digest("hex").slice(0, 16)}`;
   const counts = readCapCounts(sessionId);

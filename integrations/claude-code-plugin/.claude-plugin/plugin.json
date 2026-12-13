@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.284",
+  "version": "1.2.290",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -42,6 +42,12 @@
       "type": "boolean",
       "title": "Local-first code search",
       "description": "Off by default. On: search the working tree with grep/Read and use the code index only when this checkout is exactly at the indexed commit (LOOM_CODE_LOCAL_FIRST=on does the same).",
+      "default": false
+    },
+    "capture_review": {
+      "type": "boolean",
+      "title": "Hold session memories for review",
+      "description": "Off by default. On: in a namespace that is yours alone (with a token that acts as you), memories Loom learns from your sessions are not used until you keep them (what your agent saves on purpose is not held); ones offered to you and left for 14 days are dropped. Saying \"hold Loom memories\" or \"stop holding Loom memories\" in a session overrides this, and LOOM_CAPTURE_REVIEW overrides both.",
       "default": false
     },
     "prompt_pack": {

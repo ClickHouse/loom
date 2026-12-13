@@ -121,6 +121,30 @@ test("a unit of any other file speaks with no definition in the answer", () => {
     }
 });
 
+test("in C#, PHP, Kotlin and Swift source every unit speaks but the file's preamble", () => {
+  const fixture = "which pytest fixture builds the temporary database";
+  const query = "uploaded files get the wrong permissions";
+  for (const path of INTENT.lane_source_paths) {
+    const at = (kind, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
+    const header = at("file_header", 1, 4);
+    // A class's head and fields: the lane writes the lines between its methods as `other`.
+    const members = at("other", 5, 8);
+    // A file indexed as text is line windows, and each is a place.
+    const windows = [at("other", 1, 30), at("other", 31, 60)];
+    assert.deepEqual(sent(windows), windows, path);
+    assert.equal(speaks([header]), false, path);
+    for (const kind of INTENT.definition_kinds) {
+      const definition = at(kind, 9, 12, "Upload.S3Uploader.Put");
+      assert.deepEqual(sent([header, members, definition]), [members, definition], `${kind} ${path}`);
+    }
+    // The same for a tests request and as a picked answer's first result, where a preamble is no place either.
+    const method = at("function", 9, 12, "Upload.S3Uploader.Put");
+    assert.deepEqual(sent([header, members, method], fixture), [members, method], path);
+    assert.deepEqual(places({ results: [members, method] }, { query, picked: true }), [members, method], path);
+    assert.deepEqual(places({ results: [header, method] }, { query, picked: true }), [], path);
+  }
+});
+
 // The documents of the fixture: by suffix or place, and by a change-log name the index's ranking reads too.
 const DOCUMENTS = [...INTENT.document_paths, ...INTENT.change_log_paths];
 

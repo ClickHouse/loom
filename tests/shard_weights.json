@@ -356,7 +356,6 @@
   "tests/integration/test_org_owner_claims_ch.py": 5.42,
   "tests/integration/test_org_registry_pg.py": 0.01,
   "tests/integration/test_org_usage_counts_pg.py": 0.01,
-  "tests/integration/test_org_usage_measure_ch.py": 0.2,
   "tests/integration/test_past_time_documents.py": 172.75,
   "tests/integration/test_past_time_faults.py": 190.56,
   "tests/integration/test_past_time_get.py": 45.32,
