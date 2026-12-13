@@ -23,9 +23,7 @@ class _CH:
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         if self.fails:
-            raise RuntimeError("system.parts is not readable")
-        if not sql.startswith("EXPLAIN"):
-            return []
+            raise RuntimeError("EXPLAIN is not allowed")
         index = "content_lc_text" if "memory_evidence" in sql else "content_text"
         skip = {"Type": "Skip", "Name": index, "Selected Parts": self.lacking.get(index, 0)}
         plan = [{"Plan": {"Node Type": "ReadFromMergeTree", "Indexes": [skip]}}]

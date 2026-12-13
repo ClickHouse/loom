@@ -272,6 +272,17 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
   });
 
+  // Fails when Repositories does not own the key: boot would drop the tab a link or a reload
+  // names, and the repository would open on Health.
+  it("Repositories owns ?repo= and ?tab=: boot keeps both, and no other view carries them", () => {
+    setLocation("/repositories?repo=code-app&tab=agent-use&run=r");
+    useStore.getState().bootView("code");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/repositories?namespace=team&repo=code-app&tab=agent-use",
+    );
+    expect(navigationHref("runs")).toBe("/runs?namespace=team");
+  });
+
   // Fails when boot drops the two times: a reload of a read of the past would show today.
   it("boot keeps the times of a read of the past, and a navigation starts on today", () => {
     setLocation("/memories?known_as_of=2030-03-01T10%3A00%3A00Z&as_of=2030-02-25&other=1");

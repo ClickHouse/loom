@@ -108,7 +108,7 @@ Retrieve task context by passing the task as `query`.
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
-| `scoped_ended_since` | `datetime \| None` | `None` | A startup pack also counts the caller's memories kept for one session or branch of this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the plugin sends when it last had that count answered, at most once a week. |
+| `scoped_ended_since` | `datetime \| None` | `None` | A startup pack also counts the caller's memories kept for one session or branch of this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the plugin sends when it last printed that count or was answered none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

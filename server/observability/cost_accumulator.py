@@ -99,8 +99,27 @@ PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
 }
 
 
+def _price_key(model: str) -> str:
+    """Resolve a table key without letting an alias inherit an intentionally free rate."""
+    if model in PRICE_PER_1K_TOKENS:
+        return model
+    tail = model.rsplit("/", 1)[-1]
+    for candidate in (tail, tail.replace(".", "-")):
+        rates = PRICE_PER_1K_TOKENS.get(candidate)
+        if rates is not None and any(rates):
+            return candidate
+    return model
+
+
+def price_per_1k_tokens(model: str) -> tuple[float, float]:
+    """Base input and output rates in USD per 1k tokens, or zeros for an unpriced model."""
+    model = _price_key(model)
+    return PRICE_PER_1K_TOKENS.get(model, (0.0, 0.0))
+
+
 def is_priced_for(model: str, *, embedding: bool) -> bool:
     """Whether the table's rate is known for this model's inference protocol."""
+    model = _price_key(model)
     models = _EMBEDDING_PRICE_PER_1K_TOKENS if embedding else _COMPLETION_PRICE_PER_1K_TOKENS
     return model in models and is_priced(model)
 
@@ -114,6 +133,7 @@ _UNPRICED_NAMED_MAX = 64
 
 
 def _note_unpriced(model: str) -> None:
+    model = _price_key(model)
     from server.core.diagnostics import codes_only
 
     if codes_only():
@@ -149,6 +169,7 @@ def llm_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
     the arithmetic is how the two numbers would drift apart, and the whole point
     of putting cost on the span is that an operator can trust both.
     """
+    model = _price_key(model)
     _note_unpriced(model)
     in_price, out_price = _llm_rates(model, input_tokens)
     return (max(0, input_tokens) / 1000.0) * in_price + (max(0, output_tokens) / 1000.0) * out_price
@@ -156,6 +177,7 @@ def llm_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
 
 def embed_cost_usd(model: str, tokens: int) -> float:
     """USD for one embedding call. Embedders bill input only."""
+    model = _price_key(model)
     _note_unpriced(model)
     in_price, _ = PRICE_PER_1K_TOKENS.get(model, (0.0, 0.0))
     return (max(0, tokens) / 1000.0) * in_price
@@ -208,6 +230,7 @@ def is_openai_model(model: str) -> bool:
 def cache_read_price_per_1k(model: str, *, input_tokens: int = 0) -> float:
     """USD per 1k cached prompt tokens read: the flat override, else the
     provider's multiplier on the input rate."""
+    model = _price_key(model)
     override = CACHE_READ_PER_1K_OVERRIDE.get(model)
     if override is not None:
         return override
@@ -230,6 +253,7 @@ def turn_cost_usd(
     writes are separate). Same price table as `llm_cost_usd`, so the
     agent-side series and loom's own upstream series price alike. $0 for an
     unlisted model — callers check `is_priced` and record that separately."""
+    model = _price_key(model)
     _note_unpriced(model)
     total_input = sum(
         max(0, value)
@@ -258,6 +282,7 @@ def is_priced(model: str) -> bool:
     zero — a $0 cost on a real model reads as "free", which is worse than
     absent.
     """
+    model = _price_key(model)
     return model in PRICE_PER_1K_TOKENS
 
 

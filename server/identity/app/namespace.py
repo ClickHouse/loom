@@ -320,11 +320,16 @@ def _logging_set_at(
     """When the Record conversations switch was last changed, in epoch milliseconds: now
     when this write sends the flag and the row is new or held the other value, else the
     stored stamp (0 for a new row). A settings save that leaves the switch alone keeps
-    the stamp, so no member is told about recording again."""
+    the stamp, so no member is told about recording again. An off sent to a row that is
+    off with no stamp is stamped too: `logging_never_set` would otherwise rest on this
+    call's audit row, which lands after the answer."""
     stored = int((existing or {}).get("conversation_logging_set_at") or 0)
     if input.conversation_logging_enabled is None:
         return stored
-    if existing is not None and bool(existing.get("conversation_logging_enabled")) == logging_on:
+    unchanged = (
+        existing is not None and bool(existing.get("conversation_logging_enabled")) == logging_on
+    )
+    if unchanged and (logging_on or stored):
         return stored
     return int(time.time() * 1000)
 
