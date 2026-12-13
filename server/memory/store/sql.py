@@ -117,9 +117,10 @@ _MEMORY_FINAL_PROJECTION = f"""
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type,
             {SERVED_VALUE} AS value,
-            -- The stored bytes, for version rows: the form above is a rendering,
-            -- not what the writer wrote. Named by its table: a bare `value` here
-            -- reads the alias above.
+            -- The stored bytes, for version rows: the served form above is the stored
+            -- text of an object but an import's column for a scalar row with an object
+            -- beside it, not always what the writer wrote. Named by its table: a bare
+            -- `value` here reads the alias above.
             memory.value AS value_text,
             toString(value_json) AS value_json,
             confidence, version, pinned,

@@ -14,7 +14,12 @@ from typing import Any
 
 from server.memory.domain.proposal_review import row_field, row_identity
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.domain.trust import _row_value, content_sha256_of
+from server.memory.domain.trust import (
+    _row_value,
+    content_hash_mode,
+    content_sha256_of,
+    row_content_hash,
+)
 
 # (org, namespace, memory_key, content hash): one content of one key.
 Pair = tuple[str, str, str, str]
@@ -100,15 +105,27 @@ def served(row: Any) -> bool:
 
 def served_hash(row: Any) -> str:
     """The hash of the value the row serves, the one result sets are recorded under:
-    never the stored `content_sha256` column. `content_sha256_of` is the mode-aware
-    canonical hash of the served value: under `complete` the full served object, null
-    members and whole floats included; under `projection` its native rendering, the
-    member-dropping the previous build's `value_json` column served. A write row
-    carries the caller's serialization in `value_json`, so the hash is the rendered
-    form the committed row will serve — the token a read, a verify and a proposal
-    bind. A held row's `content_sha256` is this hash and a read asks about the same
-    hash, so the set a write recorded is the set the read of that content finds."""
-    return "" if row is None else content_sha256_of(_row_value(row))
+    never the stored `content_sha256` column. Under `complete` the full served object,
+    null members and whole floats included. Under `projection` a row that carries a
+    rendering — a committed head, a version row, a history row or an import — hashes
+    its `value_json` column, the exact token a read, a verify and a proposal bind
+    (`row_content_hash`). A write row carries the caller's serialization in both
+    columns, so its hash is the rendering its committed form will serve, the mode's
+    projection of the served value (`content_sha256_of`): exact when ClickHouse only
+    drops a null member or an empty object, otherwise the as-written spelling the
+    previous build's gate also hashed (a dotted key, a whole float) — the divergence
+    the mode documents. A restating write carries the committed rendering in
+    `value_json`, so both sides hash the column. A held row's `content_sha256` is this
+    hash and a read asks about the same hash, so the set a write recorded is the set
+    the read of that content finds."""
+    if row is None:
+        return ""
+    if content_hash_mode() == "complete":
+        return row_content_hash(row)
+    if str(row_field(row, "value") or "") == str(row_field(row, "value_json") or ""):
+        # A write row: `value_json` holds the caller's serialization, not a rendering.
+        return content_sha256_of(_row_value(row))
+    return row_content_hash(row)
 
 
 def newest(rows: Sequence[Any]) -> list[Any]:
