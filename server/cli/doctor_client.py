@@ -777,14 +777,8 @@ def codex_checks(
     # With the `loom` marketplace added (a deployment's own included), the
     # plugin add alone installs or turns on the plugin; a cached copy outlives
     # `codex plugin marketplace remove`, so it is no sign of one.
-    marketplace_step = (
-        ""
-        if _codex_names_loom(text, "marketplaces")
-        else "codex plugin marketplace add ClickHouse/loom && "
-    )
-    plugin = codex_plugin_enabled(text) and any(
-        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
-    )
+    marketplace = _codex_names_loom(text, "marketplaces")
+    marketplace_step = "" if marketplace else "codex plugin marketplace add ClickHouse/loom && "
     env = dict(os.environ if env is None else env)
     plugin_url = codex_plugin_mcp_url(home, text)
     if re.search(r"^\[mcp_servers\.[^\]]+\]", text, re.M) and _same_server(
@@ -837,11 +831,16 @@ def codex_checks(
             )
         )
     else:
-        # The plugin add helps only where the plugin it brings reaches base_url: an
-        # enabled one's URL is fixed in it, an [mcp_servers.loom] entry replaces the
-        # plugin's, and the one from ClickHouse/loom uses DEFAULT_BASE_URL.
-        reaches = not marketplace_step or _same_server(DEFAULT_BASE_URL, base_url)
-        offer = not plugin and not _codex_names_loom(text, "mcp_servers") and reaches
+        # The plugin add helps only where the entry it turns on reaches base_url and
+        # no [mcp_servers.loom] entry replaces it. That entry's URL is fixed in the
+        # plugin: its cached copy's, else DEFAULT_BASE_URL for the one from
+        # ClickHouse/loom, and unknown for another `loom` marketplace not yet cached.
+        # An enabled plugin's URL is the one already found wrong, so it gets no offer.
+        url = _codex_cached_mcp_url(home) or (
+            DEFAULT_BASE_URL if not marketplace or _codex_marketplace_is_ours(text) else ""
+        )
+        reaches = not url or _same_server(url, base_url)
+        offer = not _codex_names_loom(text, "mcp_servers") and reaches
         add = f"`{marketplace_step}codex plugin add loom@loom`, or " if offer else ""
         out.append(
             (
@@ -851,6 +850,9 @@ def codex_checks(
                 f"points at {base_url}. Fix: {add}configure [mcp_servers.loom] for {base_url}.",
             )
         )
+    plugin = codex_plugin_enabled(text) and any(
+        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
+    )
     out.append(
         ("client:codex:plugin", PASS, "the loom plugin (hooks + skills) is present")
         if plugin
@@ -887,11 +889,26 @@ def codex_plugin_mcp_url(home: Path, config_text: str) -> str:
     """Codex mounts a plugin's .mcp.json only while that plugin is enabled."""
     if not codex_plugin_enabled(config_text):
         return ""
-    config = tomllib.loads(config_text)
     # An explicit entry replaces the bundled entry, including when it points
     # at another server. The caller checks that entry separately.
-    if "loom" in config.get("mcp_servers", {}):
+    if _codex_names_loom(config_text, "mcp_servers"):
         return ""
+    return _codex_cached_mcp_url(home)
+
+
+def _codex_marketplace_is_ours(config_text: str) -> bool:
+    """Whether the `loom` marketplace's source is ClickHouse/loom (Codex records the
+    git URL, `https://github.com/ClickHouse/loom.git`, or the `owner/name` given)."""
+    try:
+        entry = tomllib.loads(config_text).get("marketplaces", {}).get("loom", {})
+    except (tomllib.TOMLDecodeError, AttributeError):
+        return False
+    source = entry.get("source", "") if isinstance(entry, dict) else ""
+    return isinstance(source, str) and "clickhouse/loom" in source.lower()
+
+
+def _codex_cached_mcp_url(home: Path) -> str:
+    """The MCP URL in the newest cached copy of the plugin, or "" when none has one."""
     cache = _codex_plugin_cache(home)
     versions = sorted(
         cache.glob("*/.mcp.json"),

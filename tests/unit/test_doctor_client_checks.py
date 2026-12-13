@@ -862,6 +862,13 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
         "Fix: `codex plugin add loom@loom`, or configure [mcp_servers.loom] for https://loom.test."
     )
+    # ClickHouse/loom's, as Codex records it, brings http://localhost:7777.
+    config.write_text(
+        '[marketplaces.loom]\nsource_type = "git"\nsource = "https://github.com/ClickHouse/loom.git"\n'
+    )
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    )
 
 
 def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path: Path) -> None:
@@ -904,6 +911,11 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     checks = dc.codex_checks(tmp_path, "https://loom.test")
     assert _grades(checks)["client:codex:mcp"] == "WARN"
     assert _grades(checks)["client:codex:plugin"] == "WARN"
+    # Its cached copy points at loom.test, so turning the plugin on is a fix.
+    assert _detail(checks, "client:codex:mcp").endswith(
+        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`, or "
+        "configure [mcp_servers.loom] for https://loom.test."
+    )
     # A cached copy outlives `codex plugin marketplace remove`: the step stays.
     assert _detail(checks, "client:codex:plugin").endswith(
         "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
@@ -929,7 +941,8 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "WARN"
-    # The entry points elsewhere, so the entry is the fix.
+    # The entry points elsewhere, so the entry is the fix. The cached copy reaches
+    # loom.test, so the override alone takes the plugin add away, here and below.
     assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
         "Fix: configure [mcp_servers.loom] for https://loom.test."
     )
